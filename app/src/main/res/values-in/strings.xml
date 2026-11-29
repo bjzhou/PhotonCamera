@@ -6,6 +6,9 @@
     <string name="settings">Pengaturan</string>
     <string name="flash">Lampu Kilat</string>
     <string name="timer">Timer</string>
+    <string name="capture_mode_ultra_high_resolution">Ultra HD</string>
+    <string name="camera_ultra_high_resolution_retry">Pemotretan Ultra HD tidak selesai. Tekan tombol rana lagi.</string>
+    <string name="camera_ultra_high_resolution_unavailable">Ultra HD tidak tersedia untuk lensa ini. Kamera telah kembali ke resolusi standar.</string>
     <string name="histogram">Histogram</string>
     <string name="back">Kembali</string>
     

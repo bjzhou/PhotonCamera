@@ -3,10 +3,10 @@
   "version": 1,
   "name": "OPPO X9 Ultra",
   "manufacturer": "OPPO",
-  "models": ["PMA110"],
+  "models": ["CPH2841","PMA110","PMA120"],
   "overrides": {
     "preferred_main_camera_id": "2",
-    "hdr_plus_frame_count": 8,
+    "hdr_plus_frame_count": 20,
     "isz_lens_configs": [
       {
         "base_camera_id": "2",

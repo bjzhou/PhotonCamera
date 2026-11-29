@@ -2244,6 +2244,7 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
+        isUltraHighResolutionRaw: Boolean = false,
     ) = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
         var rawBufferToRelease: ByteBuffer? = null
         var preparedDemosaicSourceToRelease: GpuDemosaicedRawSource? = null
@@ -2287,11 +2288,14 @@ object GalleryManager {
             }
 
             val captureInfo = metadata.toCaptureInfo()
+            val configuredCfa = RawCfaCorrection.patternFromMode(metadata.rawCfaCorrectionMode)
             val physicalRawCrop = RawProcessor.resolveCameraRawPhysicalCrop(
                 width = sourceRawWidth,
                 height = sourceRawHeight,
                 characteristics = characteristics,
                 captureResult = resolvedCaptureResult,
+                cfaPeriod = configuredCfa?.let { RawCfaCorrection.repeatPatternDim(it)[0] }
+                    ?: if (isUltraHighResolutionRaw) 4 else 2,
             )
             val rawWidth = physicalRawCrop.width
             val rawHeight = physicalRawCrop.height
@@ -2756,6 +2760,7 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
+        isUltraHighResolutionRaw: Boolean = false,
     ) {
         // 根据图像格式处理
         when (val format = image.format) {
@@ -2794,6 +2799,7 @@ object GalleryManager {
                     exposureBias = exposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = exportDngWithRawExport,
+                    isUltraHighResolutionRaw = isUltraHighResolutionRaw,
                 )
             }
 
@@ -3351,12 +3357,14 @@ object GalleryManager {
             val firstImageHeight = images[0].height
             DngCaptureDiagnostics.put("capture.cameraId", metadata.cameraId)
             DngCaptureDiagnostics.put("capture.sourceSize", "${firstImageWidth}x$firstImageHeight")
+            val configuredCfa = RawCfaCorrection.patternFromMode(metadata.rawCfaCorrectionMode)
 
             val physicalRawCrop = RawProcessor.resolveCameraRawPhysicalCrop(
                 width = firstImageWidth,
                 height = firstImageHeight,
                 characteristics = characteristics,
                 captureResult = captureResult,
+                cfaPeriod = configuredCfa?.let { RawCfaCorrection.repeatPatternDim(it)[0] } ?: 2,
             )
 
             val captureRawMetadata = RawMetadata.create(
@@ -3483,9 +3491,10 @@ object GalleryManager {
                 DngCaptureDiagnostics.put("$key.desiredExposureProduct", frame.desiredExposureProduct)
                 DngCaptureDiagnostics.put("$key.focusDistanceDiopters", frame.focusDistanceDiopters)
                 DngCaptureDiagnostics.put("$key.rollingShutterSkewNs", frame.rollingShutterSkewNs)
-                DngCaptureDiagnostics.put("$key.format", frame.image.format)
-                DngCaptureDiagnostics.put("$key.rowStride", frame.image.planes.firstOrNull()?.rowStride)
-                DngCaptureDiagnostics.put("$key.pixelStride", frame.image.planes.firstOrNull()?.pixelStride)
+                val cameraPlane = frame.image.image.planes.firstOrNull()
+                DngCaptureDiagnostics.put("$key.format", frame.image.sourceFormat)
+                DngCaptureDiagnostics.put("$key.rowStride", cameraPlane?.rowStride)
+                DngCaptureDiagnostics.put("$key.pixelStride", cameraPlane?.pixelStride)
                 DngCaptureDiagnostics.put("$key.blackLevel", frame.dynamicBlackLevelByCfaPosition?.contentToString())
                 DngCaptureDiagnostics.put("$key.noiseProfile", frame.channelNoiseProfile?.contentToString())
             }
@@ -3553,9 +3562,16 @@ object GalleryManager {
                 ?: if (finalStackResult.bufferLayout == RawStackBufferLayout.LINEAR_RGB) 3 else 1
             val spatialInputRowStepSamples = finalStackResult.inputRowStepSamples
                 ?: finalStackResult.width * spatialInputSamples
+            val reconstructedQuad = RawMetadata.isQuadBayer(stackCfaPattern) &&
+                finalStackResult.bufferLayout == RawStackBufferLayout.LINEAR_RGB
             val mergeOutputMetadata = rawMetadata.copy(
                 width = finalStackResult.width,
                 height = finalStackResult.height,
+                cfaPattern = if (reconstructedQuad) {
+                    RawCfaCorrection.baseBayerPattern(stackCfaPattern)
+                } else {
+                    rawMetadata.cfaPattern
+                },
                 blackLevel = if (finalStackResult.isNormalizedSensorData) {
                     finalStackResult.blackLevel.copyOf()
                 } else {
@@ -3678,6 +3694,7 @@ object GalleryManager {
                 .withNormalizedRawLevelCorrectionsCleared("MGC default-denoised RAW stack")
                 .copy(
                     cropRegion = null,
+                    rawCfaCorrectionMode = if (reconstructedQuad) null else metadata.rawCfaCorrectionMode,
                     customProperties = RawOutputScaling.write(
                         RawDigitalZoomResampling.resolveCaptureProperties(
                             metadata.customProperties, physicalRawCrop, metadata.rawBlackBorderCrop,
@@ -3750,7 +3767,7 @@ object GalleryManager {
                     characteristics = characteristics,
                     captureResult = captureResult,
                     captureExposureCompensationEv = captureExposureCompensationEv,
-                    cfaPattern = rawMetadata.cfaPattern,
+                    cfaPattern = mergeOutputMetadata.cfaPattern,
                     blackLevel = FloatArray(4),
                     whiteLevel = 65535,
                     valueDomain = RawProcessor.RawBufferValueDomain.NORMALIZED_SENSOR_RANGE,

@@ -7,6 +7,9 @@
     <string name="settings">Settings</string>
     <string name="flash">Flash</string>
     <string name="timer">Timer</string>
+    <string name="capture_mode_ultra_high_resolution">Ultra HD</string>
+    <string name="camera_ultra_high_resolution_retry">The Ultra HD shot did not complete. Press the shutter again.</string>
+    <string name="camera_ultra_high_resolution_unavailable">Ultra HD is unavailable for this lens. The camera has returned to standard resolution.</string>
     <string name="toolbox_title">Toolbox</string>
     <string name="toolbox_description">Utility tools and creative features</string>
     <string name="film_library_title">Film Library</string>

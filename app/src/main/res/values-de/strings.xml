@@ -6,6 +6,9 @@
     <string name="settings">Einstellungen</string>
     <string name="flash">Blitz</string>
     <string name="timer">Timer</string>
+    <string name="capture_mode_ultra_high_resolution">Ultra-HD</string>
+    <string name="camera_ultra_high_resolution_retry">Die Ultra-HD-Aufnahme wurde nicht abgeschlossen. Drücke den Auslöser erneut.</string>
+    <string name="camera_ultra_high_resolution_unavailable">Ultra-HD ist für dieses Objektiv nicht verfügbar. Die Kamera verwendet wieder die Standardauflösung.</string>
     <string name="histogram">Histogramm</string>
     <string name="back">Zurück</string>
     

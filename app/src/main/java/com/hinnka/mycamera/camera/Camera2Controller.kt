@@ -108,6 +108,7 @@ class Camera2Controller(private val context: Context) {
         const val ERROR_CAMERA_SESSION_CONFIG_FAILED = 1003
 
         private const val CAPTURE_READER_MAX_IMAGES = 50
+        private const val ULTRA_HIGH_RESOLUTION_PREVIEW_MAX_IMAGES = 6
         private const val CAPTURE_IMAGE_DELIVERY_TIMEOUT_MS = 10_000L
         private const val BURST_CAPTURE_BATCH_SIZE = 8
 
@@ -266,13 +267,22 @@ class Camera2Controller(private val context: Context) {
 
     private var previewSurface: Surface? = null
     private var previewSurfaceTexture: SurfaceTexture? = null
-    /** Shared photo/video YUV input; [previewSurface] is this reader's surface. */
+    /** YUV input for standard photo and video sessions that require it. */
     private var previewYuvReader: StabilizationImageReader? = null
     private var videoPreviewSurfaceSize: Size? = null
     val previewYuvChannel = PreviewYuvFrameChannel()
     private var imageReader: ImageReader? = null
     val previewRawChannel = PreviewRawFrameChannel()
     private var rawPreviewReader: ImageReader? = null
+    private var ultraHighResolutionPreviewReader: ImageReader? = null
+    private data class UltraHighResolutionAttempt(
+        val cameraId: String,
+        val profile: UltraHighResolutionProfile,
+        val variant: UltraHighResolutionVariant,
+    )
+    private var ultraHighResolutionAttempt: UltraHighResolutionAttempt? = null
+    private val failedUltraHighResolutionVariants = mutableMapOf<String, MutableSet<UltraHighResolutionVariant>>()
+    private val acquiredUltraHighResolutionStills = AtomicInteger()
     private var rawPreviewBlackBorderCrop: RawBlackBorderCrop? = null
 
     // These maps and both callbacks run on the camera handler. A shared RAW
@@ -510,6 +520,7 @@ class Camera2Controller(private val context: Context) {
 
     private fun rawPreviewCfaOverride(state: CameraState): Int? =
         RawCfaCorrection.patternFromMode(state.rawCfaCorrectionModes[state.currentCameraId])
+            ?.takeUnless { state.ultraHighResolutionEnabled && RawMetadata.isQuadBayer(it) }
 
     private fun supportsRawPreviewCfa(characteristics: CameraCharacteristics, state: CameraState): Boolean {
         val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -675,6 +686,7 @@ class Camera2Controller(private val context: Context) {
         val cachedFrameCount: Int = 0,
         val captureTime: Long = System.currentTimeMillis(),
         val exposureCompensationStep: Float,
+        val ultraHighResolutionAttempt: UltraHighResolutionAttempt? = null,
     ) {
         val freshFrameCount: Int get() = expectedFrames - cachedFrameCount
         var reservedFrames = expectedFrames
@@ -840,6 +852,7 @@ class Camera2Controller(private val context: Context) {
             continuousBurst = continuousBurst,
             cachedFrameCount = cachedFrames.size,
             exposureCompensationStep = state.getExposureCompensationStep(),
+            ultraHighResolutionAttempt = ultraHighResolutionAttempt,
         )
         cachedFrames.forEach { accountAcquiredPhotoImage(shot, it.timestampNs) }
         photoCaptures[shot.id] = shot
@@ -878,10 +891,18 @@ class Camera2Controller(private val context: Context) {
         pendingFrameMetadata.remove(timestamp)
     }
 
-    private fun failPhotoCapture(shot: PhotoCaptureContext, reason: String, drainQueue: Boolean = true) {
+    private fun failPhotoCapture(
+        shot: PhotoCaptureContext,
+        reason: String,
+        drainQueue: Boolean = true,
+        retryUltra: Boolean = false,
+    ) {
         if (shot.failed || shot.delivered) return
         shot.failed = true
         clearPhotoCaptureProgress(shot)
+        if (shot.ultraHighResolutionAttempt != null && shot.sequenceCompleted) {
+            _state.update { it.copy(isCapturing = false) }
+        }
         shot.timeout?.let { cameraHandler?.removeCallbacks(it) }
         shot.timeout = null
         shot.timestamps.forEach { timestamp ->
@@ -895,6 +916,9 @@ class Camera2Controller(private val context: Context) {
         if (!shot.continuousBurst) onPhotoCaptureFailed?.invoke(shot.id)
         settleFailedPhotoCapture(shot)
         if (drainQueue) deliverNextPhotoCaptureIfReady()
+        if (retryUltra) shot.ultraHighResolutionAttempt?.let { attempt ->
+            retryUltraHighResolution(attempt, reason, cameraOpenGeneration, notifyCaptureFailure = true)
+        }
     }
 
     private fun disposeFailedPhotoCapture(shot: PhotoCaptureContext) {
@@ -932,14 +956,18 @@ class Camera2Controller(private val context: Context) {
 
     private fun finishPhotoCaptureSequence(shot: PhotoCaptureContext, successful: Boolean) {
         shot.sequenceCompleted = true
+        shot.timeout?.let { cameraHandler?.removeCallbacks(it) }
+        shot.timeout = null
         clearPhotoCaptureProgress(shot)
         if (!successful) failPhotoCapture(shot, "capture sequence aborted")
         if (shot.failed) settleFailedPhotoCapture(shot)
         if (activePhotoCapture === shot) {
             activePhotoCapture = null
             burstGyroRecorder.stop()
+            val waitingForUltraImage = shot.ultraHighResolutionAttempt != null &&
+                !shot.failed && !hasAllPhotoFrames(shot)
             _state.update {
-                it.copy(isCapturing = false, hdrBracketCapturing = false, hdrBracketFrameCount = 0)
+                it.copy(isCapturing = waitingForUltraImage, hdrBracketCapturing = false, hdrBracketFrameCount = 0)
             }
             resetPreviewAfterCapture(keepLivePhotoCapture = successful && !shot.failed)
         }
@@ -955,7 +983,7 @@ class Camera2Controller(private val context: Context) {
                     captureState = shot.state,
                     captureTime = shot.captureTime,
                     exposureCompensationStep = shot.exposureCompensationStep,
-                )
+                ).copy(isUltraHighResolutionRaw = shot.ultraHighResolutionAttempt != null)
                 try {
                     onPhotoCaptureCompleted?.invoke(shot.id, captureInfo)
                 } catch (e: Exception) {
@@ -965,7 +993,7 @@ class Camera2Controller(private val context: Context) {
             deliverPhotoCaptureIfReady(shot)
             if (!shot.delivered && !hasAllPhotoFrames(shot)) {
                 val timeout = Runnable {
-                    failPhotoCapture(shot, "image delivery timed out after sequence completion")
+                    failPhotoCapture(shot, "image delivery timed out after sequence completion", retryUltra = true)
                     disposeFailedPhotoCapture(shot)
                 }
                 shot.timeout = timeout
@@ -1009,6 +1037,9 @@ class Camera2Controller(private val context: Context) {
         shot.timeout = null
         photoCaptures.remove(shot.id)
         shot.timestamps.forEach { photoCaptureByTimestamp.remove(it) }
+        if (shot.ultraHighResolutionAttempt != null) {
+            _state.update { it.copy(isCapturing = false) }
+        }
         if (shot.continuousBurst) return
         val photo = CapturedPhoto(shot.id, shot.state, shot.frames.values.toList(), shot.rawZslAnchorTimestampNs)
         shot.frames.clear()
@@ -1108,7 +1139,7 @@ class Camera2Controller(private val context: Context) {
                 val timestamp = getCaptureTimestamp(result)
                 shot.startedFrameNumbers.remove(result.frameNumber)
                 if (timestamp == null) {
-                    failPhotoCapture(shot, "capture result has no timestamp")
+                    failPhotoCapture(shot, "capture result has no timestamp", retryUltra = true)
                     return
                 }
                 shot.timestampByFrameNumber[result.frameNumber] = timestamp
@@ -1145,6 +1176,9 @@ class Camera2Controller(private val context: Context) {
             }
 
             override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) {
+                if (shot.ultraHighResolutionAttempt != null && captureSession === session) {
+                    failPhotoCapture(shot, "capture sequence aborted", retryUltra = true)
+                }
                 finishPhotoCaptureSequence(shot, successful = false)
             }
 
@@ -1161,7 +1195,7 @@ class Camera2Controller(private val context: Context) {
                     shot.lostImageFrameNumbers.add(failure.frameNumber)
                     timestamp?.let { shot.expectedImageTimestamps.remove(it) }
                 }
-                failPhotoCapture(shot, "frame ${failure.frameNumber} failed: ${failure.reason}")
+                failPhotoCapture(shot, "frame ${failure.frameNumber} failed: ${failure.reason}", retryUltra = true)
             }
 
             override fun onCaptureBufferLost(
@@ -1173,19 +1207,28 @@ class Camera2Controller(private val context: Context) {
                 if (target == captureSurface) {
                     shot.lostImageFrameNumbers.add(frameNumber)
                     shot.timestampByFrameNumber[frameNumber]?.let { shot.expectedImageTimestamps.remove(it) }
-                    failPhotoCapture(shot, "image buffer lost for frame $frameNumber")
+                    failPhotoCapture(shot, "image buffer lost for frame $frameNumber", retryUltra = true)
                 }
             }
         }
         session.captureBurst(requests, callback, cameraHandler)
         shot.submitted = true
+        if (shot.ultraHighResolutionAttempt != null) {
+            val timeout = Runnable {
+                failPhotoCapture(shot, "Ultra HD capture sequence timed out", retryUltra = true)
+                finishPhotoCaptureSequence(shot, successful = false)
+            }
+            shot.timeout = timeout
+            cameraHandler?.postDelayed(timeout, CAPTURE_IMAGE_DELIVERY_TIMEOUT_MS + estimatedDurationNs / 1_000_000L)
+        }
     }
 
-    private fun trackImage(image: Image?): SafeImage? {
-        if (image != null) {
-            openImagesCount.getAndIncrement()
-        }
-        return image?.let { SafeImage(it, this) }
+    private fun trackImage(image: Image?, ultraHighResolutionStill: Boolean = false): SafeImage? {
+        image ?: return null
+        openImagesCount.incrementAndGet()
+        if (!ultraHighResolutionStill) return SafeImage(image, this)
+        acquiredUltraHighResolutionStills.incrementAndGet()
+        return SafeImage(image, this) { acquiredUltraHighResolutionStills.decrementAndGet() }
     }
 
     private fun getCaptureTimestamp(result: TotalCaptureResult): Long? {
@@ -1367,6 +1410,7 @@ class Camera2Controller(private val context: Context) {
     // errorCode: CameraDevice 的错误代码或自定义错误码
     // canRetry: 是否可以重试打开相机
     var onCameraError: ((errorCode: Int, message: String, canRetry: Boolean) -> Unit)? = null
+    var onUltraHighResolutionFailure: ((exhausted: Boolean) -> Unit)? = null
 
     fun onImageRelease() {
         if (openImagesCount.decrementAndGet() == 0) {
@@ -1730,7 +1774,9 @@ class Camera2Controller(private val context: Context) {
     ) {
         val rawTarget = rawPreviewReader?.surface
         rawTarget?.let(builder::addTarget)
-        if (rawTarget == null || stabilize) builder.addTarget(previewTarget)
+        if (rawTarget == null || (stabilize && previewTarget !== rawTarget)) {
+            builder.addTarget(previewTarget)
+        }
     }
 
     private fun buildStillFlashPreviewRequest(
@@ -2470,6 +2516,9 @@ class Camera2Controller(private val context: Context) {
         if (closeImageReader) {
             safeCloseImageReader(imageReader)
             imageReader = null
+            safeCloseImageReader(ultraHighResolutionPreviewReader)
+            ultraHighResolutionPreviewReader = null
+            ultraHighResolutionAttempt = null
         }
     }
 
@@ -2482,7 +2531,11 @@ class Camera2Controller(private val context: Context) {
         previewYuvReader = null
         try {
             // The reader owns its surface and outlives frames still leased to the renderer.
-            if (yuvReader != null) retirePreviewYuvReader(yuvReader) else surface?.release()
+            if (yuvReader != null) {
+                retirePreviewYuvReader(yuvReader)
+            } else if (surface != null && surface !== ultraHighResolutionPreviewReader?.surface) {
+                surface.release()
+            }
         } catch (e: Exception) {
             PLog.w(TAG, "Ignoring error while releasing preview surface ($reason): ${e.message}")
         }
@@ -2633,6 +2686,9 @@ class Camera2Controller(private val context: Context) {
         if (openGeneration != cameraOpenGeneration) {
             PLog.w(TAG, "Ignoring stale preview session failure: $reason")
             return
+        }
+        ultraHighResolutionAttempt?.let { attempt ->
+            if (retryUltraHighResolution(attempt, reason, openGeneration)) return
         }
         cameraOpenGeneration++
         if (error != null) {
@@ -2962,7 +3018,7 @@ class Camera2Controller(private val context: Context) {
                     timingCharacteristics = openCharacteristics,
                 )
                 if (_state.value.captureMode == CaptureMode.PHOTO &&
-                    _state.value.photoPreviewStabilizationEnabled &&
+                    _state.value.isPhotoPreviewStabilizationEnabled &&
                     !realtimeStabilizationCoordinator.isCurrentCameraSupported
                 ) {
                     PLog.e(
@@ -3057,9 +3113,17 @@ class Camera2Controller(private val context: Context) {
                 }
                 surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
 
-                if (_state.value.useLivePhoto && captureMode == CaptureMode.PHOTO) {
-                    livePhotoRecorder.startRecording()
+                val profile = if (cameraId == openCameraId && outputPhysicalCameraId == null &&
+                    selectedCamera?.isVirtualIszLens != true
+                ) UltraHighResolutionProfiles.find(openCameraId, openCharacteristics) else null
+                val variant = profile?.variants?.firstOrNull {
+                    failedUltraHighResolutionVariants[openCameraId]?.contains(it) != true
                 }
+                ultraHighResolutionAttempt = if (captureMode == CaptureMode.PHOTO &&
+                    _state.value.ultraHighResolutionEnabled && profile != null && variant != null
+                ) {
+                    UltraHighResolutionAttempt(openCameraId, profile, variant)
+                } else null
 
                 PLog.i(
                     TAG, "Camera characteristics cached - selected=$cameraId, open=$openCameraId, " +
@@ -3095,6 +3159,8 @@ class Camera2Controller(private val context: Context) {
                     currentState.copy(
                         useRaw = requestedRawCaptureEnabled,
                         isRawSupported = isRawSupported,
+                        ultraHighResolutionSupported = variant != null,
+                        ultraHighResolutionEnabled = ultraHighResolutionAttempt != null,
                         isP010Supported = isP010Supported,
                         availableNrModes = selectableNrModes,
                         currentPreviewSize = previewSize,
@@ -3108,6 +3174,7 @@ class Camera2Controller(private val context: Context) {
                         supportsPointMetering = maxAeRegions > 0,
                     )
                 }
+                if (_state.value.isLivePhotoEnabled) livePhotoRecorder.startRecording()
                 refreshHyperfocalFocusDistanceIfEnabled(updatePreview = false)
                 applyRetainedCaptureSettings()
             } catch (e: Exception) {
@@ -3121,7 +3188,7 @@ class Camera2Controller(private val context: Context) {
                 return
             }
 
-            // 拍照模式的预览 Surface 是 YUV ImageReader，在下面确定最终预览尺寸后创建
+            // Photo preview is attached after the RAW or YUV reader is created.
             previewSurfaceTexture = surfaceTexture
             if (captureMode == CaptureMode.VIDEO) {
                 previewSurface = if (_state.value.videoConfig.effectiveInputMode == VideoInputMode.YUV) {
@@ -3132,6 +3199,7 @@ class Camera2Controller(private val context: Context) {
 
             if (captureMode == CaptureMode.PHOTO) {
                 val aspectRatio = state.value.aspectRatio
+                val ultraProfile = ultraHighResolutionAttempt?.profile
                 val effectivelyUseRaw = requestedRawCaptureEnabled && isRawSupported
                 val openCharacteristics = getCameraCharacteristicsCached(openCameraId)
                 var outputCameraIdForStreams = outputPhysicalCameraId ?: openCameraId
@@ -3140,7 +3208,7 @@ class Camera2Controller(private val context: Context) {
                 } else {
                     getCameraCharacteristicsCached(outputCameraIdForStreams)
                 }
-                var rawOutput = if (effectivelyUseRaw) {
+                var rawOutput = if (effectivelyUseRaw && ultraProfile == null) {
                     resolveRawCaptureOutput(outputCharacteristicsForStreams, outputPhysicalCameraId)
                 } else {
                     null
@@ -3149,7 +3217,9 @@ class Camera2Controller(private val context: Context) {
                         isP010Supported &&
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                         state.value.useP010
-                var captureFormat = if (rawOutput != null) {
+                var captureFormat = if (ultraProfile != null) {
+                    ultraProfile.rawFormat
+                } else if (rawOutput != null) {
                     rawOutput.format
                 } else if (wantsP010 && isOutputFormatAdvertised(outputCharacteristicsForStreams, ImageFormat.YCBCR_P010)) {
                     ImageFormat.YCBCR_P010
@@ -3171,11 +3241,12 @@ class Camera2Controller(private val context: Context) {
                     rawOutput = null
                     captureFormat = ImageFormat.YUV_420_888
                 }
-                previewSize = CameraUtils.getFixedPreviewSize(outputCharacteristicsForStreams, aspectRatio)
+                previewSize = ultraProfile?.previewSize
+                    ?: CameraUtils.getFixedPreviewSize(outputCharacteristicsForStreams, aspectRatio)
                 surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
-                previewSurface = createPreviewYuvReader(previewSize).surface
+                if (ultraProfile == null) previewSurface = createPreviewYuvReader(previewSize).surface
                 val highResolutionProfile = "$outputCameraIdForStreams:$captureFormat"
-                val captureSizeSelection = if (rawOutput != null) {
+                val captureSizeSelection = if (rawOutput != null || ultraProfile != null) {
                     null
                 } else {
                     CameraUtils.selectCaptureSize(
@@ -3185,7 +3256,7 @@ class Camera2Controller(private val context: Context) {
                         includeHighResolution = highResolutionProfile !in failedHighResolutionCaptureProfiles
                     )
                 }
-                val captureSize = rawOutput?.size ?: captureSizeSelection!!.size
+                val captureSize = ultraProfile?.captureSize ?: rawOutput?.size ?: captureSizeSelection!!.size
                 activeHighResolutionCaptureProfile =
                     highResolutionProfile.takeIf { captureSizeSelection?.isHighResolution == true }
                 captureSizeSelection?.let { selection ->
@@ -3207,6 +3278,7 @@ class Camera2Controller(private val context: Context) {
 
                 _state.value = _state.value.copy(
                     isP3Supported = isP3Supported,
+                    currentPreviewSize = previewSize,
                     currentCaptureSize = captureSize
                 )
 
@@ -3219,26 +3291,37 @@ class Camera2Controller(private val context: Context) {
                         "格式: ${imageFormatToString(captureFormat)}, stream=$outputCameraIdForStreams, " +
                         "isP3Supported: $isP3Supported, imageReaderMaxImages: $readerMaxImages"
                 )
-                imageReader = ImageReader.newInstance(
-                    captureSize.width,
-                    captureSize.height,
-                    captureFormat,
-                    readerMaxImages
-                ).apply {
-                    setOnImageAvailableListener({ reader ->
-                        try {
-                            val sharedRaw = isRawCaptureReader(reader)
-                            while (canAcquireImage("Too many open images")) {
-                                val image = trackImage(reader.acquireNextImage()) ?: break
-                                if (sharedRaw) processSharedRawImage(reader, image)
-                                else processOrBufferImageForCaptureResult(image)
-                            }
-                        } catch (e: Exception) {
-                            PLog.e(TAG, "Error in onImageAvailable", e)
-                            photoCaptures.values.filter { it.reader === reader }.toList()
-                                .forEach { failPhotoCapture(it, "image acquisition failed") }
-                        }
-                    }, cameraHandler)
+                try {
+                    val captureReader = if (ultraProfile != null) {
+                        ImageReader.newInstance(
+                            captureSize.width, captureSize.height, captureFormat,
+                            CameraState.ULTRA_HIGH_RESOLUTION_MAX_FRAMES, ultraProfile.rawUsage,
+                        )
+                    } else {
+                        ImageReader.newInstance(captureSize.width, captureSize.height, captureFormat, readerMaxImages)
+                    }
+                    imageReader = captureReader
+                    if (ultraProfile != null) {
+                        val rawReader = ImageReader.newInstance(
+                            previewSize.width, previewSize.height, ultraProfile.rawFormat,
+                            ULTRA_HIGH_RESOLUTION_PREVIEW_MAX_IMAGES, ultraProfile.rawUsage,
+                        )
+                        ultraHighResolutionPreviewReader = rawReader
+                        previewSurface = rawReader.surface
+                        attachPhotoImageListener(rawReader)
+                    }
+                    attachPhotoImageListener(captureReader, ultraHighResolutionStill = ultraProfile != null)
+                } catch (error: RuntimeException) {
+                    val attempt = ultraHighResolutionAttempt ?: throw error
+                    // The readers are prepared before CameraManager.openCamera is called.
+                    // This failure precedes any device callback that could finish a close.
+                    PLog.w(TAG, "Unable to allocate Ultra HD readers", error)
+                    cameraDeviceLifecycle = CameraDeviceLifecycle.CLOSED
+                    if (retryUltraHighResolution(attempt, "reader allocation", openGeneration)) {
+                        clearCameraSessionState("Ultra HD reader allocation")
+                        return
+                    }
+                    throw error
                 }
 
             } else {
@@ -3292,6 +3375,11 @@ class Camera2Controller(private val context: Context) {
                     if (openGeneration != cameraOpenGeneration) {
                         closeCameraDeviceAndAwait(camera, "stale camera error")
                         return
+                    }
+                    if (error == ERROR_CAMERA_DEVICE && camera === cameraDevice) {
+                        ultraHighResolutionAttempt?.let { attempt ->
+                            if (retryUltraHighResolution(attempt, "camera device error", openGeneration, _state.value.isCapturing)) return
+                        }
                     }
                     val errorMessage = when (error) {
                         ERROR_CAMERA_IN_USE ->
@@ -3352,6 +3440,26 @@ class Camera2Controller(private val context: Context) {
 
     fun updateHistogram(histogram: IntArray) {
         _state.value = _state.value.copy(histogram = histogram)
+    }
+
+    private fun attachPhotoImageListener(reader: ImageReader, ultraHighResolutionStill: Boolean = false) {
+        reader.setOnImageAvailableListener({ source ->
+            if (source !== imageReader && source !== ultraHighResolutionPreviewReader) return@setOnImageAvailableListener
+            try {
+                val sharedRaw = isRawCaptureReader(source) && !ultraHighResolutionStill
+                while ((!ultraHighResolutionStill || acquiredUltraHighResolutionStills.get() < source.maxImages) &&
+                    canAcquireImage("Too many open images")
+                ) {
+                    val image = trackImage(source.acquireNextImage(), ultraHighResolutionStill) ?: break
+                    if (sharedRaw) processSharedRawImage(source, image) else processOrBufferImageForCaptureResult(image)
+                }
+            } catch (error: Exception) {
+                PLog.e(TAG, "Error in onImageAvailable", error)
+                photoCaptures.values.filter { it.reader === source }.toList().forEach {
+                    failPhotoCapture(it, "image acquisition failed", retryUltra = true)
+                }
+            }
+        }, cameraHandler)
     }
 
     fun calculateAutoMetering(totalWeight: Double, weightedSumLuminance: Double) {
@@ -3546,7 +3654,10 @@ class Camera2Controller(private val context: Context) {
         val sessionState = _state.value
         val captureMode = sessionState.captureMode
         val reader = imageReader
-        rawPreviewReader = reader?.takeIf { sessionState.isProfessionalMode && isRawCaptureReader(it) }
+        val ultraAttempt = ultraHighResolutionAttempt
+        rawPreviewReader = ultraHighResolutionPreviewReader ?: reader?.takeIf {
+            sessionState.isProfessionalMode && isRawCaptureReader(it)
+        }
             ?.takeIf {
                 val characteristics = activeOutputPhysicalCameraId
                     ?.let { id -> getCameraCharacteristicsOrNull(id, "RAW preview capabilities") }
@@ -3700,7 +3811,7 @@ class Camera2Controller(private val context: Context) {
                 }
             }
             val sessionConfig = SessionConfiguration(
-                SessionConfiguration.SESSION_REGULAR,
+                ultraAttempt?.variant?.operationMode ?: SessionConfiguration.SESSION_REGULAR,
                 outputConfigs,
                 Executor { handler.post(it) },
                 object : CameraCaptureSession.StateCallback() {
@@ -3728,6 +3839,7 @@ class Camera2Controller(private val context: Context) {
                                     "sessionColorSpace=${if (useP3ColorSpace) "DISPLAY_P3" else "DEFAULT"}"
                         )
                         safeCloseCaptureSession(session, "photo configure failure")
+                        if (ultraAttempt != null && retryUltraHighResolution(ultraAttempt, "configure failed", openGeneration)) return
                         if (vendorSessionParametersApplied &&
                             retryPreviewSessionWithoutVendorSessionParameters(
                                 reason = "photo configure failed",
@@ -3751,20 +3863,28 @@ class Camera2Controller(private val context: Context) {
                     }
                 }
             )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (ultraAttempt == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 if (useP3ColorSpace) {
                     sessionConfig.setColorSpace(ColorSpace.Named.DISPLAY_P3)
                 }
             }
-            vendorSessionParametersApplied = applyInitialSessionParameters(
-                sessionConfig = sessionConfig,
-                device = device,
-                templateType = templateType,
-                includeVendorSessionParameters = !forceWithoutVendorSessionParameters
-            ).usedVendorParameters
+            if (ultraAttempt != null) {
+                val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                ultraAttempt.profile.applySessionParameters(builder)
+                sessionConfig.setSessionParameters(builder.build())
+                PLog.i(TAG, "Ultra HD session: camera=${ultraAttempt.cameraId}, variant=${ultraAttempt.variant}")
+            } else {
+                vendorSessionParametersApplied = applyInitialSessionParameters(
+                    sessionConfig = sessionConfig,
+                    device = device,
+                    templateType = templateType,
+                    includeVendorSessionParameters = !forceWithoutVendorSessionParameters
+                ).usedVendorParameters
+            }
             device.createCaptureSession(sessionConfig)
         } catch (e: IllegalStateException) {
             PLog.w(TAG, "Failed to create preview session", e)
+            if (ultraAttempt != null && retryUltraHighResolution(ultraAttempt, "create session illegal state", openGeneration)) return
             if (vendorSessionParametersApplied &&
                 retryPreviewSessionWithoutVendorSessionParameters(
                     reason = "create session illegal state: ${e.message}",
@@ -3783,6 +3903,7 @@ class Camera2Controller(private val context: Context) {
             handlePreviewSessionFailure("create session illegal state", openGeneration, e)
         } catch (e: Exception) {
             PLog.w(TAG, "Failed to create preview session", e)
+            if (ultraAttempt != null && retryUltraHighResolution(ultraAttempt, "create session exception", openGeneration)) return
             if (vendorSessionParametersApplied &&
                 retryPreviewSessionWithoutVendorSessionParameters(
                     reason = "create session exception: ${e.message}",
@@ -4023,6 +4144,45 @@ class Camera2Controller(private val context: Context) {
         return handler.post {
             if (openGeneration == cameraOpenGeneration) {
                 openCamera(surfaceTexture)
+            }
+        }
+    }
+
+    private fun retryUltraHighResolution(
+        attempt: UltraHighResolutionAttempt,
+        reason: String,
+        openGeneration: Long,
+        notifyCaptureFailure: Boolean = false,
+    ): Boolean {
+        val current = _state.value
+        if (openGeneration != cameraOpenGeneration || ultraHighResolutionAttempt !== attempt ||
+            current.currentCameraId != attempt.cameraId || current.captureMode != CaptureMode.PHOTO
+        ) return false
+        val texture = previewSurfaceTexture ?: return false
+        val handler = cameraHandler ?: return false
+        val failed = failedUltraHighResolutionVariants.getOrPut(attempt.cameraId) { mutableSetOf() }
+        if (attempt.variant in failed) return true
+        if (!current.ultraHighResolutionEnabled) return false
+        failed.add(attempt.variant)
+        val exhausted = attempt.profile.variants.all { it in failed }
+        PLog.w(TAG, "Ultra HD variant failed: camera=${attempt.cameraId}, ${attempt.variant}, reason=$reason, exhausted=$exhausted")
+        _state.update {
+            if (it.currentCameraId != attempt.cameraId || it.captureMode != CaptureMode.PHOTO ||
+                !it.ultraHighResolutionEnabled
+            ) it else it.copy(
+                ultraHighResolutionSupported = !exhausted,
+                ultraHighResolutionEnabled = !exhausted,
+                isPreviewActive = false,
+                previewFirstFrameTimestampNs = null,
+            )
+        }
+        return handler.post {
+            val state = _state.value
+            if (openGeneration == cameraOpenGeneration && state.currentCameraId == attempt.cameraId &&
+                state.captureMode == CaptureMode.PHOTO
+            ) {
+                if (exhausted || notifyCaptureFailure) onUltraHighResolutionFailure?.invoke(exhausted)
+                openCamera(texture)
             }
         }
     }
@@ -4368,6 +4528,7 @@ class Camera2Controller(private val context: Context) {
             submitRegularPreviewRequest(session, builder)
             previewRawChannel.isActive = rawPreviewReader != null
         } catch (error: IllegalArgumentException) {
+            if (ultraHighResolutionAttempt != null) throw error
             if (rawPreviewReader == null) throw error
             if (retryPhotoSessionAfterRawFailure("RAW repeating rejected", cameraOpenGeneration, requireAlternative = true)) return
             PLog.w(TAG, "Camera rejected RAW repeating request; using preview YUV", error)
@@ -4405,6 +4566,10 @@ class Camera2Controller(private val context: Context) {
                 }
                 if (_state.value.isCapturing || photoCaptures.isNotEmpty()) {
                     handler.postDelayed(this, RAW_PREVIEW_FALLBACK_RETRY_MS)
+                    return
+                }
+                ultraHighResolutionAttempt?.let { attempt ->
+                    retryUltraHighResolution(attempt, reason, cameraOpenGeneration)
                     return
                 }
                 if (retryAnotherRawFormat &&
@@ -4468,7 +4633,7 @@ class Camera2Controller(private val context: Context) {
         if (currentState.captureMode != CaptureMode.PHOTO) return false
 
         val currentReader = imageReader ?: return false
-        val expectsRawOutput = requestedRawCaptureEnabled && isRawSupported
+        val expectsRawOutput = ultraHighResolutionAttempt != null || (requestedRawCaptureEnabled && isRawSupported)
         val hasRawOutput = isRawCaptureReader(currentReader)
         if (expectsRawOutput == hasRawOutput) return false
 
@@ -4589,8 +4754,10 @@ class Camera2Controller(private val context: Context) {
         if (disableZslForHdrCapture) {
             setZslDisabledIfSupported(builder)
         }
-        applyVendorCaptureSettings(builder, isCapture)
-        applyCustomVendorCaptureRequestKeys(builder, isCapture)
+        if (ultraHighResolutionAttempt == null) {
+            applyVendorCaptureSettings(builder, isCapture)
+            applyCustomVendorCaptureRequestKeys(builder, isCapture)
+        }
         applyPhysicalApertureSettings(builder, currentState)
         if (!isCapture) {
             // Preview NR is a pipeline constraint, including custom request keys and RAW preview.
@@ -5555,7 +5722,7 @@ class Camera2Controller(private val context: Context) {
         try {
             val enhancedSelected = when (state.captureMode) {
                 CaptureMode.VIDEO -> state.videoConfig.stabilizationMode == VideoStabilizationMode.ENHANCED
-                CaptureMode.PHOTO -> state.photoPreviewStabilizationEnabled && !isCapture
+                CaptureMode.PHOTO -> state.isPhotoPreviewStabilizationEnabled && !isCapture
             }
             if (enhancedSelected) {
                 // Some HALs advertise only OIS OFF while their preview template defaults to ON.
@@ -6784,6 +6951,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun recreateSessionForPhysicalZoomIfNeeded(state: CameraState): Boolean {
+        if (ultraHighResolutionAttempt != null) return false
         val desiredPhysicalCameraId = resolveOutputPhysicalCameraId(state)
         if (desiredPhysicalCameraId == activeOutputPhysicalCameraId) return false
         if (cameraDevice == null || previewSurface == null) return false
@@ -7332,33 +7500,42 @@ class Camera2Controller(private val context: Context) {
         _state.value = _state.value.copy(isLogLutActive = isLogLut)
     }
 
-    fun setCaptureMode(mode: CaptureMode) {
-        if (_state.value.captureMode == mode ||
-            _state.value.videoRecordingState.isRecording ||
-            _state.value.videoRecordingState.isProcessing
+    fun setCaptureMode(mode: CaptureMode, ultraHighResolution: Boolean? = null) {
+        val state = _state.value
+        // Preference updates only select the base Camera2 mode. They leave an active Ultra HD mode intact.
+        val enableUltraHighResolution = mode == CaptureMode.PHOTO &&
+            (ultraHighResolution ?: state.ultraHighResolutionEnabled)
+        val baseModeChanged = state.captureMode != mode
+        val ultraModeChanged = state.ultraHighResolutionEnabled != enableUltraHighResolution
+        if ((!baseModeChanged && !ultraModeChanged) ||
+            state.videoRecordingState.isRecording || state.videoRecordingState.isProcessing
         ) {
             return
         }
         _state.update { current ->
             current.copy(
                 captureMode = mode,
+                ultraHighResolutionEnabled = enableUltraHighResolution,
                 videoConfig = if (mode == CaptureMode.VIDEO) current.videoConfig
                     else current.videoConfig.copy(logProfile = VideoLogProfile.OFF),
                 countdownValue = 0,
                 isCapturingLivePhoto = false,
+                isPreviewActive = if (ultraModeChanged) false else current.isPreviewActive,
+                previewFirstFrameTimestampNs = if (ultraModeChanged) null else current.previewFirstFrameTimestampNs,
             ).let { next ->
                 if (mode == CaptureMode.VIDEO) {
                     next.copy(shutterSpeed = coerceManualShutterSpeed(next, next.shutterSpeed))
                 } else next
             }
         }
+        if (!baseModeChanged) return
         if (mode == CaptureMode.VIDEO) {
             livePhotoRecorder.stopRecording()
             refreshVideoCapabilities()
         } else {
             stopVideoRecordingTicker()
             _state.value = _state.value.copy(videoRecordingState = VideoRecordingState())
-            if (_state.value.useLivePhoto) {
+            if (_state.value.isLivePhotoEnabled) {
                 livePhotoRecorder.startRecording()
             }
         }
@@ -7515,6 +7692,10 @@ class Camera2Controller(private val context: Context) {
     }
 
     fun setPhotoPreviewStabilizationEnabled(enabled: Boolean) {
+        if (_state.value.ultraHighResolutionEnabled) {
+            _state.update { it.copy(photoPreviewStabilizationEnabled = enabled) }
+            return
+        }
         if (enabled && cameraDevice != null &&
             !realtimeStabilizationCoordinator.isCurrentCameraSupported
         ) {
@@ -7730,7 +7911,7 @@ class Camera2Controller(private val context: Context) {
     private fun shouldUseAlgorithmicStabilization(): Boolean {
         val state = _state.value
         return when (state.captureMode) {
-            CaptureMode.PHOTO -> state.photoPreviewStabilizationEnabled &&
+            CaptureMode.PHOTO -> state.isPhotoPreviewStabilizationEnabled &&
                 realtimeStabilizationCoordinator.isCurrentCameraSupported
             CaptureMode.VIDEO -> shouldUseVideoEnhancedStabilization()
         }
@@ -7913,7 +8094,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     fun setUseMultipleExposure(useMultipleExposure: Boolean) {
-        _state.value = _state.value.copy(useMultipleExposure = useMultipleExposure)
+        _state.update { it.copy(useMultipleExposure = useMultipleExposure) }
     }
 
     fun onHdrBracketFramesCollected() {
@@ -8072,7 +8253,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun canUseRawZsl(state: CameraState): Boolean =
-        state.isProfessionalMode &&
+        ultraHighResolutionAttempt == null && state.isProfessionalMode &&
             state.flashMode == CameraMetadata.FLASH_MODE_OFF &&
             !state.isHdrPlusBracketExposureEnabled &&
             !shouldApplyRawMinShutterLimit(state) &&
@@ -8089,7 +8270,7 @@ class Camera2Controller(private val context: Context) {
         val repeatingRequest = rawZslRepeatingRequest ?: return emptyList()
         val frameCount = state.activeMultiFrameCount
         // Auto-exposure Live Photo keeps its existing AE mode throughout capture.
-        val canTopUp = supportsManualSensorExposure && (!state.useLivePhoto || !usesCameraAutoExposure(state))
+        val canTopUp = supportsManualSensorExposure && (!state.isLivePhotoEnabled || !usesCameraAutoExposure(state))
         val eligible = { frame: RawZslFrameCache.Frame ->
             frame.result.request === repeatingRequest && frame.cameraId == rawZslCameraId &&
                 matchesRawZslCapture(frame, state)
@@ -8173,6 +8354,14 @@ class Camera2Controller(private val context: Context) {
     private fun captureAt(shutterElapsedNs: Long, onAccepted: ((Long) -> Unit)?) {
         val state = _state.value
         if (state.captureMode != CaptureMode.PHOTO) return
+        if (state.ultraHighResolutionEnabled != (ultraHighResolutionAttempt != null)) return
+        ultraHighResolutionAttempt?.let { attempt ->
+            if (state.currentCameraId != attempt.cameraId) return
+            if (!state.ultraHighResolutionEnabled || !state.isPreviewActive || photoCaptures.isNotEmpty()) return
+            if (acquiredUltraHighResolutionStills.get() + state.activeMultiFrameCount >
+                CameraState.ULTRA_HIGH_RESOLUTION_MAX_FRAMES
+            ) return
+        }
         if (state.isCapturing) {
             PLog.d(TAG, "Ignoring capture request while a capture is already active")
             return
@@ -8181,10 +8370,10 @@ class Camera2Controller(private val context: Context) {
         val reader = imageReader ?: return
         if (captureSession == null) return
         val cachedFrames = ArrayDeque(takeRawZslFrames(state, reader, shutterElapsedNs))
-        val cachedLivePhotoStart = if (state.useLivePhoto) {
+        val cachedLivePhotoStart = if (state.isLivePhotoEnabled) {
             cachedFrames.peekLast()?.let { livePhotoRecorder.snapshotAt(it.timestampNs / 1_000L) }
         } else null
-        if (state.useLivePhoto && cachedLivePhotoStart == null) {
+        if (state.isLivePhotoEnabled && cachedLivePhotoStart == null) {
             cachedFrames.forEach(RawZslFrameCache.Frame::close)
             cachedFrames.clear()
         }
@@ -8209,11 +8398,11 @@ class Camera2Controller(private val context: Context) {
         }
 
         try {
-            if (state.useLivePhoto && cachedLivePhotoStart == null) {
+            if (state.isLivePhotoEnabled && cachedLivePhotoStart == null) {
                 snapshotLivePhoto()
             }
 
-            if (!state.useLivePhoto) {
+            if (!state.isLivePhotoEnabled) {
                 // 播放快门音效
                 onPlayShutterSound?.invoke()
             }
@@ -8296,7 +8485,7 @@ class Camera2Controller(private val context: Context) {
         )
 
         try {
-            if (playShutterSound && !_state.value.useLivePhoto) {
+            if (playShutterSound && !_state.value.isLivePhotoEnabled) {
                 onPlayShutterSound?.invoke()
             }
             val manualBaseExposure = resolveHdrBracketManualBaseExposure(currentState, baseExposureResult)
@@ -8521,7 +8710,7 @@ class Camera2Controller(private val context: Context) {
                 isRawCapture &&
                 !requestUsesManualExposure &&
                 !useMultiFrameTorch &&
-                !state.useLivePhoto &&
+                !state.isLivePhotoEnabled &&
                 (preferManualExposureLock || !aeLockAvailable)
             if (shouldSwitchToManualExposure) {
                 val lockedIso = baseResult?.get(CaptureResult.SENSOR_SENSITIVITY)
@@ -8811,7 +9000,7 @@ class Camera2Controller(private val context: Context) {
                 !state.burstCapturing &&
                 !state.hdrBracketCapturing &&
                 !state.useMultipleExposure &&
-                !state.useLivePhoto
+                !state.isLivePhotoEnabled
     }
 
     private fun shouldUseMultiFrameTorch(state: CameraState): Boolean {
@@ -8870,7 +9059,7 @@ class Camera2Controller(private val context: Context) {
             val useHdrPlusBracketExposurePlan =
                 currentState.isHdrPlusBracketExposureEnabled &&
                     !useMultiFrameTorch &&
-                    !(currentState.useLivePhoto && usesCameraAutoExposure(currentState))
+                    !(currentState.isLivePhotoEnabled && usesCameraAutoExposure(currentState))
             val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                 addTarget(reader.surface)
 
@@ -8889,6 +9078,10 @@ class Camera2Controller(private val context: Context) {
                     isRawCapture = isRawCapture,
                     currentState = currentState,
                 )
+                shot.ultraHighResolutionAttempt?.let { attempt ->
+                    setZslDisabledIfSupported(this)
+                    attempt.profile.applyStillParameters(this, attempt.variant.sensorModeRow)
+                }
 
                 // A previous multi-frame/torch sequence may have used AE_LOCK. Standard
                 // single-frame flash capture must let the flash AE routine choose exposure.
@@ -8939,7 +9132,8 @@ class Camera2Controller(private val context: Context) {
                     baseResult = baseExposureResult,
                     lockExposure = true,
                     isRawCapture = isRawCapture,
-                    preferManualExposureLock = isRawCapture && useHdrPlusBracketExposurePlan,
+                    preferManualExposureLock = isRawCapture &&
+                        (useHdrPlusBracketExposurePlan || shot.ultraHighResolutionAttempt != null),
                 )
                 if (isRawZslTopUp) {
                     val anchor = checkNotNull(baseExposureResult)
@@ -9068,6 +9262,11 @@ class Camera2Controller(private val context: Context) {
             }
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to perform capture", e)
+            activePhotoCapture?.takeIf { it.ultraHighResolutionAttempt != null }?.let { shot ->
+                failPhotoCapture(shot, "Ultra HD capture request rejected", retryUltra = true)
+                finishPhotoCaptureSequence(shot, successful = false)
+                return
+            }
             _state.value = _state.value.copy(isCapturing = false)
             burstGyroRecorder.stop()
             resetPreviewAfterCapture()
@@ -9521,10 +9720,23 @@ class Camera2Controller(private val context: Context) {
             image.validateBufferLayout()
             val width = image.width
             val height = image.height
+            val ultraAttempt = shot.ultraHighResolutionAttempt
+            if (ultraAttempt != null) {
+                require(width == ultraAttempt.profile.captureSize.width && height == ultraAttempt.profile.captureSize.height &&
+                    image.sourceFormat == ultraAttempt.profile.rawFormat
+                ) { "Unexpected Ultra HD RAW: ${width}x$height, format=${image.sourceFormat}" }
+                val blackLevel = result?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
+                    ?.maxOrNull()?.takeIf { it.isFinite() && it in 0f..1023f }?.roundToInt()
+                    ?: shot.characteristics?.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+                        ?.getOffsetForIndex(0, 0)?.takeIf { it in 0..1023 } ?: 0
+                image.requireUltraHighResolutionRawReadout(blackLevel)
+                PLog.i(TAG, "Ultra HD RAW accepted: camera=${ultraAttempt.cameraId}, ${width}x$height, ${ultraAttempt.variant}")
+            }
             val reportedPhysicalCameraId = result
                 ?.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
-            val effectivePhysicalCameraId = shot.physicalCameraId
-                ?: reportedPhysicalCameraId
+            val effectivePhysicalCameraId = if (ultraAttempt == null) {
+                shot.physicalCameraId ?: reportedPhysicalCameraId
+            } else null
             var effectiveCharacteristics = effectivePhysicalCameraId
                 ?.let { cameraId ->
                     getCameraCharacteristicsOrNull(cameraId, "captured RAW physical camera")
@@ -9536,7 +9748,7 @@ class Camera2Controller(private val context: Context) {
 
             // For RAW images, ensure characteristics match image dimensions to avoid DngCreator crash.
             // This is especially important for logical multi-camera devices where the RAW might come from a physical sub-camera.
-            if (image.format == ImageFormat.RAW_SENSOR && result != null) {
+            if (ultraAttempt == null && image.format == ImageFormat.RAW_SENSOR && result != null) {
                 val checkMatch = { chars: CameraCharacteristics? ->
                     val pixelArray = chars?.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
                     val preCorrectionArray = chars?.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
@@ -9578,7 +9790,10 @@ class Camera2Controller(private val context: Context) {
                 captureState = shot.state,
                 captureTime = shot.captureTime,
                 exposureCompensationStep = shot.exposureCompensationStep,
-            ).copy(livePhotoVideoStartTimestampUs = shot.livePhotoStartTimestampUs)
+            ).copy(
+                livePhotoVideoStartTimestampUs = shot.livePhotoStartTimestampUs,
+                isUltraHighResolutionRaw = ultraAttempt != null,
+            )
             val frameResult = effectiveResult ?: result
             val sensorTimestampNs = frameResult?.get(CaptureResult.SENSOR_TIMESTAMP) ?: image.timestamp
             val exposureTimeNs = frameResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
@@ -9661,7 +9876,7 @@ class Camera2Controller(private val context: Context) {
         } catch (e: Exception) {
             PLog.e(TAG, "Error processing joined capture data", e)
             image.close()
-            failPhotoCapture(shot, "failed to construct captured frame")
+            failPhotoCapture(shot, "failed to construct captured frame: ${e.message}", retryUltra = true)
         }
     }
 
@@ -9700,7 +9915,7 @@ class Camera2Controller(private val context: Context) {
      */
     fun setUseLivePhoto(enabled: Boolean) {
         _state.value = _state.value.copy(useLivePhoto = enabled)
-        if (enabled && _state.value.captureMode == CaptureMode.PHOTO) {
+        if (_state.value.isLivePhotoEnabled) {
             livePhotoRecorder.startRecording()
         } else {
             livePhotoRecorder.stopRecording()
@@ -9755,6 +9970,7 @@ class Camera2Controller(private val context: Context) {
         val session = captureSession ?: return
         val builder = previewRequestBuilder ?: return
         val reader = imageReader ?: return
+        if (_state.value.ultraHighResolutionEnabled || ultraHighResolutionAttempt != null) return
         val isStartingNewBurst = !_state.value.burstCapturing
         if (isStartingNewBurst && (_state.value.isCapturing || photoCaptures.values.any { it.continuousBurst })) return
         if (!isStartingNewBurst && onAccepted != null) return
@@ -9855,7 +10071,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun shouldMirrorStillCaptureToPreview(): Boolean {
-        val isLivePhotoCapture = _state.value.useLivePhoto || _state.value.isCapturingLivePhoto
+        val isLivePhotoCapture = _state.value.isLivePhotoEnabled || _state.value.isCapturingLivePhoto
         if (isLivePhotoCapture) {
             PLog.i(
                 TAG,

@@ -70,9 +70,7 @@ internal data class CameraParameterItem(
 
 @Composable
 internal fun cameraParameterItems(state: CameraState): List<CameraParameterItem> {
-    // Match the mode switcher: PHOTO capture also backs the RAW professional mode.
-    val showValues = state.captureMode == CaptureMode.VIDEO ||
-        (state.useRaw && state.isRawSupported)
+    val showValues = state.captureMode == CaptureMode.VIDEO || state.isRawCaptureEnabled
     return listOfNotNull(
         CameraParameterItem(
             CameraParameter.EXPOSURE_COMPENSATION,

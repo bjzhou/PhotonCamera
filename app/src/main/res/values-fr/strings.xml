@@ -6,6 +6,9 @@
     <string name="settings">Paramètres</string>
     <string name="flash">Flash</string>
     <string name="timer">Minuteur</string>
+    <string name="capture_mode_ultra_high_resolution">Ultra HD</string>
+    <string name="camera_ultra_high_resolution_retry">La prise de vue en Ultra HD a échoué. Appuyez de nouveau sur le déclencheur.</string>
+    <string name="camera_ultra_high_resolution_unavailable">Ultra HD est indisponible pour cet objectif. La caméra est revenue à la résolution standard.</string>
     <string name="histogram">Histogramme</string>
     <string name="back">Retour</string>
     

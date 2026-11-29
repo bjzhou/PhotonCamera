@@ -6,6 +6,9 @@
     <string name="settings">ตั้งค่า</string>
     <string name="flash">แฟลช</string>
     <string name="timer">ตัวนับเวลา</string>
+    <string name="capture_mode_ultra_high_resolution">คมชัดสูง</string>
+    <string name="camera_ultra_high_resolution_retry">การถ่ายภาพโหมดคมชัดสูงไม่สำเร็จ โปรดกดชัตเตอร์อีกครั้ง</string>
+    <string name="camera_ultra_high_resolution_unavailable">เลนส์นี้ไม่รองรับโหมดคมชัดสูง กล้องกลับไปใช้ความละเอียดมาตรฐานแล้ว</string>
     <string name="toolbox_title">กล่องเครื่องมือ</string>
     <string name="toolbox_description">เครื่องมือที่ใช้งานได้จริงและคุณสมบัติที่สร้างสรรค์</string>
     <string name="film_library_title">ห้องสมุดภาพยนตร์</string>

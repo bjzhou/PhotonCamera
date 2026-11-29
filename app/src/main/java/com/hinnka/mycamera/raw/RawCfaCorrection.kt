@@ -1,5 +1,7 @@
 package com.hinnka.mycamera.raw
 
+import android.hardware.camera2.CameraCharacteristics
+
 object RawCfaCorrection {
     const val MODE_DEFAULT = "Default"
     const val MODE_2X2_RGGB = "2x2_RGGB"
@@ -69,6 +71,16 @@ object RawCfaCorrection {
 
     fun isOverrideMode(mode: String?): Boolean {
         return patternFromMode(mode) != null
+    }
+
+    internal fun quadBayerModeForSensor(characteristics: CameraCharacteristics): String {
+        return when (characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
+            CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB -> MODE_4X4_RGGB
+            CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG -> MODE_4X4_GRBG
+            CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG -> MODE_4X4_GBRG
+            CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR -> MODE_4X4_BGGR
+            else -> error("Full-resolution RAW requires a Bayer sensor color filter arrangement")
+        }
     }
 
     fun repeatPatternDim(cfaPattern: Int): IntArray {

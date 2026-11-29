@@ -114,9 +114,8 @@ internal object RawDefaultCropOverride {
      * Shrinks a RAW crop onto the original CFA lattice.
      *
      * The top-left coordinate stays on the same Bayer phase as the supplied phase origin and both
-     * dimensions contain complete 2x2 CFA cells. The crop is only moved inwards, so pixels outside
-     * the requested field of view can never leak into statistics. RAW_SENSOR is a 16-bit unpacked
-     * plane; RAW10's four-pixel packing rule must not be imposed on this coordinate system.
+     * dimensions contain complete CFA repeat cells. The crop is only moved inwards, so pixels
+     * outside the requested field of view cannot leak into statistics.
      */
     fun alignToBayerPhase(
         crop: Rect?,
@@ -124,13 +123,14 @@ internal object RawDefaultCropOverride {
         height: Int,
         phaseOriginX: Int = 0,
         phaseOriginY: Int = 0,
+        phasePeriod: Int = 2,
     ): Rect? {
         val safe = sanitizeCropWithinImage(crop, width, height) ?: return null
-        val left = alignUpFromOrigin(safe.left, phaseOriginX, 2)
-        val top = alignUpFromOrigin(safe.top, phaseOriginY, 2)
-        val alignedWidth = alignDown(safe.right - left, 2)
-        val alignedHeight = alignDown(safe.bottom - top, 2)
-        if (alignedWidth < 2 || alignedHeight < 2) return null
+        val left = alignUpFromOrigin(safe.left, phaseOriginX, phasePeriod)
+        val top = alignUpFromOrigin(safe.top, phaseOriginY, phasePeriod)
+        val alignedWidth = alignDown(safe.right - left, phasePeriod)
+        val alignedHeight = alignDown(safe.bottom - top, phasePeriod)
+        if (alignedWidth < phasePeriod || alignedHeight < phasePeriod) return null
         return Rect(left, top, left + alignedWidth, top + alignedHeight)
     }
 

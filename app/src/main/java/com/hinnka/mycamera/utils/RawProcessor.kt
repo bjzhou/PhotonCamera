@@ -463,6 +463,7 @@ object RawProcessor {
         height: Int,
         characteristics: CameraCharacteristics,
         captureResult: CaptureResult,
+        cfaPeriod: Int = 2,
     ): RawPhysicalCrop {
         val preCorrection = characteristics.get(
             CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE,
@@ -491,6 +492,7 @@ object RawProcessor {
                 height = height,
                 phaseOriginX = activeSourceBounds.left,
                 phaseOriginY = activeSourceBounds.top,
+                phasePeriod = cfaPeriod,
             ),
         ) { "RAW active array cannot contain a complete Bayer cell: $activeSourceBounds" }
         val sourceCrop = RawDefaultCropOverride.alignToBayerPhase(
@@ -499,6 +501,7 @@ object RawProcessor {
             height = height,
             phaseOriginX = activeSourceBounds.left,
             phaseOriginY = activeSourceBounds.top,
+            phasePeriod = cfaPeriod,
         ) ?: phaseAlignedActiveBounds
         return RawPhysicalCrop(
             sourceBounds = sourceCrop,

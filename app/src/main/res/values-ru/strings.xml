@@ -7,6 +7,9 @@
     <string name="settings">Настройки</string>
     <string name="flash">Вспышка</string>
     <string name="timer">Таймер</string>
+    <string name="capture_mode_ultra_high_resolution">Ультра HD</string>
+    <string name="camera_ultra_high_resolution_retry">Съёмка в режиме «Ультра HD» не завершилась. Нажмите кнопку спуска ещё раз.</string>
+    <string name="camera_ultra_high_resolution_unavailable">Для этого объектива режим «Ультра HD» недоступен. Камера вернулась к стандартному разрешению.</string>
     <string name="toolbox_title">Инструменты</string>
     <string name="toolbox_description">Вспомогательные инструменты и творческие функции</string>
     <string name="film_library_title">Каталог фотоплёнок</string>

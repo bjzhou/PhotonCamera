@@ -100,6 +100,15 @@ internal object GlesMgcGreenDemosaicShaders {
             return sqadd(xWeighted, s16(odd + t));
         }
 
+        // Reconstruct a directional colour estimate from two samples and their guides.
+        int ratioCorrectPair(ivec2 costs, ivec2 samples, int centerGuide, ivec2 guides) {
+            Ig1 weights = makeIg1(costs.x, costs.y);
+            return ratioCorrect(
+                blend1(weights, samples.x, samples.y), centerGuide,
+                blend1(weights, guides.x, guides.y)
+            );
+        }
+
         int planeAt(isampler2D plane, ivec2 planeSize, int u, int v) {
             ivec2 p = clamp(
                 ivec2(u + PLANE_PADDING, v + PLANE_PADDING),
@@ -123,34 +132,24 @@ internal object GlesMgcGreenDemosaicShaders {
             bool sameColumn = ((u - nativeOffset) & 1) == 0;
             int gc = green(u, v);
             if (sameRow && !sameColumn) {
-                Ig1 g = makeIg1(sabd(gc, green(u + 1, v)), sabd(gc, green(u - 1, v)));
-                int xWeighted = blend1(g, converted(u + 1, v), converted(u - 1, v));
-                int gWeighted = blend1(g, green(u + 1, v), green(u - 1, v));
-                return ratioCorrect(xWeighted, gc, gWeighted);
+                ivec2 guides = ivec2(green(u + 1, v), green(u - 1, v));
+                return ratioCorrectPair(abs(ivec2(gc) - guides),
+                    ivec2(converted(u + 1, v), converted(u - 1, v)), gc, guides);
             }
             if (!sameRow && sameColumn) {
-                Ig1 g = makeIg1(sabd(gc, green(u, v + 1)), sabd(gc, green(u, v - 1)));
-                int xWeighted = blend1(g, converted(u, v + 1), converted(u, v - 1));
-                int gWeighted = blend1(g, green(u, v + 1), green(u, v - 1));
-                return ratioCorrect(xWeighted, gc, gWeighted);
+                ivec2 guides = ivec2(green(u, v + 1), green(u, v - 1));
+                return ratioCorrectPair(abs(ivec2(gc) - guides),
+                    ivec2(converted(u, v + 1), converted(u, v - 1)), gc, guides);
             }
             int center = converted(u, v);
             int topLeft = converted(u - 1, v - 1);
             int topRight = converted(u + 1, v - 1);
             int bottomLeft = converted(u - 1, v + 1);
             int bottomRight = converted(u + 1, v + 1);
-            Ig1 g1 = makeIg1(sabd(gc, green(u + 1, v - 1)), sabd(gc, green(u - 1, v + 1)));
-            int x1 = ratioCorrect(
-                blend1(g1, topRight, bottomLeft),
-                gc,
-                blend1(g1, green(u + 1, v - 1), green(u - 1, v + 1))
-            );
-            Ig1 g2 = makeIg1(sabd(gc, green(u + 1, v + 1)), sabd(gc, green(u - 1, v - 1)));
-            int x2 = ratioCorrect(
-                blend1(g2, bottomRight, topLeft),
-                gc,
-                blend1(g2, green(u + 1, v + 1), green(u - 1, v - 1))
-            );
+            ivec2 guides1 = ivec2(green(u + 1, v - 1), green(u - 1, v + 1));
+            int x1 = ratioCorrectPair(abs(ivec2(gc) - guides1), ivec2(topRight, bottomLeft), gc, guides1);
+            ivec2 guides2 = ivec2(green(u + 1, v + 1), green(u - 1, v - 1));
+            int x2 = ratioCorrectPair(abs(ivec2(gc) - guides2), ivec2(bottomRight, topLeft), gc, guides2);
             int cost2 = urhadd(sabd(center, topLeft), sabd(center, bottomRight));
             int cost1 = urhadd(sabd(center, bottomLeft), sabd(center, topRight));
             return ig2(cost2, cost1, x2, x1);
@@ -310,13 +309,6 @@ internal object GlesMgcGreenDemosaicShaders {
             int eD = srhadd(shadd(c, cD), gd);
             int eU = srhadd(shadd(cU, c), gu);
 
-            Ig1 horizontal = makeIg1(sabd(eH, eR), sabd(eH, eL));
-            int eHWeighted = blend1(horizontal, eR, eL);
-            int gH = blend1(horizontal, gr, gl);
-            Ig1 vertical = makeIg1(sabd(eV, eD), sabd(eV, eU));
-            int eVWeighted = blend1(vertical, eD, eU);
-            int gV = blend1(vertical, gd, gu);
-
             int cH = shadd(srhadd(gl, gr), c);
             int cV = shadd(srhadd(gu, gd), c);
             int eHUpDown = srhadd(
@@ -341,8 +333,8 @@ internal object GlesMgcGreenDemosaicShaders {
                     (sabd(cH, srhadd(pu, pd)) >> 3) + (sabd(pu, pd) >> 1)
             );
 
-            int greenH = ratioCorrect(gH, eH, eHWeighted);
-            int greenV = ratioCorrect(gV, eV, eVWeighted);
+            int greenH = ratioCorrectPair(ivec2(sabd(eH, eR), sabd(eH, eL)), ivec2(gr, gl), eH, ivec2(eR, eL));
+            int greenV = ratioCorrectPair(ivec2(sabd(eV, eD), sabd(eV, eU)), ivec2(gd, gu), eV, ivec2(eD, eU));
             oGreen = ivec4(ig2(costB, costA, greenV, greenH), 0, 0, 0);
         }
     """.trimIndent()

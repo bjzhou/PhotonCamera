@@ -863,7 +863,7 @@ internal class DemosaicNoisePropagationCalibrator(
     }
 
     private fun pipelineLabel(cfaPattern: Int): String =
-        if (RawMetadata.isQuadBayer(cfaPattern)) "QUAD_BAYER" else "STANDARD_BAYER_VGN"
+        if (RawMetadata.isQuadBayer(cfaPattern)) "QUAD_BAYER_SABRE" else "STANDARD_BAYER_VGN"
 
     private fun elapsedMs(startNs: Long): Long =
         (System.nanoTime() - startNs) / 1_000_000L

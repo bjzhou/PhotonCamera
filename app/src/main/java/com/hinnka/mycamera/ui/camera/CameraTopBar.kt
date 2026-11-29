@@ -47,6 +47,7 @@ fun CameraTopBar(
     cameraSwitchEnabled: Boolean,
     onSwitchCameraClick: () -> Unit,
     useLivePhoto: Boolean,
+    livePhotoToggleEnabled: Boolean,
     onLivePhotoToggle: () -> Unit,
     videoConfig: VideoConfig,
     videoCapabilities: VideoCapabilities,
@@ -123,13 +124,18 @@ fun CameraTopBar(
 
         PhysicalButton(
             modifier = Modifier.size(36.dp),
-            onClick = onLivePhotoToggle
+            onClick = onLivePhotoToggle,
+            enabled = livePhotoToggleEnabled
         ) {
             Icon(
                 painterResource(R.drawable.ic_live_photo),
                 contentDescription = stringResource(R.string.settings_use_live_photo),
                 modifier = Modifier.size(20.dp).autoRotate(),
-                tint = if (useLivePhoto) AccentColor else Color.White
+                tint = when {
+                    !livePhotoToggleEnabled -> Color.White.copy(alpha = 0.3f)
+                    useLivePhoto -> AccentColor
+                    else -> Color.White
+                }
             )
         }
 

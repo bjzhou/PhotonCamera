@@ -7,6 +7,9 @@
     <string name="settings">Ajustes</string>
     <string name="flash">Flash</string>
     <string name="timer">Temporizador</string>
+    <string name="capture_mode_ultra_high_resolution">Ultra HD</string>
+    <string name="camera_ultra_high_resolution_retry">La captura en Ultra HD no se completó. Pulsa el disparador de nuevo.</string>
+    <string name="camera_ultra_high_resolution_unavailable">Ultra HD no está disponible para este objetivo. La cámara ha vuelto a la resolución estándar.</string>
     <string name="toolbox_title">Herramientas</string>
     <string name="toolbox_description">Utilidades y funciones creativas</string>
     <string name="film_library_title">Biblioteca de películas</string>

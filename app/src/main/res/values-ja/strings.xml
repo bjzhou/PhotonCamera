@@ -7,6 +7,9 @@
     <string name="settings">設定</string>
     <string name="flash">フラッシュ</string>
     <string name="timer">タイマー</string>
+    <string name="capture_mode_ultra_high_resolution">超高解像度</string>
+    <string name="camera_ultra_high_resolution_retry">超高解像度での撮影が完了しませんでした。もう一度シャッターを押してください。</string>
+    <string name="camera_ultra_high_resolution_unavailable">このレンズでは超高解像度を利用できないため、標準解像度に戻しました。</string>
     <string name="color_walk_select_color">色を選択</string>
     <string name="histogram">ヒストグラム</string>
     <string name="back">戻る</string>

@@ -26,6 +26,7 @@ import com.hinnka.mycamera.ml.SharedDepthEstimator
 import com.hinnka.mycamera.processor.GlesGpuCompletion
 import com.hinnka.mycamera.processor.GlesGpuScheduler
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
+import com.hinnka.mycamera.processor.GlesMgcQuadBayerReconstruction
 import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.processor.GpuBayerSource
 import com.hinnka.mycamera.processor.GpuLinearRgbSource
@@ -1018,7 +1019,7 @@ class RawDemosaicProcessor {
                     rawTextureId = gpuBayerSource.textureId
                     borrowedTexture = true
                     if (RawMetadata.isQuadBayer(metadata.cfaPattern)) {
-                        check(ensureQuadBayerPrograms()) {
+                        check(ensureQuadReconstructionPrograms()) {
                             "Unable to initialize Quad Bayer programs for Spatial GPU denoise"
                         }
                         val quadMetadata = if (applyDefaultDenoise) {
@@ -1034,13 +1035,13 @@ class RawDemosaicProcessor {
                                 ),
                             ) { "Unable to propagate Spatial noise through Quad Bayer demosaic" }
                         }
-                        runQuadBayerDemosaic(
+                        runQuadBayerReconstruction(
                             metadata = quadMetadata,
                             width = width,
                             height = height,
                             highlightReconstructionEnabled = true,
                         )
-                        "SPATIAL_QUAD_BAYER_GPU"
+                        "SPATIAL_QUAD_BAYER_SABRE_GPU"
                     } else {
                         check(metadata.cfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_BGGR) {
                             "Unsupported Spatial Bayer CFA=${metadata.cfaPattern}"
@@ -1102,7 +1103,7 @@ class RawDemosaicProcessor {
                         height = height,
                         rowStride = rowStride,
                     )
-                    check(ensureQuadBayerPrograms()) {
+                    check(ensureQuadReconstructionPrograms()) {
                         "Unable to initialize Quad Bayer programs for Spatial default denoise"
                     }
                     val quadMetadata = if (applyDefaultDenoise) {
@@ -1118,13 +1119,13 @@ class RawDemosaicProcessor {
                             ),
                         ) { "Unable to propagate Spatial noise through Quad Bayer demosaic" }
                     }
-                    runQuadBayerDemosaic(
+                    runQuadBayerReconstruction(
                         metadata = quadMetadata,
                         width = width,
                         height = height,
                         highlightReconstructionEnabled = true,
                     )
-                    "SPATIAL_QUAD_BAYER"
+                    "SPATIAL_QUAD_BAYER_SABRE"
                 }
 
                 else -> {
@@ -1392,19 +1393,19 @@ class RawDemosaicProcessor {
     private val warpRectilinearPass = RawWarpRectilinearPass(fullscreenQuad)
     private val linearRcdPass = RawLinearRcdPass(fullscreenQuad)
     private val hdrReferencePass = RawHdrReferencePass(engineTonePass)
-    private val quadBayerDemosaicAlgorithm = QuadBayerDemosaicAlgorithm()
+    private val quadBayerReconstruction = GlesMgcQuadBayerReconstruction()
     private val vgnDemosaicAlgorithm = VgnDemosaicAlgorithm()
     private val demosaicNoisePropagationCalibrator = DemosaicNoisePropagationCalibrator(
         initializePipeline = { cfaPattern ->
             if (RawMetadata.isQuadBayer(cfaPattern)) {
-                ensureQuadBayerPrograms()
+                ensureQuadReconstructionPrograms()
             } else {
                 ensureVgnPrograms()
             }
         },
         renderDemosaic = { request ->
             if (RawMetadata.isQuadBayer(request.metadata.cfaPattern)) {
-                runQuadBayerDemosaic(
+                runQuadBayerReconstruction(
                     metadata = request.metadata,
                     width = request.width,
                     height = request.height,
@@ -3209,15 +3210,15 @@ class RawDemosaicProcessor {
                         TAG,
                         "RAW fused input layout=CFA frameCount=${actualMetadata.frameCount} " +
                             "demosaic=${when {
-                                RawMetadata.isQuadBayer(actualMetadata.cfaPattern) -> "QUAD_BAYER"
+                                RawMetadata.isQuadBayer(actualMetadata.cfaPattern) -> "QUAD_BAYER_SABRE"
                                 else -> "STANDARD_BAYER_VGN"
                             }}",
                     )
                     if (RawMetadata.isQuadBayer(actualMetadata.cfaPattern)) {
-                        check(ensureQuadBayerPrograms()) {
+                        check(ensureQuadReconstructionPrograms()) {
                             "Unable to initialize Quad Bayer demosaic programs"
                         }
-                        runQuadBayerDemosaic(
+                        runQuadBayerReconstruction(
                             actualMetadata,
                             actualWidth,
                             actualHeight,
@@ -4198,10 +4199,10 @@ class RawDemosaicProcessor {
                     }
 
                     RawMetadata.isQuadBayer(config.metadata.cfaPattern) -> {
-                        check(ensureQuadBayerPrograms()) {
+                        check(ensureQuadReconstructionPrograms()) {
                             "Unable to initialize Quad Bayer tile programs"
                         }
-                        runQuadBayerDemosaic(
+                        runQuadBayerReconstruction(
                             metadata = config.metadata,
                             width = workWidth,
                             height = workHeight,
@@ -5030,8 +5031,8 @@ class RawDemosaicProcessor {
         return vgnDemosaicAlgorithm.initialize()
     }
 
-    private fun ensureQuadBayerPrograms(): Boolean {
-        return quadBayerDemosaicAlgorithm.initialize()
+    private fun ensureQuadReconstructionPrograms(): Boolean {
+        return quadBayerReconstruction.initialize()
     }
 
     private fun ensureMgcDenoiseTarget(width: Int, height: Int): Int {
@@ -5144,7 +5145,7 @@ class RawDemosaicProcessor {
                 "chroma=$chromaEnabled($chromaStrength) " +
                 "noiseTransfer=${demosaicNoiseTransfer?.let {
                     if (RawMetadata.isQuadBayer(metadata.cfaPattern)) {
-                        "QUAD_BAYER"
+                        "QUAD_BAYER_SABRE"
                     } else {
                         "STANDARD_BAYER_VGN"
                     }
@@ -5904,7 +5905,7 @@ class RawDemosaicProcessor {
         ) { "Standard Bayer VGN demosaic programs are unavailable" }
     }
 
-    private fun runQuadBayerDemosaic(
+    private fun runQuadBayerReconstruction(
         metadata: RawMetadata,
         width: Int,
         height: Int,
@@ -5919,36 +5920,27 @@ class RawDemosaicProcessor {
                 metadata.blackLevel.firstOrNull() ?: 0f
             }.coerceAtLeast(0f)
         }
-        checkNotNull(
-            quadBayerDemosaicAlgorithm.execute(
-                QuadBayerDemosaicAlgorithm.Input(
-                    rawTextureId = rawInputTextureId,
-                    outputTextureId = outputTargetTextureId,
-                    width = width,
-                    height = height,
-                    cfaPattern = metadata.cfaPattern,
-                    blackLevel = blackLevel4,
-                    whiteLevel = metadata.whiteLevel,
-                    metadataWhiteBalanceGains = metadata.whiteBalanceGains,
-                    calculationWhiteBalanceGains = demosaicCalculationWbGains(metadata),
-                    expandedBlockSize = RawCfaCorrection.expandedBayerBlockSize(
-                        metadata.cfaPattern,
-                    ),
-                    highlightReconstructionEnabled = highlightReconstructionEnabled,
-                    globalOriginX = globalOriginX,
-                    globalOriginY = globalOriginY,
-                    lensShadingDescription = lensShadingLogString(metadata),
-                    bindLensShading = { program, originX, originY ->
-                        bindLensShadingForProgram(
-                            program = program,
-                            metadata = metadata,
-                            globalOriginX = originX,
-                            globalOriginY = originY,
-                        )
-                    },
-                ),
-            )
-        ) { "Quad Bayer demosaic programs are unavailable" }
+        quadBayerReconstruction.render(
+            sourceTextureId = rawInputTextureId,
+            outputTextureId = outputTargetTextureId,
+            width = width,
+            height = height,
+            cfaPattern = metadata.cfaPattern,
+            blackLevels = blackLevel4,
+            whiteLevel = metadata.whiteLevel,
+            calculationGains = demosaicCalculationWbGains(metadata),
+            globalOriginX = globalOriginX,
+            globalOriginY = globalOriginY,
+            highlightReconstructionEnabled = highlightReconstructionEnabled,
+            bindLensShading = { program, originX, originY ->
+                bindLensShadingForProgram(
+                    program = program,
+                    metadata = metadata,
+                    globalOriginX = originX,
+                    globalOriginY = originY,
+                )
+            },
+        )
     }
 
     private fun bindLensShadingForProgram(
@@ -8232,7 +8224,7 @@ class RawDemosaicProcessor {
 
         demosaicNoisePropagationCalibrator.release()
         vgnDemosaicAlgorithm.release()
-        quadBayerDemosaicAlgorithm.release()
+        quadBayerReconstruction.release()
         profileGainTableAlgorithm.release()
         linearRcdPass.release()
         warpRectilinearPass.release()

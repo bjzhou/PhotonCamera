@@ -3,6 +3,7 @@ package com.hinnka.mycamera.model
 import android.graphics.ImageFormat
 import android.media.Image
 import com.hinnka.mycamera.camera.Camera2Controller
+import com.hinnka.mycamera.raw.Raw10FullReadout
 import com.hinnka.mycamera.raw.RawImageBufferLayout
 import com.hinnka.mycamera.raw.RawPackedUnpacker
 import com.hinnka.mycamera.utils.LargeDirectBuffer
@@ -10,7 +11,11 @@ import java.nio.ByteBuffer
 
 /** Owns a lease on a camera image and its lazily prepared processing buffers. */
 class SafeImage private constructor(private val shared: SharedImage) : AutoCloseable {
-    constructor(image: Image, camera2Controller: Camera2Controller) : this(SharedImage(image, camera2Controller))
+    constructor(
+        image: Image,
+        camera2Controller: Camera2Controller,
+        onReleased: (() -> Unit)? = null,
+    ) : this(SharedImage(image, camera2Controller, onReleased))
 
     interface Plane {
         val buffer: ByteBuffer
@@ -52,6 +57,14 @@ class SafeImage private constructor(private val shared: SharedImage) : AutoClose
         shared.validateBufferLayout()
     }
 
+    internal fun requireUltraHighResolutionRawReadout(blackLevel: Int) = synchronized(shared) {
+        check(!closed) { "Image is already closed" }
+        require(sourceFormat == ImageFormat.RAW10) { "Expected a full-resolution RAW10 frame" }
+        shared.validateBufferLayout()
+        val plane = image.planes.single()
+        Raw10FullReadout.requireValid(plane.buffer, width, height, plane.rowStride, blackLevel)
+    }
+
     internal fun rawBufferByteCount(): Long? = synchronized(shared) {
         check(!closed) { "Image is already closed" }
         shared.rawBufferByteCount()
@@ -66,7 +79,11 @@ class SafeImage private constructor(private val shared: SharedImage) : AutoClose
         if (lastLease) shared.release()
     }
 
-    private class SharedImage(val image: Image, private val camera2Controller: Camera2Controller) {
+    private class SharedImage(
+        val image: Image,
+        private val camera2Controller: Camera2Controller,
+        private val onReleased: (() -> Unit)?,
+    ) {
         val sourceFormat = image.format
         val packedRaw = sourceFormat == ImageFormat.RAW10 || sourceFormat == ImageFormat.RAW12
         var leaseCount = 1
@@ -125,6 +142,7 @@ class SafeImage private constructor(private val shared: SharedImage) : AutoClose
                 image.close()
             } finally {
                 camera2Controller.onImageRelease()
+                onReleased?.invoke()
             }
         }
     }

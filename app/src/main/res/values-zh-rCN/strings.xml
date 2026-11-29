@@ -7,6 +7,9 @@
     <string name="settings">设置</string>
     <string name="flash">闪光灯</string>
     <string name="timer">定时器</string>
+    <string name="capture_mode_ultra_high_resolution">超清</string>
+    <string name="camera_ultra_high_resolution_retry">本次超清拍摄未完成，请再次按下快门。</string>
+    <string name="camera_ultra_high_resolution_unavailable">当前镜头无法使用超清模式，已切回标准分辨率。</string>
     <string name="toolbox_title">工具箱</string>
     <string name="toolbox_description">实用工具与创意功能</string>
     <string name="film_library_title">胶卷库</string>

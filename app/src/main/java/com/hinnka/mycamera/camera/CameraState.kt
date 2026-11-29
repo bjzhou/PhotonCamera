@@ -382,6 +382,8 @@ data class CameraState(
     val customVendorKeySettings: CustomVendorKeySettings = CustomVendorKeySettings.Empty,
 
     val isRawSupported: Boolean = false,
+    val ultraHighResolutionSupported: Boolean = false,
+    val ultraHighResolutionEnabled: Boolean = false,
     val rawCfaCorrectionModes: Map<String, String> = emptyMap(),
     val multiFrameOutputScale: Float? = null,
     val jpgMultiFrameDenoiseFrameCount: Int = MultiFrameConfig.DEFAULT_DENOISE_FRAME_COUNT,
@@ -417,8 +419,17 @@ data class CameraState(
     val effectiveMeteringMode: MeteringMode
         get() = if (meteringPoint != null) MeteringMode.SPOT else meteringMode
 
+    val isRawCaptureEnabled: Boolean
+        get() = captureMode == CaptureMode.PHOTO && (ultraHighResolutionEnabled || (useRaw && isRawSupported))
+
     val isProfessionalMode: Boolean
-        get() = captureMode == CaptureMode.PHOTO && useRaw && isRawSupported
+        get() = isRawCaptureEnabled
+
+    val isLivePhotoEnabled: Boolean
+        get() = captureMode == CaptureMode.PHOTO && useLivePhoto && !ultraHighResolutionEnabled
+
+    val isPhotoPreviewStabilizationEnabled: Boolean
+        get() = photoPreviewStabilizationEnabled && !ultraHighResolutionEnabled
 
     val isApertureAdjustable: Boolean
         get() = availableApertures.size > 1
@@ -432,6 +443,7 @@ data class CameraState(
     companion object {
         const val MAX_PHOTO_PREVIEW_SHUTTER_SPEED_NS = 1_000_000_000L / 15
         const val MAX_VIDEO_MANUAL_SHUTTER_SPEED_NS = 1_000_000_000L / 6
+        const val ULTRA_HIGH_RESOLUTION_MAX_FRAMES = 5
     }
 
     /**
@@ -441,8 +453,12 @@ data class CameraState(
         get() = isIsoAuto && isShutterSpeedAuto && isApertureAuto
 
     val isMultiFrameEnabled: Boolean
-        get() = multiFrameOutputScale != null &&
-            (!useRaw || (isRawSupported && isRawMultiFrameSupported && normalizedHdrPlusFrameCount > 1))
+        get() = if (ultraHighResolutionEnabled) {
+            ultraHighResolutionFrameCount > 1
+        } else {
+            multiFrameOutputScale != null &&
+                (!useRaw || (isRawSupported && isRawMultiFrameSupported && normalizedHdrPlusFrameCount > 1))
+        }
 
     // A single RAW frame uses the ordinary capture and development path.
     // Resolve the configured count without depending on the multi-frame enablement above.
@@ -453,31 +469,36 @@ data class CameraState(
                 hdrPlusBracketExposureEnabled,
         )
 
-    // The RAW stacker only supports the standard 2x2 Bayer lattice. Resolve this
-    // from the current lens so lens switches retain the user's multi-frame settings.
+    // Expanded CFA is enabled for the dedicated Ultra HD fusion session, which
+    // provides a consistent native CFA and a bounded, same-exposure burst.
     val isRawMultiFrameSupported: Boolean
-        get() = RawCfaCorrection.patternFromMode(rawCfaCorrectionModes[currentCameraId])
-            ?.let { !RawMetadata.isQuadBayer(it) } ?: true
+        get() = ultraHighResolutionEnabled ||
+            RawCfaCorrection.patternFromMode(rawCfaCorrectionModes[currentCameraId])
+                ?.let { !RawMetadata.isQuadBayer(it) } != false
+
+    private val ultraHighResolutionFrameCount: Int
+        get() = hdrPlusFrameCount.coerceIn(1, ULTRA_HIGH_RESOLUTION_MAX_FRAMES)
 
     /** Whether capture itself needs a Camera2 multi-request sequence. */
     val requiresMultiFrameCaptureSequence: Boolean
         get() = isMultiFrameEnabled && activeMultiFrameCount > 1
 
     val isJpgMaxEnabled: Boolean
-        get() = isMultiFrameEnabled && !useRaw
+        get() = isMultiFrameEnabled && !useRaw && !ultraHighResolutionEnabled
 
     val isJpgMaxHdrEnabled: Boolean
         get() = isJpgMaxEnabled && useJpgMaxHdrComposition
 
     val isRawMaxEnabled: Boolean
-        get() = isMultiFrameEnabled && useRaw
+        get() = isMultiFrameEnabled && (useRaw || ultraHighResolutionEnabled)
 
     val isHdrPlusBracketExposureEnabled: Boolean
-        get() = isRawMaxEnabled && hdrPlusMergeMode.supportsBracketExposure &&
+        get() = !ultraHighResolutionEnabled && isRawMaxEnabled && hdrPlusMergeMode.supportsBracketExposure &&
             hdrPlusBracketExposureEnabled
 
     val activeMultiFrameCount: Int
         get() = when {
+            ultraHighResolutionEnabled -> ultraHighResolutionFrameCount
             isJpgMaxEnabled -> MultiFrameConfig.normalizeDenoiseFrameCount(
                 jpgMultiFrameDenoiseFrameCount
             )

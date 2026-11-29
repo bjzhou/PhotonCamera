@@ -152,6 +152,7 @@ fun CameraTopSheet(
     onLevelIndicatorChange: (Boolean) -> Unit,
     onMoreSettingsClick: () -> Unit,
     useJpgMax: Boolean,
+    ultraHighResolutionEnabled: Boolean,
     onJpgMaxToggle: (Boolean) -> Unit,
     useMultipleExposure: Boolean,
     onMultipleExposureToggle: (Boolean) -> Unit,
@@ -287,14 +288,16 @@ fun CameraTopSheet(
                         } else {
                             QuickSettingToggle(
                                 title = stringResource(R.string.settings_use_jpg_max),
-                                checked = useJpgMax,
+                                checked = useJpgMax && !ultraHighResolutionEnabled,
                                 onCheckedChange = onJpgMaxToggle,
+                                enabled = !ultraHighResolutionEnabled,
                                 modifier = itemModifier
                             )
                             QuickSettingToggle(
                                 title = stringResource(R.string.settings_use_multiple_exposure),
                                 checked = useMultipleExposure,
                                 onCheckedChange = onMultipleExposureToggle,
+                                enabled = !ultraHighResolutionEnabled,
                                 modifier = itemModifier
                             )
                         }
