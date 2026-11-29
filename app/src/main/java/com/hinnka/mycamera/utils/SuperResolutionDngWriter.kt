@@ -371,6 +371,7 @@ object SuperResolutionDngWriter {
                     "Uncompressed DNG input must be tightly packed"
                 }
             }
+            val encodeStartNs = SystemClock.elapsedRealtimeNanos()
             val imageBytes = if (compression == Compression.JPEG_LOSSLESS) {
                 encodeLosslessJpegNative(
                     input,
@@ -384,6 +385,7 @@ object SuperResolutionDngWriter {
             } else {
                 null
             }
+            val metadataStartNs = SystemClock.elapsedRealtimeNanos()
             val imageByteCount = imageBytes?.size?.toLong() ?: uncompressedByteCount
 
             val writtenProfileGainTableMap = profileGainTableMap
@@ -433,6 +435,7 @@ object SuperResolutionDngWriter {
                 primaryEntries = directories.primaryEntries,
                 exifEntries = directories.exifEntries,
             )
+            val writeStartNs = SystemClock.elapsedRealtimeNanos()
             outputStream.write(header)
             if (imageBytes != null) {
                 outputStream.write(imageBytes)
@@ -440,6 +443,15 @@ object SuperResolutionDngWriter {
                 writeRawImage(outputStream, input, imageByteCount.toInt())
             }
             outputStream.flush()
+            val writeEndNs = SystemClock.elapsedRealtimeNanos()
+            PLog.i(
+                TAG,
+                "DNG write timing size=${width}x$height compression=$compression " +
+                    "encodeMs=${(metadataStartNs - encodeStartNs) / 1_000_000} " +
+                    "metadataAndHeaderMs=${(writeStartNs - metadataStartNs) / 1_000_000} " +
+                    "outputWriteMs=${(writeEndNs - writeStartNs) / 1_000_000} " +
+                    "headerBytes=${header.size} imageBytes=$imageByteCount",
+            )
             PLog.i(
                 TAG,
                 "Wrote super-resolution DNG ${width}x${height} " +

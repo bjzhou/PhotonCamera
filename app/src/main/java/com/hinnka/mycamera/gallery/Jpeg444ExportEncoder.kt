@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.graphics.Gainmap
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import com.hinnka.mycamera.camera.CaptureInfo
 import com.hinnka.mycamera.hdr.GainmapResult
 import com.hinnka.mycamera.utils.PLog
@@ -26,11 +27,45 @@ object Jpeg444ExportEncoder {
         captureInfo: CaptureInfo? = null,
     ): Boolean {
         if (!isSupported || bitmap.isRecycled) return false
+        val outputDirectory = outputFile.absoluteFile.parentFile ?: return false
         if (outputFile.exists() && !outputFile.delete()) return false
 
+        return try {
+            outputDirectory.mkdirs()
+            val mode = ParcelFileDescriptor.MODE_WRITE_ONLY or
+                ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE
+            val encoded = ParcelFileDescriptor.open(outputFile, mode).use { output ->
+                write(
+                    bitmap = bitmap,
+                    outputFd = output.fd,
+                    cacheDir = outputDirectory,
+                    quality = quality,
+                    gainmapResult = gainmapResult,
+                    captureInfo = captureInfo,
+                )
+            }
+            val success = encoded && outputFile.isNonEmptyFile()
+            if (!success) outputFile.delete()
+            success
+        } catch (error: Exception) {
+            PLog.w(TAG, "JPEG 4:4:4 output failed: ${error.message}")
+            outputFile.delete()
+            false
+        }
+    }
+
+    /** Writes a complete JPEG to the caller-owned descriptor without seeking. */
+    fun write(
+        bitmap: Bitmap,
+        outputFd: Int,
+        cacheDir: File,
+        quality: Int,
+        gainmapResult: GainmapResult? = null,
+        captureInfo: CaptureInfo? = null,
+    ): Boolean {
+        if (!isSupported || bitmap.isRecycled || outputFd < 0) return false
+
         var encoderBitmap: Bitmap? = null
-        var baseJpegFile: File? = null
-        var gainmapJpegFile: File? = null
         return try {
             val source = if (bitmap.config == Bitmap.Config.ARGB_8888) {
                 bitmap
@@ -49,58 +84,42 @@ object Jpeg444ExportEncoder {
                 null
             }
 
-            outputFile.parentFile?.mkdirs()
-            val gainmap = gainmapResult?.gainmap
-            val baseOutputFile = if (gainmap == null) {
-                outputFile
-            } else {
-                temporarySibling(outputFile, "jpeg444_base").also {
-                    baseJpegFile = it
-                }
-            }
-            val baseEncoded = writeNative(
-                bitmap = source,
-                outputPath = baseOutputFile.absolutePath,
-                quality = quality.coerceIn(1, 100),
-                iccProfile = iccProfile,
-            )
-            if (!baseEncoded || !baseOutputFile.isNonEmptyFile()) {
-                outputFile.delete()
-                return false
-            }
-            captureInfo?.let { ExifWriter.writeExif(baseOutputFile, it) }
-
-            val packaged = if (gainmap == null) {
-                true
-            } else {
-                gainmapJpegFile = temporarySibling(outputFile, "jpeg444_gainmap")
-                writeJpegR(
-                    baseBitmap = source,
-                    baseJpegFile = baseOutputFile,
-                    gainmap = gainmap,
-                    gainmapJpegFile = gainmapJpegFile,
-                    outputFile = outputFile,
+            val exif = captureInfo?.let {
+                ExifWriter.buildExifBlock(
+                    cacheDir,
+                    it.copy(
+                        imageWidth = it.imageWidth.takeIf { width -> width > 0 } ?: source.width,
+                        imageHeight = it.imageHeight.takeIf { height -> height > 0 } ?: source.height,
+                    ),
                 )
             }
-            val success = packaged && outputFile.isNonEmptyFile()
-            if (!success) {
-                outputFile.delete()
+            val clampedQuality = quality.coerceIn(1, 100)
+            val gainmap = gainmapResult?.gainmap
+            val bytes = if (gainmap == null) {
+                writeNative(source, outputFd, clampedQuality, iccProfile, exif)
+            } else {
+                writeJpegR(
+                    baseBitmap = source,
+                    gainmap = gainmap,
+                    outputFd = outputFd,
+                    quality = clampedQuality,
+                    iccProfile = iccProfile,
+                    exif = exif,
+                )
             }
+            val success = bytes > 0
             PLog.d(
                 TAG,
                 "JPEG 4:4:4 export encode result=$success, " +
                     "size=${source.width}x${source.height}, gainmap=${gainmap != null}, " +
-                    "bytes=${outputFile.length()}"
+                    "bytes=$bytes"
             )
             success
         } catch (error: Throwable) {
             PLog.w(TAG, "JPEG 4:4:4 export encode failed: ${error.message}")
-            outputFile.delete()
             false
         } finally {
             encoderBitmap?.recycle()
-            baseJpegFile?.delete()
-            gainmapJpegFile?.delete()
         }
     }
 
@@ -112,31 +131,31 @@ object Jpeg444ExportEncoder {
 
     private fun writeJpegR(
         baseBitmap: Bitmap,
-        baseJpegFile: File,
         gainmap: Gainmap,
-        gainmapJpegFile: File?,
-        outputFile: File,
-    ): Boolean {
+        outputFd: Int,
+        quality: Int,
+        iccProfile: ByteArray?,
+        exif: ByteArray?,
+    ): Long {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            return false
+            return 0
         }
         if (Build.VERSION.SDK_INT >= API_36) {
             if (gainmap.gainmapDirection != Gainmap.GAINMAP_DIRECTION_SDR_TO_HDR) {
                 PLog.w(TAG, "libultrahdr packaging requires an SDR-to-HDR gain map")
-                return false
+                return 0
             }
             if (gainmap.alternativeImagePrimaries != null) {
                 PLog.w(
                     TAG,
                     "libultrahdr packaging cannot preserve alternative gain map primaries"
                 )
-                return false
+                return 0
             }
         }
 
-        val gainmapOutputFile = gainmapJpegFile ?: return false
         val contents = gainmap.gainmapContents
-        if (contents.isRecycled) return false
+        if (contents.isRecycled) return 0
 
         var convertedContents: Bitmap? = null
         return try {
@@ -146,23 +165,17 @@ object Jpeg444ExportEncoder {
 
                 else -> contents.copy(Bitmap.Config.ARGB_8888, false)?.also {
                     convertedContents = it
-                } ?: return false
-            }
-            if (
-                !encodeGainmapNative(
-                    bitmap = encoderContents,
-                    outputPath = gainmapOutputFile.absolutePath,
-                    quality = GAINMAP_JPEG_QUALITY,
-                ) ||
-                !gainmapOutputFile.isNonEmptyFile()
-            ) {
-                return false
+                } ?: return 0
             }
 
-            packageJpegRNative(
-                baseJpegPath = baseJpegFile.absolutePath,
-                gainmapJpegPath = gainmapOutputFile.absolutePath,
-                outputPath = outputFile.absolutePath,
+            writeJpegRNative(
+                baseBitmap = baseBitmap,
+                gainmapBitmap = encoderContents,
+                outputFd = outputFd,
+                quality = quality,
+                gainmapQuality = GAINMAP_JPEG_QUALITY,
+                iccProfile = iccProfile,
+                exif = exif,
                 baseColorGamut = toUltraHdrColorGamut(baseBitmap.colorSpace),
                 ratioMin = gainmap.ratioMin,
                 ratioMax = gainmap.ratioMax,
@@ -172,24 +185,20 @@ object Jpeg444ExportEncoder {
                 displayRatioSdr = gainmap.minDisplayRatioForHdrTransition,
                 displayRatioHdr = gainmap.displayRatioForFullHdr,
                 useBaseColorSpace = true,
-            ) &&
-                outputFile.isNonEmptyFile() &&
-                isJpegRNative(outputFile.absolutePath)
+            )
         } finally {
             convertedContents?.recycle()
         }
     }
 
-    private external fun encodeGainmapNative(
-        bitmap: Bitmap,
-        outputPath: String,
+    private external fun writeJpegRNative(
+        baseBitmap: Bitmap,
+        gainmapBitmap: Bitmap,
+        outputFd: Int,
         quality: Int,
-    ): Boolean
-
-    private external fun packageJpegRNative(
-        baseJpegPath: String,
-        gainmapJpegPath: String,
-        outputPath: String,
+        gainmapQuality: Int,
+        iccProfile: ByteArray?,
+        exif: ByteArray?,
         baseColorGamut: Int,
         ratioMin: FloatArray,
         ratioMax: FloatArray,
@@ -199,16 +208,17 @@ object Jpeg444ExportEncoder {
         displayRatioSdr: Float,
         displayRatioHdr: Float,
         useBaseColorSpace: Boolean,
-    ): Boolean
+    ): Long
 
     private external fun isJpegRNative(path: String): Boolean
 
     private external fun writeNative(
         bitmap: Bitmap,
-        outputPath: String,
+        outputFd: Int,
         quality: Int,
         iccProfile: ByteArray?,
-    ): Boolean
+        exif: ByteArray?,
+    ): Long
 
     private fun buildIccProfile(colorSpace: ColorSpace): ByteArray? {
         val probe = Bitmap.createBitmap(
@@ -300,13 +310,6 @@ object Jpeg444ExportEncoder {
             PLog.w(TAG, "JPEG 4:4:4 native encoder unavailable: ${error.message}")
             false
         }
-    }
-
-    private fun temporarySibling(outputFile: File, label: String): File {
-        return File(
-            outputFile.absoluteFile.parentFile,
-            ".${outputFile.name}.$label.${System.nanoTime()}.jpg",
-        )
     }
 
     private fun File.isNonEmptyFile(): Boolean = exists() && length() > 0L

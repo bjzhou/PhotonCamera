@@ -19,6 +19,8 @@ import com.hinnka.mycamera.hdr.HdrBufferEncoding
 import com.hinnka.mycamera.hdr.LuminanceGainMap
 import com.hinnka.mycamera.hdr.LuminanceGainMapEncoding
 import com.hinnka.mycamera.hdr.RawGainmapMath
+import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
+import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
 import com.hinnka.mycamera.hdr.SourceKind
 import com.hinnka.mycamera.lut.ColorCorrectionPipelineResolver
 import com.hinnka.mycamera.lut.LutImageProcessor
@@ -53,6 +55,14 @@ import kotlin.math.roundToInt
 private const val RAW_HDR_REFERENCE_ASPECT_TOLERANCE = 0.0015f
 private const val PHOTON_DENOISE_PREFIX = "photon_denoise_"
 private const val PHOTON_DENOISE_MAX_ENTRIES = 2
+
+internal fun supportsRawHdrSidecar(metadata: MediaMetadata): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        !metadata.isMirrored && !metadata.hasAiDenoisedBase &&
+        metadata.computationalAperture == null && metadata.postCropRegion == null &&
+        !metadata.postMirrorHorizontal &&
+        PostEditGeometry.normalizeRotation(metadata.postRotationDegrees) == 0 &&
+        PostEditGeometry.normalizeStraightenDegrees(metadata.postStraightenDegrees) == 0f
 
 /**
  * 照片处理器
@@ -240,12 +250,16 @@ class PhotoProcessor(
         metadata: MediaMetadata,
         sharpening: Float? = null,
         noiseReduction: Float = 0f,
-        chromaNoiseReduction: Float = 0f
+        chromaNoiseReduction: Float = 0f,
+        reuseRawSidecar: Boolean = true,
     ): GainmapSourceSet? {
         if (!metadata.manualHdrEffectEnabled) {
             return null
         }
 
+        if (reuseRawSidecar) {
+            GalleryManager.prepareRawHdrSidecarSource(context, photoId, metadata, this)?.let { return it }
+        }
         var source: GainmapSourceSet? = null
 
         val dngFile = GalleryManager.getDngFile(context, photoId)
@@ -388,6 +402,41 @@ class PhotoProcessor(
 
     private fun readDisplayHdrSdrRatio(): Float = GalleryManager.hdrSdrRatio
 
+    internal suspend fun prepareRawHdrSidecarSource(
+        sdrBitmap: Bitmap,
+        metadata: MediaMetadata,
+        texture: RawHdrSidecarTexture? = null,
+        pixels: RawHdrSidecarPixels? = null,
+        allowScaledTexture: Boolean = false,
+    ): GainmapSourceSet? {
+        if (!supportsRawHdrSidecar(metadata) || (texture == null && pixels == null)) return null
+        if (!allowScaledTexture && texture != null &&
+            (texture.sdrWidth != sdrBitmap.width || texture.sdrHeight != sdrBitmap.height)
+        ) return null
+        val colorCorrection = resolveColorCorrection(metadata)
+        val rendered = lutImageProcessor.applyLutStackWithLuminanceGain(
+            sdrBitmap,
+            colorCorrection.baselineLayer,
+            colorCorrection.creativeLayer,
+            luminanceGainDownsample = RawGainmapMath.DOWNSAMPLE,
+        )
+        val luminanceGain = rendered.luminanceGainMap
+        if (luminanceGain == null || rendered.bitmap.colorSpace?.isSrgb != true) {
+            luminanceGain?.recycle()
+            if (rendered.bitmap !== sdrBitmap) rendered.bitmap.recycle()
+            return null
+        }
+        return GainmapSourceSet(
+            sdrBase = rendered.bitmap,
+            lutLuminanceGainMap = LuminanceGainMap(luminanceGain, LuminanceGainMapEncoding.LINEAR_RATIO),
+            sourceKind = SourceKind.RAW,
+            confidence = 0.8f,
+            displayHdrSdrRatio = readDisplayHdrSdrRatio(),
+            rawHdrSidecarTexture = texture,
+            rawHdrSidecarPixels = pixels,
+        )
+    }
+
     suspend fun prepareUltraHdrSourceFromRawResult(
         context: Context,
         photoId: String?,
@@ -399,6 +448,9 @@ class PhotoProcessor(
         applyMirror: Boolean = false,
         preparedSdrBitmap: Bitmap? = null,
     ): GainmapSourceSet? = withContext(Dispatchers.IO) {
+        rawResult.hdrSidecarTexture?.let {
+            return@withContext prepareRawHdrSidecarSource(preparedSdrBitmap ?: rawResult.sdrBitmap, metadata, texture = it)
+        }
         val displayHdrSdrRatio = readDisplayHdrSdrRatio()
 
         val colorCorrection = resolveColorCorrection(metadata)
@@ -763,16 +815,27 @@ class PhotoProcessor(
             spectralFilmTuning = metadata.decodeSpectralFilmTuning(),
             fotufilmDocument = FotufilmDocumentStorage.decode(metadata.fotufilmDocument, "photo metadata")
         ) ?: return@withContext null
-        prepareUltraHdrSourceFromRawResult(
-            context = context,
-            photoId = photoId,
-            rawResult = rawResult,
-            metadata = metadata,
-            sharpening = rawSharpening,
-            noiseReduction = noiseReduction,
-            chromaNoiseReduction = chromaNoiseReduction,
-            applyMirror = true
-        )
+        var prepared: GainmapSourceSet? = null
+        try {
+            prepared = prepareUltraHdrSourceFromRawResult(
+                context = context,
+                photoId = photoId,
+                rawResult = rawResult,
+                metadata = metadata,
+                sharpening = rawSharpening,
+                noiseReduction = noiseReduction,
+                chromaNoiseReduction = chromaNoiseReduction,
+                applyMirror = true,
+            )
+            prepared
+        } finally {
+            if (rawResult.sdrBitmap !== prepared?.sdrBase && !rawResult.sdrBitmap.isRecycled) {
+                rawResult.sdrBitmap.recycle()
+            }
+            rawResult.hdrReferenceBitmap?.let {
+                if (it !== prepared?.hdrReference?.bitmap && !it.isRecycled) it.recycle()
+            }
+        }
     }
 
     /** RAW development of [dngPath] to the base image (before bokeh, LUTs, geometry and frame). */
@@ -1155,7 +1218,7 @@ class PhotoProcessor(
         )
     }
 
-    private fun copyGainmapWithContents(source: Gainmap, contents: Bitmap): Gainmap {
+    internal fun copyGainmapWithContents(source: Gainmap, contents: Bitmap): Gainmap {
         val copy = Gainmap(contents)
         source.getRatioMin().also { copy.setRatioMin(it[0], it[1], it[2]) }
         source.getRatioMax().also { copy.setRatioMax(it[0], it[1], it[2]) }

@@ -338,19 +338,21 @@ fun GalleryDetailScreen(
     }
 
     val currentPhoto = photos.getOrNull(pagerState.currentPage)
-    val isCurrentPhotoProcessing = currentPhoto?.id?.let(processingPhotos::containsKey) == true
+    val currentProcessingPhoto = currentPhoto?.id?.let(processingPhotos::get)
+    val isCurrentPhotoProcessing = currentProcessingPhoto != null
+    val canViewCurrentPhoto = currentPhoto != null && currentProcessingPhoto?.isDisplayReady != false
 
-    LaunchedEffect(currentPhoto?.id, isCurrentPhotoProcessing) {
+    LaunchedEffect(currentPhoto?.id, isCurrentPhotoProcessing, canViewCurrentPhoto) {
         if (isCurrentPhotoProcessing) {
             isZoomed = false
             showDeleteDialog = false
-            showInfoDialog = false
             showExportDialog = false
             showVideoExportConfirmDialog = false
             showMoreSheet = false
             showAestheticSheet = false
             showHdrStrengthPanel = false
         }
+        if (!canViewCurrentPhoto) showInfoDialog = false
     }
 
     LaunchedEffect(showVideoExportConfirmDialog, currentPhoto?.id) {
@@ -382,9 +384,9 @@ fun GalleryDetailScreen(
     } == true
     var displayPhotoSize by remember(currentPhoto?.id) { mutableLongStateOf(currentPhoto?.size ?: 0L) }
 
-    LaunchedEffect(currentPhoto?.id, currentPhoto?.size, currentPhoto?.uri, currentPhoto?.sourceUri, isCurrentPhotoProcessing) {
-        if (isCurrentPhotoProcessing) return@LaunchedEffect
-        val photo = currentPhoto ?: return@LaunchedEffect
+    LaunchedEffect(currentPhoto?.id, currentPhoto?.size, currentPhoto?.uri, currentPhoto?.sourceUri, canViewCurrentPhoto) {
+        if (!canViewCurrentPhoto) return@LaunchedEffect
+        val photo = currentPhoto
         displayPhotoSize = photo.size
         if (displayPhotoSize > 0L) return@LaunchedEffect
 
@@ -546,7 +548,7 @@ fun GalleryDetailScreen(
                             )
                         }
                     }
-                    IconButton(onClick = { showInfoDialog = true }, enabled = !isCurrentPhotoProcessing, modifier = Modifier.autoRotate()) {
+                    IconButton(onClick = { showInfoDialog = true }, enabled = canViewCurrentPhoto, modifier = Modifier.autoRotate()) {
                         Icon(
                             imageVector = Icons.Default.Info,
                             contentDescription = stringResource(if (currentPhoto?.isVideo == true) R.string.video_info else R.string.photo_info),
@@ -739,7 +741,8 @@ fun GalleryDetailScreen(
                                             isActive = page == pagerState.currentPage,
                                             isScrollInProgress = pagerState.isScrollInProgress,
                                             viewModel = viewModel,
-                                            showRawBadge = photo.isImage && viewModel.isRawMedia(photo),
+                                            showRawBadge = photo.isImage &&
+                                                (processingPhoto?.isRawSource == true || viewModel.isRawMedia(photo)),
                                             onZoomChange = { zoomed ->
                                                 if (page == pagerState.currentPage) {
                                                     isZoomed = zoomed
@@ -1037,7 +1040,7 @@ fun GalleryDetailScreen(
     }
 
     // 照片信息对话框
-    if (showInfoDialog && currentPhoto != null && !isCurrentPhotoProcessing) {
+    if (showInfoDialog && currentPhoto != null && canViewCurrentPhoto) {
         val infoPhoto = currentPhoto.relatedPhoto ?: currentPhoto
         val infoMetadata = infoPhoto.metadata ?: currentPhoto.metadata
         AlertDialog(

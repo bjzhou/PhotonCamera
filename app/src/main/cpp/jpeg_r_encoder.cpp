@@ -1,8 +1,10 @@
 #include "jpeg_r_encoder.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <unistd.h>
 #include <vector>
 
 #include <ultrahdr_api.h>
@@ -45,21 +47,6 @@ bool readFile(const char *path, std::vector<unsigned char> *data) {
   return bytes_read == data->size() && close_result == 0;
 }
 
-bool writeFile(const char *path, const void *data, size_t size) {
-  if (!path || !data || size == 0) {
-    return false;
-  }
-
-  FILE *file = fopen(path, "wb");
-  if (!file) {
-    return false;
-  }
-  const size_t bytes_written = fwrite(data, 1, size, file);
-  const int flush_result = fflush(file);
-  const int close_result = fclose(file);
-  return bytes_written == size && flush_result == 0 && close_result == 0;
-}
-
 bool checkStatus(const uhdr_error_info_t &status, const char *operation,
                  std::string *error) {
   if (status.error_code == UHDR_CODEC_OK) {
@@ -90,42 +77,46 @@ uhdr_color_gamut_t sanitizeColorGamut(int color_gamut) {
 
 } // namespace
 
-bool packageJpegR(const char *base_jpeg_path, const char *gainmap_jpeg_path,
-                  const char *output_path, int base_color_gamut,
-                  const JpegRGainmapMetadata &metadata, std::string *error) {
-  std::vector<unsigned char> base_jpeg;
-  std::vector<unsigned char> gainmap_jpeg;
-  if (!readFile(base_jpeg_path, &base_jpeg)) {
-    if (error) {
-      *error = "failed to read base JPEG";
-    }
+bool writeJpegToFd(int output_fd, const unsigned char *data, size_t size) {
+  if (output_fd < 0 || !data || size == 0) {
     return false;
   }
-  if (!readFile(gainmap_jpeg_path, &gainmap_jpeg)) {
-    if (error) {
-      *error = "failed to read gain map JPEG";
+  while (size > 0) {
+    const ssize_t written = write(output_fd, data, size);
+    if (written < 0 && errno == EINTR) {
+      continue;
     }
-    return false;
+    if (written <= 0) {
+      return false;
+    }
+    data += written;
+    size -= static_cast<size_t>(written);
   }
+  return true;
+}
 
+size_t packageJpegR(unsigned char *base_jpeg, size_t base_size,
+                    unsigned char *gainmap_jpeg, size_t gainmap_size,
+                    int output_fd, int base_color_gamut,
+                    const JpegRGainmapMetadata &metadata, std::string *error) {
   EncoderHandle encoder(uhdr_create_encoder());
   if (!encoder) {
     if (error) {
       *error = "failed to create libultrahdr encoder";
     }
-    return false;
+    return 0;
   }
 
   uhdr_compressed_image_t base{};
-  base.data = base_jpeg.data();
-  base.data_sz = base.capacity = base_jpeg.size();
+  base.data = base_jpeg;
+  base.data_sz = base.capacity = base_size;
   base.cg = sanitizeColorGamut(base_color_gamut);
   base.ct = UHDR_CT_SRGB;
   base.range = UHDR_CR_FULL_RANGE;
 
   uhdr_compressed_image_t gainmap{};
-  gainmap.data = gainmap_jpeg.data();
-  gainmap.data_sz = gainmap.capacity = gainmap_jpeg.size();
+  gainmap.data = gainmap_jpeg;
+  gainmap.data_sz = gainmap.capacity = gainmap_size;
   gainmap.cg = UHDR_CG_UNSPECIFIED;
   gainmap.ct = UHDR_CT_UNSPECIFIED;
   gainmap.range = UHDR_CR_UNSPECIFIED;
@@ -152,7 +143,7 @@ bool packageJpegR(const char *base_jpeg_path, const char *gainmap_jpeg_path,
                    "failed to select JPEG_R output", error) ||
       !checkStatus(uhdr_encode(encoder.get()), "JPEG_R encoding failed",
                    error)) {
-    return false;
+    return 0;
   }
 
   const uhdr_compressed_image_t *encoded =
@@ -162,21 +153,22 @@ bool packageJpegR(const char *base_jpeg_path, const char *gainmap_jpeg_path,
     if (error) {
       *error = "libultrahdr returned an invalid JPEG_R stream";
     }
-    return false;
+    return 0;
   }
   if (!is_uhdr_image(encoded->data, static_cast<int>(encoded->data_sz))) {
     if (error) {
       *error = "libultrahdr output failed JPEG_R validation";
     }
-    return false;
+    return 0;
   }
-  if (!writeFile(output_path, encoded->data, encoded->data_sz)) {
+  if (!writeJpegToFd(output_fd, static_cast<const unsigned char *>(encoded->data),
+                     encoded->data_sz)) {
     if (error) {
       *error = "failed to write JPEG_R output";
     }
-    return false;
+    return 0;
   }
-  return true;
+  return encoded->data_sz;
 }
 
 bool isJpegRFile(const char *path) {

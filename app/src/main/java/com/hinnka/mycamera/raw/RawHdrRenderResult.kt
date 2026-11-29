@@ -2,6 +2,7 @@ package com.hinnka.mycamera.raw
 
 import android.graphics.Bitmap
 import android.graphics.Rect
+import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
 
 data class RawRenderPlan(
     val sceneNormalizationGain: Float,
@@ -16,4 +17,5 @@ data class RawHdrRenderResult(
     val outputSourceBounds: Rect? = null,
     val outputRotation: Int = 0,
     val effectiveDefaultCrop: Rect? = null,
+    val hdrSidecarTexture: RawHdrSidecarTexture? = null,
 )

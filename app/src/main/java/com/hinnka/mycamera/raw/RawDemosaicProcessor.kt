@@ -16,12 +16,16 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.opengl.GLES31
+import android.os.Build
 import android.util.Size
 import androidx.core.graphics.createBitmap
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.CameraState
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.data.ContentRepository
+import com.hinnka.mycamera.hdr.RawGainmapMath
+import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
+import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
 import com.hinnka.mycamera.ml.SharedDepthEstimator
 import com.hinnka.mycamera.processor.GlesGpuCompletion
 import com.hinnka.mycamera.processor.GlesGpuScheduler
@@ -41,6 +45,7 @@ import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.utils.RawProcessor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -329,6 +334,7 @@ class RawDemosaicProcessor {
     }.asCoroutineDispatcher()
 
     private val exportedStackTextureIds = mutableSetOf<Int>()
+    private val hdrSidecarTextures = mutableMapOf<Int, RawHdrSidecarTexture>()
 
     /** Prepares the persistent RAW renderer and first-use capture passes during camera idle time. */
     suspend fun prewarmCapturePipeline(
@@ -638,6 +644,61 @@ class RawDemosaicProcessor {
                 GLES30.glDeleteTextures(1, intArrayOf(source.textureId), 0)
                 checkGlError("release stacked Bayer texture")
             }
+        }
+    }
+
+    internal suspend fun <T> withHdrSidecarTexture(
+        sidecar: RawHdrSidecarTexture,
+        block: (Int) -> T,
+    ): T = withContext(glDispatcher) {
+        check(hdrSidecarTextures[sidecar.textureId] === sidecar) { "RAW HDR sidecar texture is no longer available" }
+        check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+            "Unable to activate RAW HDR sidecar context"
+        }
+        block(sidecar.textureId)
+    }
+
+    internal suspend fun releaseHdrSidecarTexture(sidecar: RawHdrSidecarTexture) {
+        withContext(glDispatcher + NonCancellable) {
+            if (hdrSidecarTextures[sidecar.textureId] === sidecar) {
+                check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                    "Unable to activate RAW HDR sidecar context for release"
+                }
+                hdrSidecarTextures.remove(sidecar.textureId)
+                MgcGlesSurfaces.deleteTextures(sidecar.textureId)
+            }
+        }
+    }
+
+    internal fun readHdrSidecarPixels(sidecar: RawHdrSidecarTexture): RawHdrSidecarPixels? {
+        val packedWidth = RawHdrSidecarPass.packedWidth(sidecar.width)
+        val byteCount = packedWidth.toLong() * sidecar.height * 4
+        val buffer = LargeDirectBuffer.allocate(byteCount, "RAW HDR sidecar readback") ?: return null
+        var framebuffer = 0
+        try {
+            framebuffer = MgcGlesSurfaces.framebuffer("RAW HDR sidecar readback", sidecar.textureId)
+            val gpuWaitMs = GlesGpuCompletion.awaitSubmittedWork("RAW HDR sidecar readback", ::checkGlError)
+            val startNs = System.nanoTime()
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, framebuffer)
+            GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0)
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+            GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
+            GLES30.glPixelStorei(GLES30.GL_PACK_ROW_LENGTH, 0)
+            GLES30.glPixelStorei(GLES30.GL_PACK_SKIP_PIXELS, 0)
+            GLES30.glPixelStorei(GLES30.GL_PACK_SKIP_ROWS, 0)
+            GLES30.glReadPixels(0, 0, packedWidth, sidecar.height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buffer)
+            checkGlError("read RAW HDR sidecar")
+            val readMs = (System.nanoTime() - startNs) / 1_000_000.0
+            buffer.position(0)
+            val bytes = ByteArray(byteCount.toInt()).also { buffer.get(it) }
+            PLog.i(TAG, "RAW HDR sidecar readback size=${sidecar.width}x${sidecar.height} " +
+                "bytes=$byteCount gpuQueueWaitMs=$gpuWaitMs readMs=$readMs " +
+                "readAndCopyMs=${(System.nanoTime() - startNs) / 1_000_000.0}")
+            return RawHdrSidecarPixels(sidecar.width, sidecar.height, sidecar.sdrWidth, sidecar.sdrHeight, bytes)
+        } finally {
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
+            MgcGlesSurfaces.deleteFramebuffers(framebuffer)
+            LargeDirectBuffer.free(buffer)
         }
     }
 
@@ -1393,6 +1454,7 @@ class RawDemosaicProcessor {
     private val warpRectilinearPass = RawWarpRectilinearPass(fullscreenQuad)
     private val linearRcdPass = RawLinearRcdPass(fullscreenQuad)
     private val hdrReferencePass = RawHdrReferencePass(engineTonePass)
+    private val hdrSidecarPass = RawHdrSidecarPass(fullscreenQuad)
     private val quadBayerReconstruction = GlesMgcQuadBayerReconstruction()
     private val vgnDemosaicAlgorithm = VgnDemosaicAlgorithm()
     private val demosaicNoisePropagationCalibrator = DemosaicNoisePropagationCalibrator(
@@ -1987,12 +2049,14 @@ class RawDemosaicProcessor {
         photonSourceToShortGain: Float? = null,
         /** Persisted tuning SNRs of a merged capture ([RawMgcTuningSnr]). */
         mgcTuningSnr: RawMgcTuningSnr? = null,
+        includeHdrSidecar: Boolean = false,
+        forceRegeneratePhotonPgtm: Boolean = false,
         onMetadata: ((RawMetadata) -> Unit)? = null
-    ): RawHdrRenderResult? = withContext(glDispatcher) {
+    ): RawHdrRenderResult? = withRawHdrRenderResult {
         val dngFile = File(dngFilePath)
         if (!dngFile.exists() || !dngFile.canRead()) {
             PLog.e(TAG, "DNG file not found or not readable: $dngFilePath")
-            return@withContext null
+            return@withRawHdrRenderResult null
         }
 
         try {
@@ -2038,10 +2102,14 @@ class RawDemosaicProcessor {
                 dngFile = dngFile,
                 onMetadata = onMetadata,
                 includeHdrReference = includeHdrReference,
+                includeHdrSidecar = includeHdrSidecar,
+                forceRegeneratePhotonPgtm = forceRegeneratePhotonPgtm,
                 photonHdrRatio = photonHdrRatio,
                 photonSourceToShortGain = photonSourceToShortGain,
                 mgcTuningSnr = mgcTuningSnr,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to process RAW HDR sources: $dngFilePath", e)
             null
@@ -2104,8 +2172,9 @@ class RawDemosaicProcessor {
         photonSourceToShortGain: Float? = null,
         /** Persisted tuning SNRs of a merged capture ([RawMgcTuningSnr]). */
         mgcTuningSnr: RawMgcTuningSnr? = null,
+        includeHdrSidecar: Boolean = false,
         onMetadata: ((RawMetadata) -> Unit)? = null,
-    ): RawHdrRenderResult? = withContext(glDispatcher) {
+    ): RawHdrRenderResult? = withRawHdrRenderResult {
         if ((rawData == null && gpuLinearRgbSource == null) ||
             samplesPerPixel !in setOf(1, 3, 4) || width <= 0 || height <= 0 || rowStride <= 0
         ) {
@@ -2114,7 +2183,7 @@ class RawDemosaicProcessor {
                 "Invalid in-memory DNG source: ${width}x$height " +
                     "samplesPerPixel=$samplesPerPixel rowStride=$rowStride"
             )
-            return@withContext null
+            return@withRawHdrRenderResult null
         }
         val renderMetadata = applyDngMetadataOverrides(
             metadata = metadata,
@@ -2199,15 +2268,29 @@ class RawDemosaicProcessor {
                 rawOutputUpscaleMode = rawOutputUpscaleMode,
                 rawPhysicalOutputSize = rawPhysicalOutputSize,
                 includeHdrReference = includeHdrReference,
+                includeHdrSidecar = includeHdrSidecar,
                 sourceDngRenderPlan = embeddedDngRenderPlan,
                 photonHdrRatio = photonHdrRatio,
                 photonSourceToShortGain = photonSourceToShortGain,
                 mgcTuningSnr = mgcTuningSnr,
                 defaultCropIsAuthoritative = true,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to process in-memory DNG source", e)
             null
+        }
+    }
+
+    private suspend fun withRawHdrRenderResult(block: suspend () -> RawHdrRenderResult?): RawHdrRenderResult? {
+        var rendered: RawHdrRenderResult? = null
+        try {
+            return withContext(glDispatcher) { block().also { rendered = it } }
+        } catch (cancellation: CancellationException) {
+            // A cancelled dispatcher handoff can discard a result produced by the GL thread.
+            rendered?.hdrSidecarTexture?.release()
+            throw cancellation
         }
     }
 
@@ -2269,6 +2352,7 @@ class RawDemosaicProcessor {
         dngFile: File? = null,
         onMetadata: ((RawMetadata) -> Unit)? = null,
         includeHdrReference: Boolean = false,
+        includeHdrSidecar: Boolean = false,
         captureHdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
         captureProfilePreparationRequested: Boolean = false,
         capturePhotonPgtmRequested: Boolean = false,
@@ -2624,7 +2708,7 @@ class RawDemosaicProcessor {
         // A direct negative scan darkens as scene exposure increases. The synthesized HDR
         // reference fits an increasing highlight response and cannot extend a negative scan.
         val scansNegative = spektrafilmLut?.let { it.type == "negative" && it.tuning.scanFilm } == true
-        val renderHdrReference = includeHdrReference && !colorEngine.isFotufilm && !scansNegative
+        val hdrReferenceSupported = !colorEngine.isFotufilm && !scansNegative
         val normalizedToneMappingParameters = rawToneMappingParameters.normalized()
         val photonHdrRequested = normalizedToneMappingParameters.usePhotonHdr
         val qualcommAdrcRequested = normalizedToneMappingParameters.useQualcommAdrc
@@ -2815,6 +2899,10 @@ class RawDemosaicProcessor {
         } else {
             emptyList()
         }
+        val renderHdrSidecar = includeHdrSidecar &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            rawRenderTiles.isEmpty() && !outputGeometry.raisrUpsample
+        val renderHdrReference = hdrReferenceSupported && (includeHdrReference || renderHdrSidecar)
         if (highResolutionOutput && borrowedGpuSource != null) {
             PLog.i(
                 TAG,
@@ -3953,10 +4041,8 @@ class RawDemosaicProcessor {
                     "${finalBitmap.width}x${finalBitmap.height}",
             )
 
-            // Keep both output materializations contiguous. The HDR branch uses the exact
-            // post-linear processing source and selected engine preparation used by SDR. It
-            // follows the selected engine's measured base response, then leaves its SDR shoulder
-            // with a value/slope-continuous curve and preserves the actual SDR result as color.
+            // Keep the exact finalized HDR color through the gainmap grid sampling point.
+            var hdrSidecarTexture: RawHdrSidecarTexture? = null
             val hdrReferenceBitmap = if (renderHdrReference) {
                 val hdrStartNs = System.nanoTime()
                 try {
@@ -4001,29 +4087,35 @@ class RawDemosaicProcessor {
                         hdrSdrBaseTextureId = sourceTextureForOutput,
                         geometry = outputGeometry,
                     )
-                    val hdrGpuQueueWaitMs = GlesGpuCompletion.awaitSubmittedWork(
-                        label = "RAW HDR reference output",
-                        checkGlError = ::checkGlError,
-                    )
-                    val hdrReadStartNs = System.nanoTime()
-                    val hdrPixels = readPixels(
-                        finalWidth,
-                        finalHeight,
-                        android.graphics.ColorSpace.get(
-                            android.graphics.ColorSpace.Named.LINEAR_EXTENDED_SRGB
-                        ),
-                        label = "HDR",
-                    )
-                    val hdrMaterializationMs =
-                        (System.nanoTime() - hdrReadStartNs) / 1_000_000L
-                    PLog.i(
-                        TAG,
-                        "RAW output materialization timing target=HDR " +
-                            "renderGpuQueueWait=${hdrGpuQueueWaitMs}ms " +
-                            "pixelTransferAndBitmap=${hdrMaterializationMs}ms " +
-                            "total=${(System.nanoTime() - hdrStartNs) / 1_000_000L}ms",
-                    )
-                    hdrPixels
+                    if (renderHdrSidecar) {
+                        hdrSidecarTexture = exportHdrSidecarTexture(finalWidth, finalHeight)
+                    }
+                    if (hdrSidecarTexture != null || !includeHdrReference) {
+                        null
+                    } else {
+                        val hdrGpuQueueWaitMs = GlesGpuCompletion.awaitSubmittedWork(
+                            label = "RAW HDR reference output",
+                            checkGlError = ::checkGlError,
+                        )
+                        val hdrReadStartNs = System.nanoTime()
+                        val hdrPixels = readPixels(
+                            finalWidth,
+                            finalHeight,
+                            android.graphics.ColorSpace.get(
+                                android.graphics.ColorSpace.Named.LINEAR_EXTENDED_SRGB
+                            ),
+                            label = "HDR",
+                        )
+                        val hdrMaterializationMs = (System.nanoTime() - hdrReadStartNs) / 1_000_000L
+                        PLog.i(
+                            TAG,
+                            "RAW output materialization timing target=HDR " +
+                                "renderGpuQueueWait=${hdrGpuQueueWaitMs}ms " +
+                                "pixelTransferAndBitmap=${hdrMaterializationMs}ms " +
+                                "total=${(System.nanoTime() - hdrStartNs) / 1_000_000L}ms",
+                        )
+                        hdrPixels
+                    }
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (error: OutOfMemoryError) {
@@ -4046,7 +4138,10 @@ class RawDemosaicProcessor {
             } else {
                 null
             }
-            if (renderHdrReference) {
+            if (hdrSidecarTexture != null) {
+                PLog.i(TAG, "RAW output schedule stage=HDR_SIDECAR_COMPLETE " +
+                    "size=${hdrSidecarTexture.width}x${hdrSidecarTexture.height}")
+            } else if (renderHdrReference) {
                 PLog.i(
                     TAG,
                     "RAW output schedule stage=HDR_BITMAP_COMPLETE success=" +
@@ -4065,6 +4160,7 @@ class RawDemosaicProcessor {
                 outputSourceBounds = Rect(outputSourceBounds),
                 outputRotation = actualRotation,
                 effectiveDefaultCrop = effectiveDefaultCrop?.let(::Rect),
+                hdrSidecarTexture = hdrSidecarTexture,
             )
         } finally {
             releaseSharpenFramebuffer()
@@ -6510,10 +6606,7 @@ class RawDemosaicProcessor {
         require(width in 1..maxTextureSize && height in 1..maxTextureSize) {
             "RAW output ${width}x$height exceeds GL_MAX_TEXTURE_SIZE=$maxTextureSize"
         }
-        if (outputFramebufferId != 0) {
-            GLES30.glDeleteFramebuffers(1, intArrayOf(outputFramebufferId), 0)
-            GLES30.glDeleteTextures(1, intArrayOf(outputTextureId), 0)
-        }
+        releaseOutputFramebuffer()
 
         val textures = IntArray(1)
         GLES30.glGenTextures(1, textures, 0)
@@ -6532,6 +6625,8 @@ class RawDemosaicProcessor {
         )
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
 
         val fbos = IntArray(1)
         GLES30.glGenFramebuffers(1, fbos, 0)
@@ -6568,6 +6663,33 @@ class RawDemosaicProcessor {
             "RAW output transfer preparation size=${width}x$height " +
                 "prepareMs=${(System.nanoTime() - transferPrepareStartNs) / 1_000_000.0}",
         )
+    }
+
+    private fun releaseOutputFramebuffer() {
+        MgcGlesSurfaces.deleteFramebuffers(outputFramebufferId)
+        MgcGlesSurfaces.deleteTextures(outputTextureId)
+        outputFramebufferId = 0
+        outputTextureId = 0
+    }
+
+    private fun exportHdrSidecarTexture(sdrWidth: Int, sdrHeight: Int): RawHdrSidecarTexture? {
+        val downsample = RawGainmapMath.DOWNSAMPLE
+        val width = (sdrWidth + downsample - 1) / downsample
+        val height = (sdrHeight + downsample - 1) / downsample
+        val startNs = System.nanoTime()
+        val textureId = try {
+            hdrSidecarPass.pack(outputTextureId, width, height)
+        } catch (error: IllegalStateException) {
+            PLog.w(TAG, "RAW HDR sidecar unavailable: ${error.message}")
+            return null
+        }
+        if (textureId == 0) return null
+        val sidecar = RawHdrSidecarTexture(width, height, sdrWidth, sdrHeight, textureId, this)
+        hdrSidecarTextures[textureId] = sidecar
+        releaseOutputFramebuffer()
+        PLog.i(TAG, "RAW HDR sidecar submitted size=${width}x$height " +
+            "submitMs=${(System.nanoTime() - startNs) / 1_000_000.0}")
+        return sidecar
     }
 
     // 辅助函数: 3x3 矩阵转置 (行主序 -> 列主序)
@@ -8220,6 +8342,11 @@ class RawDemosaicProcessor {
         raisrTransfer.release()
         outputPass.release()
         hdrReferencePass.release()
+        hdrSidecarPass.release()
+        if (hdrSidecarTextures.isNotEmpty()) {
+            MgcGlesSurfaces.deleteTextures(*hdrSidecarTextures.keys.toIntArray())
+            hdrSidecarTextures.clear()
+        }
         filmicHighlightReconstructionAlgorithm.release()
 
         demosaicNoisePropagationCalibrator.release()

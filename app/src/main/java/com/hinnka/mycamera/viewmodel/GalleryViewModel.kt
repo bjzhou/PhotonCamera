@@ -31,8 +31,10 @@ import com.hinnka.mycamera.gallery.MediaMetadata
 import com.hinnka.mycamera.gallery.MediaType
 import com.hinnka.mycamera.gallery.PhotoColorRecipeEdits
 import com.hinnka.mycamera.gallery.PostEditGeometry
+import com.hinnka.mycamera.gallery.RawHdrSidecarStore
 import com.hinnka.mycamera.gallery.changedRecipeFields
 import com.hinnka.mycamera.gallery.copyRecipeFields
+import com.hinnka.mycamera.gallery.supportsRawHdrSidecar
 import com.hinnka.mycamera.hdr.HdrGainmapStrength
 import com.hinnka.mycamera.hdr.UnifiedGainmapProducer
 import com.hinnka.mycamera.lut.BaselineColorCorrectionTarget
@@ -3800,6 +3802,30 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     return@withContext null
                 }
 
+                if (supportsRawHdrSidecar(metadata)) {
+                    val generation = GalleryManager.rawHdrDetailGeneration(context, photo.id, metadata)
+                    if (generation != null) {
+                        val rawCacheKey = "${detailCacheKey}_raw_$generation"
+                        val cachedRaw = detailBitmapCache.get(rawCacheKey)
+                        if (cachedRaw != null && !cachedRaw.isRecycled) return@withContext cachedRaw
+
+                        val rawDetail = GalleryManager.buildRawHdrDetailBitmap(
+                            context, photo.id, metadata, maxEdge, HDR_DETAIL_MAX_BITMAP_BYTES,
+                        )
+                        if (rawDetail != null) {
+                            val stillCurrent = GalleryManager.rawHdrDetailGeneration(context, photo.id, metadata) == generation &&
+                                detailCacheKey(photo, metadata, false, maxEdge) == detailCacheKey &&
+                                !GalleryManager.isHdrWorkInFlight(photo.id)
+                            if (!stillCurrent) {
+                                rawDetail.recycle()
+                                return@withContext null
+                            }
+                            detailBitmapCache.put(rawCacheKey, rawDetail)
+                            return@withContext rawDetail
+                        }
+                    }
+                }
+
                 val cachedDetail = detailBitmapCache.get(detailCacheKey)
                 if (cachedDetail != null && !cachedDetail.isRecycled) {
                     PLog.d(TAG, "getDetailBitmap: hit detail cache for ${photo.id}")
@@ -3826,21 +3852,40 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                     "config=${diskCached.config} bytes=${diskCached.byteCount}"
                             )
                             diskCached.recycle()
-                            return@withContext null
+                        } else {
+                            detailBitmapCache.put(detailCacheKey, diskCached)
+                            PLog.d(
+                                TAG,
+                                "getDetailBitmap: loaded scaled HDR detail for ${photo.id}, " +
+                                    "size=${diskCached.width}x${diskCached.height} " +
+                                    "config=${diskCached.config} bytes=${diskCached.byteCount} " +
+                                    "hasGainmap=$hasGainmap maxEdge=$maxEdge"
+                            )
+                            return@withContext diskCached
                         }
-                        detailBitmapCache.put(detailCacheKey, diskCached)
-                        PLog.d(
-                            TAG,
-                            "getDetailBitmap: loaded scaled HDR detail for ${photo.id}, " +
-                                "size=${diskCached.width}x${diskCached.height} " +
-                                "config=${diskCached.config} bytes=${diskCached.byteCount} " +
-                                "hasGainmap=$hasGainmap maxEdge=$maxEdge"
-                        )
-                        return@withContext diskCached
                     }
                 }
 
-                return@withContext null
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return@withContext null
+                val dngFile = GalleryManager.getDngFile(context, photo.id)
+                val dngGeneration = RawHdrSidecarStore.originalGeneration(dngFile) ?: return@withContext null
+                val rawFallbackKey = "${detailCacheKey}_dng_$dngGeneration"
+                val cachedRawFallback = detailBitmapCache.get(rawFallbackKey)
+                if (cachedRawFallback != null && !cachedRawFallback.isRecycled) return@withContext cachedRawFallback
+
+                val rawFallback = GalleryManager.buildRawHdrDetailBitmap(
+                    context, photo.id, metadata, maxEdge, HDR_DETAIL_MAX_BITMAP_BYTES,
+                    renderDngFallback = true,
+                ) ?: return@withContext null
+                val stillCurrent = RawHdrSidecarStore.originalGeneration(dngFile) == dngGeneration &&
+                    detailCacheKey(photo, metadata, false, maxEdge) == detailCacheKey &&
+                    !GalleryManager.isHdrWorkInFlight(photo.id)
+                if (!stillCurrent) {
+                    rawFallback.recycle()
+                    return@withContext null
+                }
+                detailBitmapCache.put(rawFallbackKey, rawFallback)
+                rawFallback
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3862,6 +3907,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val detailCacheKey = detailCacheKey(photo, metadata, false)
         val cachedDetail = detailBitmapCache.get(detailCacheKey)
         if (cachedDetail != null && !cachedDetail.isRecycled) {
+            return true
+        }
+        if (GalleryManager.rawHdrDetailGeneration(context, photo.id, metadata) != null) {
             return true
         }
         if (GalleryManager.getDetailHdrFile(context, photo.id).exists()) {

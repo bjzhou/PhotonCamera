@@ -705,12 +705,14 @@ class LutImageProcessor(context: Context? = null) {
         baselineLayer: LutRenderLayer?,
         creativeLayer: LutRenderLayer?,
         luminanceGainDownsample: Int = 1,
-    ): LutStackRenderResult {
+    ): LutStackRenderResult = withContext(glDispatcher) {
+        val startNs = System.nanoTime()
         val rendered = applyLutStack(
             bitmap = bitmap,
             baselineLayer = baselineLayer,
             creativeLayer = creativeLayer
         )
+        val stackMs = (System.nanoTime() - startNs) / 1_000_000L
         val luminanceGainMap = if (!bitmap.colorSpace.isEncodedSrgbFamily() ||
             !rendered.colorSpace.isEncodedSrgbFamily()
         ) {
@@ -720,16 +722,26 @@ class LutImageProcessor(context: Context? = null) {
                     "before=${bitmap.colorSpace}, after=${rendered.colorSpace}"
             )
             null
-        } else withContext(glDispatcher) {
+        } else {
             currentCoroutineContext().ensureActive()
             if (!isInitialized || lutLuminanceGainProgram == 0) {
                 PLog.e(TAG, "Cannot create LUT luminance sidecar: GL program unavailable")
                 null
             } else {
-                createLutLuminanceGainMap(bitmap, rendered, luminanceGainDownsample)
+                // A second layer replaces imageTextureId with the first layer's output.
+                val hasBaseline = baselineLayer?.lutConfig != null || baselineLayer?.colorRecipeParams != null
+                val hasCreative = creativeLayer?.lutConfig != null || creativeLayer?.colorRecipeParams != null
+                val preLutTexture = if (rendered !== bitmap && !(hasBaseline && hasCreative)) {
+                    imageTextureId
+                } else {
+                    0
+                }
+                createLutLuminanceGainMap(bitmap, rendered, luminanceGainDownsample, preLutTexture)
             }
         }
-        return LutStackRenderResult(rendered, luminanceGainMap)
+        PLog.d(TAG, "LUT stack with luminance gain size=${bitmap.width}x${bitmap.height} " +
+            "stackMs=$stackMs totalMs=${(System.nanoTime() - startNs) / 1_000_000L}")
+        LutStackRenderResult(rendered, luminanceGainMap)
     }
 
     private fun ColorSpace?.isEncodedSrgbFamily(): Boolean {
@@ -742,6 +754,7 @@ class LutImageProcessor(context: Context? = null) {
         beforeLut: Bitmap,
         afterLut: Bitmap,
         downsample: Int,
+        preLutTexture: Int,
     ): Bitmap? {
         if (beforeLut.width != afterLut.width || beforeLut.height != afterLut.height ||
             beforeLut.width <= 0 || beforeLut.height <= 0
@@ -759,15 +772,23 @@ class LutImageProcessor(context: Context? = null) {
         val outputWidth = ((beforeLut.width + safeDownsample - 1) / safeDownsample).coerceAtLeast(1)
         val outputHeight = ((beforeLut.height + safeDownsample - 1) / safeDownsample).coerceAtLeast(1)
 
-        val textures = IntArray(3)
+        val textures = IntArray(if (preLutTexture == 0) 3 else 2)
         val framebuffers = IntArray(1)
-        GLES30.glGenTextures(3, textures, 0)
+        GLES30.glGenTextures(textures.size, textures, 0)
         GLES30.glGenFramebuffers(1, framebuffers, 0)
         try {
-            uploadLuminanceSidecarInput(textures[0], beforeLut)
-            uploadLuminanceSidecarInput(textures[1], afterLut)
+            val uploadsStartNs = System.nanoTime()
+            val beforeTexture = if (preLutTexture != 0) {
+                preLutTexture
+            } else {
+                textures[2].also { uploadBitmapTexture(it, beforeLut) }
+            }
+            val afterTexture = textures[0]
+            uploadBitmapTexture(afterTexture, afterLut)
+            val uploadsMs = (System.nanoTime() - uploadsStartNs) / 1_000_000L
 
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures[2])
+            val luminanceTexture = textures[1]
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, luminanceTexture)
             GLES30.glTexImage2D(
                 GLES30.GL_TEXTURE_2D,
                 0,
@@ -789,7 +810,7 @@ class LutImageProcessor(context: Context? = null) {
                 GLES30.GL_FRAMEBUFFER,
                 GLES30.GL_COLOR_ATTACHMENT0,
                 GLES30.GL_TEXTURE_2D,
-                textures[2],
+                luminanceTexture,
                 0,
             )
             val framebufferStatus = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
@@ -801,13 +822,13 @@ class LutImageProcessor(context: Context? = null) {
             GLES30.glViewport(0, 0, outputWidth, outputHeight)
             GLES30.glUseProgram(lutLuminanceGainProgram)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures[0])
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, beforeTexture)
             GLES30.glUniform1i(
                 GLES30.glGetUniformLocation(lutLuminanceGainProgram, "uBeforeLutTexture"),
                 0,
             )
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures[1])
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, afterTexture)
             GLES30.glUniform1i(
                 GLES30.glGetUniformLocation(lutLuminanceGainProgram, "uAfterLutTexture"),
                 1,
@@ -823,6 +844,7 @@ class LutImageProcessor(context: Context? = null) {
             val readback = LargeDirectBuffer.allocate(byteCount, "LUT luminance gain RGBA16F")
                 ?: return null
             try {
+                val readStartNs = System.nanoTime()
                 GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
                 GLES30.glReadPixels(
                     0,
@@ -834,6 +856,7 @@ class LutImageProcessor(context: Context? = null) {
                     readback,
                 )
                 checkGlError("readLutLuminanceGainMap")
+                val readSyncMs = (System.nanoTime() - readStartNs) / 1_000_000L
                 readback.position(0)
                 return Bitmap.createBitmap(
                     outputWidth,
@@ -841,26 +864,34 @@ class LutImageProcessor(context: Context? = null) {
                     Bitmap.Config.RGBA_F16,
                     true,
                     ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB),
-                ).also { it.copyPixelsFromBuffer(readback) }
+                ).also {
+                    it.copyPixelsFromBuffer(readback)
+                    PLog.d(TAG, "LUT luminance gain timing size=${outputWidth}x$outputHeight " +
+                        "reusedInput=${preLutTexture != 0} uploadsMs=$uploadsMs readSyncMs=$readSyncMs " +
+                        "readAndBitmapMs=${(System.nanoTime() - readStartNs) / 1_000_000L}")
+                }
             } finally {
                 LargeDirectBuffer.free(readback)
             }
         } finally {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glDeleteFramebuffers(1, framebuffers, 0)
-            GLES30.glDeleteTextures(3, textures, 0)
+            GLES30.glDeleteTextures(textures.size, textures, 0)
         }
     }
 
-    private fun uploadLuminanceSidecarInput(textureId: Int, bitmap: Bitmap) {
+    private fun uploadBitmapTexture(textureId: Int, bitmap: Bitmap) {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
         val uploadBitmap = bitmap.asGlUploadCompatibleBitmap()
-        android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, uploadBitmap, 0)
-        if (uploadBitmap !== bitmap) uploadBitmap.recycle()
+        try {
+            android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, uploadBitmap, 0)
+        } finally {
+            if (uploadBitmap !== bitmap) uploadBitmap.recycle()
+        }
     }
 
     suspend fun applyChromaDenoise(bitmap: Bitmap, strength: Float, sensorIso: Int?): Bitmap =
@@ -1309,17 +1340,7 @@ class LutImageProcessor(context: Context? = null) {
             imageTextureId = textures[0]
         }
 
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, imageTextureId)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-
-        val uploadBitmap = bitmap.asGlUploadCompatibleBitmap()
-        android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, uploadBitmap, 0)
-        if (uploadBitmap !== bitmap) {
-            uploadBitmap.recycle()
-        }
+        uploadBitmapTexture(imageTextureId, bitmap)
     }
 
     private fun Bitmap.asGlUploadCompatibleBitmap(): Bitmap {

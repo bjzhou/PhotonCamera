@@ -2,6 +2,7 @@
 #define PHOTON_JPEG_R_ENCODER_H
 
 #include <array>
+#include <cstddef>
 #include <string>
 
 namespace photon {
@@ -17,9 +18,12 @@ struct JpegRGainmapMetadata {
   bool use_base_color_space = true;
 };
 
-bool packageJpegR(const char *base_jpeg_path, const char *gainmap_jpeg_path,
-                  const char *output_path, int base_color_gamut,
-                  const JpegRGainmapMetadata &metadata, std::string *error);
+bool writeJpegToFd(int output_fd, const unsigned char *data, size_t size);
+
+size_t packageJpegR(unsigned char *base_jpeg, size_t base_size,
+                    unsigned char *gainmap_jpeg, size_t gainmap_size,
+                    int output_fd, int base_color_gamut,
+                    const JpegRGainmapMetadata &metadata, std::string *error);
 
 bool isJpegRFile(const char *path);
 

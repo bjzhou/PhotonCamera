@@ -1167,6 +1167,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
     private var viewModel: GalleryViewModel? = null
     private var selectedPhotoIds: Set<String> = emptySet()
     private var processingPhotos: Map<String, ProcessingPhoto> = emptyMap()
+    private var thumbnailRefreshKeys: Map<String, Long> = emptyMap()
     private var isSelectionMode: Boolean = false
     private var isSelectionEnabled: Boolean = true
     private var aestheticScores: Map<String, Float>? = null
@@ -1199,6 +1200,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
         val oldLoadingMore = this.isLoadingMore
         val oldSelectedPhotoIds = this.selectedPhotoIds
         val oldProcessingPhotos = this.processingPhotos
+        val oldThumbnailRefreshKeys = this.thumbnailRefreshKeys
         val oldIsSelectionMode = this.isSelectionMode
         val oldIsSelectionEnabled = this.isSelectionEnabled
         val oldAestheticScores = this.aestheticScores
@@ -1210,6 +1212,9 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
         this.viewModel = viewModel
         this.selectedPhotoIds = selectedPhotoIds
         this.processingPhotos = processingPhotos
+        // The final thumbnail can replace the placeholder while the capture remains read-only.
+        val thumbnailRefreshKeys = viewModel.photoRefreshKeys.toMap()
+        this.thumbnailRefreshKeys = thumbnailRefreshKeys
         this.isSelectionMode = isSelectionMode
         this.isSelectionEnabled = isSelectionEnabled
         this.aestheticScores = aestheticScores
@@ -1259,6 +1264,8 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
                         val scoreKey = viewModel.aestheticScoreKey(newEntry.photo)
                         wasSelected == isSelected && oldEntry.photo == newEntry.photo &&
                             oldProcessingPhotos[id] == processingPhotos[id] &&
+                            (processingPhotos[id]?.isDisplayReady != true ||
+                                oldThumbnailRefreshKeys[id] == thumbnailRefreshKeys[id]) &&
                             (oldAestheticScores == null) == (aestheticScores == null) &&
                             oldAestheticScores?.get(scoreKey) == aestheticScores?.get(scoreKey)
                     }
@@ -1426,6 +1433,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
                 viewModel.invalidatePreviewCache(photo.id)
             }
             processingPhotoId = processingPhoto?.photo?.id
+            val previewPlaceholder = processingPhoto?.takeUnless { it.isDisplayReady }
             view.bindStatic(
                 photo = photo,
                 viewModel = viewModel,
@@ -1433,11 +1441,11 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
                 isSelectionMode = isSelectionMode && processingPhoto == null,
                 isLandscape = isLandscape,
                 rotationDegrees = rotationDegrees,
-                isProcessing = processingPhoto != null,
+                processingPhoto = processingPhoto,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            view.bindProcessingPreview(processingPhoto)
+            view.bindProcessingPreview(previewPlaceholder)
             val isScored = aestheticScores != null && photo.isImage && processingPhoto == null
             view.bindAestheticScore(
                 if (isScored) aestheticScores?.get(viewModel.aestheticScoreKey(photo)) else null
@@ -1446,7 +1454,8 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
                 viewModel.requestAestheticScore(photo)
                 scoringRequest = photo to viewModel
             }
-            if (processingPhoto == null) {
+            if (previewPlaceholder == null) {
+                view.bindThumbnail(photo.id, processingPhoto?.thumbnail)
                 job = scope.launch {
                     val bitmap = viewModel.getGridThumbnailBitmap(photo)
                     view.bindThumbnail(photo.id, bitmap)
@@ -1534,7 +1543,7 @@ private class GalleryPhotoItemView(context: Context) : FrameLayout(context) {
         isSelectionMode: Boolean,
         isLandscape: Boolean,
         rotationDegrees: Float,
-        isProcessing: Boolean,
+        processingPhoto: ProcessingPhoto?,
         onClick: () -> Unit,
         onLongClick: () -> Unit
     ) {
@@ -1552,9 +1561,13 @@ private class GalleryPhotoItemView(context: Context) : FrameLayout(context) {
         videoDuration.text = photo.getFormattedDuration()
         motionIcon.visibility = if (photo.isMotionPhoto) VISIBLE else GONE
         burstIcon.visibility = if (photo.isBurstPhoto) VISIBLE else GONE
-        val isRawPhoto = !isProcessing && when (viewModel.selectedTab) {
-            GalleryTab.PHOTON -> viewModel.isRawInGallery(photo.id)
-            GalleryTab.SYSTEM -> photo.isSystemRawImage()
+        val isRawPhoto = if (processingPhoto != null) {
+            processingPhoto.isDisplayReady && processingPhoto.isRawSource
+        } else {
+            when (viewModel.selectedTab) {
+                GalleryTab.PHOTON -> viewModel.isRawInGallery(photo.id)
+                GalleryTab.SYSTEM -> photo.isSystemRawImage()
+            }
         }
         rawBadge.visibility = if (photo.isImage && isRawPhoto) VISIBLE else GONE
         rawBadge.text = context.getString(R.string.gallery_raw_badge)

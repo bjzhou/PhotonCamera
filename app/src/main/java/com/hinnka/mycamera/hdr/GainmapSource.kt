@@ -35,6 +35,8 @@ data class GainmapSourceSet(
     val sourceKind: SourceKind,
     val confidence: Float = 1.0f,
     val displayHdrSdrRatio: Float = 0f,
+    val rawHdrSidecarTexture: RawHdrSidecarTexture? = null,
+    val rawHdrSidecarPixels: RawHdrSidecarPixels? = null,
 )
 
 data class GainmapResult(

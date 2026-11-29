@@ -3715,6 +3715,30 @@ void dng_lossless_encoder<simd>::FreqCountSet ()
 			
 			}
 			
+		// Linear RAW commonly provides three interleaved channels.
+		else if (fSrcChannels == 3)
+			{
+			int32 pred0 = predictor [0];
+			int32 pred1 = predictor [1];
+			int32 pred2 = predictor [2];
+
+			for (uint32 col = 0; col < fSrcCols; col++)
+				{
+				const int32 pixel0 = sPtr [0];
+				const int32 pixel1 = sPtr [1];
+				const int32 pixel2 = sPtr [2];
+
+				CountOneDiff ((int16) (pixel0 - pred0), freqCount [0]);
+				CountOneDiff ((int16) (pixel1 - pred1), freqCount [1]);
+				CountOneDiff ((int16) (pixel2 - pred2), freqCount [2]);
+
+				pred0 = pixel0;
+				pred1 = pixel1;
+				pred2 = pixel2;
+				sPtr += fSrcColStep;
+				}
+			}
+
 		// General case.
 			
 		else
@@ -3772,8 +3796,9 @@ void dng_lossless_encoder<simd>::HuffEncode ()
 
 	uint64 bit_buffer = 0;
 	int buffered_bits = 0;
+	const bool useBufferedEncoding = fSrcChannels == 2 || fSrcChannels == 3;
 
-	if (fSrcChannels == 2)
+	if (useBufferedEncoding)
 		{
 		bit_buffer = huffPutBuffer;
 		buffered_bits = (int) huffPutBits;
@@ -3833,6 +3858,34 @@ void dng_lossless_encoder<simd>::HuffEncode ()
 
 			}
 			
+		else if (fSrcChannels == 3)
+			{
+			int32 pred0 = predictor [0];
+			int32 pred1 = predictor [1];
+			int32 pred2 = predictor [2];
+
+			for (uint32 col = 0; col < fSrcCols; col++)
+				{
+				const int32 pixel0 = sPtr [0];
+				const int32 pixel1 = sPtr [1];
+				const int32 pixel2 = sPtr [2];
+
+				buffered_bits = EncodeOneDiffToBuffer ((int16) (pixel0 - pred0), &huffTable [0],
+													 buffered_bits, bit_buffer);
+				buffered_bits = EncodeOneDiffToBuffer ((int16) (pixel1 - pred1), &huffTable [1],
+													 buffered_bits, bit_buffer);
+				buffered_bits = EncodeOneDiffToBuffer ((int16) (pixel2 - pred2), &huffTable [2],
+													 buffered_bits, bit_buffer);
+
+				pred0 = pixel0;
+				pred1 = pixel1;
+				pred2 = pixel2;
+				sPtr += fSrcColStep;
+				}
+
+			buffered_bits = EmitBitsToBuffer (buffered_bits, bit_buffer);
+			}
+
 		// General case.
 			
 		else
@@ -3864,7 +3917,7 @@ void dng_lossless_encoder<simd>::HuffEncode ()
 		
 		}
   
-	if (fSrcChannels == 2)
+	if (useBufferedEncoding)
 		{
 		huffPutBuffer = bit_buffer;
 		huffPutBits = buffered_bits;

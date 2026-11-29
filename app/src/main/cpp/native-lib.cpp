@@ -4268,6 +4268,8 @@ Java_com_hinnka_mycamera_utils_SuperResolutionDngWriter_encodeLosslessJpegNative
   }
 
   try {
+    using Clock = std::chrono::steady_clock;
+    const auto encodeStart = Clock::now();
     dng_memory_stream stream(gDefaultDNGMemoryAllocator);
     DoEncodeLosslessJPEG(reinterpret_cast<const uint16 *>(rawPtr),
                          static_cast<uint32>(height),
@@ -4277,6 +4279,7 @@ Java_com_hinnka_mycamera_utils_SuperResolutionDngWriter_encodeLosslessJpegNative
                          static_cast<int32>(rowStep),
                          static_cast<int32>(colStep),
                          stream);
+    const auto flattenStart = Clock::now();
     AutoPtr<dng_memory_block> block(
         stream.AsMemoryBlock(gDefaultDNGMemoryAllocator));
     if (!block.Get() || block->LogicalSize() == 0) {
@@ -4288,6 +4291,7 @@ Java_com_hinnka_mycamera_utils_SuperResolutionDngWriter_encodeLosslessJpegNative
            block->LogicalSize());
       return nullptr;
     }
+    const auto jniCopyStart = Clock::now();
     auto size = static_cast<jsize>(block->LogicalSize());
     jbyteArray result = env->NewByteArray(size);
     if (!result) {
@@ -4297,6 +4301,13 @@ Java_com_hinnka_mycamera_utils_SuperResolutionDngWriter_encodeLosslessJpegNative
     env->SetByteArrayRegion(
         result, 0, size,
         reinterpret_cast<const jbyte *>(block->Buffer()));
+    const auto jniCopyEnd = Clock::now();
+    LOGI("DNG lossless JPEG timing size=%dx%d channels=%d bytes=%d "
+         "encodeMs=%.2f flattenMs=%.2f jniCopyMs=%.2f",
+         width, height, samplesPerPixel, size,
+         std::chrono::duration<double, std::milli>(flattenStart - encodeStart).count(),
+         std::chrono::duration<double, std::milli>(jniCopyStart - flattenStart).count(),
+         std::chrono::duration<double, std::milli>(jniCopyEnd - jniCopyStart).count());
     return result;
   } catch (const std::exception &e) {
     LOGE("encodeLosslessJpegNative: exception: %s", e.what());
