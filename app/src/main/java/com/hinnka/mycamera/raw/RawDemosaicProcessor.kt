@@ -3312,6 +3312,7 @@ class RawDemosaicProcessor {
                             statsBounds = processingBounds,
                             rendererBaselineExposureEv = initialBaselineExposureEv +
                                 dcpBaselineExposureOffsetEv,
+                            hdrNetMaxRatio = captureHdrNetMaxRatio,
                             colorCorrectionMatrix = linearColorCorrectionMatrix,
                             warpRectilinear = null,
                         )
@@ -3425,6 +3426,9 @@ class RawDemosaicProcessor {
                         " finalShortGain=${regeneratedPhotonPgtm.sourceToShortGain}",
                 )
             } else if (regenerateQualcommAdrcPgtm) {
+                val maxHdrRatio = ContentRepository.getInstance(context)
+                    .userPreferencesRepository.userPreferences.firstOrNull()?.mlAeMaxHdrRatio
+                    ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
                 val regeneratedQualcommPgtm = generateProfileGainTableMapOnGpu(
                     mode = DngPhotonProfileGainTableAlgorithm.Mode.QUALCOMM_ADRC,
                     context = context.applicationContext,
@@ -3437,6 +3441,7 @@ class RawDemosaicProcessor {
                     statsBounds = outputSourceBounds,
                     rendererBaselineExposureEv = actualMetadata.baselineExposure +
                         dcpBaselineExposureOffsetOrZero(activeDcpRenderPlan),
+                    hdrNetMaxRatio = maxHdrRatio,
                     colorCorrectionMatrix = linearColorCorrectionMatrix,
                     warpRectilinear = null,
                 )

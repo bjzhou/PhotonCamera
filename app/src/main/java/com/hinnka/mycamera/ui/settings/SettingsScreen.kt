@@ -2182,6 +2182,8 @@ fun SettingsScreen(
                             levels = listOf(
                                 RawAdaptiveExposureMode.PHOTON_HDR to
                                     stringResource(R.string.settings_raw_adaptive_exposure_mode_photon_hdr),
+                                RawAdaptiveExposureMode.QUALCOMM_ADRC to
+                                    stringResource(R.string.settings_raw_adaptive_exposure_mode_qualcomm_adrc),
                                 RawAdaptiveExposureMode.OFF to
                                     stringResource(R.string.video_option_off),
                             ),
@@ -2189,7 +2191,7 @@ fun SettingsScreen(
                             onLevelSelected = { rawAdaptiveExposureMode = it },
                         )
 
-                        if (rawAdaptiveExposureMode.usesPhotonHdr) {
+                        if (rawAdaptiveExposureMode != RawAdaptiveExposureMode.OFF) {
                             HorizontalDivider(
                                 color = Color.White.copy(alpha = 0.1f),
                                 modifier = Modifier.padding(vertical = 12.dp)

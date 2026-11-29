@@ -2,6 +2,7 @@ package com.hinnka.mycamera.lut
 
 import android.opengl.GLES30
 import android.opengl.GLES31
+import com.hinnka.mycamera.raw.DngQualcommAdrcPgtm
 import com.hinnka.mycamera.raw.RawGlesProgram
 import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.utils.PLog
@@ -10,23 +11,28 @@ import com.hinnka.mycamera.utils.PLog
 internal class RawAdrcPreviewTmcGl {
     private var program = 0
     private var exposureUniform = -1
+    private var exposureTextureUniform = -1
     private var initializationFailed = false
+    /** RGBA: GTM gain, LTM scale, baseline-to-short gain, and diagnostics/highlight controls. */
     var curveTexture = 0
         private set
 
-    fun prepare(statisticsBuffer: Int, metadata: RawMetadata): Boolean {
-        if (statisticsBuffer == 0 || !initialize()) return false
+    fun prepare(statisticsBuffer: Int, exposureTexture: Int, baselineGain: Float, metadata: RawMetadata): Boolean {
+        if (statisticsBuffer == 0 || exposureTexture == 0 || !baselineGain.isFinite() || baselineGain <= 0f) {
+            return false
+        }
 
-        val shutterMs = if (metadata.shutterSpeed > 0L) metadata.shutterSpeed / 1_000_000.0 else 10.0
-        val aperture = metadata.aperture.takeIf { it.isFinite() && it > 0f } ?: 1.8f
-        val iso = metadata.iso.takeIf { it > 0 } ?: 100
-        val apertureScale = 1.8 / aperture
-        // Physical exposure uses shutter × ISO / aperture², expressed at ISO 100 and f/1.8.
-        val exposureMs = (shutterMs * (iso / 100.0) * apertureScale * apertureScale).toFloat()
-        if (!exposureMs.isFinite() || exposureMs <= 0f) return false
+        // The low-light tone tuning is calibrated to milliseconds at ISO 100 and f/1.8.
+        val apertureScale = 1.8 / metadata.aperture
+        val exposureMs = (metadata.shutterSpeed / 1_000_000.0 *
+            (metadata.iso / 100.0) * apertureScale * apertureScale).toFloat()
+        if (!exposureMs.isFinite() || exposureMs <= 0f || !initialize()) return false
         GLES31.glUseProgram(program)
-        val compensationEv = metadata.exposureCompensation.takeIf(Float::isFinite)?.coerceIn(-3f, 3f) ?: 0f
-        GLES31.glUniform2f(exposureUniform, exposureMs, compensationEv)
+        GLES31.glUniform2f(exposureUniform, exposureMs, baselineGain)
+        GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, exposureTexture)
+        GLES31.glBindSampler(0, 0)
+        GLES31.glUniform1i(exposureTextureUniform, 0)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, statisticsBuffer)
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
         GLES31.glBindImageTexture(0, curveTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
@@ -34,6 +40,7 @@ internal class RawAdrcPreviewTmcGl {
         GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
         val error = GLES30.glGetError()
         if (error != GLES30.GL_NO_ERROR) {
             PLog.e("RawAdrcTmc12", "TMC12/GTM/LTM curve dispatch failed: GL error $error")
@@ -47,6 +54,7 @@ internal class RawAdrcPreviewTmcGl {
     fun reset() {
         program = 0
         exposureUniform = -1
+        exposureTextureUniform = -1
         curveTexture = 0
         initializationFailed = false
     }
@@ -90,11 +98,15 @@ internal class RawAdrcPreviewTmcGl {
 
         GLES31.glUseProgram(program)
         exposureUniform = GLES31.glGetUniformLocation(program, "uExposure")
+        exposureTextureUniform = GLES31.glGetUniformLocation(program, "uModelExposure")
         GLES31.glUniform4iv(GLES31.glGetUniformLocation(program, "uCodeTables[0]"), CODE_TABLES.size / 4, CODE_TABLES, 0)
         return true
     }
 
-    private companion object {
+    companion object {
+        const val MAX_TONE_GAIN = 5f
+        const val HIGHLIGHT_SLOPE_INDEX = DngQualcommAdrcPgtm.DIAGNOSTIC_COUNT
+        const val HIGHLIGHT_LIMIT_INDEX = HIGHLIGHT_SLOPE_INDEX + 1
         private val CODE_TABLES = RAW_ADRC_CAMX_GTM_X + RAW_ADRC_CAMX_GAMMA16 + intArrayOf(0, 0)
         private val COMPUTE_SHADER = """#version 310 es
             precision highp float;
@@ -107,6 +119,7 @@ internal class RawAdrcPreviewTmcGl {
                 float rawHist[1024];
             };
             layout(rgba32f, binding = 0) writeonly uniform highp image2D uCurves;
+            uniform highp sampler2D uModelExposure;
             uniform vec2 uExposure;
             uniform ivec4 uCodeTables[33];
             const int GTM_OFFSET = 0;
@@ -114,7 +127,7 @@ internal class RawAdrcPreviewTmcGl {
             const int HISTOGRAM_BINS = 1024;
             const int BINS_PER_LANE = 8;
             const float SENSOR_FULL_SCALE = 16383.0;
-            const float MAX_ADRC_GAIN = 5.0;
+            const float MAX_ADRC_GAIN = $MAX_TONE_GAIN;
             shared vec4 sums[128];
             shared float prefixes[128];
             shared vec2 knots[5];
@@ -122,7 +135,8 @@ internal class RawAdrcPreviewTmcGl {
             shared vec2 percentages;
             shared float gtmGain[65];
             shared float ltmScale[65];
-            shared float diagnostics[8];
+            shared float diagnostics[$HIGHLIGHT_SLOPE_INDEX];
+            shared float baselineToShort;
 
             float tableCode(int offset, int point) {
                 int index = offset + point;
@@ -170,32 +184,22 @@ internal class RawAdrcPreviewTmcGl {
                 return (float(low) + (code - first) / (next - first)) / 64.0;
             }
 
-            struct CaptureExposure {
+            struct ToneControls {
                 float gain;
                 float darkBoost;
                 float lowLight;
             };
 
-            // Fit the 64×64 ML AE long target to actual GPU moments from 1,495
-            // exposure and crop variants of five RAW replays. The intercept includes the median
-            // calibration from the original frames to the shared ADRC rendering target.
-            CaptureExposure meterExposure() {
-                float exposureMs = max(uExposure.x, 0.01);
-                float geometric = max(metering.x, 1e-4);
-                float mean = max(metering.y, max(exposureMs * 1e-6, 1e-7));
-                float scene = min(log2(1000.0 * geometric / exposureMs), -4.2304);
-                float meanContrastEv = clamp(log2(mean / geometric), 0.0, 2.2242);
-                float logDeviationEv = min(metering.z, 2.1114);
-                float targetEv = -3.743621 + 0.369458 * scene - 1.340347 * meanContrastEv +
-                    1.361403 * logDeviationEv;
-
-                float targetExposureMs = exposureMs * exp2(targetEv) / geometric;
-                float gain = clamp(targetExposureMs * exp2(uExposure.y) / exposureMs, 1.0, MAX_ADRC_GAIN);
+            ToneControls toneControls(vec3 exposure) {
+                float gain = clamp(exposure.y, 1.0, MAX_ADRC_GAIN);
+                float targetExposureMs = uExposure.x * exposure.z;
                 float targetLux = 260.57 + 23.45 * log2(max(targetExposureMs, 0.01) / 22.22);
                 float lowLight = smoothstep(360.0, 420.0, targetLux);
 
-                // The curve may still lift deep shadows in a high-contrast scene.
-                // An integrated moment keeps a small highlight's effect proportional to its area.
+                // The integrated contrast controls shadow shaping within the tone curve.
+                float geometric = max(metering.x, 1e-4);
+                float mean = max(metering.y, 1e-7);
+                float meanContrastEv = clamp(log2(mean / geometric), 0.0, 2.2242);
                 float contrast = 1.0 - exp2(-meanContrastEv);
                 float darkBoost = 1.0 + 0.25 * contrast * contrast * (1.0 - 0.65 * lowLight);
                 diagnostics[0] = gain;
@@ -205,7 +209,9 @@ internal class RawAdrcPreviewTmcGl {
                 diagnostics[5] = metering.x;
                 diagnostics[6] = exposurePercentiles.x;
                 diagnostics[7] = exposurePercentiles.w;
-                return CaptureExposure(gain, darkBoost, lowLight);
+                diagnostics[8] = exposure.x;
+                diagnostics[9] = exposure.z;
+                return ToneControls(gain, darkBoost, lowLight);
             }
 
             float srgbToLinear(float x) {
@@ -235,10 +241,10 @@ internal class RawAdrcPreviewTmcGl {
                 slopes[4] = endpointSlope(vec2(lengths[3], lengths[2]), vec2(deltas[3], deltas[2]));
             }
 
-            void calculateKnots(CaptureExposure exposure, vec2 darkStats, vec2 brightStats, float logAverage) {
+            void calculateKnots(ToneControls controls, vec2 darkStats, vec2 brightStats, float logAverage) {
                 // Use the capture tuning for the anchor knees and LTM split.
-                float lift = exposure.gain;
-                float darkGain = min(lift * exposure.darkBoost, MAX_ADRC_GAIN);
+                float lift = controls.gain;
+                float darkGain = min(lift * controls.darkBoost, MAX_ADRC_GAIN);
                 float midGain = pow(darkGain, 0.80);
                 float brightGain = pow(lift, 0.30);
                 vec3 anchor = vec3(0.06, 0.20, 0.58);
@@ -248,7 +254,7 @@ internal class RawAdrcPreviewTmcGl {
                 float darkLuma = darkStats.y > 1e-6 ? exp(darkStats.x / darkStats.y) : 350.0;
                 float midLuma = exp(logAverage);
                 float brightLuma = brightStats.y > 1e-6 ? exp(brightStats.x / brightStats.y) : 8000.0;
-                float target = srgbToLinear(0.55 - 0.15 * exposure.lowLight);
+                float target = srgbToLinear(0.55 - 0.15 * controls.lowLight);
                 float sceneKey = clamp(2.0 * log(midLuma + 1.0) / log(SENSOR_FULL_SCALE + 1.0) - 1.0, -1.0, 1.0);
                 float adaptiveTarget = target * pow(sceneKey > 0.0 ? 1.5 : 2.0, sceneKey * 0.30);
                 float histGain = clamp(adaptiveTarget / max(midLuma / SENSOR_FULL_SCALE, 1e-3),
@@ -354,8 +360,10 @@ internal class RawAdrcPreviewTmcGl {
                 }
 
                 if (lane == 0) {
+                    vec3 exposure = texelFetch(uModelExposure, ivec2(0), 0).rgb;
+                    baselineToShort = exposure.x / uExposure.y;
                     vec4 histogramMoments = sums[0];
-                    calculateKnots(meterExposure(), histogramMoments.xy, histogramMoments.zw, prefixes[0] / countTotal);
+                    calculateKnots(toneControls(exposure), histogramMoments.xy, histogramMoments.zw, prefixes[0] / countTotal);
                 }
                 barrier();
 
@@ -387,10 +395,13 @@ internal class RawAdrcPreviewTmcGl {
                 }
                 barrier();
                 if (lane <= 64) {
-                    float diagnostic = lane < 8 ? diagnostics[lane] : 0.0;
-                    if (lane == 8) diagnostic = clamp(slopes[4], 0.08, 1.0);
-                    if (lane == 9) diagnostic = 1.0 + 0.25 * smoothstep(1.05, 3.0, metering.w);
-                    imageStore(uCurves, ivec2(lane, 0), vec4(gtmGain[lane], ltmScale[lane], MAX_ADRC_GAIN, diagnostic));
+                    float extra = 0.0;
+                    if (lane < $HIGHLIGHT_SLOPE_INDEX) extra = diagnostics[lane];
+                    if (lane == $HIGHLIGHT_SLOPE_INDEX) extra = clamp(slopes[4], 0.08, 1.0);
+                    if (lane == $HIGHLIGHT_LIMIT_INDEX) {
+                        extra = 1.0 + 0.25 * smoothstep(1.05, 3.0, metering.w * baselineToShort);
+                    }
+                    imageStore(uCurves, ivec2(lane, 0), vec4(gtmGain[lane], ltmScale[lane], baselineToShort, extra));
                 }
             }
         """.trimIndent()

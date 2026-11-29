@@ -3,8 +3,9 @@ package com.hinnka.mycamera.raw
 /**
  * The mutually exclusive capture/development modes for adaptive RAW exposure handling.
  *
- * [QUALCOMM_ADRC] runs scene-linear Qualcomm ADRC/TMC12 and multi-scale Guided Filter LTM.
- * [PHOTON_HDR] is the default and uses GPU exposure metering with HDRNet bilateral tone mapping.
+ * [QUALCOMM_ADRC] and [PHOTON_HDR] share Fast Moments exposure metering.
+ * [QUALCOMM_ADRC] applies scene-linear TMC12 and multi-scale Guided Filter LTM.
+ * [PHOTON_HDR] is the default and applies HDRNet bilateral tone mapping.
  * [OFF] disables adaptive exposure and local tone mapping.
  */
 enum class RawAdaptiveExposureMode(val persistedValue: String) {

@@ -302,7 +302,7 @@
     <string name="settings_hdr_plus_short_frame_ev">Exposición corta</string>
     <string name="settings_hdr_plus_short_frame_ev_description">Ajuste con respecto a la exposición normal para conservar las altas luces.</string>
     <string name="settings_ml_ae_max_hdr_ratio">Límite de la relación HDR</string>
-    <string name="settings_ml_ae_max_hdr_ratio_description">Relación máxima entre la exposición larga y la corta en el modo de exposición automática con aprendizaje automático. El límite puede reducirse al detectar un rostro grande en el encuadre.</string>
+    <string name="settings_ml_ae_max_hdr_ratio_description">Limita la relación entre la exposición larga y la corta al equilibrar las exposiciones objetivo calculadas por el modelo.</string>
     <string name="settings_use_live_photo">Foto en movimiento</string>
     <string name="settings_use_live_photo_description">Graba un vídeo corto junto a la foto para darle movimiento.</string>
     <string name="settings_develop_animation">Animación de revelado</string>

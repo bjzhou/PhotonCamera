@@ -6,10 +6,11 @@ import com.hinnka.mycamera.raw.DngPhotonProfileGainTableGenerator
 import com.hinnka.mycamera.raw.RawGlesProgram
 import com.hinnka.mycamera.utils.PLog
 
-/** Reduces the current RAW preview into the HDR AEC and TMC12 statistics on the render context. */
+/** Reduces the current RAW frame into TMC12 and PGTM statistics on the render context. */
 internal class RawAdrcPreviewStatsGl {
     private data class CollectUniforms(
         val source: Int,
+        val exposure: Int,
         val sourceSize: Int,
         val baselineGain: Int,
         val linearSrgbGreen: Int,
@@ -22,6 +23,7 @@ internal class RawAdrcPreviewStatsGl {
     private var clearProgram = 0
     private var collectProgram = 0
     private var reduceProgram = 0
+    private var reduceExposureUniform = -1
     private var collectUniforms: CollectUniforms? = null
     private var histogramBuffer = 0
     private var tileBuffer = 0
@@ -32,8 +34,8 @@ internal class RawAdrcPreviewStatsGl {
         private set
 
     /**
-     * std430: (RAW geometric luma, RAW mean luma, RAW log-luma deviation in EV, baseline-adjusted PGTM peak),
-     * (p05, p50, p95, p99.2) in the baseline-adjusted PGTM domain, then CamX BHist counts.
+     * std430: (RAW geometric luma, RAW mean luma, short gain, baseline-adjusted PGTM peak),
+     * (p05, p50, p95, p99.2) in the baseline-adjusted PGTM domain, then short-exposure CamX BHist counts.
      */
     var statisticsBuffer = 0
         private set
@@ -44,16 +46,22 @@ internal class RawAdrcPreviewStatsGl {
         height: Int,
         baselineGain: Float,
         profileToLinearSrgb: FloatArray,
+        exposureTexture: Int,
         faceRects: List<RectF> = emptyList(),
-    ): Boolean = prepare(sourceTexture, width, height, baselineGain, profileToLinearSrgb, faceRects, boxedSource = false)
+    ): Boolean = prepare(
+        sourceTexture, width, height, baselineGain, profileToLinearSrgb, exposureTexture, faceRects, boxedSource = false,
+    )
 
     /** A capture applies crop, warp and color correction while box-reducing, storing the peak in alpha. */
     fun prepareCapture(
         sourceTexture: Int,
         baselineGain: Float,
         profileToLinearSrgb: FloatArray,
+        exposureTexture: Int,
         faceRects: List<RectF> = emptyList(),
-    ): Boolean = prepare(sourceTexture, WIDTH, HEIGHT, baselineGain, profileToLinearSrgb, faceRects, boxedSource = true)
+    ): Boolean = prepare(
+        sourceTexture, WIDTH, HEIGHT, baselineGain, profileToLinearSrgb, exposureTexture, faceRects, boxedSource = true,
+    )
 
     private fun prepare(
         sourceTexture: Int,
@@ -61,10 +69,11 @@ internal class RawAdrcPreviewStatsGl {
         height: Int,
         baselineGain: Float,
         profileToLinearSrgb: FloatArray,
+        exposureTexture: Int,
         faceRects: List<RectF>,
         boxedSource: Boolean,
     ): Boolean {
-        if (sourceTexture == 0 || width <= 0 || height <= 0 || baselineGain <= 0f ||
+        if (sourceTexture == 0 || exposureTexture == 0 || width <= 0 || height <= 0 || baselineGain <= 0f ||
             !baselineGain.isFinite() || profileToLinearSrgb.size != 9 || !initialize()
         ) return false
         val uniforms = checkNotNull(collectUniforms)
@@ -81,6 +90,10 @@ internal class RawAdrcPreviewStatsGl {
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, sourceTexture)
         GLES31.glBindSampler(0, 0)
         GLES31.glUniform1i(uniforms.source, 0)
+        GLES31.glActiveTexture(GLES31.GL_TEXTURE1)
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, exposureTexture)
+        GLES31.glBindSampler(1, 0)
+        GLES31.glUniform1i(uniforms.exposure, 1)
         GLES31.glUniform2i(uniforms.sourceSize, width, height)
         GLES31.glUniform1f(uniforms.baselineGain, baselineGain)
         GLES31.glUniform3fv(uniforms.linearSrgbGreen, 1, profileToLinearSrgb, 3)
@@ -108,11 +121,14 @@ internal class RawAdrcPreviewStatsGl {
         )
 
         GLES31.glUseProgram(reduceProgram)
+        GLES31.glUniform1i(reduceExposureUniform, 1)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, statisticsBuffer)
         GLES31.glDispatchCompute(1, 1, 1)
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
 
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA16F)
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
+        GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, 0)
@@ -153,6 +169,7 @@ internal class RawAdrcPreviewStatsGl {
         }
         collectUniforms = CollectUniforms(
             GLES31.glGetUniformLocation(collectProgram, "uSource"),
+            GLES31.glGetUniformLocation(collectProgram, "uExposure"),
             GLES31.glGetUniformLocation(collectProgram, "uSourceSize"),
             GLES31.glGetUniformLocation(collectProgram, "uBaselineGain"),
             GLES31.glGetUniformLocation(collectProgram, "uLinearSrgbGreen"),
@@ -160,6 +177,7 @@ internal class RawAdrcPreviewStatsGl {
             GLES31.glGetUniformLocation(collectProgram, "uFaceCount"),
             GLES31.glGetUniformLocation(collectProgram, "uFaces[0]"),
         )
+        reduceExposureUniform = GLES31.glGetUniformLocation(reduceProgram, "uExposure")
 
         val buffers = IntArray(3)
         GLES31.glGenBuffers(buffers.size, buffers, 0)
@@ -206,6 +224,7 @@ internal class RawAdrcPreviewStatsGl {
         clearProgram = 0
         collectProgram = 0
         reduceProgram = 0
+        reduceExposureUniform = -1
         collectUniforms = null
         histogramBuffer = 0
         tileBuffer = 0
@@ -263,6 +282,7 @@ internal class RawAdrcPreviewStatsGl {
             layout(std430, binding = 1) writeonly buffer Tiles { vec4 tiles[]; };
 
             uniform sampler2D uSource;
+            uniform sampler2D uExposure;
             uniform ivec2 uSourceSize;
             uniform float uBaselineGain;
             uniform vec3 uLinearSrgbGreen;
@@ -306,49 +326,47 @@ internal class RawAdrcPreviewStatsGl {
                 const ivec2 profileSize = ivec2($WIDTH, $HEIGHT);
                 ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
                 float peak = 0.0;
-                vec3 profileRgb;
+                vec3 profileMean;
                 if (uBoxedSource) {
                     vec4 sampleValue = texelFetch(uSource, cell, 0);
                     peak = sampleValue.a;
-                    profileRgb = peak < 0.0 ? vec3(0.0) : sampleValue.rgb;
+                    profileMean = peak < 0.0 ? vec3(0.0) : sampleValue.rgb;
                 } else {
                     ivec2 start = cell * uSourceSize / profileSize;
                     ivec2 end = max((cell + 1) * uSourceSize / profileSize, start + 1);
                     vec3 sum = vec3(0.0);
                     for (int y = start.y; y < end.y; ++y) {
                         for (int x = start.x; x < end.x; ++x) {
-                            vec3 rgb = max(texelFetch(uSource, ivec2(x, y), 0).rgb, vec3(0.0));
+                            vec3 rgb = texelFetch(uSource, ivec2(x, y), 0).rgb;
                             sum += rgb;
-                            peak = max(peak, pgtmIntensity(rgb));
+                            peak = max(peak, pgtmIntensity(max(rgb, vec3(0.0))));
                         }
                     }
                     ivec2 extent = end - start;
-                    profileRgb = sum / float(extent.x * extent.y);
+                    profileMean = sum / float(extent.x * extent.y);
                 }
+                vec3 profileRgb = max(profileMean, vec3(0.0));
                 imageStore(uProfile, cell, vec4(profileRgb, 1.0));
 
-                vec3 meteringRgb = profileRgb * uBaselineGain;
-                // Fit and runtime meter the captured signal before the renderer's exposure adjustment.
                 float luma = dot(profileRgb, vec3(0.2126, 0.7152, 0.0722));
-                float intensity = pgtmIntensity(meteringRgb);
+                float intensity = pgtmIntensity(profileRgb) * uBaselineGain;
                 vec2 uv = (vec2(cell) + 0.5) / vec2(profileSize);
                 vec2 center = uv - 0.5;
                 float faceWeight = faceWeightAt(uv);
                 float weight = 0.45 + 0.55 * exp(-dot(center, center) / (2.0 * 0.36 * 0.36)) + 3.0 * faceWeight;
                 float logLuma = log2(luma + 0.0001);
                 uint lane = gl_LocalInvocationIndex;
-                tileMoments[lane] = weight * vec4(logLuma, 1.0, luma, logLuma * logLuma);
+                tileMoments[lane] = weight * vec4(logLuma, 1.0, luma, 0.0);
                 tilePeaks[lane] = peak;
 
                 int tile = int(gl_WorkGroupID.y) * $GROUPS_X + int(gl_WorkGroupID.x);
                 int shardOffset = (tile % $HIST_SHARDS) * $HIST_BINS;
-                // Camera2's RAW preview does not expose the ISP Bayer GR BHist. Calibrated
-                // linear green supplies its samples using the CamX 14-bit bin boundaries.
-                int bin = bayerHistogramBin(dot(meteringRgb, uLinearSrgbGreen));
+                // Calibrated green at the model's short exposure approximates the Bayer GR BHist.
+                float shortGain = texelFetch(uExposure, ivec2(0), 0).r;
+                int bin = bayerHistogramBin(dot(profileMean, uLinearSrgbGreen) * shortGain);
                 atomicAdd(counts[shardOffset + bin], 1u);
 
-                // Still metering measures PGTM intensity and carries highlights
-                // above the normalized sensor range, so use its own distribution.
+                // PGTM intensity uses the renderer's domain and includes highlights above white.
                 float key = log2(max(intensity, exp2($QUANTILE_MIN_EV)));
                 int intensityBin = clamp(int((key - $QUANTILE_MIN_EV) * (float($HIST_BINS) / $QUANTILE_EV_SPAN)),
                     0, $HIST_BINS - 1);
@@ -382,6 +400,7 @@ internal class RawAdrcPreviewStatsGl {
                 vec4 exposurePercentiles;
                 float rawHist[$HIST_BINS];
             };
+            uniform highp sampler2D uExposure;
 
             shared vec4 moments[$REDUCE_GROUP_SIZE];
             shared float peaks[$REDUCE_GROUP_SIZE];
@@ -468,8 +487,8 @@ internal class RawAdrcPreviewStatsGl {
                 if (lane == 0) {
                     vec4 total = moments[0];
                     float logMean = total.x / total.y;
-                    float deviation = sqrt(max(total.w / total.y - logMean * logMean, 0.0));
-                    metering = vec4(exp2(logMean), total.z / total.y, deviation, peaks[0]);
+                    float shortGain = texelFetch(uExposure, ivec2(0), 0).r;
+                    metering = vec4(exp2(logMean), total.z / total.y, shortGain, peaks[0]);
                     exposurePercentiles = vec4(percentiles[0], percentiles[1], percentiles[2], percentiles[3]);
                 }
             }

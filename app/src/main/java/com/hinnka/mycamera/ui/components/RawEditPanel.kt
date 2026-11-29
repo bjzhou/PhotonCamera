@@ -162,6 +162,8 @@ fun RawEditPanel(
             val modeOptions = listOf(
                 RawAdaptiveExposureMode.PHOTON_HDR.persistedValue to
                     stringResource(R.string.settings_raw_adaptive_exposure_mode_photon_hdr),
+                RawAdaptiveExposureMode.QUALCOMM_ADRC.persistedValue to
+                    stringResource(R.string.settings_raw_adaptive_exposure_mode_qualcomm_adrc),
                 RawAdaptiveExposureMode.OFF.persistedValue to
                     stringResource(R.string.video_option_off),
             )

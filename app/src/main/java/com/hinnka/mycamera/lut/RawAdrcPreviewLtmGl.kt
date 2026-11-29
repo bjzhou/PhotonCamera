@@ -242,6 +242,10 @@ internal class RawAdrcPreviewLtmGl {
             uniform float uBaselineGain;
             const float GUIDE_FLOOR = 1.0e-4;
 
+            float baselineToShort() {
+                return texelFetch(uTone, ivec2(0), 0).b;
+            }
+
             float profileIntensity(vec3 rgb) {
                 vec3 p = max(rgb * uBaselineGain, vec3(0.0));
                 return dot(p, vec3(${w[0]}, ${w[1]}, ${w[2]})) +
@@ -325,7 +329,8 @@ internal class RawAdrcPreviewLtmGl {
                 if (index >= length) return vec4(0.0);
                 vec4 value = texelFetch(uSource, pixel(index), 0);
                 if (uStage != 0) return value;
-                float signal = log(encodeGamma16(applyGtm(profileIntensity(value.rgb))) + GUIDE_FLOOR);
+                float intensity = profileIntensity(value.rgb) * baselineToShort();
+                float signal = log(encodeGamma16(applyGtm(intensity)) + GUIDE_FLOOR);
                 return vec4(signal, signal * signal, signal, signal * signal);
             }
 
@@ -403,8 +408,11 @@ internal class RawAdrcPreviewLtmGl {
 
             uniform highp sampler2D uGuide;
 
-            float adrcOutputGain(float intensity, vec2 uv, float maxToneGain) {
-                if (intensity <= 0.0) return 1.0;
+            float adrcOutputGain(float baselineIntensity, vec2 uv) {
+                if (baselineIntensity <= 0.0) return 1.0;
+                const float maxToneGain = ${RawAdrcPreviewTmcGl.MAX_TONE_GAIN};
+                float shortScale = baselineToShort();
+                float intensity = baselineIntensity * shortScale;
                 float mappedIntensity;
                 if (intensity < 1.0) {
                     float postGtm = applyGtm(intensity);
@@ -415,15 +423,15 @@ internal class RawAdrcPreviewLtmGl {
                     float maxMapped = min(intensity * maxToneGain, 1.0);
                     mappedIntensity = clamp(mapped, intensity * 0.05, maxMapped);
                 } else {
-                    float slope = texelFetch(uTone, ivec2(8, 0), 0).a;
-                    float clipLimit = texelFetch(uTone, ivec2(9, 0), 0).a;
+                    float slope = texelFetch(uTone, ivec2(${RawAdrcPreviewTmcGl.HIGHLIGHT_SLOPE_INDEX}, 0), 0).a;
+                    float clipLimit = texelFetch(uTone, ivec2(${RawAdrcPreviewTmcGl.HIGHLIGHT_LIMIT_INDEX}, 0), 0).a;
                     float headroom = clipLimit - 1.0;
                     if (headroom <= 0.0001) headroom = 0.15;
                     mappedIntensity = 1.0 + headroom * (1.0 - exp(-(intensity - 1.0) * slope / headroom));
                 }
                 // Share the DNG profile's scalar Gamma15 mapping for all RGB channels.
-                return clamp(applyQualcommGamma(mappedIntensity) / intensity, 1.0 / 4096.0,
-                    min(4096.0, maxToneGain * 1.25));
+                return clamp(min(applyQualcommGamma(mappedIntensity) / baselineIntensity,
+                    maxToneGain * 1.25 * shortScale), 1.0 / 4096.0, 4096.0);
             }
         """.trimIndent()
 
@@ -440,7 +448,7 @@ internal class RawAdrcPreviewLtmGl {
             void main() {
                 vec4 source = texture(uSource, vTexCoord);
                 float intensity = profileIntensity(source.rgb);
-                float gain = adrcOutputGain(intensity, vTexCoord, texelFetch(uTone, ivec2(0, 0), 0).b);
+                float gain = adrcOutputGain(intensity, vTexCoord);
                 outColor = vec4(source.rgb * gain, source.a);
             }
         """.trimIndent()

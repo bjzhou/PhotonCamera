@@ -7,6 +7,7 @@ import kotlin.math.ceil
 internal object DngQualcommAdrcPgtm {
     const val GRID_WIDTH = 64
     const val GRID_HEIGHT = 48
+    const val DIAGNOSTIC_COUNT = 10
     private const val BASE_TABLE_POINTS = 257
     const val MAX_TABLE_POINTS = 4096
 
@@ -21,21 +22,25 @@ internal object DngQualcommAdrcPgtm {
         val weightedLogAvgLuma: Float,
         val lumaP05: Float,
         val lumaP992: Float,
+        val shortGain: Float,
+        val longGain: Float,
     )
 
-    fun layout(maxLinearIntensity: Float, maxTextureSize: Int): Layout? {
-        if (!maxLinearIntensity.isFinite() || maxLinearIntensity < 0f || maxTextureSize < GRID_WIDTH * GRID_HEIGHT) {
-            return null
-        }
-        // Extend the table's intensity axis above white to cover the RAW highlight range.
+    fun layout(maxLinearIntensity: Float, shortGain: Float, maxTextureSize: Int): Layout? {
+        if (!maxLinearIntensity.isFinite() || maxLinearIntensity < 0f ||
+            !shortGain.isFinite() || shortGain <= 0f || maxTextureSize < GRID_WIDTH * GRID_HEIGHT
+        ) return null
+
+        // Sample the short-exposure curve at the usual density and extend its axis to the RAW peak.
         val pointLimit = minOf(maxTextureSize, MAX_TABLE_POINTS)
+        val pointsPerRawIntensity = BASE_TABLE_POINTS.toDouble() * shortGain
         val requiredPoints = maxOf(
             BASE_TABLE_POINTS.toDouble(),
-            ceil(maxLinearIntensity.toDouble() * BASE_TABLE_POINTS) + 1.0,
+            ceil(maxLinearIntensity * pointsPerRawIntensity) + 1.0,
         )
         val pointCount = minOf(requiredPoints, pointLimit.toDouble()).toInt()
         val rangeScale = if (requiredPoints <= pointLimit) {
-            BASE_TABLE_POINTS.toFloat() / pointCount
+            (pointsPerRawIntensity / pointCount).toFloat()
         } else {
             ((pointCount - 1).toDouble() / pointCount / maxLinearIntensity).toFloat()
         }
@@ -70,8 +75,11 @@ internal object DngQualcommAdrcPgtm {
     }
 
     fun diagnostics(values: FloatArray): Diagnostics? {
-        if (values.size != 8 || values.any { !it.isFinite() }) return null
-        return Diagnostics(values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7])
+        if (values.size != DIAGNOSTIC_COUNT || values.any { !it.isFinite() }) return null
+        return Diagnostics(
+            values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7],
+            values[8], values[9],
+        )
     }
 
     fun facesInSamplingArea(faceRects: List<RectF>, samplingArea: PhotonPgtmSamplingArea): List<RectF> {

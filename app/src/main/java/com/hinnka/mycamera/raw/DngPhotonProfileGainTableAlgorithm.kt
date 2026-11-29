@@ -36,7 +36,6 @@ internal object DngPhotonProfileGainTableInputShader {
         uniform ivec4 uStatsBounds;
         uniform mat3 uColorCorrectionMatrix;
         uniform int uWarpCount;
-        uniform bool uPreserveSignedRgb;
 
         layout(rgba32f, binding = 0) writeonly uniform highp image2D uProfileInput;
         layout(std430, binding = 1) readonly buffer WarpRectilinearBuffer {
@@ -123,7 +122,7 @@ internal object DngPhotonProfileGainTableInputShader {
                     validIntensity = validIntensity && !any(isnan(unclippedProfileRgb)) &&
                         !any(isinf(unclippedProfileRgb)) && !isnan(tableIntensity) && !isinf(tableIntensity);
                     maximumIntensity = max(maximumIntensity, tableIntensity);
-                    profileRgbSum += uPreserveSignedRgb ? unclippedProfileRgb : rangeRgb;
+                    profileRgbSum += unclippedProfileRgb;
                     ++sampleCount;
                 }
             }
@@ -170,6 +169,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
     private var captureInputTexture = 0
     private val hdrNet = RawHdrNetGl()
     private val hdrNetExport = RawHdrNetPgtmExportGl()
+    private var qualcommExposure: RawHdrNetExposureGl? = null
     private val qualcommStats = RawAdrcPreviewStatsGl()
     private val qualcommTmc = RawAdrcPreviewTmcGl()
     private val qualcommLtm = RawAdrcPreviewLtmGl()
@@ -205,7 +205,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
 
         return try {
             when (input.mode) {
-                Mode.QUALCOMM_ADRC -> generateQualcommAdrc(input, stage3Bounds, samplingArea, colorMatrix)
+                Mode.QUALCOMM_ADRC -> generateQualcommAdrc(input, stage3Bounds, sourceBounds, samplingArea, colorMatrix)
                 Mode.HDR_NET -> generateHdrNet(input, samplingArea, sourceBounds)
             }
         } catch (error: RuntimeException) {
@@ -253,13 +253,28 @@ internal class DngPhotonProfileGainTableAlgorithm {
     private fun generateQualcommAdrc(
         input: Input,
         stage3Bounds: Rect,
+        sourceBounds: Rect,
         samplingArea: PhotonPgtmSamplingArea,
         colorMatrix: FloatArray,
     ): Output? {
         val baselineGain = DngBaselineExposure.exactGain(input.rendererBaselineExposureEv)
+        val exposure = qualcommExposure ?: RawHdrNetExposureGl(input.context, includePortrait = false)
+            .also { qualcommExposure = it }
+        val exposureTexture = exposure.prepare(
+            profileTexture = captureInputTexture,
+            width = CAPTURE_INPUT_WIDTH,
+            height = CAPTURE_INPUT_HEIGHT,
+            profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
+            metadata = input.metadata,
+            maxHdrRatio = input.hdrNetMaxRatio,
+            boxedSourceWidth = sourceBounds.width(),
+            boxedSourceHeight = sourceBounds.height(),
+        )
+        if (exposureTexture == 0) return null
         val faces = DngQualcommAdrcPgtm.facesInSamplingArea(input.metadata.faceRects, samplingArea)
-        if (!qualcommStats.prepareCapture(captureInputTexture, baselineGain, PROFILE_TO_LINEAR_SRGB, faces) ||
-            !qualcommTmc.prepare(qualcommStats.statisticsBuffer, input.metadata)
+        if (!qualcommStats.prepareCapture(
+                captureInputTexture, baselineGain, PROFILE_TO_LINEAR_SRGB, exposureTexture, faces,
+            ) || !qualcommTmc.prepare(qualcommStats.statisticsBuffer, exposureTexture, baselineGain, input.metadata)
         ) return null
         val guideTexture = qualcommLtm.prepareGuide(
             qualcommStats.profileTexture, qualcommTmc.curveTexture, baselineGain,
@@ -272,7 +287,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
         val maxLinearIntensity = meter[3] / baselineGain
         val maxTextureSize = IntArray(1)
         GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTextureSize, 0)
-        val layout = DngQualcommAdrcPgtm.layout(maxLinearIntensity, maxTextureSize[0]) ?: return null
+        val layout = DngQualcommAdrcPgtm.layout(maxLinearIntensity, meter[2], maxTextureSize[0]) ?: return null
         val baked = qualcommExport.bake(
             qualcommTmc.curveTexture, guideTexture, baselineGain, layout.pointCount, layout.rangeScale,
         ) ?: return null
@@ -283,7 +298,8 @@ internal class DngPhotonProfileGainTableAlgorithm {
             recordQualcommReplay(input, stage3Bounds, colorMatrix, maxLinearIntensity, diag, map)
             PLog.i(
                 TAG,
-                "QUALCOMM_ADRC_PGTM drcGain=${diag.drcGain} drcGainDark=${diag.drcGainDark} " +
+                "QUALCOMM_ADRC_PGTM shortGain=${diag.shortGain} longGain=${diag.longGain} " +
+                    "drcGain=${diag.drcGain} drcGainDark=${diag.drcGainDark} " +
                     "ltmPct=${diag.ltmPercentage} yRatioMax=${diag.yRatioMax} " +
                     "drEv=${diag.sceneDynamicRangeEv} logAvg=${diag.weightedLogAvgLuma} " +
                     "p05=${diag.lumaP05} p992=${diag.lumaP992} " +
@@ -331,10 +347,6 @@ internal class DngPhotonProfileGainTableAlgorithm {
             )
             GLES31.glUniform1i(
                 GLES31.glGetUniformLocation(program, "uWarpCount"), warp.size / DngWarpRectilinear.SINGLE_PLANE_SIZE,
-            )
-            GLES31.glUniform1i(
-                GLES31.glGetUniformLocation(program, "uPreserveSignedRgb"),
-                if (input.mode == Mode.HDR_NET) 1 else 0,
             )
             GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
             GLES31.glBindImageTexture(0, captureInputTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
@@ -384,6 +396,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
     fun release() {
         hdrNet.release()
         hdrNetExport.release()
+        qualcommExposure?.release()
         if (captureInputProgram != 0) GLES31.glDeleteProgram(captureInputProgram)
         captureInputProgram = 0
         if (captureInputTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(captureInputTexture), 0)

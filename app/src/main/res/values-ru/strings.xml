@@ -302,7 +302,7 @@
     <string name="settings_hdr_plus_short_frame_ev">Экспокоррекция тёмного кадра</string>
     <string name="settings_hdr_plus_short_frame_ev_description">Смещение экспозиции относительно стандартного кадра для сохранения деталей в светах.</string>
     <string name="settings_ml_ae_max_hdr_ratio">Предел отношения экспозиций HDR</string>
-    <string name="settings_ml_ae_max_hdr_ratio_description">Максимальное отношение длинной экспозиции к короткой при автоэкспозиции на основе машинного обучения (ML AE). Если лицо занимает значительную часть кадра, предел может быть ниже.</string>
+    <string name="settings_ml_ae_max_hdr_ratio_description">Ограничивает отношение длинной экспозиции к короткой при балансировке целевых экспозиций, рассчитанных моделью.</string>
     <string name="settings_use_live_photo">Живое фото</string>
     <string name="settings_use_live_photo_description">Вместе с фото записывается короткий видеоролик, который оживляет снимок.</string>
     <string name="settings_develop_animation">Анимация проявки</string>

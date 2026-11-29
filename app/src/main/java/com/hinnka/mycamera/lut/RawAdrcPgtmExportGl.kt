@@ -199,7 +199,7 @@ internal class RawAdrcPgtmExportGl {
         const val GRID_WIDTH = DngQualcommAdrcPgtm.GRID_WIDTH
         const val GRID_HEIGHT = DngQualcommAdrcPgtm.GRID_HEIGHT
         private const val CELL_COUNT = GRID_WIDTH * GRID_HEIGHT
-        private const val DIAGNOSTIC_COUNT = 8
+        private const val DIAGNOSTIC_COUNT = DngQualcommAdrcPgtm.DIAGNOSTIC_COUNT
         private const val TAG = "RawAdrcPgtmExport"
         private const val LANES = GlesComputeWorkGroup.LINEAR_SIZE
 
@@ -240,8 +240,7 @@ internal class RawAdrcPgtmExportGl {
                 vec2 uv = (vec2(grid) + 0.5) / vec2($GRID_WIDTH, $GRID_HEIGHT);
                 // DNG indexes at N * coordinate and copies knot 1 into knot 0.
                 float intensity = float(max(1, knot)) * uIntensityStep;
-                float maximum = texelFetch(uTone, ivec2(0), 0).b;
-                float gain = adrcOutputGain(intensity, uv, maximum);
+                float gain = adrcOutputGain(intensity, uv);
                 table[localIndex + uOutputRange.z] = gain;
                 imageStore(uGainImage, ivec2(knot, cell), vec4(gain, 0.0, 0.0, 0.0));
             }

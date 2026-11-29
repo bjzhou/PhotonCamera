@@ -685,7 +685,7 @@
     <string name="settings_hdr_plus_short_frame_ev">Exposition de l\'image courte</string>
     <string name="settings_hdr_plus_short_frame_ev_description">Décalage d\'exposition par rapport à l\'image normale, pour préserver les hautes lumières.</string>
     <string name="settings_ml_ae_max_hdr_ratio">Limite du ratio HDR</string>
-    <string name="settings_ml_ae_max_hdr_ratio_description">Rapport maximal entre exposition longue et courte dans l\'AE par apprentissage automatique. La détection de grands visages peut réduire encore cette limite.</string>
+    <string name="settings_ml_ae_max_hdr_ratio_description">Limite le rapport entre exposition longue et exposition courte lors de l\'équilibrage des expositions cibles calculées par le modèle.</string>
     <string name="settings_develop_animation">Animation de développement</string>
     <string name="settings_baseline_raw_title">Correction colorimétrique de base</string>
     <string name="raw_dcp_title">DCP</string>

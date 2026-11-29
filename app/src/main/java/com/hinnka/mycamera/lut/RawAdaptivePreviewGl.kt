@@ -6,6 +6,7 @@ import com.hinnka.mycamera.raw.DngQualcommAdrcPgtm
 import com.hinnka.mycamera.raw.PhotonPgtmSamplingArea
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawForwardPreviewEngineGl
+import com.hinnka.mycamera.raw.RawHdrNetExposureGl
 import com.hinnka.mycamera.raw.RawHdrNetGl
 import com.hinnka.mycamera.raw.RawMetadata
 
@@ -22,6 +23,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
 
     private val context = context.applicationContext
     private val hdrNet = RawHdrNetGl()
+    private val adrcExposure = RawHdrNetExposureGl(this.context, includePortrait = false)
     private val adrcStats = RawAdrcPreviewStatsGl()
     private val adrcTmc = RawAdrcPreviewTmcGl()
     private val adrcLtm = RawAdrcPreviewLtmGl()
@@ -60,12 +62,16 @@ internal class RawAdaptivePreviewGl(context: Context) {
 
         val baselineGain = DngBaselineExposure.exactGain(frame.rendererBaselineExposureEv)
         val output = if (mode.usesQualcommAdrc) {
+            val exposureTexture = adrcExposure.prepare(
+                frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
+            )
+            if (exposureTexture == 0) return 0
             val faceRects = faceSamplingArea?.let {
                 DngQualcommAdrcPgtm.facesInSamplingArea(metadata.faceRects, it)
             } ?: metadata.faceRects
             if (!adrcStats.prepare(
-                    frame.textureId, width, height, baselineGain, frame.profileToLinearSrgb, faceRects,
-                ) || !adrcTmc.prepare(adrcStats.statisticsBuffer, metadata)
+                    frame.textureId, width, height, baselineGain, frame.profileToLinearSrgb, exposureTexture, faceRects,
+                ) || !adrcTmc.prepare(adrcStats.statisticsBuffer, exposureTexture, baselineGain, metadata)
             ) return 0
             adrcLtm.render(
                 frame.textureId, width, height, adrcStats.profileTexture, adrcTmc.curveTexture, baselineGain,
@@ -95,6 +101,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
     fun reset() {
         clearStream()
         hdrNet.reset()
+        adrcExposure.reset()
         adrcStats.reset()
         adrcTmc.reset()
         adrcLtm.reset()
@@ -103,6 +110,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
     fun release() {
         clearStream()
         hdrNet.release()
+        adrcExposure.release()
         adrcStats.release()
         adrcTmc.release()
         adrcLtm.release()

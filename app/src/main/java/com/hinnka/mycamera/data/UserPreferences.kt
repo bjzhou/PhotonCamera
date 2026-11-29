@@ -754,9 +754,7 @@ private class JsonField<T : Any>(
 }
 
 private fun resolveRawAdaptiveExposureMode(p: Preferences): RawAdaptiveExposureMode {
-    val mode = RawAdaptiveExposureMode.fromPersistedValue(p[K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY])
-    // Photo metadata can still select ADRC while it is hidden from camera settings.
-    return if (mode.usesQualcommAdrc) RawAdaptiveExposureMode.DEFAULT else mode
+    return RawAdaptiveExposureMode.fromPersistedValue(p[K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY])
 }
 
 private fun bool(key: String, default: Boolean): ReadWriteProperty<UserPreferences, Boolean> =

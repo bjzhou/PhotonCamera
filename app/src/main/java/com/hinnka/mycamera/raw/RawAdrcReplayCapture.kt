@@ -30,6 +30,8 @@ private data class AdrcReplayDiagnostics(
     val weightedLogAvgLuma: Float,
     val lumaP05: Float,
     val lumaP992: Float,
+    val shortGain: Float,
+    val longGain: Float,
     val pgtmSize: IntArray,
 )
 
@@ -214,6 +216,8 @@ internal object RawAdrcReplayCapture {
                         weightedLogAvgLuma = s.diagnostics.weightedLogAvgLuma,
                         lumaP05 = s.diagnostics.lumaP05,
                         lumaP992 = s.diagnostics.lumaP992,
+                        shortGain = s.diagnostics.shortGain,
+                        longGain = s.diagnostics.longGain,
                         pgtmSize = s.pgtmSize,
                     )
                 },

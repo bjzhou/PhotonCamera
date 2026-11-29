@@ -5,9 +5,9 @@ import android.graphics.Rect
 import android.opengl.GLES31
 import com.hinnka.mycamera.utils.PLog
 
-/** Fast Moments exposure for the exact linear frame consumed by the HDRNet coefficient model. */
-internal class RawHdrNetExposureGl(context: Context) {
-    private val model = RawHdrNetExposureModelGl(context.applicationContext)
+/** Fast Moments exposure measured from the calibrated linear frame. */
+internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = true) {
+    private val model = RawHdrNetExposureModelGl(context.applicationContext, includePortrait)
     private var initialized = false
     private var meterProgram = 0
     private var brightnessProgram = 0
@@ -21,7 +21,7 @@ internal class RawHdrNetExposureGl(context: Context) {
     private var finalExposureUniform = -1
     private var compensationUniform = -1
 
-    /** Returns a 1x1 RGBA32F texture containing short gain, HDR ratio, long gain and portrait gain. */
+    /** Returns a 1x1 RGBA32F texture with short gain, long/short ratio, long gain and portrait gain (0 if absent). */
     fun prepare(
         profileTexture: Int,
         width: Int,
@@ -136,11 +136,11 @@ internal class RawHdrNetExposureGl(context: Context) {
         if (limit[0] < 64) return false
         val blockLimit = LongArray(1)
         GLES31.glGetInteger64v(GLES31.GL_MAX_SHADER_STORAGE_BLOCK_SIZE, blockLimit, 0)
-        if (blockLimit[0] < 3L * 64 * 64 * 16 * Float.SIZE_BYTES) return false
+        if (blockLimit[0] < model.featureBufferSizeBytes) return false
 
         meterProgram = RawGlesProgram.compileCompute(METER_SHADER, "Fast Moments exposure metering")
         brightnessProgram = RawGlesProgram.compileCompute(BRIGHTNESS_SHADER, "Fast Moments scene brightness")
-        finalProgram = RawGlesProgram.compileCompute(FINAL_SHADER, "Fast Moments exposure finalizer")
+        finalProgram = RawGlesProgram.compileCompute(finalShader(model.headCount), "Fast Moments exposure finalizer")
         if (meterProgram != 0 && brightnessProgram != 0 && finalProgram != 0) {
             meterUniforms = arrayOf("uProfile", "uBounds", "uProfileToSrgb", "uBoxGeometry").map {
                 GLES31.glGetUniformLocation(meterProgram, it)
@@ -292,35 +292,48 @@ internal class RawHdrNetExposureGl(context: Context) {
             }
         """.trimIndent()
 
-        val FINAL_SHADER = """
+        fun finalShader(headCount: Int) = """
             #version 310 es
+            #define HEAD_COUNT $headCount
             precision highp float;
             precision highp int;
             layout(local_size_x=1) in;
-            layout(std430, binding=0) readonly buffer HeadResults { float headLogit[3]; };
+            layout(std430, binding=0) readonly buffer HeadResults { float headLogit[HEAD_COUNT]; };
             layout(rgba32f, binding=0) writeonly uniform highp image2D uResult;
             uniform vec4 uExposure;
             uniform vec2 uCompensationAndRatio;
 
             void main() {
                 float current = uExposure.x;
+            #if HEAD_COUNT == 3
                 vec3 ideal = (exp(vec3(headLogit[0], headLogit[1], headLogit[2])) - 1e-6) * current;
+                float idealShort = min(ideal.x, min(ideal.y, ideal.z));
+            #else
+                vec2 ideal = (exp(vec2(headLogit[0], headLogit[1])) - 1e-6) * current;
+                float idealShort = min(ideal.x, ideal.y);
+            #endif
                 // The linear RGB surface has no sensor-CFA clipping predicate. The
                 // Fast Moments RGB contract uses a safe underexposure of one here.
                 float minimum = max(uExposure.w, uExposure.y / 1.1);
                 float maximum = uExposure.z;
                 float compensation = exp2(uCompensationAndRatio.x);
                 float maxRatio = uCompensationAndRatio.y;
-                float shortTet = clamp(min(ideal.x, min(ideal.y, ideal.z)) * compensation, minimum, maximum);
+                float shortTet = clamp(idealShort * compensation, minimum, maximum);
                 float longTet = clamp(ideal.y * compensation, minimum, maximum);
                 float reduction = sqrt(max(longTet / (shortTet * maxRatio), 1.0));
                 shortTet *= reduction;
                 longTet /= reduction;
-                float portraitTet = clamp(ideal.z * (longTet / ideal.y), minimum, maximum);
                 float preserved = max(max(ideal.x, minimum), longTet / max(maxRatio, 24.0));
-                shortTet = min(min(shortTet, preserved), min(longTet, portraitTet));
+                float shortLimit = longTet;
+                float portraitGain = 0.0;
+            #if HEAD_COUNT == 3
+                float portraitTet = clamp(ideal.z * (longTet / ideal.y), minimum, maximum);
+                shortLimit = min(longTet, portraitTet);
+                portraitGain = portraitTet / current;
+            #endif
+                shortTet = min(min(shortTet, preserved), shortLimit);
                 imageStore(uResult, ivec2(0), vec4(shortTet / current, longTet / shortTet,
-                    longTet / current, portraitTet / current));
+                    longTet / current, portraitGain));
             }
         """.trimIndent()
     }
