@@ -35,6 +35,12 @@ data class RawPhysicalCrop(
     val height: Int get() = sourceBounds.height()
     val outputBounds: Rect get() = Rect(0, 0, width, height)
 
+    internal fun withSourceBounds(bounds: Rect): RawPhysicalCrop = copy(
+        sourceBounds = bounds,
+        sensorOriginX = sensorOriginX + bounds.left - sourceBounds.left,
+        sensorOriginY = sensorOriginY + bounds.top - sourceBounds.top,
+    )
+
     val normalizedActiveBounds: FloatArray
         get() = floatArrayOf(
             (sourceBounds.left - activeSourceBounds.left).toFloat() /

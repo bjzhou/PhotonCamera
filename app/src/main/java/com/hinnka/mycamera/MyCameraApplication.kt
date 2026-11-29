@@ -9,7 +9,6 @@ import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.phantom.PhantomService
 import com.hinnka.mycamera.phantom.PhantomShortcutActivity
 import com.hinnka.mycamera.raw.RawColorCalibrationPolicy
-import com.hinnka.mycamera.raw.RawSceneExposureEstimator
 import com.hinnka.mycamera.screencapture.PhantomPipPreviewCoordinator
 import com.hinnka.mycamera.update.AppUpdateManager
 import com.hinnka.mycamera.utils.BuglyHelper
@@ -30,9 +29,6 @@ class MyCameraApplication : Application() {
         super.onCreate()
         StartupTrace.mark("Application.onCreate start")
         instance = this
-        applicationScope.launch(Dispatchers.Default) {
-            RawSceneExposureEstimator.warmUp(this@MyCameraApplication)
-        }
         StartupTrace.measure("BuglyHelper.init") {
             BuglyHelper.init(this)
         }

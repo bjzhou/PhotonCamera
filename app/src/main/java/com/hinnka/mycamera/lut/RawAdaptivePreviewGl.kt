@@ -2,6 +2,8 @@ package com.hinnka.mycamera.lut
 
 import android.content.Context
 import com.hinnka.mycamera.raw.DngBaselineExposure
+import com.hinnka.mycamera.raw.DngQualcommAdrcPgtm
+import com.hinnka.mycamera.raw.PhotonPgtmSamplingArea
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawForwardPreviewEngineGl
 import com.hinnka.mycamera.raw.RawHdrNetGl
@@ -38,6 +40,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
         width: Int,
         height: Int,
         metadata: RawMetadata,
+        faceSamplingArea: PhotonPgtmSamplingArea?,
         mode: RawAdaptiveExposureMode,
         streamId: Long,
         cameraId: String,
@@ -57,8 +60,11 @@ internal class RawAdaptivePreviewGl(context: Context) {
 
         val baselineGain = DngBaselineExposure.exactGain(frame.rendererBaselineExposureEv)
         val output = if (mode.usesQualcommAdrc) {
+            val faceRects = faceSamplingArea?.let {
+                DngQualcommAdrcPgtm.facesInSamplingArea(metadata.faceRects, it)
+            } ?: metadata.faceRects
             if (!adrcStats.prepare(
-                    frame.textureId, width, height, baselineGain, frame.profileToLinearSrgb, metadata.faceRects,
+                    frame.textureId, width, height, baselineGain, frame.profileToLinearSrgb, faceRects,
                 ) || !adrcTmc.prepare(adrcStats.statisticsBuffer, metadata)
             ) return 0
             adrcLtm.render(

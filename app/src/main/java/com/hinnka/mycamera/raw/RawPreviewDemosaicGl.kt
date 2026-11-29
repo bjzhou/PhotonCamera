@@ -8,6 +8,7 @@ import android.media.Image
 import android.opengl.GLES30
 import android.opengl.GLES31
 import android.util.Half
+import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.utils.RawProcessor
@@ -25,6 +26,7 @@ internal class RawPreviewDemosaicGl {
         val height: Int,
         val metadata: RawMetadata,
         val crop: RawPhysicalCrop,
+        val faceSamplingArea: PhotonPgtmSamplingArea?,
     )
 
     private data class CropKey(
@@ -35,6 +37,7 @@ internal class RawPreviewDemosaicGl {
         val zoomRatio: Float?,
         val distortionMode: Int?,
         val streamAspectRatio: Float?,
+        val rawBlackBorderCrop: RawBlackBorderCrop?,
     )
 
     private class Texture(private val format: Int, private val filter: Int, private val label: String) {
@@ -102,6 +105,7 @@ internal class RawPreviewDemosaicGl {
         maxLongEdge: Int = 1280,
         cfaPatternOverride: Int? = null,
         streamAspectRatio: Float? = null,
+        rawBlackBorderCrop: RawBlackBorderCrop? = null,
         exposureCompensationEv: Float = 0f,
     ): Frame? {
         require(maxLongEdge > 0)
@@ -123,7 +127,7 @@ internal class RawPreviewDemosaicGl {
                 ?: return null
             if (cfa !in CFA_OFFSETS.indices) return null
             val activeProgram = getProgram() ?: return null
-            val crop = resolveCrop(width, height, characteristics, result, streamAspectRatio)
+            val crop = resolveCrop(width, height, characteristics, result, streamAspectRatio, rawBlackBorderCrop)
             val source = crop.sourceBounds
             // Packed rows must start on a whole group. The shader skips any leading sites.
             val groupBytes = groupPixels + 1
@@ -165,7 +169,18 @@ internal class RawPreviewDemosaicGl {
                 previewHeight, useShading,
             )
             checkGl("demosaic")
-            return Frame(output.id, previewWidth, previewHeight, metadata, crop)
+            val faceSamplingArea = if (rawBlackBorderCrop != null && metadata.faceRects.isNotEmpty()) {
+                val active = crop.activeSourceBounds
+                PhotonPgtmSamplingArea(
+                    originH = (source.left - active.left).toDouble() / active.width(),
+                    originV = (source.top - active.top).toDouble() / active.height(),
+                    extentH = crop.width.toDouble() / active.width(),
+                    extentV = crop.height.toDouble() / active.height(),
+                )
+            } else {
+                null
+            }
+            return Frame(output.id, previewWidth, previewHeight, metadata, crop, faceSamplingArea)
         } catch (error: IllegalStateException) {
             PLog.w(TAG, "RAW preview frame unavailable: ${error.message}")
             return null
@@ -211,6 +226,7 @@ internal class RawPreviewDemosaicGl {
         characteristics: CameraCharacteristics,
         result: CaptureResult,
         streamAspectRatio: Float?,
+        rawBlackBorderCrop: RawBlackBorderCrop?,
     ): RawPhysicalCrop {
         val key = CropKey(
             width, height, characteristics,
@@ -218,10 +234,24 @@ internal class RawPreviewDemosaicGl {
             result.get(CaptureResult.CONTROL_ZOOM_RATIO),
             result.get(CaptureResult.DISTORTION_CORRECTION_MODE),
             streamAspectRatio,
+            rawBlackBorderCrop,
         )
         if (key == cropKey) lastCrop?.let { return it }
         val physical = RawProcessor.resolveCameraRawPhysicalCrop(width, height, characteristics, result)
-        return matchStreamAspect(physical, streamAspectRatio).also {
+        val cropped = rawBlackBorderCrop?.let {
+            // Capture interprets the ISZ margins relative to the Camera2 crop.
+            RawDefaultCropOverride.resolveRawBlackBorderDefaultCrop(
+                width = physical.width,
+                height = physical.height,
+                rawBlackBorderCrop = it,
+                metadataDefaultCrop = physical.outputBounds,
+            )
+        }?.let { localBounds ->
+            localBounds.offset(physical.sourceBounds.left, physical.sourceBounds.top)
+            PLog.d(TAG, "RAW preview ISZ crop: cameraBounds=${physical.sourceBounds} iszBounds=$localBounds")
+            physical.withSourceBounds(localBounds)
+        } ?: physical
+        return matchStreamAspect(cropped, streamAspectRatio).also {
             cropKey = key
             lastCrop = it
         }
@@ -242,11 +272,7 @@ internal class RawPreviewDemosaicGl {
             phaseOriginX = crop.activeSourceBounds.left,
             phaseOriginY = crop.activeSourceBounds.top,
         ) ?: return crop
-        return crop.copy(
-            sourceBounds = aligned,
-            sensorOriginX = crop.sensorOriginX + aligned.left - source.left,
-            sensorOriginY = crop.sensorOriginY + aligned.top - source.top,
-        )
+        return crop.withSourceBounds(aligned)
     }
 
     private fun uploadRaw(image: Image, textureId: Int, crop: Rect, sourceRowWidth: Int, isPacked: Boolean) {

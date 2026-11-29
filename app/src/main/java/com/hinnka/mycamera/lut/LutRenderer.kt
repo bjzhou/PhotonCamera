@@ -1664,6 +1664,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         val source = rawPreviewDemosaic.render(
             raw.image.image, raw.result, raw.characteristics, cfaPatternOverride = raw.cfaPatternOverride,
             streamAspectRatio = stabilizationAspect,
+            rawBlackBorderCrop = raw.rawBlackBorderCrop,
             exposureCompensationEv = raw.exposureCompensationEv,
         ) ?: return
         currentRawPreview = RawPreview(source, raw.sessionGeneration, raw.cameraId, raw.timestampNs, matrix)
@@ -1682,6 +1683,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             width = source.width,
             height = source.height,
             metadata = metadata,
+            faceSamplingArea = source.faceSamplingArea,
             mode = selection.mode,
             streamId = input.sessionGeneration,
             cameraId = input.cameraId,

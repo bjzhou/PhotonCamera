@@ -273,6 +273,7 @@ class Camera2Controller(private val context: Context) {
     private var imageReader: ImageReader? = null
     val previewRawChannel = PreviewRawFrameChannel()
     private var rawPreviewReader: ImageReader? = null
+    private var rawPreviewBlackBorderCrop: RawBlackBorderCrop? = null
 
     // These maps and both callbacks run on the camera handler. A shared RAW
     // reader can receive either a viewfinder frame or a shutter frame.
@@ -434,6 +435,7 @@ class Camera2Controller(private val context: Context) {
                 sessionGeneration = previewSessionGeneration,
                 cameraId = frame.cameraId,
                 cfaPatternOverride = frame.cfaPatternOverride,
+                rawBlackBorderCrop = rawPreviewBlackBorderCrop,
                 exposureCompensationEv = frame.exposureCompensationEv,
             )
         )
@@ -491,6 +493,7 @@ class Camera2Controller(private val context: Context) {
 
     private fun clearRawPreview() {
         rawPreviewReader = null
+        rawPreviewBlackBorderCrop = null
         rawZslRepeatingRequest = null
         rawZslCameraId = null
         clearRawZslFrames()
@@ -3552,6 +3555,11 @@ class Camera2Controller(private val context: Context) {
                 if (!supported) PLog.w(TAG, "RAW preview unavailable for the configured CFA; using preview YUV")
                 supported
             }
+        rawPreviewBlackBorderCrop = rawPreviewReader?.let {
+            sessionState.getCurrentCameraInfo()
+                ?.takeIf { it.isVirtualIszLens && it.rawBlackBorderCrop.hasCrop }
+                ?.rawBlackBorderCrop
+        }
         val useP3ColorSpace = shouldUseP3ColorSpace()
         val stabilizationInput = if (shouldUseAlgorithmicStabilization()) {
             previewYuvReader

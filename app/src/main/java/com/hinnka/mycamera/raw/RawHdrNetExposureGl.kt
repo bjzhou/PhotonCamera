@@ -59,10 +59,7 @@ internal class RawHdrNetExposureGl(context: Context) {
         val shotRange = RawSceneExposureMath.resolveMgcShotRange(
             shutterMs, overallGain, deviceLimits?.minTetMs ?: RawSceneExposureDeviceLimits.MIN_TET_MS,
         ) ?: return 0
-        val aperture = metadata.aperture.toDouble()
-        val exposureCoordinate = (
-            referenceIso / (aperture * aperture * 14.6) * currentTet.toDouble() / 1000.0
-            ).toFloat()
+        val exposureCoordinate = (1.2 * currentTet.toDouble() / 1000.0).toFloat()
         if (!exposureCoordinate.isFinite() || exposureCoordinate <= 0f) return 0
 
         GLES31.glMemoryBarrier(
