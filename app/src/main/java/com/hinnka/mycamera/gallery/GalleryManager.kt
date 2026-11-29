@@ -473,6 +473,7 @@ object GalleryManager {
     }
     private val hdrWorkLock = Any()
     private val hdrWorkCounts = ConcurrentHashMap<String, Int>()
+    private val hdrReadyWhenIdle = mutableSetOf<String>()
 
     private fun notifyPhotoMetadataUpdated(photoId: String, metadata: MediaMetadata) {
         _photoMetadataUpdatedEvents.tryEmit(PhotoMetadataUpdate(photoId, metadata))
@@ -680,6 +681,134 @@ object GalleryManager {
         return File(getPhotoDir(context, photoId), DETAIL_HDR_FILE)
     }
 
+    internal fun getDetailHdrTileFile(context: Context, photoId: String, metadata: MediaMetadata): File? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            !metadata.manualHdrEffectEnabled || isHdrWorkInFlight(photoId) ||
+            getDngFile(context, photoId).isFile || processingPhotos.value[photoId]?.isRawSource == true
+        ) return null
+
+        val original = getOriginalImageFile(context, photoId) ?: return null
+        val detailFile = getDetailHdrFile(context, photoId)
+        val generation = currentDetailHdrBuildGeneration(photoId)
+        val originalStamp = RawHdrSidecarStore.originalGeneration(original) ?: return null
+        val embedded = metadata.baselineLutId == null && metadata.baselineColorRecipeParams == null &&
+            canReuseEmbeddedGainmap(metadata)
+        val candidates = buildList {
+            if (detailFile.lastModified() >= original.lastModified()) add(detailFile)
+            if (embedded) add(original)
+        }
+        return candidates.firstOrNull { candidate ->
+            val fileStamp = RawHdrSidecarStore.originalGeneration(candidate) ?: return@firstOrNull false
+            hasDetailHdrGainmap(context, candidate) && !isHdrWorkInFlight(photoId) &&
+                isCurrentDetailHdrBuild(photoId, generation) &&
+                RawHdrSidecarStore.originalGeneration(original) == originalStamp &&
+                RawHdrSidecarStore.originalGeneration(candidate) == fileStamp
+        }
+    }
+
+    /** File generations distinguish a newly published RAW sidecar from DNG-only HDR sources. */
+    internal fun detailHdrTileGeneration(context: Context, photoId: String, metadata: MediaMetadata): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            !metadata.manualHdrEffectEnabled || isHdrWorkInFlight(photoId)
+        ) return null
+        val original = getPhotoFile(context, photoId)
+        val originalStamp = RawHdrSidecarStore.originalGeneration(original)
+        val dngStamp = RawHdrSidecarStore.originalGeneration(getDngFile(context, photoId))
+        val hasSidecar = originalStamp != null && hasRawHdrSidecar(context, photoId, metadata)
+        if (!hasSidecar && dngStamp == null) return null
+        val aiStamp = if (metadata.hasAiDenoisedBase) {
+            RawHdrSidecarStore.originalGeneration(getAiDenoiseFile(context, photoId))
+        } else {
+            null
+        }
+        return "${currentDetailHdrBuildGeneration(photoId)}:$originalStamp:$hasSidecar:$dngStamp:$aiStamp"
+    }
+
+    internal suspend fun writeRawHdrDetailTileFile(
+        context: Context,
+        photoId: String,
+        metadata: MediaMetadata,
+        output: File,
+        canRender: (width: Int, height: Int, isDngFallback: Boolean) -> Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return@withContext false
+        val generation = detailHdrTileGeneration(context, photoId, metadata) ?: return@withContext false
+        val photoProcessor = ContentRepository.getInstance(context).photoProcessor
+        val original = getPhotoFile(context, photoId)
+        val originalBounds = bitmapFileBounds(original)
+        val sidecarAvailable = hasRawHdrSidecar(context, photoId, metadata)
+        val source = if (sidecarAvailable && originalBounds != null &&
+            canRender(originalBounds.width, originalBounds.height, false)
+        ) {
+            prepareRawHdrSidecarSource(context, photoId, metadata, photoProcessor, forDetailTiles = true)
+        } else {
+            null
+        }
+        val isDngFallback = source == null
+        val hdrSource = source ?: run {
+            val dngFile = getDngFile(context, photoId)
+            if (!dngFile.isFile || !canRenderDngDetail(dngFile, metadata, originalBounds, canRender)) {
+                return@withContext false
+            }
+            photoProcessor.prepareUltraHdrSource(
+                context, photoId, metadata,
+                reuseRawSidecar = false,
+                allowSdrFallback = false,
+                persistBokeh = false,
+                forDetailTiles = true,
+            ) ?: return@withContext false
+        }
+        val bitmap = renderRawHdrDetailBitmap(hdrSource, photoProcessor, metadata) ?: return@withContext false
+        val encoded = try {
+            currentCoroutineContext().ensureActive()
+            if (!canRender(bitmap.width, bitmap.height, isDngFallback) ||
+                detailHdrTileGeneration(context, photoId, metadata) != generation
+            ) return@withContext false
+            FileOutputStream(output).use { writeFinalJpeg(bitmap, it, quality = 95) }
+        } finally {
+            bitmap.gainmap?.gainmapContents?.recycle()
+            bitmap.recycle()
+        }
+        currentCoroutineContext().ensureActive()
+        encoded && hasDetailHdrGainmap(context, output) && detailHdrTileGeneration(context, photoId, metadata) == generation
+    }
+
+    private fun canRenderDngDetail(
+        dngFile: File,
+        metadata: MediaMetadata,
+        originalBounds: android.util.Size?,
+        canRender: (width: Int, height: Int, isDngFallback: Boolean) -> Boolean,
+    ): Boolean {
+        val rawSize = DngProfileGainTableMap.readRawImageSize(dngFile) ?: return false
+        if (!canRender(rawSize.width, rawSize.height, true)) return false
+        val physicalSize = RawDigitalZoomResampling.readPhysicalSize(metadata.customProperties)
+        val scale = RawOutputScaling.read(metadata.customProperties)
+        val outputWidth = MultiFrameConfig.scaledRawOutputDimension(physicalSize?.width ?: rawSize.width, scale)
+        val outputHeight = MultiFrameConfig.scaledRawOutputDimension(physicalSize?.height ?: rawSize.height, scale)
+        return canRender(outputWidth, outputHeight, true) &&
+            (originalBounds == null || canRender(originalBounds.width, originalBounds.height, true)) &&
+            (metadata.width <= 0 || metadata.height <= 0 || canRender(metadata.width, metadata.height, true))
+    }
+
+    private fun bitmapFileBounds(file: File): android.util.Size? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        return if (options.outWidth > 0 && options.outHeight > 0) {
+            android.util.Size(options.outWidth, options.outHeight)
+        } else {
+            null
+        }
+    }
+
+    private fun hasDetailHdrGainmap(context: Context, file: File): Boolean {
+        val sample = loadBitmap(context, Uri.fromFile(file), maxEdge = 512, preserveHdr = true) ?: return false
+        return try {
+            hasBitmapGainmap(sample)
+        } finally {
+            sample.recycle()
+        }
+    }
+
     internal fun hasRawHdrSidecar(context: Context, photoId: String, metadata: MediaMetadata): Boolean =
         supportsRawHdrSidecar(metadata) && RawHdrSidecarStore.hasMatchingSidecar(getPhotoFile(context, photoId), metadata)
 
@@ -721,6 +850,7 @@ object GalleryManager {
         maxEdge: Int? = null,
         maxByteCount: Long? = null,
         allowProcessingTexture: Boolean = false,
+        forDetailTiles: Boolean = false,
     ): GainmapSourceSet? = withContext(Dispatchers.IO) {
         if (!supportsRawHdrSidecar(metadata)) return@withContext null
         val original = getPhotoFile(context, photoId)
@@ -735,6 +865,7 @@ object GalleryManager {
             if (RawHdrSidecarStore.originalGeneration(original) != generation) return@withContext null
             source = photoProcessor.prepareRawHdrSidecarSource(
                 sdr, metadata, texture = texture, pixels = pixels, allowScaledTexture = allowProcessingTexture,
+                forDetailTiles = forDetailTiles,
             )
             source
         } finally {
@@ -776,8 +907,8 @@ object GalleryManager {
         source: GainmapSourceSet,
         photoProcessor: PhotoProcessor,
         metadata: MediaMetadata,
-        maxEdge: Int,
-        maxByteCount: Long,
+        maxEdge: Int? = null,
+        maxByteCount: Long? = null,
     ): Bitmap? {
         var output: Bitmap? = null
         var result: GainmapResult? = null
@@ -831,15 +962,19 @@ object GalleryManager {
         }
     }
 
-    private fun endHdrWork(photoId: String) {
-        synchronized(hdrWorkLock) {
+    private fun endHdrWork(photoId: String, notifyReady: Boolean = false) {
+        val ready = synchronized(hdrWorkLock) {
+            if (notifyReady) hdrReadyWhenIdle.add(photoId)
             val nextCount = (hdrWorkCounts[photoId] ?: 1) - 1
             if (nextCount > 0) {
                 hdrWorkCounts[photoId] = nextCount
+                false
             } else {
                 hdrWorkCounts.remove(photoId)
+                hdrReadyWhenIdle.remove(photoId)
             }
         }
+        if (ready) _detailHdrReadyEvents.tryEmit(photoId)
     }
 
     fun isHdrWorkInFlight(photoId: String): Boolean {
@@ -933,9 +1068,6 @@ object GalleryManager {
                 tempFile.delete()
             }
             stableTimestamp?.let { photoDir.setLastModified(it) }
-            if (published) {
-                _detailHdrReadyEvents.tryEmit(photoId)
-            }
             published
         }
     }
@@ -1214,7 +1346,7 @@ object GalleryManager {
         preparedGainmapResult: GainmapResult? = null,
         expectedGeneration: Long = currentDetailHdrBuildGeneration(photoId),
     ): Boolean = withContext(Dispatchers.IO) {
-        var notifyRawHdrReady = false
+        var notifyReady = false
         beginHdrWork(photoId)
         try {
             val resolvedMetadata = metadata ?: loadMetadata(context, photoId) ?: return@withContext false
@@ -1226,7 +1358,7 @@ object GalleryManager {
                 processingPhotos.value[photoId]?.isRawSource == true
             ) {
                 if (!isCurrentDetailHdrBuild(photoId, expectedGeneration)) return@withContext false
-                notifyRawHdrReady = true
+                notifyReady = true
                 return@withContext true
             }
             val photoDir = getPhotoDir(context, photoId)
@@ -1298,6 +1430,7 @@ object GalleryManager {
             ) {
                 return@withContext false
             }
+            notifyReady = true
             PLog.d(
                 TAG,
                 "buildDetailHdrCache success: $photoId, source=${ultraHdrSource.sourceKind}, gainmap=${hdrOutput.gainmapResult != null}"
@@ -1307,8 +1440,7 @@ object GalleryManager {
             PLog.e(TAG, "Failed to build detail HDR cache for $photoId", e)
             false
         } finally {
-            endHdrWork(photoId)
-            if (notifyRawHdrReady) _detailHdrReadyEvents.tryEmit(photoId)
+            endHdrWork(photoId, notifyReady)
         }
     }
 

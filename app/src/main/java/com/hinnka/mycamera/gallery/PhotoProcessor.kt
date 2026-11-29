@@ -170,6 +170,20 @@ class PhotoProcessor(
         sensorIso: Int?,
         maxEdge: Int? = null,
     ): Bitmap? {
+        return withPhotonDenoiseBase(context, photoId, source, noiseReduction, chromaNoiseReduction, sensorIso) {
+            GalleryManager.loadBitmap(context, Uri.fromFile(it), maxEdge)
+        }
+    }
+
+    internal suspend fun <T> withPhotonDenoiseBase(
+        context: Context,
+        photoId: String,
+        source: File,
+        noiseReduction: Float,
+        chromaNoiseReduction: Float,
+        sensorIso: Int?,
+        use: suspend (File) -> T,
+    ): T? {
         val luma = DenoiseStrength.clamp(noiseReduction)
         val chroma = DenoiseStrength.clamp(chromaNoiseReduction)
         if (luma <= 0f && chroma <= 0f) return null
@@ -177,7 +191,7 @@ class PhotoProcessor(
         return photonDenoiseBaseMutex.withLock {
             withContext(Dispatchers.IO) {
                 findPhotonDenoiseEntry(dir, photonDenoiseKey(source, luma, chroma, sensorIso))?.touch()?.let {
-                    GalleryManager.loadBitmap(context, Uri.fromFile(it.image), maxEdge)
+                    use(it.image)
                 }
             }
         }
@@ -252,6 +266,9 @@ class PhotoProcessor(
         noiseReduction: Float = 0f,
         chromaNoiseReduction: Float = 0f,
         reuseRawSidecar: Boolean = true,
+        allowSdrFallback: Boolean = true,
+        persistBokeh: Boolean = true,
+        forDetailTiles: Boolean = false,
     ): GainmapSourceSet? {
         if (!metadata.manualHdrEffectEnabled) {
             return null
@@ -271,10 +288,13 @@ class PhotoProcessor(
                 metadata = metadata,
                 sharpening = sharpening ?: RawSharpeningDefaults.DEFAULT_STRENGTH,
                 noiseReduction = noiseReduction,
-                chromaNoiseReduction = chromaNoiseReduction
+                chromaNoiseReduction = chromaNoiseReduction,
+                persistBokeh = persistBokeh,
+                forDetailTiles = forDetailTiles,
             )
         }
 
+        if (source == null && !allowSdrFallback) return null
         if (source == null) {
             if (GalleryManager.getOriginalImageFile(context, photoId) != null) {
                 if (EmbeddedGainmapReusePolicy.canReuse(metadata)) {
@@ -316,6 +336,8 @@ class PhotoProcessor(
                         applyFrameWatermark = false,
                         onLutLuminanceGainMap = { lutLuminanceGainBitmap = it },
                         lutLuminanceGainDownsample = RawGainmapMath.DOWNSAMPLE,
+                        persistBokeh = persistBokeh,
+                        forDetailTiles = forDetailTiles,
                     )
                     lutLuminanceGainBitmap = lutLuminanceGainBitmap?.let {
                         applyPostEditGeometry(it, metadata, "ai_lut_luminance_gain")
@@ -408,6 +430,7 @@ class PhotoProcessor(
         texture: RawHdrSidecarTexture? = null,
         pixels: RawHdrSidecarPixels? = null,
         allowScaledTexture: Boolean = false,
+        forDetailTiles: Boolean = false,
     ): GainmapSourceSet? {
         if (!supportsRawHdrSidecar(metadata) || (texture == null && pixels == null)) return null
         if (!allowScaledTexture && texture != null &&
@@ -419,6 +442,7 @@ class PhotoProcessor(
             colorCorrection.baselineLayer,
             colorCorrection.creativeLayer,
             luminanceGainDownsample = RawGainmapMath.DOWNSAMPLE,
+            forDetailTiles = forDetailTiles,
         )
         val luminanceGain = rendered.luminanceGainMap
         if (luminanceGain == null || rendered.bitmap.colorSpace?.isSrgb != true) {
@@ -447,9 +471,13 @@ class PhotoProcessor(
         chromaNoiseReduction: Float = 0f,
         applyMirror: Boolean = false,
         preparedSdrBitmap: Bitmap? = null,
+        persistBokeh: Boolean = true,
+        forDetailTiles: Boolean = false,
     ): GainmapSourceSet? = withContext(Dispatchers.IO) {
         rawResult.hdrSidecarTexture?.let {
-            return@withContext prepareRawHdrSidecarSource(preparedSdrBitmap ?: rawResult.sdrBitmap, metadata, texture = it)
+            return@withContext prepareRawHdrSidecarSource(
+                preparedSdrBitmap ?: rawResult.sdrBitmap, metadata, texture = it, forDetailTiles = forDetailTiles,
+            )
         }
         val displayHdrSdrRatio = readDisplayHdrSdrRatio()
 
@@ -480,7 +508,7 @@ class PhotoProcessor(
                     aperture,
                     BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
                 )
-                photoId?.let { id -> GalleryManager.saveBokehPhoto(context, id, sdrBitmap) }
+                if (persistBokeh && photoId != null) GalleryManager.saveBokehPhoto(context, photoId, sdrBitmap)
             }
             hdrReferenceBitmap = hdrReferenceBitmap?.let {
                 depthBokehProcessor.applyHighQualityBokeh(
@@ -500,6 +528,7 @@ class PhotoProcessor(
             colorCorrection.baselineLayer,
             colorCorrection.creativeLayer,
             luminanceGainDownsample = RawGainmapMath.DOWNSAMPLE,
+            forDetailTiles = forDetailTiles,
         )
         sdrBitmap = lutStackResult.bitmap
         var lutLuminanceGainBitmap = lutStackResult.luminanceGainMap
@@ -767,7 +796,9 @@ class PhotoProcessor(
         metadata: MediaMetadata,
         sharpening: Float,
         noiseReduction: Float = 0f,
-        chromaNoiseReduction: Float = 0f
+        chromaNoiseReduction: Float = 0f,
+        persistBokeh: Boolean = true,
+        forDetailTiles: Boolean = false,
     ): GainmapSourceSet? = withContext(Dispatchers.IO) {
         val rawSharpening = metadata.sharpening
             ?: if (metadata.isImported) RawSharpeningDefaults.DEFAULT_STRENGTH else sharpening
@@ -826,6 +857,8 @@ class PhotoProcessor(
                 noiseReduction = noiseReduction,
                 chromaNoiseReduction = chromaNoiseReduction,
                 applyMirror = true,
+                persistBokeh = persistBokeh,
+                forDetailTiles = forDetailTiles,
             )
             prepared
         } finally {
@@ -1000,47 +1033,60 @@ class PhotoProcessor(
         applyFrameWatermark: Boolean = true,
         onLutLuminanceGainMap: ((Bitmap?) -> Unit)? = null,
         lutLuminanceGainDownsample: Int = 1,
+        persistBokeh: Boolean = true,
+        forDetailTiles: Boolean = false,
     ): Bitmap = withContext(Dispatchers.IO) {
         var result = input
+        fun replaceBitmap(next: Bitmap) {
+            val previous = result
+            result = next
+            if (forDetailTiles && previous !== input && previous !== next) previous.recycle()
+        }
 
-        val colorCorrection = resolveColorCorrection(metadata)
-
-        if (useComputationalAperture) {
-            metadata.computationalAperture?.let { aperture ->
-                result = depthBokehProcessor.applyHighQualityBokeh(
-                    context, photoId, result,
-                    metadata.focusPointX, metadata.focusPointY, aperture,
-                    BokehStyle.fromPersistedName(metadata.computationalBokehStyle)
-                )
-                photoId?.let { photoId -> GalleryManager.saveBokehPhoto(context, photoId, result) }
+        try {
+            val colorCorrection = resolveColorCorrection(metadata)
+            if (useComputationalAperture) {
+                metadata.computationalAperture?.let { aperture ->
+                    replaceBitmap(depthBokehProcessor.applyHighQualityBokeh(
+                        context, photoId, result,
+                        metadata.focusPointX, metadata.focusPointY, aperture,
+                        BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
+                    ))
+                    if (persistBokeh) photoId?.let { GalleryManager.saveBokehPhoto(context, it, result) }
+                }
             }
-        }
 
-        // 1. 应用 LUT
-        if (onLutLuminanceGainMap != null) {
-            val lutStackResult = lutImageProcessor.applyLutStackWithLuminanceGain(
-                result,
-                colorCorrection.baselineLayer,
-                colorCorrection.creativeLayer,
-                luminanceGainDownsample = lutLuminanceGainDownsample,
-            )
-            result = lutStackResult.bitmap
-            onLutLuminanceGainMap(lutStackResult.luminanceGainMap)
-        } else {
-            result = lutImageProcessor.applyLutStack(
-                result,
-                colorCorrection.baselineLayer,
-                colorCorrection.creativeLayer
-            )
-        }
+            if (onLutLuminanceGainMap != null) {
+                val lutStackResult = lutImageProcessor.applyLutStackWithLuminanceGain(
+                    result,
+                    colorCorrection.baselineLayer,
+                    colorCorrection.creativeLayer,
+                    luminanceGainDownsample = lutLuminanceGainDownsample,
+                    forDetailTiles = forDetailTiles,
+                )
+                replaceBitmap(lutStackResult.bitmap)
+                onLutLuminanceGainMap(lutStackResult.luminanceGainMap)
+            } else {
+                replaceBitmap(lutImageProcessor.applyLutStack(
+                    result,
+                    colorCorrection.baselineLayer,
+                    colorCorrection.creativeLayer,
+                    forDetailTiles = forDetailTiles,
+                ))
+            }
 
-        result = applyPostEditGeometry(result, metadata, "bitmap")
-        if (applyFrameWatermark) {
-            result = applyFrame(result, metadata)
+            replaceBitmap(applyPostEditGeometry(result, metadata, "bitmap", recycleIntermediates = forDetailTiles))
+            if (applyFrameWatermark) replaceBitmap(applyFrame(result, metadata))
+            result
+        } catch (error: Throwable) {
+            if (forDetailTiles && result !== input) result.recycle()
+            throw error
         }
-
-        result
     }
+
+    internal suspend fun detailTileTextureLimit(): Int = lutImageProcessor.detailTileTextureLimit()
+
+    internal suspend fun releaseDetailTileRenderBuffers() = lutImageProcessor.releaseDetailTileRenderBuffers()
 
     suspend fun applyFrameForHdrOutput(
         input: Bitmap,
@@ -1067,22 +1113,27 @@ class PhotoProcessor(
     private fun applyPostEditGeometry(
         input: Bitmap,
         metadata: MediaMetadata,
-        label: String = "bitmap"
+        label: String = "bitmap",
+        recycleIntermediates: Boolean = false,
     ): Bitmap {
-        val rotated = BitmapUtils.rotate(
-            input,
-            PostEditGeometry.normalizeRotation(metadata.postRotationDegrees).toFloat()
-        )
-        val transformed = if (metadata.postMirrorHorizontal) {
-            BitmapUtils.flipHorizontal(rotated)
-        } else {
-            rotated
+        var result = input
+        fun replaceBitmap(next: Bitmap) {
+            val previous = result
+            result = next
+            if (recycleIntermediates && previous !== input && previous !== next) previous.recycle()
         }
-        val straightened = BitmapUtils.rotate(
-            transformed,
-            PostEditGeometry.normalizeStraightenDegrees(metadata.postStraightenDegrees)
-        )
-        return applyCrop(straightened, metadata, label)
+        try {
+            val rotation = PostEditGeometry.normalizeRotation(metadata.postRotationDegrees).toFloat()
+            replaceBitmap(BitmapUtils.rotate(result, rotation))
+            if (metadata.postMirrorHorizontal) replaceBitmap(BitmapUtils.flipHorizontal(result))
+            val straighten = PostEditGeometry.normalizeStraightenDegrees(metadata.postStraightenDegrees)
+            replaceBitmap(BitmapUtils.rotate(result, straighten))
+            replaceBitmap(applyCrop(result, metadata, label))
+            return result
+        } catch (error: Throwable) {
+            if (recycleIntermediates && result !== input) result.recycle()
+            throw error
+        }
     }
 
     private suspend fun resolveRawNoiseProfileId(metadata: MediaMetadata): String =

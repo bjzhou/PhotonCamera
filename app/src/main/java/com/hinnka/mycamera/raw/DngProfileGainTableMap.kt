@@ -146,9 +146,15 @@ data class DngProfileGainTableMap(
         const val TAG_PROFILE_GAIN_TABLE_MAP2 = 52544
 
         private const val TIFF_TAG_SUB_IFDS = 330
+        private const val TIFF_TAG_IMAGE_WIDTH = 256
+        private const val TIFF_TAG_IMAGE_LENGTH = 257
+        private const val TIFF_TAG_PHOTOMETRIC_INTERPRETATION = 262
+        private const val TIFF_TYPE_SHORT = 3
         private const val TIFF_TYPE_UNDEFINED = 7
         private const val TIFF_TYPE_LONG = 4
         private const val TIFF_CLASSIC_MAGIC = 42
+        private const val PHOTOMETRIC_CFA = 32803
+        private const val PHOTOMETRIC_LINEAR_RAW = 34892
         private const val MAP_INPUT_WEIGHT_COUNT = 5
         private const val PROFILE_GAIN_TABLE_MAP_HEADER_BYTES = 64
         private const val PROFILE_GAIN_TABLE_MAP2_HEADER_BYTES = 80
@@ -178,6 +184,36 @@ data class DngProfileGainTableMap(
                     raf.readUnsignedShort(byteOrder) == TIFF_CLASSIC_MAGIC
                 }
             }.getOrDefault(false)
+        }
+
+        /** Reads the encoded RAW grid, before DNG DefaultCrop or display resampling. */
+        internal fun readRawImageSize(file: File): android.util.Size? = runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val byteOrder = readTiffByteOrder(raf) ?: return@use null
+                if (raf.readUnsignedShort(byteOrder) != TIFF_CLASSIC_MAGIC) return@use null
+                val ifd0 = readIfdEntries(raf, raf.readUnsignedInt(byteOrder), byteOrder)
+                val directories = listOf(ifd0) + readRawIfds(raf, ifd0, byteOrder)
+                directories.mapNotNull { ifd ->
+                    val interpretation = ifd[TIFF_TAG_PHOTOMETRIC_INTERPRETATION]?.unsignedValue(byteOrder)
+                    if (interpretation != PHOTOMETRIC_CFA && interpretation != PHOTOMETRIC_LINEAR_RAW) {
+                        return@mapNotNull null
+                    }
+                    val width = ifd[TIFF_TAG_IMAGE_WIDTH]?.unsignedValue(byteOrder) ?: return@mapNotNull null
+                    val height = ifd[TIFF_TAG_IMAGE_LENGTH]?.unsignedValue(byteOrder) ?: return@mapNotNull null
+                    android.util.Size(width, height)
+                }.maxByOrNull { it.width.toLong() * it.height }
+            }
+        }.getOrNull()
+
+        private fun TiffEntry.unsignedValue(byteOrder: ByteOrder): Int? {
+            if (count != 1L) return null
+            val buffer = ByteBuffer.wrap(inlineOrOffset).order(byteOrder)
+            val value = when (type) {
+                TIFF_TYPE_SHORT -> (buffer.short.toInt() and 0xFFFF).toLong()
+                TIFF_TYPE_LONG -> buffer.int.toLong() and 0xFFFFFFFFL
+                else -> return null
+            }
+            return value.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
         }
 
         fun readFrom(file: File): DngProfileGainTableMap? {

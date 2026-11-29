@@ -3,6 +3,7 @@ package com.hinnka.mycamera.viewmodel
 import com.hinnka.mycamera.lut.ColorMatchReferenceStore
 import com.hinnka.mycamera.lut.PhotoColorMatch
 import android.app.Application
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -20,6 +21,8 @@ import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hinnka.mycamera.data.ContentRepository
+import com.hinnka.mycamera.gallery.DetailTileCache
+import com.hinnka.mycamera.gallery.DetailTileSource
 import com.hinnka.mycamera.frame.FrameInfo
 import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.gallery.GalleryRawSource
@@ -37,6 +40,7 @@ import com.hinnka.mycamera.gallery.copyRecipeFields
 import com.hinnka.mycamera.gallery.supportsRawHdrSidecar
 import com.hinnka.mycamera.hdr.HdrGainmapStrength
 import com.hinnka.mycamera.hdr.UnifiedGainmapProducer
+import com.hinnka.mycamera.hdr.UltraHdrWriter
 import com.hinnka.mycamera.lut.BaselineColorCorrectionTarget
 import com.hinnka.mycamera.lut.sortLutsByUserOrder
 import com.hinnka.mycamera.lut.LutInfo
@@ -82,6 +86,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -126,6 +131,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private const val TAG = "GalleryViewModel"
         private const val FULL_QUALITY_PREVIEW_MAX_EDGE = 4096
         private const val HDR_DETAIL_MAX_BITMAP_BYTES = 80L * 1024L * 1024L
+        // Input, intermediate and output bitmaps, readback buffers, and GPU render targets.
+        private const val SDR_DETAIL_WORKING_BYTES_PER_PIXEL = 32
+        private const val RAW_SIDECAR_DETAIL_WORKING_BYTES_PER_PIXEL = 40
+        private const val DNG_HDR_DETAIL_WORKING_BYTES_PER_PIXEL = 64
         /** 画幅匹配的相对容差，吸收裁切取整与拉直带来的像素误差。 */
         private const val ASPECT_RATIO_MATCH_TOLERANCE = 0.01f
     }
@@ -136,6 +145,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private val repository = contentRepository.galleryRepository
     private val detailGainmapProducer = UnifiedGainmapProducer()
+    private val detailTileCache = DetailTileCache(application)
 
     // 用户偏好设置仓库
     private val userPreferencesRepository = contentRepository.userPreferencesRepository
@@ -3447,6 +3457,69 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private suspend fun <T> withPreviewDenoiseBase(
+        context: Context,
+        photo: MediaData,
+        metadata: MediaMetadata,
+        isRaw: Boolean,
+        strengths: Pair<Float, Float>?,
+        load: suspend (File) -> T,
+    ): T? {
+        if (strengths == null || isRaw && !metadata.hasAiDenoisedBase) return null
+        val source = photonDenoiseSource(context, photo.id, metadata) ?: return null
+        return contentRepository.photoProcessor.withPhotonDenoiseBase(
+            context, photo.id, source, strengths.first,
+            if (metadata.hasAiDenoisedBase) 0f else strengths.second,
+            metadata.iso, load,
+        )
+    }
+
+    private fun previewInputUris(
+        context: Context,
+        photo: MediaData,
+        metadata: MediaMetadata,
+        showOrigin: Boolean,
+    ): List<Uri> = buildList {
+        val bokeh = GalleryManager.getBokehFile(context, photo.id)
+        when {
+            !showOrigin && bokeh.exists() -> add(Uri.fromFile(bokeh))
+            !showOrigin && metadata.hasAiDenoisedBase -> add(Uri.fromFile(GalleryManager.getAiDenoiseFile(context, photo.id)))
+            else -> {
+                GalleryManager.getOriginalImageFile(context, photo.id)?.let { original ->
+                    add(Uri.fromFile(original))
+                    val jpeg = GalleryManager.getPhotoFile(context, photo.id)
+                    if (original != jpeg && jpeg.length() > 0L) add(Uri.fromFile(jpeg))
+                }
+            }
+        }
+        val external = photo.sourceUri ?: metadata.sourceUri?.toUri()
+            ?: photo.uri.takeIf { selectedTab == GalleryTab.SYSTEM && it.scheme == "content" }
+        if (external != null) add(external)
+    }
+
+    private fun isRawPreview(photo: MediaData, context: Context): Boolean =
+        GalleryManager.processingPhotos.value[photo.id]?.isRawSource == true ||
+            GalleryManager.getDngFile(context, photo.id).exists()
+
+    private suspend fun <T : Any> loadPreviewInput(
+        context: Context,
+        photo: MediaData,
+        metadata: MediaMetadata,
+        showOrigin: Boolean,
+        isRaw: Boolean,
+        denoise: Pair<Float, Float>?,
+        load: suspend (Uri) -> T?,
+    ): T? {
+        if (!showOrigin) {
+            withPreviewDenoiseBase(context, photo, metadata, isRaw, denoise) { load(Uri.fromFile(it)) }
+                ?.let { return it }
+        }
+        for (uri in previewInputUris(context, photo, metadata, showOrigin)) {
+            load(uri)?.let { return it }
+        }
+        return null
+    }
+
     private var photonDenoiseBaseJob: Job? = null
     private val _isPhotonDenoising = MutableStateFlow(false)
     val isPhotonDenoising = _isPhotonDenoising.asStateFlow()
@@ -3682,55 +3755,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     return@withContext cached
                 }
 
-                val isRawPhoto = GalleryManager.processingPhotos.value[photo.id]?.isRawSource == true ||
-                    GalleryManager.getDngFile(context, photo.id).exists()
-                val sourceBackedUri = photo.sourceUri ?: finalMetadata.sourceUri?.toUri()
-                val canLoadExternalUri = isSystemExternal || sourceBackedUri != null
-                val externalUri = sourceBackedUri ?: photo.uri
+                val isRawPhoto = isRawPreview(photo, context)
                 val preserveExternalHdr = isSystemExternal && showOrigin && !useGlobalEdit
-
-                // 非 RAW 照片的降噪只来自降噪基底（编辑页滑块松手时生成，同 RAW 烘焙的降噪），预览只读取、
-                // 从不跑降噪；没有匹配的基底就不降噪。
-                val photonDenoiseBase = if (
-                    bitmap == null && !showOrigin && (!isRawPhoto || finalMetadata.hasAiDenoisedBase)
-                ) {
-                    // 编辑中按最后一次松手（或进入编辑）时确认的强度读取，拖动中的滑块值不参与。
-                    val strengths = if (useGlobalEdit) photonDenoiseEditStrengths[photo.id] else finalNR to finalCNR
-                    val source = photonDenoiseSource(context, photo.id, finalMetadata)
-                    if (strengths != null && source != null) {
-                        // AI 降噪底图的色噪已在 AI 之前处理，这里只做亮度降噪。
-                        contentRepository.photoProcessor.loadPhotonDenoiseBase(
-                            context, photo.id, source, strengths.first,
-                            if (finalMetadata.hasAiDenoisedBase) 0f else strengths.second,
-                            sensorIso = finalMetadata.iso,
-                            maxEdge = maxEdge,
-                        )
-                    } else {
-                        null
-                    }
-                } else {
-                    null
-                }
-
-                // 2. 原始底图缓存（按 maxEdge 加载，快速预览走小尺寸，正式预览走高分辨率）
-                val currentBitmap = bitmap ?: if (showOrigin) {
-                    GalleryManager.loadOriginalBitmap(context, photo.id, maxEdge, preserveExternalHdr)
-                        ?: if (canLoadExternalUri) {
-                            GalleryManager.loadBitmap(context, externalUri, maxEdge, preserveExternalHdr)
-                        } else {
-                            null
-                        }
-                } else {
-                    val bokehFile = GalleryManager.getBokehFile(context, photo.id)
-                    photonDenoiseBase ?: when {
-                        bokehFile.exists() -> GalleryManager.loadBitmap(context, Uri.fromFile(bokehFile), maxEdge)
-                        finalMetadata.hasAiDenoisedBase -> GalleryManager.loadBitmap(
-                            context,
-                            Uri.fromFile(GalleryManager.getAiDenoiseFile(context, photo.id)),
-                            maxEdge
-                        )
-                        else -> GalleryManager.loadOriginalBitmap(context, photo.id, maxEdge)
-                    } ?: if (canLoadExternalUri) GalleryManager.loadBitmap(context, externalUri, maxEdge, preserveHdr = false) else null
+                // 编辑中使用最后一次松手时确认的降噪基底，详情页使用已保存的强度。
+                val denoise = if (useGlobalEdit) photonDenoiseEditStrengths[photo.id] else finalNR to finalCNR
+                val currentBitmap = bitmap ?: loadPreviewInput(
+                    context, photo, finalMetadata, showOrigin, isRawPhoto, denoise,
+                ) { uri ->
+                    GalleryManager.loadBitmap(context, uri, maxEdge, preserveExternalHdr)
                 } ?: return@withContext null
 
                 // 只在全分辨率路径下缓存原始底图（避免低分辨率污染 origin 缓存）
@@ -3772,6 +3804,200 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
         }
     }
+
+    internal suspend fun getDetailTileSource(
+        photo: MediaData,
+        showOrigin: Boolean,
+        allowRender: Boolean,
+    ): DetailTileSource? = withContext(Dispatchers.IO) {
+        if (photo.isVideo) return@withContext null
+        val context = getApplication<Application>()
+        val refreshKey = photoRefreshKeys[photo.id] ?: 0L
+
+        try {
+            val metadata = photo.metadata ?: photo.relatedPhoto?.metadata
+                ?: GalleryManager.loadMetadata(context, photo.id) ?: MediaMetadata()
+            if (showOrigin) {
+                val originals = previewInputUris(context, photo, metadata, showOrigin = true)
+                return@withContext originals.firstOrNull()?.let {
+                    DetailTileSource(it, metadata.hasEmbeddedGainmap, originals.drop(1))
+                }
+            }
+
+            val isRaw = isRawPreview(photo, context)
+            val wantsHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                metadata.manualHdrEffectEnabled
+            if (wantsHdr) {
+                if (GalleryManager.isHdrWorkInFlight(photo.id)) return@withContext null
+                val hdr = GalleryManager.getDetailHdrTileFile(context, photo.id, metadata)
+                if (hdr != null) return@withContext DetailTileSource(Uri.fromFile(hdr), isHdr = true)
+                // The RAW preview may already be displaying its gainmap. Keep that rendition
+                // until the corresponding full-size HDR source is available.
+                if (isRaw) {
+                    val generation = GalleryManager.detailHdrTileGeneration(context, photo.id, metadata)
+                        ?: return@withContext null
+                    val key = detailTileKey(photo, metadata, generation)
+                    return@withContext detailTileCache.getOrRender(key, true, allowRender, isCurrent = {
+                        (photoRefreshKeys[photo.id] ?: 0L) == refreshKey &&
+                            GalleryManager.detailHdrTileGeneration(context, photo.id, metadata) == generation &&
+                            detailTileKey(photo, metadata, generation) == key
+                    }) { output ->
+                        val processor = contentRepository.photoProcessor
+                        val budget = detailRenderBudget(context)
+                        val textureLimit = processor.detailTileTextureLimit()
+                        try {
+                            GalleryManager.writeRawHdrDetailTileFile(context, photo.id, metadata, output) { w, h, dng ->
+                                val bytesPerPixel = if (dng) DNG_HDR_DETAIL_WORKING_BYTES_PER_PIXEL
+                                    else RAW_SIDECAR_DETAIL_WORKING_BYTES_PER_PIXEL
+                                canRenderDetail(w, h, textureLimit, budget, bytesPerPixel)
+                            }
+                        } finally {
+                            processor.releaseDetailTileRenderBuffers()
+                        }
+                    }
+                }
+            }
+
+            val inputs = previewInputUris(context, photo, metadata, showOrigin = false)
+            val denoise = (metadata.noiseReduction ?: 0f) to (metadata.chromaNoiseReduction ?: 0f)
+            val denoised = withPreviewDenoiseBase(context, photo, metadata, isRaw, denoise) { it }
+            if (!wantsHdr && !metadata.hasEmbeddedGainmap && !hasDetailComposition(metadata)) {
+                val sources = listOfNotNull(denoised?.let(Uri::fromFile)) + inputs
+                return@withContext sources.firstOrNull()?.let { DetailTileSource(it, false, sources.drop(1)) }
+            }
+            if (inputs.isEmpty() && denoised == null) return@withContext null
+
+            val generation = detailSourceGeneration(context, photo, inputs, denoised)
+            val key = detailTileKey(photo, metadata, generation)
+            detailTileCache.getOrRender(key, false, allowRender, isCurrent = {
+                (photoRefreshKeys[photo.id] ?: 0L) == refreshKey &&
+                    detailTileKey(photo, metadata, detailSourceGeneration(
+                        context, photo, previewInputUris(context, photo, metadata, false),
+                        withPreviewDenoiseBase(context, photo, metadata, isRaw, denoise) { it },
+                    )) == key
+            }) { output ->
+                writeSdrDetailTileFile(context, photo, metadata, isRaw, denoise, output)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: OutOfMemoryError) {
+            PLog.w(TAG, "Full-resolution preview allocations failed for ${photo.id}", error)
+            null
+        } catch (error: Exception) {
+            PLog.w(TAG, "Full-resolution preview unavailable for ${photo.id}", error)
+            null
+        }
+    }
+
+    private suspend fun writeSdrDetailTileFile(
+        context: Context,
+        photo: MediaData,
+        metadata: MediaMetadata,
+        isRaw: Boolean,
+        denoise: Pair<Float, Float>,
+        output: File,
+    ): Boolean {
+        val processor = contentRepository.photoProcessor
+        val budget = detailRenderBudget(context)
+        val textureLimit = processor.detailTileTextureLimit()
+        val input = loadPreviewInput(context, photo, metadata, false, isRaw, denoise) { uri ->
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            try {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            } catch (error: IOException) {
+                PLog.w(TAG, "Cannot read detail preview dimensions: $uri", error)
+            }
+            if (options.outWidth <= 0 || options.outHeight <= 0) return@loadPreviewInput null
+            check(canRenderDetail(options.outWidth, options.outHeight, textureLimit, budget, SDR_DETAIL_WORKING_BYTES_PER_PIXEL)) {
+                "Detail render exceeds resource budget for ${options.outWidth}x${options.outHeight}"
+            }
+            GalleryManager.loadBitmap(context, uri)
+        } ?: return false
+
+        var rendered: Bitmap? = null
+        try {
+            if (maxOf(input.width, input.height) <= FULL_QUALITY_PREVIEW_MAX_EDGE) return false
+            val bitmap = processor.processBitmap(
+                context, photo.id, input, if (isRaw) metadata.copy(sharpening = 0f) else metadata,
+                sharpening = if (isRaw) 0f else metadata.sharpening ?: 0f,
+                forDetailTiles = true,
+            )
+            rendered = bitmap
+            currentCoroutineContext().ensureActive()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && bitmap.hasGainmap()) {
+                bitmap.gainmap = null
+            }
+            return FileOutputStream(output).use { UltraHdrWriter.writeJpeg(UltraHdrWriter.Request(bitmap, it, 96)) }
+        } finally {
+            rendered?.takeIf { it !== input }?.recycle()
+            input.recycle()
+            processor.releaseDetailTileRenderBuffers()
+        }
+    }
+
+    private fun detailSourceGeneration(context: Context, photo: MediaData, inputs: List<Uri>, denoised: File?): String {
+        // The denoise file's mtime is its LRU access time. Its name already identifies
+        // the original content and noise parameters.
+        val denoiseStamp = denoised?.let { "${it.name}:${it.length()}" }
+        return "$denoiseStamp|" + inputs.joinToString("|") { detailInputGeneration(context, it, photo) }
+    }
+
+    private fun hasDetailComposition(metadata: MediaMetadata): Boolean =
+        metadata.lutId != null || metadata.colorRecipeParams?.isDefault() == false ||
+            metadata.baselineTarget == BaselineColorCorrectionTarget.RAW &&
+            (metadata.baselineLutId != null || metadata.baselineColorRecipeParams?.isDefault() == false) ||
+            metadata.frameId != null || metadata.postCropRegion != null || metadata.postMirrorHorizontal ||
+            PostEditGeometry.normalizeRotation(metadata.postRotationDegrees) != 0 ||
+            PostEditGeometry.normalizeStraightenDegrees(metadata.postStraightenDegrees) != 0f
+
+    private suspend fun detailTileKey(photo: MediaData, metadata: MediaMetadata, generation: String): String =
+        buildString {
+            append(photo.id).append('|').append(generation).append('|')
+            append(metadata.copy(exportedUris = emptyList(), customProperties = metadata.customProperties.toSortedMap()))
+            val lutManager = contentRepository.lutManager
+            for (lut in listOfNotNull(metadata.lutId, metadata.baselineLutId)) {
+                val info = lutManager.getLutInfo(lut)
+                append('|').append(info?.fileName)
+                if (info != null && !info.isBuiltIn) append(RawHdrSidecarStore.originalGeneration(File(info.fileName)))
+            }
+            if (metadata.colorRecipeParams == null) metadata.lutId?.let {
+                append('|').append(lutManager.loadColorRecipeParams(it))
+            }
+            if (metadata.baselineColorRecipeParams == null) metadata.baselineLutId?.let {
+                append('|').append(lutManager.loadColorRecipeParams(it, metadata.baselineTarget))
+            }
+            metadata.frameId?.let { id ->
+                val frameManager = contentRepository.frameManager
+                val info = frameManager.getFrameInfo(id)
+                append('|').append(info?.path)
+                if (info != null && !info.isBuiltIn) append(RawHdrSidecarStore.originalGeneration(File(info.path)))
+                if (metadata.customProperties.isEmpty()) append('|').append(frameManager.loadCustomProperties(id).toSortedMap())
+            }
+        }
+
+    private fun detailInputGeneration(context: Context, uri: Uri, photo: MediaData): String {
+        val generation = if (uri.scheme == "file") {
+            uri.path?.let { RawHdrSidecarStore.originalGeneration(File(it)) }
+        } else {
+            runCatching {
+                val columns = arrayOf(MediaStore.MediaColumns.GENERATION_MODIFIED, MediaStore.MediaColumns.SIZE)
+                context.contentResolver.query(uri, columns, null, null, null)?.use {
+                    if (it.moveToFirst()) "${it.getLong(0)}:${it.getLong(1)}" else null
+                }
+            }.getOrNull() ?: "${photo.dateAdded}:${photo.size}:${photoRefreshKeys[photo.id] ?: 0L}"
+        }
+        return "$uri:$generation"
+    }
+
+    private fun detailRenderBudget(context: Context): Long {
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return 0L
+        val memory = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+        return (memory.availMem - memory.threshold).coerceAtLeast(0L)
+    }
+
+    private fun canRenderDetail(width: Int, height: Int, textureLimit: Int, budget: Long, bytesPerPixel: Int): Boolean =
+        width in 1..textureLimit && height in 1..textureLimit &&
+            width.toLong() * height <= budget / bytesPerPixel
 
     suspend fun getDetailBitmap(
         photo: MediaData,
