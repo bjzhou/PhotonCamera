@@ -685,7 +685,7 @@ class CameraDiscovery(private val context: Context) {
                     characteristics,
                     lensFacing
                 ),
-                focalLength35mmEquivalent = get35mmEquivalentFocalLength(characteristics),
+                focalLength35mmEquivalent = get35mmEquivalentFocalLength(physicalCameraId, characteristics),
                 focalLength = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                     ?.firstOrNull()
                     ?: 0f
@@ -1159,7 +1159,7 @@ class CameraDiscovery(private val context: Context) {
         lensFacing: Int
     ): Float {
         try {
-            val current35mm = get35mmEquivalentFocalLength(characteristics)
+            val current35mm = get35mmEquivalentFocalLength(cameraId, characteristics)
             val default35mm = getDefault35mmEquivalent(lensFacing)
 
             if (current35mm <= 0 || default35mm <= 0) {
@@ -1185,7 +1185,7 @@ class CameraDiscovery(private val context: Context) {
 
                 if (facing != lensFacing) continue
 
-                return get35mmEquivalentFocalLength(characteristics)
+                return get35mmEquivalentFocalLength(cameraId, characteristics)
             }
         } catch (e: Exception) {
             PLog.w(TAG, "Failed to get default focal length", e)
@@ -1198,7 +1198,8 @@ class CameraDiscovery(private val context: Context) {
      * 计算 35mm 等效焦距
      * 35mm Equivalent = Physical Focal Length * (35mm Diagonal / Sensor Diagonal)
      */
-    private fun get35mmEquivalentFocalLength(characteristics: CameraCharacteristics): Float {
+    private fun get35mmEquivalentFocalLength(cameraId: String, characteristics: CameraCharacteristics): Float {
+        if (Xiaomi17UltraOpticalZoom.matches(cameraId)) return Xiaomi17UltraOpticalZoom.MIN_FOCAL_LENGTH_MM.toFloat()
         val focalLengths = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
         val sensorSize = characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
 
@@ -1513,7 +1514,7 @@ class CameraDiscovery(private val context: Context) {
         val focalLength = focalLengths?.firstOrNull() ?: 0f
 
         // 计算 35mm 等效焦距
-        val focalLength35mm = get35mmEquivalentFocalLength(characteristics)
+        val focalLength35mm = get35mmEquivalentFocalLength(cameraId, characteristics)
 
         val exposureRanges = characteristics.readExposureRanges(
             cameraId = cameraId,
@@ -1535,9 +1536,12 @@ class CameraDiscovery(private val context: Context) {
 
         // Camera2 zoom ratio range 可以表达逻辑多摄的 <1x 超广角范围
         val zoomRatioRange = characteristics.readMetadataOrNull(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
-        val maxZoom = zoomRatioRange?.upper
+        val maxDigitalZoom = zoomRatioRange?.upper
             ?: characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
             ?: 1f
+        val maxZoom = if (logicalBinding == null && Xiaomi17UltraOpticalZoom.matches(cameraId)) {
+            maxOf(maxDigitalZoom, Xiaomi17UltraOpticalZoom.MAX_ZOOM_RATIO)
+        } else maxDigitalZoom
         val minZoom = zoomRatioRange?.lower ?: 1f
 
         // 传感器方向

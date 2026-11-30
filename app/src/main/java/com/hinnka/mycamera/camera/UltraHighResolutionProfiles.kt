@@ -46,7 +46,6 @@ internal object UltraHighResolutionProfiles {
         "4" to LensRecipe(Size(8192, 6144), listOf(8, 15, 39)),
         "5" to LensRecipe(Size(8192, 6144), listOf(25, 0)),
     )
-    private val xiaomi17UltraModels = setOf("25128PNA1G", "25128PNA1C", "2512BPNDAG", "2512BPNDAC", "2512BPNDAI")
     private val xiaomi17UltraLenses = mapOf(
         "2" to Xiaomi17UltraProfile(Size(8192, 6144), Size(4096, 3072), sensorModeRow = 0, remosaic = true, main = true),
         "3" to Xiaomi17UltraProfile(Size(8192, 6144), Size(4096, 3072), sensorModeRow = 0, remosaic = true),
@@ -81,13 +80,9 @@ internal object UltraHighResolutionProfiles {
         return findX9UltraModels.any { it.equals(model, ignoreCase = true) }
     }
 
-    fun isXiaomi17UltraCamera(cameraId: String): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            !Build.MANUFACTURER?.trim().equals("Xiaomi", ignoreCase = true) || cameraId !in xiaomi17UltraLenses
-        ) return false
-        return Build.DEVICE?.startsWith("nezha", ignoreCase = true) == true ||
-            xiaomi17UltraModels.any { it.equals(Build.MODEL?.trim(), ignoreCase = true) }
-    }
+    fun isXiaomi17UltraCamera(cameraId: String): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            cameraId in xiaomi17UltraLenses && Xiaomi17UltraOpticalZoom.isDevice()
 
     /** [cameraId] and [characteristics] must refer to the same standalone Camera2 device. */
     fun find(cameraId: String, characteristics: CameraCharacteristics): UltraHighResolutionProfile? {

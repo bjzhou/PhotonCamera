@@ -4746,7 +4746,7 @@ class Camera2Controller(private val context: Context) {
         applyFlashSettings(builder, currentState, isCapture, useStillFlashTrigger)
 
         // 4. 变焦设置
-        applyZoomSettings(builder, currentState, isCapture)
+        applyZoomSettings(builder, currentState)
 
         // 5. 对焦设置
         applyFocusSettings(builder, currentState)
@@ -4897,10 +4897,14 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun customVendorSessionParameterKeys(state: CameraState): List<CustomVendorKey> {
-        return state.customVendorKeySettings.keysFor(
-            cameraId = state.currentCameraId,
-            target = CustomVendorKeyTarget.SESSION_PARAMETER
-        )
+        return customVendorKeysFor(state, CustomVendorKeyTarget.SESSION_PARAMETER)
+    }
+
+    private fun customVendorKeysFor(state: CameraState, target: CustomVendorKeyTarget): List<CustomVendorKey> {
+        val keys = state.customVendorKeySettings.keysFor(cameraId = state.currentCameraId, target = target)
+        return if (Xiaomi17UltraOpticalZoom.supports(state.getCurrentCameraInfo())) {
+            keys.filterNot { Xiaomi17UltraOpticalZoom.ownsTag(it.keyName) }
+        } else keys
     }
 
     private fun applyVendorCaptureSettings(builder: CaptureRequest.Builder, isCapture: Boolean) {
@@ -4954,10 +4958,7 @@ class Camera2Controller(private val context: Context) {
     ) {
         val state = _state.value
         val lensId = state.currentCameraId
-        val keys = state.customVendorKeySettings.keysFor(
-            cameraId = lensId,
-            target = CustomVendorKeyTarget.CAPTURE_REQUEST
-        )
+        val keys = customVendorKeysFor(state, CustomVendorKeyTarget.CAPTURE_REQUEST)
         applyCustomVendorKeys(
             builder = builder,
             lensId = lensId,
@@ -5647,24 +5648,20 @@ class Camera2Controller(private val context: Context) {
     private fun applyZoomSettings(
         builder: CaptureRequest.Builder,
         state: CameraState,
-        isCapture: Boolean = false,
     ) {
         val openCameraId = getActiveOpenCameraId()
         if (openCameraId.isEmpty()) return
 
         try {
             val characteristics = resolveZoomRequestCharacteristics(openCameraId)
-            val maxZoom = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+            val camera = state.getCurrentCameraInfo()
             val zoomRatioRange = characteristics.readMetadataOrNull(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
-            val minZoom = zoomRatioRange?.lower ?: 1f
-            val maxSupportedZoom = zoomRatioRange?.upper ?: maxZoom
-            val userZoomRatio = state.zoomRatio.coerceIn(minZoom, maxSupportedZoom)
-            val zoomRatio = userZoomRatio
             val activeRect = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
 
             applyZoomRequestSettings(
                 builder = builder,
-                zoomRatio = zoomRatio,
+                camera = camera,
+                zoomRatio = clampZoomRatio(state.zoomRatio, camera, characteristics, zoomRatioRange),
                 activeRect = activeRect,
                 zoomRatioRange = zoomRatioRange,
                 resetCropAtUnitZoom = false
@@ -5684,13 +5681,44 @@ class Camera2Controller(private val context: Context) {
         return getCameraCharacteristicsCached(openCameraId)
     }
 
+    private fun hasActiveXiaomiOpticalZoom(camera: CameraInfo?): Boolean =
+        camera?.cameraId == activeOpenCameraId && activeOutputPhysicalCameraId == null &&
+            Xiaomi17UltraOpticalZoom.supports(camera)
+
+    private fun clampZoomRatio(
+        ratio: Float,
+        camera: CameraInfo?,
+        characteristics: CameraCharacteristics,
+        zoomRatioRange: Range<Float>?,
+    ): Float {
+        val maxDigitalZoom = zoomRatioRange?.upper
+            ?: characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
+            ?: 1f
+        val maxZoom = if (hasActiveXiaomiOpticalZoom(camera)) {
+            maxOf(maxDigitalZoom, Xiaomi17UltraOpticalZoom.MAX_ZOOM_RATIO)
+        } else maxDigitalZoom
+        return ratio.coerceIn(zoomRatioRange?.lower ?: 1f, maxZoom)
+    }
+
     private fun applyZoomRequestSettings(
         builder: CaptureRequest.Builder,
+        camera: CameraInfo?,
         zoomRatio: Float,
         activeRect: Rect?,
         zoomRatioRange: android.util.Range<Float>?,
         resetCropAtUnitZoom: Boolean
     ) {
+        if (hasActiveXiaomiOpticalZoom(camera)) {
+            val focalLength = Xiaomi17UltraOpticalZoom.requestedFocalLengthMm(camera, zoomRatio)
+            Xiaomi17UltraOpticalZoom.applyFocalLength(builder, focalLength)
+            if (focalLength != null) {
+                zoomRatioRange?.let { builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f) }
+                // Let Camera2 use the full active array in the request's distortion coordinate space.
+                builder.set(CaptureRequest.SCALER_CROP_REGION, null)
+                return
+            }
+        }
+
         if (shouldUseControlZoomRatio(zoomRatioRange)) {
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
             return
@@ -6834,8 +6862,10 @@ class Camera2Controller(private val context: Context) {
             PreviewMeteringZoomMode.SCALER_CROP_REGION
         }
         val requestedScalerCrop = if (zoomMode == PreviewMeteringZoomMode.SCALER_CROP_REGION) {
-            builder.get(CaptureRequest.SCALER_CROP_REGION)
-                ?: buildCenteredCropRegion(activeRect, _state.value.zoomRatio)
+            builder.get(CaptureRequest.SCALER_CROP_REGION) ?: if (
+                Xiaomi17UltraOpticalZoom.matches(openCameraId) &&
+                Xiaomi17UltraOpticalZoom.hasFocalLengthRequest(builder)
+            ) activeRect else buildCenteredCropRegion(activeRect, _state.value.zoomRatio)
         } else {
             null
         }
@@ -6955,17 +6985,19 @@ class Camera2Controller(private val context: Context) {
             return
         }
         val requestedRatio = sanitizeZoomRatio(ratio)
-        _state.value = _state.value.copy(zoomRatio = requestedRatio)
+        val requestedState = _state.value.copy(zoomRatio = requestedRatio)
+        _state.value = requestedState
         val builder = previewRequestBuilder ?: return
         val openCameraId = activeOpenCameraId.takeIf { it.isNotEmpty() } ?: return
+        val camera = requestedState.getCurrentCameraInfo()
+        if ((Xiaomi17UltraOpticalZoom.supports(camera) || Xiaomi17UltraOpticalZoom.matches(openCameraId)) &&
+            camera != null && camera.getOpenCameraId() != openCameraId
+        ) return
 
         try {
             val characteristics = resolveZoomRequestCharacteristics(openCameraId)
-            val maxZoom = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
             val zoomRatioRange = characteristics.readMetadataOrNull(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
-            val minZoom = zoomRatioRange?.lower ?: 1f
-            val maxSupportedZoom = zoomRatioRange?.upper ?: maxZoom
-            val clampedRatio = requestedRatio.coerceIn(minZoom, maxSupportedZoom)
+            val clampedRatio = clampZoomRatio(requestedRatio, camera, characteristics, zoomRatioRange)
 
             _state.value = _state.value.copy(zoomRatio = clampedRatio)
             if (recreateSessionForPhysicalZoomIfNeeded(_state.value)) {
@@ -6974,15 +7006,14 @@ class Camera2Controller(private val context: Context) {
             }
 
             val activeRect = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-            builder.apply {
-                applyZoomRequestSettings(
-                    builder = this,
-                    zoomRatio = clampedRatio,
-                    activeRect = activeRect,
-                    zoomRatioRange = zoomRatioRange,
-                    resetCropAtUnitZoom = true
-                )
-            }
+            applyZoomRequestSettings(
+                builder = builder,
+                camera = camera,
+                zoomRatio = clampedRatio,
+                activeRect = activeRect,
+                zoomRatioRange = zoomRatioRange,
+                resetCropAtUnitZoom = true
+            )
             if (_state.value.meteringPoint != null) {
                 applyMeteringRegions()
             }
@@ -9499,7 +9530,7 @@ class Camera2Controller(private val context: Context) {
         }
         val resolvedFocalLength = resolveCaptureFocalLength(
             characteristics = characteristicsForMetadata,
-            captureResultFocalLength = result?.get(CaptureResult.LENS_FOCAL_LENGTH),
+            result = result,
             zoomRatio = zoomRatio,
             captureState = captureState,
         )
@@ -9537,17 +9568,43 @@ class Camera2Controller(private val context: Context) {
 
     private fun resolveCaptureFocalLength(
         characteristics: CameraCharacteristics?,
-        captureResultFocalLength: Float?,
+        result: CaptureResult?,
         zoomRatio: Float,
         captureState: CameraState = _state.value,
     ): ResolvedCaptureFocalLength {
         val selectedCamera = captureState.getCurrentCameraInfo()
+        val captureResultFocalLength = result?.get(CaptureResult.LENS_FOCAL_LENGTH)
         val selectedCameraFocalLength = selectedCamera?.focalLength?.takeIf { it > 0f }
         val selectedCameraFocalLength35mm = selectedCamera?.focalLength35mmEquivalent?.takeIf { it > 0f }
         val characteristicsFocalLength = characteristics
             ?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
             ?.firstOrNull()
             ?.takeIf { it > 0f }
+
+        val requestedOpticalFocalLength = if (result == null) {
+            Xiaomi17UltraOpticalZoom.requestedFocalLengthMm(selectedCamera, zoomRatio)?.toFloat()
+        } else if (Xiaomi17UltraOpticalZoom.supports(selectedCamera)) {
+            Xiaomi17UltraOpticalZoom.requestFocalLengthMm(result.request)
+        } else null
+        if (requestedOpticalFocalLength != null) {
+            val shortEndEquivalent = Xiaomi17UltraOpticalZoom.MIN_FOCAL_LENGTH_MM.toFloat()
+            val shortEndFocalLength = selectedCameraFocalLength ?: characteristicsFocalLength
+            val reportedFocalLength = captureResultFocalLength?.takeIf { it.isFinite() && it > 0f }
+            // The HAL can report the short-end focal length for every position of the optics.
+            val movedFocalLength = reportedFocalLength?.takeIf { focalLength ->
+                shortEndFocalLength?.let { abs(focalLength - it) > 0.01f } ?: (focalLength >= 21f)
+            }
+            val opticalFocalLength = Xiaomi17UltraOpticalZoom.resultFocalLengthMm(result)
+                ?: movedFocalLength?.let { focalLength ->
+                    shortEndFocalLength?.let { focalLength / it * shortEndEquivalent }
+                }
+                ?: requestedOpticalFocalLength
+            return ResolvedCaptureFocalLength(
+                focalLength = movedFocalLength
+                    ?: (reportedFocalLength ?: shortEndFocalLength)?.times(opticalFocalLength / shortEndEquivalent),
+                focalLength35mm = opticalFocalLength.roundToInt(),
+            )
+        }
 
         val baseFocalLength = selectedCameraFocalLength
             ?: captureResultFocalLength?.takeIf { it > 0f }
