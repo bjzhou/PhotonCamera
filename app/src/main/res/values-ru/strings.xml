@@ -224,6 +224,8 @@
     <string name="settings_external_lens_stabilization_configured">%1$s · внешнее увеличение %2$s</string>
     <string name="settings_external_lens_stabilization_enabled">Телеконвертер установлен</string>
     <string name="settings_external_lens_stabilization_enabled_description">Отключите настройку после снятия телеконвертера, чтобы EIS+ использовал подходящую калибровку.</string>
+    <string name="settings_external_lens_stabilization_inverted">Перевёрнутое изображение (180°)</string>
+    <string name="settings_external_lens_stabilization_inverted_description">Поворачивает изображение в видоискателе, фото и видео на 180° и корректирует оси стабилизации EIS+. Если вы меняли ориентацию снимка вручную, верните значение 0°.</string>
     <string name="settings_external_lens_stabilization_physical_lens">Физический объектив</string>
     <string name="settings_external_lens_stabilization_physical_lens_description">Выберите идентификатор физической камеры, на которой установлен телеконвертер.</string>
     <string name="settings_external_lens_stabilization_magnification">Внешнее увеличение</string>

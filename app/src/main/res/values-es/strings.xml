@@ -224,6 +224,8 @@
     <string name="settings_external_lens_stabilization_configured">%1$s · aumento externo de %2$s</string>
     <string name="settings_external_lens_stabilization_enabled">Teleconvertidor montado</string>
     <string name="settings_external_lens_stabilization_enabled_description">Desactiva esta opción al retirar el objetivo externo para evitar que EIS+ aplique una calibración incorrecta.</string>
+    <string name="settings_external_lens_stabilization_inverted">Imagen invertida (180°)</string>
+    <string name="settings_external_lens_stabilization_inverted_description">Gira el visor, las fotos y los vídeos 180° y corrige los ejes de estabilización de EIS+. Si ajustaste manualmente la orientación de la foto, restablécela a 0°.</string>
     <string name="settings_external_lens_stabilization_physical_lens">Objetivo físico</string>
     <string name="settings_external_lens_stabilization_physical_lens_description">Selecciona el ID de la cámara física que cubre el objetivo externo.</string>
     <string name="settings_external_lens_stabilization_magnification">Aumento externo</string>

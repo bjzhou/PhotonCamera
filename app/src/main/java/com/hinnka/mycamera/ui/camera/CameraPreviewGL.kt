@@ -51,6 +51,7 @@ fun CameraPreviewGL(
     sensorOrientation: Int,
     lensFacing: Int,
     calibrationOffset: Int,
+    frameOpticalInversionResolver: (Long) -> Boolean,
     baselineLut: LutConfig?,
     currentLut: LutConfig?,
     enginePreviewSettings: StateFlow<RawEnginePreviewSettings?>,
@@ -256,6 +257,7 @@ fun CameraPreviewGL(
                         glSurfaceView.setLensFacing(lensFacing)
                         glSurfaceView.setDeviceRotation(rotationDegrees.toInt())
                         glSurfaceView.setCalibrationOffset(calibrationOffset)
+                        glSurfaceView.setFrameOpticalInversionResolver(frameOpticalInversionResolver)
                         glSurfaceView.setCaptureAspectRatio(aspectRatio)
                         glSurfaceView.setStabilizationInputSize(
                             stabilizationInputSize.width,

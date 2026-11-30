@@ -162,7 +162,14 @@ private data class CaptureSettingsSnapshot(
     @Volatile var captureCompleted: Boolean = false,
     @Volatile var processingFinished: Boolean = false,
     @Volatile var savedPhotoId: String? = null,
-)
+) {
+    fun photoOrientationOffset(captureInfo: CaptureInfo): Int {
+        val manualOffset = preferences.cameraOrientationOffsets[cameraId] ?: 0
+        val opticallyInverted = preferences.externalLensStabilizationConfig
+            .isInvertedFor(captureInfo.opticalCameraId)
+        return (manualOffset + if (opticallyInverted) 180 else 0) % 360
+    }
+}
 
 /** The shutter preview remains visible until the matching final thumbnail has loaded. */
 data class CapturedThumbnail(
@@ -2670,7 +2677,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val userPrefs: UserPreferences? = settings.preferences
-        val orientationOffset = userPrefs?.cameraOrientationOffsets?.get(currentCameraId) ?: 0
+        val orientationOffset = settings.photoOrientationOffset(captureInfo)
         val rotation = (baseRotation + orientationOffset) % 360
         val shouldMirror = lensFacing == CameraCharacteristics.LENS_FACING_FRONT &&
             settings.preferences.mirrorFrontCamera
@@ -5155,6 +5162,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun isFrameOpticallyInverted(timestampNs: Long): Boolean =
+        cameraController.isFrameOpticallyInverted(timestampNs)
+
     /**
      * 保存图片
      */
@@ -5206,7 +5216,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             // 获取用户配置的摄像头方向偏移
-            val orientationOffset = userPrefs?.cameraOrientationOffsets?.get(currentCameraId) ?: 0
+            val orientationOffset = settings.photoOrientationOffset(captureInfo)
 
             // 应用方向偏移
             val rotation = (baseRotation + orientationOffset) % 360
@@ -5595,7 +5605,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     settings.preferences.mirrorFrontCamera
 
             // 获取用户配置的摄像头方向偏移
-            val orientationOffset = userPrefs?.cameraOrientationOffsets?.get(currentCameraId) ?: 0
+            val orientationOffset = settings.photoOrientationOffset(captureInfo)
 
             // 应用方向偏移
             val rotation = (baseRotation + orientationOffset) % 360
@@ -5960,7 +5970,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // 获取用户配置的摄像头方向偏移
-        val orientationOffset = userPrefs?.cameraOrientationOffsets?.get(currentCameraId) ?: 0
+        val orientationOffset = settings.photoOrientationOffset(captureInfo)
 
         // 应用方向偏移
         val rotation = (baseRotation + orientationOffset) % 360

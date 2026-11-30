@@ -224,6 +224,7 @@ class VideoRecorder(
         enhancedStabilizationLookahead: Int = DEFAULT_VIDEO_STABILIZATION_LOOKAHEAD,
         recordingPath: VideoRecordingPath = VideoRecordingPath.DCIM_PHOTON,
         recordingTreeUri: String? = null,
+        isFrameOpticallyInverted: (Long) -> Boolean = { false },
         onError: ((String) -> Unit)? = null,
         onFinished: ((Uri?) -> Unit)? = null
     ): Boolean {
@@ -267,7 +268,7 @@ class VideoRecorder(
         try {
             prepareVideoEncoder()
             runBlocking(renderDispatcher) {
-                initializeRealtimeRenderer()
+                initializeRealtimeRenderer(isFrameOpticallyInverted)
             }
             createMuxer()
             audioEnabled = initAudioEncoder(startLoop = false)
@@ -387,7 +388,7 @@ class VideoRecorder(
         preferredAudioInputId = audioInputId.ifBlank { VIDEO_AUDIO_INPUT_AUTO }
     }
 
-    private fun initializeRealtimeRenderer() {
+    private fun initializeRealtimeRenderer(isFrameOpticallyInverted: (Long) -> Boolean) {
         val encoderSurface = inputSurface ?: throw IllegalStateException("Video encoder input surface is not prepared")
         val encoderColorConfig = preparedEncoderColorConfig ?: VideoEncoderColorConfig.sdrDisplay()
         val realtimeRenderer = RealtimeVideoRenderer(
@@ -408,6 +409,7 @@ class VideoRecorder(
             enhancedStabilizationEnabled = requestedEnhancedStabilization,
             enhancedStabilizationStrength = requestedEnhancedStabilizationStrength,
             enhancedStabilizationLookahead = requestedEnhancedStabilizationLookahead,
+            isFrameOpticallyInverted = isFrameOpticallyInverted,
         )
         renderer = realtimeRenderer
         realtimeRenderer.initialize(

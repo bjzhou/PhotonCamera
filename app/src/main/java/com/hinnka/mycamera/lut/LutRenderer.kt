@@ -263,6 +263,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     private var currentCameraTextureWidth = 0
     private var currentCameraTextureHeight = 0
     private var currentFrameTimestampNs = 0L
+    private var currentFrameOpticallyInverted = false
+    var frameOpticalInversionResolver: ((Long) -> Boolean)? = null
     private var lastDrawnCameraFrameTimestampNs = 0L
     private data class RawPreview(
         val source: RawPreviewDemosaicGl.Frame,
@@ -665,6 +667,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         currentCameraTextureTarget = GLES11Ext.GL_TEXTURE_EXTERNAL_OES
         currentCameraTextureMatrix = stMatrix
         currentFrameTimestampNs = 0L
+        currentFrameOpticallyInverted = false
         lastDrawnCameraFrameTimestampNs = 0L
         currentRawPreview = null
         currentTextureIsRaw = false
@@ -1368,6 +1371,11 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         if (!rawActive) {
             currentRawPreview = null
             adaptivePreview.clearStream()
+        }
+        val opticallyInverted = frameOpticalInversionResolver?.invoke(currentFrameTimestampNs) == true
+        if (opticallyInverted != currentFrameOpticallyInverted) {
+            currentFrameOpticallyInverted = opticallyInverted
+            updateMVPMatrix()
         }
         val cameraFrameUpdated = currentFrameTimestampNs > 0L &&
             currentFrameTimestampNs != lastDrawnCameraFrameTimestampNs
@@ -3121,7 +3129,11 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             return matrix
         }
 
-        val isSwapped = (sensorOrientation + calibrationOffset) % 180 != 0
+        // The display FBO also feeds Live Photo and preview snapshots, so the optical rotation
+        // belongs here and must be applied only once.
+        val opticalOffset = if (currentFrameOpticallyInverted) 180 else 0
+        val presentationOffset = (calibrationOffset + opticalOffset) % 360
+        val isSwapped = (sensorOrientation + presentationOffset) % 180 != 0
         val cropWidth = (cropRect[2] - cropRect[0]).coerceAtLeast(0.05f)
         val cropHeight = (cropRect[3] - cropRect[1]).coerceAtLeast(0.05f)
         val sourceWidth = if (currentTextureIsRaw) currentCameraTextureWidth else previewWidth
@@ -3133,8 +3145,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
         val viewAspect = targetWidth.toFloat() / targetHeight.toFloat()
 
-        if (calibrationOffset != 0) {
-            Matrix.rotateM(matrix, 0, (-calibrationOffset).toFloat(), 0f, 0f, 1f)
+        if (presentationOffset != 0) {
+            Matrix.rotateM(matrix, 0, (-presentationOffset).toFloat(), 0f, 0f, 1f)
         }
 
         if (previewAspect != viewAspect) {

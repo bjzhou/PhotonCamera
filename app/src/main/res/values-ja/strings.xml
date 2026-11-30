@@ -450,6 +450,8 @@
     <string name="settings_external_lens_stabilization_configured">%1$s・外部倍率 %2$s</string>
     <string name="settings_external_lens_stabilization_enabled">テレコン装着済み</string>
     <string name="settings_external_lens_stabilization_enabled_description">外付けレンズを外した後は無効にしてください。有効のままだとEIS+に誤った光学キャリブレーションが適用されます。</string>
+    <string name="settings_external_lens_stabilization_inverted">倒立像（180°）</string>
+    <string name="settings_external_lens_stabilization_inverted_description">プレビュー、写真、動画を180°回転し、EIS+の手ぶれ補正軸を調整します。「写真の向き」を手動で変更した場合は0°に戻してください。</string>
     <string name="settings_external_lens_stabilization_physical_lens">物理レンズ</string>
     <string name="settings_external_lens_stabilization_physical_lens_description">外付けレンズが実際に装着されている物理Camera IDを選択</string>
     <string name="settings_external_lens_stabilization_magnification">外部倍率</string>

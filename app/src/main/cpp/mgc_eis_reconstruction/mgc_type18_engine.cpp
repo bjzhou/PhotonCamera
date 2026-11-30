@@ -74,6 +74,15 @@ type18::ProtrusionRect insetRect(double width, double height,
           height * (1.0 - margin)};
 }
 
+void rotateOpticalAxesBy180(Mat3 &intrinsics) {
+  // Right-multiply K by diag(-1, -1, 1). The principal point (including OIS
+  // shifts) stays in sensor pixels and the gyro history stays in body axes.
+  for (int row = 0; row < 3; ++row) {
+    intrinsics.at(row, 0) = -intrinsics.at(row, 0);
+    intrinsics.at(row, 1) = -intrinsics.at(row, 1);
+  }
+}
+
 } // namespace
 
 class Engine::Impl {
@@ -411,6 +420,14 @@ private:
     return Mat3::cameraIntrinsics(
         focal, focal, static_cast<double>(config_.output_width) * 0.5,
         static_cast<double>(config_.output_height) * 0.5);
+  }
+
+  Mat3 virtualIntrinsicsFor(const FrameMetadata &frame) const {
+    Mat3 intrinsics = intrinsicsFor(frame);
+    if (frame.optically_inverted) {
+      rotateOpticalAxesBy180(intrinsics);
+    }
+    return intrinsics;
   }
 
   std::optional<Vec2> lensOffsetAt(std::int64_t timestamp_ns) const {
@@ -762,8 +779,15 @@ private:
     if (orientations.empty()) {
       return geometry;
     }
+    std::vector<Mat3> intrinsics =
+        realIntrinsicsForRows(metadata, row_timestamps_ns);
+    if (metadata.optically_inverted) {
+      for (Mat3 &row_intrinsics : intrinsics) {
+        rotateOpticalAxesBy180(row_intrinsics);
+      }
+    }
     geometry.real = type18::buildRealCameraProjectionRows(
-        orientations, realIntrinsicsForRows(metadata, row_timestamps_ns));
+        orientations, intrinsics);
     geometry.inverse_real.reserve(geometry.real.size());
     for (const Mat3 &projection : geometry.real) {
       geometry.inverse_real.push_back(projection.inverse());
@@ -1122,7 +1146,7 @@ private:
     // here mixes an uninitialized motion history into the first output and
     // creates a startup drag in the opposite direction.
     if (initialize_output_pose) {
-      const Mat3 virtual_intrinsics = intrinsicsFor(frame);
+      const Mat3 virtual_intrinsics = virtualIntrinsicsFor(frame);
       const FutureGeometry dense_current =
           buildFutureGeometry(queue, frame, center_timestamp, true);
       if (dense_current.real.size() !=
@@ -1164,7 +1188,7 @@ private:
                        parameters_.candidate_uses_secondary_pose_stream
                            ? current.secondary
                            : current.primary);
-    const Mat3 virtual_intrinsics = intrinsicsFor(frame);
+    const Mat3 virtual_intrinsics = virtualIntrinsicsFor(frame);
     const Vec2 projected_current_motion = projectedExposureMotion(
         queue, center_timestamp, frame.exposure_time_ns,
         virtual_intrinsics);

@@ -129,6 +129,8 @@ struct FrameMetadata {
   int crop_height = 0;
   int pre_correction_active_array_width = 0;
   int pre_correction_active_array_height = 0;
+  // External optics rotate the image by 180 degrees in the raw sensor frame.
+  bool optically_inverted = false;
 };
 
 struct EngineConfig {

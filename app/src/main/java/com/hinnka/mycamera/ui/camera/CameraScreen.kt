@@ -1387,6 +1387,7 @@ fun CameraScreen(
                                 ?: 0,
                             lensFacing = if (state.getCurrentCameraInfo()?.lensFacing == android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT) 0 else 1,
                             calibrationOffset = calibrationOffset,
+                            frameOpticalInversionResolver = viewModel::isFrameOpticallyInverted,
                             baselineLut = viewModel.currentBaselineLutConfig,
                             currentLut = currentLutLook.config,
                             enginePreviewSettings = viewModel.currentEnginePreviewSettings,

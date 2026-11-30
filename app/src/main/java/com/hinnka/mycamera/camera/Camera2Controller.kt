@@ -117,6 +117,7 @@ class Camera2Controller(private val context: Context) {
         private const val PRECAPTURE_MAX_WAIT_FRAMES = 60L
         private const val MULTI_FRAME_TORCH_WARMUP_TIMEOUT_MS = 2_000L
         private const val EIS_PLUS_INPUT_WATCHDOG_MS = 2_000L
+        private const val OPTICAL_FRAME_HISTORY = 128
         private const val OPPO_SUPER_STABILIZATION_REAR_SESSION_MODE = 0x8028
         private const val OPPO_SUPER_STABILIZATION_FRONT_SESSION_MODE = 0x802B
 
@@ -553,6 +554,11 @@ class Camera2Controller(private val context: Context) {
     private var cachedCharacteristicsCameraId: String = ""
     private var activeOpenCameraId: String = ""
     private var activeOutputPhysicalCameraId: String? = null
+    @Volatile
+    private var activeOpticalCameraId: String? = null
+    @Volatile
+    private var hasOpticalInversionHistory = false
+    private val opticalFrameInversions = TreeMap<Long, Boolean>()
     private var apertureSelectedCameraId: String = ""
     private var apertureCameraId: String? = null
     private var lensAperture = LensApertureCapabilities()
@@ -687,6 +693,7 @@ class Camera2Controller(private val context: Context) {
         val expectedFrames: Int,
         val characteristics: CameraCharacteristics?,
         val physicalCameraId: String?,
+        val opticalCameraId: String,
         val continuousBurst: Boolean = false,
         val cachedFrameCount: Int = 0,
         val captureTime: Long = System.currentTimeMillis(),
@@ -854,6 +861,7 @@ class Camera2Controller(private val context: Context) {
                 ?.let { getCameraCharacteristicsOrNull(it, "capture snapshot") }
                 ?: getActiveOpenCameraCharacteristics(),
             physicalCameraId = activeOutputPhysicalCameraId,
+            opticalCameraId = activeOutputPhysicalCameraId ?: activeOpticalCameraId ?: getActiveOpenCameraId(),
             continuousBurst = continuousBurst,
             cachedFrameCount = cachedFrames.size,
             exposureCompensationStep = state.getExposureCompensationStep(),
@@ -990,6 +998,8 @@ class Camera2Controller(private val context: Context) {
                     captureTime = shot.captureTime,
                     exposureCompensationStep = shot.exposureCompensationStep,
                 ).copy(
+                    opticalCameraId = shot.physicalCameraId ?: shot.animationCaptureResult
+                        ?.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: shot.opticalCameraId,
                     isUltraHighResolutionRaw = ultraProfile != null,
                     ultraHighResolutionCfaMode = ultraProfile?.cfaMode,
                     useDynamicRawWhiteLevel = ultraProfile?.useDynamicRawWhiteLevel == true,
@@ -1511,15 +1521,23 @@ class Camera2Controller(private val context: Context) {
             super.onCaptureCompleted(session, request, result)
 
             if (session === captureSession) {
+                val physicalCameraId = activeOutputPhysicalCameraId
+                    ?: result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                val cameraId = physicalCameraId ?: getActiveOpenCameraId()
+                val physicalResult = physicalCameraId?.let { result.physicalCameraResults[it] }
+                val externalLens = realtimeStabilizationCoordinator.externalLensStabilizationConfig
+                activeOpticalCameraId = cameraId
+                recordOpticalFrameInversion(result, physicalResult, externalLens.isInvertedFor(cameraId))
                 if (rawPreviewReader != null) matchRawPreviewResult(result)
                 if (_state.value.previewFirstFrameTimestampNs == null) {
                     result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { timestamp ->
                         _state.update { it.copy(previewFirstFrameTimestampNs = timestamp) }
                     }
                 }
+                if (session === captureSession) {
+                    submitCurrentStabilizationResult(request, result, cameraId, physicalResult, externalLens)
+                }
             }
-
-            submitCurrentStabilizationResult(session, request, result)
 
             lastCaptureResult = result
             logVideoCaptureStats(result)
@@ -2440,6 +2458,11 @@ class Camera2Controller(private val context: Context) {
         cachedCharacteristicsCameraId = ""
         activeOpenCameraId = ""
         activeOutputPhysicalCameraId = null
+        activeOpticalCameraId = null
+        synchronized(opticalFrameInversions) {
+            opticalFrameInversions.clear()
+            hasOpticalInversionHistory = false
+        }
         apertureCameraId = null
         apertureSelectedCameraId = ""
         lensAperture = LensApertureCapabilities()
@@ -3956,22 +3979,18 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun submitCurrentStabilizationResult(
-        session: CameraCaptureSession,
         request: CaptureRequest,
         result: TotalCaptureResult,
+        cameraId: String,
+        physicalResult: CaptureResult?,
+        externalLens: ExternalLensStabilizationConfig,
     ) {
-        // Old sessions can finish requests after their replacement's onConfigured callback.
         // Check the configured input as well as mutable UI state: selecting EIS can precede
         // camera-thread reconfiguration, while the current session still runs OIS requests.
-        if (session !== captureSession || activeStabilizationInput == null ||
-            !shouldUseAlgorithmicStabilization()
-        ) {
+        if (activeStabilizationInput == null || !shouldUseAlgorithmicStabilization()) {
             return
         }
-        val physicalCameraId = activeOutputPhysicalCameraId
-            ?: result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
-        val timestampNs = physicalCameraId?.let { result.physicalCameraResults[it] }
-            ?.get(CaptureResult.SENSOR_TIMESTAMP)
+        val timestampNs = physicalResult?.get(CaptureResult.SENSOR_TIMESTAMP)
             ?: result.get(CaptureResult.SENSOR_TIMESTAMP)
             ?: return
         if (timestampNs <= 0L) return
@@ -3989,7 +4008,9 @@ class Camera2Controller(private val context: Context) {
         realtimeStabilizationCoordinator.submitCaptureResult(
             result = result,
             request = request,
-            outputPhysicalCameraId = activeOutputPhysicalCameraId,
+            cameraId = cameraId,
+            physicalResult = physicalResult,
+            externalLens = externalLens,
             captureRequestGeneration = previewSessionGeneration,
         )
     }
@@ -6869,9 +6890,10 @@ class Camera2Controller(private val context: Context) {
         } else {
             null
         }
+        val opticallyInverted = isFrameOpticallyInverted(0L)
         return PreviewMeteringMapper.mapPoint(
-            normalizedX = normX,
-            normalizedY = normY,
+            normalizedX = if (opticallyInverted) 1f - normX else normX,
+            normalizedY = if (opticallyInverted) 1f - normY else normY,
             activeArray = activeRect.toCameraCoordinateRect(),
             scalerCropRegion = requestedScalerCrop?.toCameraCoordinateRect(),
             zoomMode = zoomMode,
@@ -7779,6 +7801,39 @@ class Camera2Controller(private val context: Context) {
         realtimeStabilizationCoordinator.setExternalLensStabilizationConfig(config)
     }
 
+    private fun recordOpticalFrameInversion(
+        result: CaptureResult,
+        physicalResult: CaptureResult?,
+        inverted: Boolean,
+    ) {
+        if (!inverted && !hasOpticalInversionHistory) return
+        val logicalTimestamp = result.get(CaptureResult.SENSOR_TIMESTAMP)
+            ?.takeIf { it > 0L }
+        val physicalTimestamp = physicalResult?.get(CaptureResult.SENSOR_TIMESTAMP)
+            ?.takeIf { it > 0L }
+        synchronized(opticalFrameInversions) {
+            // ImageReader can carry the physical timestamp. Logical output uses the logical one.
+            logicalTimestamp?.let { opticalFrameInversions[it] = inverted }
+            physicalTimestamp?.let { opticalFrameInversions[it] = inverted }
+            while (opticalFrameInversions.size > OPTICAL_FRAME_HISTORY) {
+                opticalFrameInversions.pollFirstEntry()
+            }
+            hasOpticalInversionHistory = opticalFrameInversions.isNotEmpty()
+        }
+    }
+
+    fun isFrameOpticallyInverted(timestampNs: Long): Boolean {
+        if (timestampNs > 0L && hasOpticalInversionHistory) {
+            // OES and ordinary YUV can be delivered before their CaptureResult. The nearest
+            // previous result preserves orientation until the HAL reports a different source.
+            return synchronized(opticalFrameInversions) {
+                opticalFrameInversions.floorEntry(timestampNs)?.value ?: false
+            }
+        }
+        return realtimeStabilizationCoordinator.externalLensStabilizationConfig
+            .isInvertedFor(activeOpticalCameraId)
+    }
+
     fun setPhotoPreviewStabilizationEnabled(enabled: Boolean) {
         if (_state.value.ultraHighResolutionEnabled) {
             _state.update { it.copy(photoPreviewStabilizationEnabled = enabled) }
@@ -7932,6 +7987,7 @@ class Camera2Controller(private val context: Context) {
             sensorOrientationDegrees = _state.value.getCurrentCameraInfo()?.sensorOrientation
                 ?: cachedSensorOrientation,
             orientationHintDegrees = resolveDedicatedVideoOrientationHintDegrees(orientationOffsetDegrees),
+            isFrameOpticallyInverted = ::isFrameOpticallyInverted,
             flipEncodedFrame = shouldFlipEncodedFrame,
             inputMode = _state.value.videoConfig.effectiveInputMode,
             enhancedStabilization = useEnhancedStabilization,
@@ -9855,7 +9911,7 @@ class Camera2Controller(private val context: Context) {
             }
             val reportedPhysicalCameraId = result
                 ?.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
-            val effectivePhysicalCameraId = if (ultraAttempt == null) {
+            var effectivePhysicalCameraId = if (ultraAttempt == null) {
                 shot.physicalCameraId ?: reportedPhysicalCameraId
             } else null
             var effectiveCharacteristics = effectivePhysicalCameraId
@@ -9891,6 +9947,7 @@ class Camera2Controller(private val context: Context) {
                                 PLog.i(TAG, "Found matching physical camera $physicalId for RAW image")
                                 effectiveCharacteristics = physicalChars
                                 effectiveResult = physicalResult
+                                effectivePhysicalCameraId = physicalId
                                 break
                             }
                         } catch (e: Exception) {
@@ -9912,6 +9969,7 @@ class Camera2Controller(private val context: Context) {
                 captureTime = shot.captureTime,
                 exposureCompensationStep = shot.exposureCompensationStep,
             ).copy(
+                opticalCameraId = effectivePhysicalCameraId ?: shot.opticalCameraId,
                 livePhotoVideoStartTimestampUs = shot.livePhotoStartTimestampUs,
                 isUltraHighResolutionRaw = ultraAttempt != null,
                 ultraHighResolutionCfaMode = ultraAttempt?.profile?.cfaMode,

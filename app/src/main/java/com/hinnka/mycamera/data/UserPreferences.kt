@@ -571,15 +571,18 @@ class UserPreferences internal constructor(
             physicalCameraId = p[K.EXTERNAL_LENS_STABILIZATION_CAMERA_ID].orEmpty(),
             magnification = p[K.EXTERNAL_LENS_STABILIZATION_MAGNIFICATION]
                 ?: ExternalLensStabilizationConfig.Disabled.magnification,
+            inverted = p[K.EXTERNAL_LENS_STABILIZATION_INVERTED] ?: false,
         ).normalized()
     }) { p, value ->
         val v = value.normalized()
         if (v.isEnabled) {
             p[K.EXTERNAL_LENS_STABILIZATION_CAMERA_ID] = v.physicalCameraId
             p[K.EXTERNAL_LENS_STABILIZATION_MAGNIFICATION] = v.magnification
+            p[K.EXTERNAL_LENS_STABILIZATION_INVERTED] = v.inverted
         } else {
             p.remove(K.EXTERNAL_LENS_STABILIZATION_CAMERA_ID)
             p.remove(K.EXTERNAL_LENS_STABILIZATION_MAGNIFICATION)
+            p.remove(K.EXTERNAL_LENS_STABILIZATION_INVERTED)
         }
     }
     var phantomPipCrop: PhantomPipCrop by stored({ p ->
@@ -899,6 +902,7 @@ internal object PreferenceKeys {
     val VIDEO_ENHANCED_STABILIZATION_LOOKAHEAD = intPreferencesKey("video_enhanced_stabilization_lookahead")
     val EXTERNAL_LENS_STABILIZATION_CAMERA_ID = stringPreferencesKey("external_lens_stabilization_camera_id")
     val EXTERNAL_LENS_STABILIZATION_MAGNIFICATION = floatPreferencesKey("external_lens_stabilization_magnification")
+    val EXTERNAL_LENS_STABILIZATION_INVERTED = booleanPreferencesKey("external_lens_stabilization_inverted")
     val PHANTOM_PIP_CROP_LEFT = floatPreferencesKey("phantom_pip_crop_left")
     val PHANTOM_PIP_CROP_TOP = floatPreferencesKey("phantom_pip_crop_top")
     val PHANTOM_PIP_CROP_RIGHT = floatPreferencesKey("phantom_pip_crop_right")

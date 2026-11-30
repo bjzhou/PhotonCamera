@@ -35,6 +35,7 @@ internal class MgcEisNativeEngine(cacheDirectory: File) {
         val nominalLensIntrinsics: FloatArray?,
         val physicalSensorWidthMm: Float,
         val focalLengthMm: Float,
+        val opticallyInverted: Boolean,
     )
 
     sealed interface FrameResult {
@@ -243,6 +244,7 @@ internal class MgcEisNativeEngine(cacheDirectory: File) {
                     "frameDuration=${input.frameDurationNs}, " +
                     "rolling=$croppedRollingShutterSkewNs, active=${activeWidth}x$activeHeight, " +
                     "crop=$crop, focal=${input.focalLengthMm}, " +
+                    "opticallyInverted=${input.opticallyInverted}, " +
                     "inverseFocal=$inverseFocalLength, gyro=$gyroSampleCount, " +
                     "ois=$lensOffsetCount, lensIntrinsics=$lensIntrinsicsCount",
             )
@@ -264,6 +266,7 @@ internal class MgcEisNativeEngine(cacheDirectory: File) {
             input.preCorrectionActiveArray.width().coerceAtLeast(1),
             input.preCorrectionActiveArray.height().coerceAtLeast(1),
             input.nominalLensIntrinsics,
+            input.opticallyInverted,
             matrices,
             state,
         )

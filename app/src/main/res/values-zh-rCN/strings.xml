@@ -218,6 +218,8 @@
     <string name="settings_external_lens_stabilization_configured">%1$s · 外接倍率 %2$s</string>
     <string name="settings_external_lens_stabilization_enabled">已安装增倍镜</string>
     <string name="settings_external_lens_stabilization_enabled_description">拆下外接镜头后请关闭，否则 EIS+ 会使用错误的光学校准。</string>
+    <string name="settings_external_lens_stabilization_inverted">倒像（180°）</string>
+    <string name="settings_external_lens_stabilization_inverted_description">将取景和成片旋转 180°，并校正 EIS+ 的防抖方向。如果之前手动设置了照片方向校正，请恢复为 0°。</string>
     <string name="settings_external_lens_stabilization_physical_lens">物理镜头</string>
     <string name="settings_external_lens_stabilization_physical_lens_description">选择实际被外接镜头覆盖的物理 Camera ID。</string>
     <string name="settings_external_lens_stabilization_magnification">外接倍率</string>

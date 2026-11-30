@@ -624,6 +624,8 @@
     <string name="settings_external_lens_stabilization_configured">%1$s · grossissement externe %2$s</string>
     <string name="settings_external_lens_stabilization_enabled">Téléconvertisseur installé</string>
     <string name="settings_external_lens_stabilization_enabled_description">Désactivez cette option après avoir retiré l\'objectif externe, sinon EIS+ appliquera un étalonnage optique incorrect.</string>
+    <string name="settings_external_lens_stabilization_inverted">Image inversée (180°)</string>
+    <string name="settings_external_lens_stabilization_inverted_description">Fait pivoter le viseur, les photos et les vidéos de 180° et corrige les axes de stabilisation EIS+. Si vous avez réglé manuellement l\'orientation des photos, rétablissez-la à 0°.</string>
     <string name="settings_external_lens_stabilization_physical_lens">Objectif physique</string>
     <string name="settings_external_lens_stabilization_physical_lens_description">Sélectionnez l\'identifiant de caméra physique réellement couvert par l\'objectif externe.</string>
     <string name="settings_external_lens_stabilization_magnification">Grossissement externe</string>

@@ -9,7 +9,6 @@ import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
-import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
 import android.os.Build
 import android.os.Handler
@@ -83,7 +82,6 @@ class StabilizationImage internal constructor(
 }
 
 private data class CameraCalibration(
-    val cameraId: String,
     val activeArray: Rect,
     val preCorrectionActiveArray: Rect,
     val physicalSizeMm: SizeF,
@@ -102,6 +100,7 @@ private data class FrameMetadata(
     val rollingShutterSkewNs: Long,
     val cropRegion: Rect,
     val focalLengthMm: Float,
+    val opticallyInverted: Boolean,
 )
 
 private data class GyroSample(
@@ -224,7 +223,8 @@ class RealtimeStabilizationCoordinator(context: Context) {
     private var calibration: CameraCalibration? = null
 
     @Volatile
-    private var externalLensStabilizationConfig = ExternalLensStabilizationConfig.Disabled
+    internal var externalLensStabilizationConfig = ExternalLensStabilizationConfig.Disabled
+        private set
 
     @Volatile
     private var gyroSourceReady = false
@@ -282,7 +282,7 @@ class RealtimeStabilizationCoordinator(context: Context) {
             if (normalized.isEnabled) {
                 "MGC external lens stabilization enabled: " +
                     "camera=${normalized.physicalCameraId}, " +
-                    "magnification=${normalized.magnification}x"
+                    "magnification=${normalized.magnification}x, inverted=${normalized.inverted}"
             } else {
                 "MGC external lens stabilization disabled"
             },
@@ -393,7 +393,6 @@ class RealtimeStabilizationCoordinator(context: Context) {
             nominalLensIntrinsics != null &&
             resultKeyNames.contains(CaptureResult.STATISTICS_LENS_INTRINSICS_SAMPLES.name)
         calibration = CameraCalibration(
-            cameraId = cameraId,
             activeArray = Rect(activeArray),
             preCorrectionActiveArray = Rect(
                 characteristics.get(
@@ -429,22 +428,16 @@ class RealtimeStabilizationCoordinator(context: Context) {
     fun submitCaptureResult(
         result: CaptureResult,
         captureRequestGeneration: Long,
+        cameraId: String,
+        physicalResult: CaptureResult?,
+        externalLens: ExternalLensStabilizationConfig,
         request: CaptureRequest? = null,
-        outputPhysicalCameraId: String? = null,
     ) {
-        val totalResult = result as? TotalCaptureResult
-        val resultPhysicalCameraId = outputPhysicalCameraId
-            ?: totalResult?.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
-        val physicalResult = resultPhysicalCameraId?.let {
-            totalResult?.physicalCameraResults?.get(it)
-        }
         fun <T> value(key: CaptureResult.Key<T>): T? =
             physicalResult?.get(key) ?: result.get(key)
 
         val currentCalibration = calibration ?: return
-        val stabilizationCameraId = resultPhysicalCameraId ?: currentCalibration.cameraId
-        val externalMagnification = externalLensStabilizationConfig
-            .magnificationFor(stabilizationCameraId)
+        val externalMagnification = externalLens.magnificationFor(cameraId)
         val timestampNs = value(CaptureResult.SENSOR_TIMESTAMP) ?: return
         val reportedFocalLengthMm = value(CaptureResult.LENS_FOCAL_LENGTH)
             ?.coerceAtLeast(0f) ?: 0f
@@ -459,6 +452,7 @@ class RealtimeStabilizationCoordinator(context: Context) {
             cropRegion = value(CaptureResult.SCALER_CROP_REGION)?.let(::Rect)
                 ?: Rect(currentCalibration.activeArray),
             focalLengthMm = reportedFocalLengthMm * externalMagnification,
+            opticallyInverted = externalLens.isInvertedFor(cameraId),
         )
         val oisSamples = value(CaptureResult.STATISTICS_OIS_SAMPLES).orEmpty()
         val dynamicLensIntrinsics = if (
@@ -552,9 +546,10 @@ class RealtimeStabilizationCoordinator(context: Context) {
                 PLog.i(
                     TAG,
                     "MGC CaptureResult #$captureResultCount: ts=$timestampNs, " +
-                        "camera=$stabilizationCameraId, " +
+                        "camera=$cameraId, " +
                         "reportedFocal=$reportedFocalLengthMm, " +
                         "externalMagnification=$externalMagnification, " +
+                        "opticallyInverted=${metadata.opticallyInverted}, " +
                         "effectiveFocal=${metadata.focalLengthMm}, " +
                         "requestedVideoStabilization=" +
                         requestedVideoStabilization +
@@ -971,6 +966,7 @@ class RealtimeStabilizationCoordinator(context: Context) {
                     nominalLensIntrinsics = currentCalibration.nominalLensIntrinsics,
                     physicalSensorWidthMm = currentCalibration.physicalSizeMm.width,
                     focalLengthMm = metadata.focalLengthMm,
+                    opticallyInverted = metadata.opticallyInverted,
                 ),
             )
             if (nativeFrameAttemptCount <= 3L || nativeFrameAttemptCount % 30L == 0L) {
@@ -1218,7 +1214,6 @@ internal fun remapMgcGyroForTest(
     frontFacing: Boolean,
 ): Triple<Double, Double, Double> {
     val calibration = CameraCalibration(
-        cameraId = "test",
         activeArray = Rect(0, 0, 1, 1),
         preCorrectionActiveArray = Rect(0, 0, 1, 1),
         physicalSizeMm = SizeF(1f, 1f),

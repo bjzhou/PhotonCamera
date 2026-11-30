@@ -172,7 +172,7 @@ Java_com_hinnka_mycamera_stabilization_MgcEisNativeBridge_processFrame(
     jfloat inverse_focal_length,
     jint active_width, jint active_height, jint crop_width, jint crop_height,
     jint pre_correction_active_width, jint pre_correction_active_height,
-    jfloatArray nominal_lens_intrinsics,
+    jfloatArray nominal_lens_intrinsics, jboolean optically_inverted,
     jfloatArray row_homographies, jfloatArray output_state) {
   Handle *state = fromJlong(handle);
   if (!state || !row_homographies ||
@@ -189,6 +189,7 @@ Java_com_hinnka_mycamera_stabilization_MgcEisNativeBridge_processFrame(
     frame.exposure_time_ns = exposure_time_ns;
     frame.frame_duration_ns = frame_duration_ns;
     frame.rolling_shutter_skew_ns = rolling_shutter_skew_ns;
+    frame.optically_inverted = optically_inverted == JNI_TRUE;
     frame.inverse_focal_length = inverse_focal_length;
     frame.active_array_width = active_width;
     frame.active_array_height = active_height;

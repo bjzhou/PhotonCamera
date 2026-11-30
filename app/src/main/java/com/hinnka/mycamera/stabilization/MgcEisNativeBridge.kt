@@ -58,6 +58,7 @@ internal object MgcEisNativeBridge {
         preCorrectionActiveWidth: Int,
         preCorrectionActiveHeight: Int,
         nominalLensIntrinsics: FloatArray?,
+        opticallyInverted: Boolean,
         rowHomographies: FloatArray,
         state: FloatArray,
     ): Long

@@ -1845,7 +1845,7 @@ fun SettingsScreen(
                                 configuredExternalLens?.let {
                                     externalLensStabilizationLabel(it)
                                 } ?: externalLensConfig.physicalCameraId,
-                                IszLensConfig.displayRatioLabel(
+                                externalLensMagnificationLabel(
                                     externalLensConfig.magnification
                                 ),
                             )
@@ -4823,6 +4823,7 @@ private fun ExternalLensStabilizationDialog(
         }
     }
     var enabled by remember(currentConfig) { mutableStateOf(currentConfig.isEnabled) }
+    var inverted by remember(currentConfig) { mutableStateOf(currentConfig.inverted) }
     var selectedCameraId by remember(options, currentConfig) {
         mutableStateOf(
             currentConfig.physicalCameraId.takeIf { configuredId ->
@@ -4901,6 +4902,19 @@ private fun ExternalLensStabilizationDialog(
                         color = Color.White.copy(alpha = 0.1f),
                         modifier = Modifier.padding(vertical = 12.dp),
                     )
+                    SwitchSettingItem(
+                        title = stringResource(R.string.settings_external_lens_stabilization_inverted),
+                        description = stringResource(
+                            R.string.settings_external_lens_stabilization_inverted_description
+                        ),
+                        checked = inverted,
+                        onCheckedChange = { inverted = it },
+                    )
+
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.1f),
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
                     QualityLevelSetting(
                         title = stringResource(
                             R.string.settings_external_lens_stabilization_magnification
@@ -4909,7 +4923,7 @@ private fun ExternalLensStabilizationDialog(
                             R.string.settings_external_lens_stabilization_magnification_description
                         ),
                         levels = listOf(1.5f, 2f, 3f).map {
-                            it to IszLensConfig.displayRatioLabel(it)
+                            it to externalLensMagnificationLabel(it)
                         },
                         currentLevel = magnification ?: Float.NaN,
                         onLevelSelected = {
@@ -4958,6 +4972,7 @@ private fun ExternalLensStabilizationDialog(
                             ExternalLensStabilizationConfig(
                                 physicalCameraId = selectedCameraId,
                                 magnification = requireNotNull(magnification),
+                                inverted = inverted,
                             ).normalized()
                         } else {
                             ExternalLensStabilizationConfig.Disabled
@@ -4975,6 +4990,13 @@ private fun ExternalLensStabilizationDialog(
         },
     )
 }
+
+@Composable
+private fun externalLensMagnificationLabel(magnification: Float): String =
+    stringResource(
+        R.string.settings_external_lens_stabilization_magnification_value,
+        editableExternalLensMagnification(magnification),
+    )
 
 private fun editableExternalLensMagnification(magnification: Float): String =
     magnification.toString().toBigDecimal().stripTrailingZeros().toPlainString()

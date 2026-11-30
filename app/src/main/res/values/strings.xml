@@ -233,9 +233,12 @@
     <string name="settings_external_lens_stabilization_configured">%1$s · %2$s external magnification</string>
     <string name="settings_external_lens_stabilization_enabled">Teleconverter installed</string>
     <string name="settings_external_lens_stabilization_enabled_description">Disable this after removing the external lens, otherwise EIS+ will apply incorrect optical calibration.</string>
+    <string name="settings_external_lens_stabilization_inverted">Inverted image (180°)</string>
+    <string name="settings_external_lens_stabilization_inverted_description">Rotate the viewfinder, photos, and videos by 180° and correct the EIS+ stabilization axes. If you set Photo Orientation manually, reset it to 0°.</string>
     <string name="settings_external_lens_stabilization_physical_lens">Physical lens</string>
     <string name="settings_external_lens_stabilization_physical_lens_description">Select the physical Camera ID actually covered by the external lens.</string>
     <string name="settings_external_lens_stabilization_magnification">External magnification</string>
+    <string name="settings_external_lens_stabilization_magnification_value" translatable="false">%1$s×</string>
     <string name="settings_external_lens_stabilization_magnification_description">Use the real optical magnification of the teleconverter. This corrects focal length and OIS motion for EIS+.</string>
     <string name="settings_external_lens_stabilization_custom_magnification">Custom magnification</string>
     <string name="settings_external_lens_stabilization_custom_magnification_hint">Greater than 1.0x</string>

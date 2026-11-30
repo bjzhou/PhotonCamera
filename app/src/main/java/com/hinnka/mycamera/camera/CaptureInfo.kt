@@ -51,6 +51,7 @@ data class CaptureInfo(
     val isUltraHighResolutionRaw: Boolean = false,
     val ultraHighResolutionCfaMode: String? = null,
     val useDynamicRawWhiteLevel: Boolean = false,
+    val opticalCameraId: String? = null,
 ) {
     /**
      * 格式化曝光时间为可读字符串

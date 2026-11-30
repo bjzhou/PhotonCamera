@@ -6,6 +6,7 @@ const val MIN_EXTERNAL_LENS_MAGNIFICATION = 1f
 data class ExternalLensStabilizationConfig(
     val physicalCameraId: String = "",
     val magnification: Float = MIN_EXTERNAL_LENS_MAGNIFICATION,
+    val inverted: Boolean = false,
 ) {
     val isEnabled: Boolean
         get() = physicalCameraId.isNotBlank() &&
@@ -18,20 +19,19 @@ data class ExternalLensStabilizationConfig(
         ) {
             Disabled
         } else {
-            ExternalLensStabilizationConfig(
-                physicalCameraId = normalizedCameraId,
-                magnification = magnification,
-            )
+            copy(physicalCameraId = normalizedCameraId)
         }
     }
 
-    fun magnificationFor(cameraId: String?): Float = if (
-        isEnabled && cameraId == physicalCameraId
-    ) {
+    fun magnificationFor(cameraId: String?): Float = if (appliesTo(cameraId)) {
         magnification
     } else {
         MIN_EXTERNAL_LENS_MAGNIFICATION
     }
+
+    fun isInvertedFor(cameraId: String?): Boolean = inverted && appliesTo(cameraId)
+
+    private fun appliesTo(cameraId: String?): Boolean = isEnabled && cameraId == physicalCameraId
 
     companion object {
         val Disabled = ExternalLensStabilizationConfig()

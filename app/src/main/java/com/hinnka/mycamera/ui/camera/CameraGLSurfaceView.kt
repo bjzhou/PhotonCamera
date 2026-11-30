@@ -52,6 +52,7 @@ class CameraGLSurfaceView @JvmOverloads constructor(
     private var currentPreviewStabilizationUseCase: StabilizationUseCase? = null
     private var currentPreviewStabilizationStrength = 0f
     private var currentFocusMagnifierTopInset: Int? = null
+    private var currentFrameOpticalInversionResolver: ((Long) -> Boolean)? = null
 
     var onHistogramUpdated: ((IntArray) -> Unit)? = null
     var onMeteringUpdated: ((Double, Double) -> Unit)? = null
@@ -155,6 +156,15 @@ class CameraGLSurfaceView @JvmOverloads constructor(
     fun setCalibrationOffset(offset: Int) {
         queueEvent {
             renderer.setCalibrationOffset(offset)
+        }
+    }
+
+    fun setFrameOpticalInversionResolver(resolver: (Long) -> Boolean) {
+        if (currentFrameOpticalInversionResolver == resolver) return
+        currentFrameOpticalInversionResolver = resolver
+        queueEvent {
+            renderer.frameOpticalInversionResolver = resolver
+            requestRender()
         }
     }
 

@@ -55,6 +55,7 @@ class RealtimeVideoRenderer(
     private val enhancedStabilizationLookahead: Int = DEFAULT_VIDEO_STABILIZATION_LOOKAHEAD,
     private val inputMode: VideoInputMode = VideoInputMode.YUV,
     private val sharedEisRgbFrames: SharedEisRgbFrameChannel? = null,
+    private val isFrameOpticallyInverted: (Long) -> Boolean,
 ) {
     companion object {
         private const val TAG = "RealtimeVideoRenderer"
@@ -125,6 +126,10 @@ class RealtimeVideoRenderer(
                 1f,
             )
         }
+    }
+    private val invertedFirstPassMvpMatrix = firstPassMvpMatrix.copyOf().also {
+        // A half-turn around the center of the clip-space quad.
+        Matrix.scaleM(it, 0, -1f, -1f, 1f)
     }
     private val fullCropRect = floatArrayOf(0f, 0f, 1f, 1f)
     private var cameraCropRect = fullCropRect
@@ -300,6 +305,13 @@ class RealtimeVideoRenderer(
         val presentationTimeNs = mapPresentationTimeNs(timestampNs)
         if (presentationTimeNs <= 0L) return null
 
+        // Resolve the direction of this camera frame after stabilization and shared RGB publishing.
+        val frameMvpMatrix = if (isFrameOpticallyInverted(timestampNs)) {
+            invertedFirstPassMvpMatrix
+        } else {
+            firstPassMvpMatrix
+        }
+
         timing.gpu("color.draw") {
             val firstLayer = layers.first()
             val postProcess = postProcessEnabled
@@ -312,7 +324,7 @@ class RealtimeVideoRenderer(
                 textureId = sourceTextureId,
                 sourceStMatrix = sourceStMatrix,
                 cropRect = sourceCropRect,
-                mvpMatrix = firstPassMvpMatrix,
+                mvpMatrix = frameMvpMatrix,
                 enableVideoLog = videoLogProfile.isEnabled,
                 presentationTimeNs = timestampNs,
             )
