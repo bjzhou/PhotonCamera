@@ -44,6 +44,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.hinnka.mycamera.ui.components.CameraPanelGlassStyle
@@ -62,6 +63,7 @@ internal fun CameraPanelBottomSheet(
     backdrop: LiquidGlassBackdrop,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    maxHeight: Dp = CameraPanelMaxHeight,
     dragHandle: @Composable (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -107,7 +109,7 @@ internal fun CameraPanelBottomSheet(
                 )
                 .imePadding()
                 .fillMaxWidth()
-                .heightIn(max = CameraPanelMaxHeight)
+                .heightIn(max = maxHeight)
                 .offset { IntOffset(0, dragState.offset.takeIf { it.isFinite() }?.roundToInt() ?: 0) }
                 .onSizeChanged { size ->
                     dragState.updateAnchors(

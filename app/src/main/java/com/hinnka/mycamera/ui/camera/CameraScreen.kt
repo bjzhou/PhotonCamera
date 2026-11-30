@@ -397,9 +397,7 @@ fun CameraScreen(
         transitionSpec = { tween(220) }, label = "lookPanelPlacement"
     ) { if (it) 1f else 0f }
     val capturePlacement = remember(filterPanelExpansion) { CameraCapturePlacement(filterPanelExpansion) }
-    val settingsPanelVisibility = remember { MutableTransitionState(false) }.apply {
-        targetState = activePanel == ActivePanel.SETTINGS
-    }
+    val settingsPanelVisibility = remember { MutableTransitionState(false) }
     // The look browser changes the space below the viewfinder. Quick settings overlay it from above.
     val filterPanelVisible = filterPanelTransition.currentState ||
         filterPanelTransition.targetState || filterPanelTransition.isRunning

@@ -160,11 +160,14 @@ fun CameraTopSheet(
     modifier: Modifier = Modifier,
     visibilityState: MutableTransitionState<Boolean>? = null
 ) {
-    val panelVisibility = visibilityState ?: remember { MutableTransitionState(visible) }
-    panelVisibility.targetState = visible
     var expandedMenu by remember(captureMode) { mutableStateOf<QuickSettingMenuId?>(null) }
     var showRenderingEngineSheet by rememberSaveable { mutableStateOf(false) }
     var showContentManagementOptions by rememberSaveable { mutableStateOf(false) }
+    val renderingEngineSheetVisible = visible && useRaw && showRenderingEngineSheet
+    val showTopPanel = visible && !renderingEngineSheetVisible
+    val panelVisibility = visibilityState ?: remember { MutableTransitionState(showTopPanel) }
+    panelVisibility.targetState = showTopPanel
+
     fun handleContentManagementAction(action: () -> Unit) {
         showContentManagementOptions = false
         action()
@@ -178,7 +181,7 @@ fun CameraTopSheet(
         }
     }
 
-    BackHandler(enabled = visible && expandedMenu != null) { expandedMenu = null }
+    BackHandler(enabled = showTopPanel && expandedMenu != null) { expandedMenu = null }
 
     LaunchedEffect(useRaw) {
         if (!useRaw) {
@@ -190,7 +193,7 @@ fun CameraTopSheet(
         visibleState = panelVisibility,
         // Reveal the sheet at its final coordinates so the glass samples a stationary area.
         enter = expandVertically(expandFrom = Alignment.Top),
-        exit = shrinkVertically(shrinkTowards = Alignment.Top),
+        exit = if (renderingEngineSheetVisible) ExitTransition.None else shrinkVertically(shrinkTowards = Alignment.Top),
         modifier = modifier
     ) {
         val panelScrollState = rememberScrollState()
@@ -432,19 +435,13 @@ fun CameraTopSheet(
         }
     }
 
-    if (visible && showRenderingEngineSheet) {
+    if (renderingEngineSheetVisible) {
         CameraPanelBottomSheet(
             backdrop = backdrop,
             onDismissRequest = { showRenderingEngineSheet = false },
+            maxHeight = 360.dp,
             dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.2f)) }
         ) {
-            Text(
-                text = stringResource(R.string.settings_raw_color_engine),
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-            )
             // Fill the sheet so switching engines only changes the scroll range, never the anchors.
             Column(
                 modifier = Modifier
@@ -452,7 +449,7 @@ fun CameraTopSheet(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
-                    .padding(top = 4.dp, bottom = 8.dp)
+                    .padding(bottom = 8.dp)
             ) {
                 RawRenderingEngineSettingsPanel(
                     selectedDcpId = rawDcpId,
