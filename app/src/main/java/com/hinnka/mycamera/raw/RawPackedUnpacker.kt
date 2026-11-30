@@ -36,9 +36,7 @@ internal object RawPackedUnpacker {
             ?: error("Cannot allocate $name unpack buffer for ${width}x$height")
         try {
             val startNs = System.nanoTime()
-            check(unpackNative(source, source.limit(), output, format, width, height, rowStride)) {
-                "Native $name unpack failed for ${width}x$height rowStride=$rowStride"
-            }
+            unpackInto(format, source, width, height, rowStride, output)
             val unpackMs = (System.nanoTime() - startNs) / 1_000_000.0
             PLog.d(
                 "RawPackedUnpacker",
@@ -48,6 +46,13 @@ internal object RawPackedUnpacker {
         } catch (error: Throwable) {
             LargeDirectBuffer.free(output)
             throw error
+        }
+    }
+
+    /** Unpacks a group-aligned rectangular view into reusable, tightly packed storage. */
+    fun unpackInto(format: Int, source: ByteBuffer, width: Int, height: Int, rowStride: Int, output: ByteBuffer) {
+        check(unpackNative(source, source.limit(), output, format, width, height, rowStride)) {
+            "Native ${formatName(format)} unpack failed for ${width}x$height rowStride=$rowStride"
         }
     }
 

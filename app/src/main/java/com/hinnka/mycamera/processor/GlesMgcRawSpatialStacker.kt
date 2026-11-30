@@ -24,6 +24,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -2547,12 +2548,27 @@ internal class GlesMgcRawSpatialStacker(
         val exposureGain: Float,
     )
 
+    private data class QuadAlignedFrame(
+        val source: QuadBurstRawUpload.Plane,
+        val calibration: QuadFrameCalibration,
+        val flow: ConvertedAlignment,
+        val flowRows: FloatArray,
+    )
+
+    private data class QuadStrip(val top: Int, val end: Int) {
+        val rows: Int get() = end - top
+
+        fun extend(halo: Int, height: Int) = QuadStrip(maxOf(0, top - halo), minOf(height, end + halo))
+    }
+
+    private data class QuadStripSource(val raw: QuadStrip, val guide: QuadStrip)
+
     private fun processQuadBayerFrames(frames: List<RawStackFrame>): RawStackResult? {
         val blockSize = if (RawMetadata.isQuadBayer8x8(cfaPattern)) 4 else 2
         val period = blockSize * 2
         val reference = frames.firstOrNull() ?: return null
         val timeline = GlesGpuCompletion.StackTimelineRecorder()
-        val reconstruction = GlesMgcQuadBayerReconstruction()
+        val upload = QuadBurstRawUpload(sourceBounds)
         val originalPriority = GlesGpuScheduler.lowerCurrentThreadPriority(SABRE_TAG)
         var cpuOutput: ByteBuffer? = null
         var returned = false
@@ -2575,34 +2591,20 @@ internal class GlesMgcRawSpatialStacker(
 
             if (useCurrentGlContext) attachCurrentEgl() else initEgl()
             ensureGles3()
-            check(supportsComputePrograms && reconstruction.initialize()) {
-                "Quad Bayer burst requires GLES 3.1 reconstruction"
-            }
+            check(supportsComputePrograms) { "Quad Bayer burst requires GLES 3.1 alignment" }
             renderFbo = createFramebuffer()
             applyRawRenderState()
             val shaders = GlesMgcQuadBayerFusionShaders
-            val initialize = linkProgram(shaders.reference, "quad_burst_reference")
-            val normalize = linkProgram(shaders.normalizedMosaic, "quad_burst_normalize")
-            val raw = createTexture(width, height, GLES30.GL_R16UI, GLES30.GL_NEAREST)
-            val accumulation = createTexture(width, height, GLES30.GL_RG16F, GLES30.GL_NEAREST)
-            val referenceSignal = reference.image.use { image ->
-                val signal = estimateQuadReferenceGreen(image, referenceCalibration, blockSize)
-                uploadRawPlane(image, raw, "Quad Bayer reference")
-                signal
-            }
+            val referenceSource = QuadBurstRawUpload.Plane(reference.image)
+            val referenceRaw = createTexture(width, height, GLES30.GL_R16UI, GLES30.GL_NEAREST)
+            val referenceSignal = uploadQuadAlignmentFrame(
+                upload, referenceSource, referenceRaw, blockSize, referenceCalibration,
+            )
             // Rejection can leave arbitrary pixels at the reference variance, so a global
             // model cannot assume a uniform temporal reduction or measured spectrum.
             val read = RawNoiseModel.bayerNoiseModelToRgb(referenceCalibration.read)
             val shot = RawNoiseModel.bayerNoiseModelToRgb(referenceCalibration.shot)
             val snr = referenceSignal / sqrt(max(read[1] + shot[1] * referenceSignal, 1.0e-10f))
-            GLES30.glUseProgram(initialize)
-            bindQuadGeometry(initialize, blockSize)
-            bindTexture(initialize, "uRaw", 0, raw)
-            uniform4fv(initialize, "uBlack", referenceCalibration.black)
-            uniform4fv(initialize, "uScale", referenceCalibration.scale)
-            drawQuadBands(initialize, width, height, accumulation)
-
-            val mergeTextureStart = textures.size
             val admitted = buildList {
                 for (frame in frames.drop(1)) {
                     val gain = (referenceExposure / frame.exposureProduct).toFloat()
@@ -2619,20 +2621,36 @@ internal class GlesMgcRawSpatialStacker(
                     }
                 }
             }
-            var mergedFrameCount = 1
-            if (admitted.isNotEmpty()) {
+            if (admitted.isEmpty()) {
+                rawToGrayProgram = linkProgram(shaders.guide, "quad_burst_guide")
+            } else {
                 initSabreAlignmentPrograms(shaders.guide, "quad_burst")
-                val accumulate = linkProgram(shaders.accumulate, "quad_burst_accumulate")
+            }
+            val referenceGuideTexture = createTexture(width / 2, height / 2, GLES30.GL_R16I, GLES30.GL_NEAREST)
+            renderQuadGrayGuide(
+                referenceRaw, referenceGuideTexture, blockSize, referenceCalibration, 0, QuadStrip(0, height / 2),
+            )
+            releaseOwnedTexture(referenceRaw, "Quad Bayer reference alignment RAW")
+            val alignmentStart = textures.size
+            val aligned = ArrayList<QuadAlignedFrame>(admitted.size)
+            if (admitted.isNotEmpty()) {
+                val admission = linkProgram(shaders.admission, "quad_burst_admission")
+                val flowBounds = linkProgram(shaders.flowRowBounds, "quad_burst_flow_bounds")
                 val currentRaw = createTexture(width, height, GLES30.GL_R16UI, GLES30.GL_NEAREST)
                 val probeWidth = minOf(QUAD_PROBE_SIZE, width)
                 val probeHeight = minOf(QUAD_PROBE_SIZE, height)
-                val probe = createTexture(probeWidth, probeHeight, GLES30.GL_RGBA32F, GLES30.GL_NEAREST)
-                val referenceGuide = buildQuadGrayPyramid(raw, blockSize, referenceCalibration)
+                // The extra column holds one flow range per sparse grid row. Both
+                // results are read together at the frame admission sync point.
+                val probeStride = probeWidth + 1
+                val readHeight = maxOf(probeHeight, bayerAlignmentHeight)
+                val probe = createTexture(probeStride, readHeight, GLES30.GL_RGBA32F, GLES30.GL_NEAREST)
+                val referenceGuide = downsampleGrayPyramid(referenceGuideTexture, width / 2, height / 2)
                 val referenceProducts = buildReferenceAlignmentProducts(referenceGuide)
                 for ((index, input) in admitted.withIndex()) {
                     val (frame, calibration) = input
                     val transientStart = textures.size
-                    frame.image.use { uploadRawPlane(it, currentRaw, "Quad Bayer frame ${frame.frameNumber}") }
+                    val source = QuadBurstRawUpload.Plane(frame.image)
+                    uploadQuadAlignmentFrame(upload, source, currentRaw, blockSize)
                     val currentGuide = buildQuadGrayPyramid(currentRaw, blockSize, calibration)
                     val alignment = alignPyramids(
                         reference = referenceGuide,
@@ -2642,67 +2660,60 @@ internal class GlesMgcRawSpatialStacker(
                         finalTileSupport = MgcSabreAlignmentOffset.tileSupport(snr),
                     )
                     val flow = createConvertedAlignment(alignment)
-                    bindQuadAccumulation(
-                        accumulate, blockSize, raw, currentRaw, referenceGuide.first().texture,
+                    bindQuadAdmission(
+                        admission, blockSize, referenceGuideTexture,
                         currentGuide.first().texture, flow, referenceCalibration, calibration,
                     )
-                    uniform2i(accumulate, "uProbeSize", probeWidth, probeHeight)
-                    draw(accumulate, probeWidth, probeHeight, intArrayOf(probe))
-                    val weights = readRgba32f(probe, probeWidth, probeHeight, "Quad Bayer frame admission")
+                    uniform2i(admission, "uProbeSize", probeWidth, probeHeight)
+                    draw(admission, probeWidth, probeHeight, intArrayOf(probe))
+                    GLES30.glUseProgram(flowBounds)
+                    bindTexture(flowBounds, "uFlow", 0, flow.texture)
+                    drawRegion(flowBounds, probe, probeWidth, 0, 1, alignment.gridHeight)
+                    val weights = readRgba32f(probe, probeStride, readHeight, "Quad Bayer frame admission")
                     var support = 0f
-                    for (offset in 1 until weights.size step 4) {
-                        support += weights[offset]
+                    for (y in 0 until probeHeight) {
+                        for (x in 0 until probeWidth) support += weights[(y * probeStride + x) * 4 + 1]
                     }
                     support /= (probeWidth * probeHeight).toFloat()
                     if (support >= QUAD_MIN_FRAME_SUPPORT) {
-                        uniform2i(accumulate, "uProbeSize", 0, 0)
-                        GLES30.glEnable(GLES30.GL_BLEND)
-                        GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
-                        GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE)
-                        try {
-                            drawQuadBands(accumulate, width, height, accumulation)
-                        } finally {
-                            GLES30.glDisable(GLES30.GL_BLEND)
+                        val flowRows = FloatArray(2 * alignment.gridHeight)
+                        for (y in 0 until alignment.gridHeight) {
+                            val offset = (y * probeStride + probeWidth) * 4
+                            flowRows[2 * y] = weights[offset]
+                            flowRows[2 * y + 1] = weights[offset + 1]
                         }
-                        mergedFrameCount++
+                        require(flowRows.all(Float::isFinite)) { "Quad Bayer flow has non-finite displacement" }
+                        aligned += QuadAlignedFrame(source, calibration, flow, flowRows)
+                    } else {
+                        frame.image.close()
                     }
                     PLog.i(SABRE_TAG, "Quad Bayer frame=${frame.frameNumber} exposureGain=${calibration.exposureGain} " +
                         "support=$support admitted=${support >= QUAD_MIN_FRAME_SUPPORT}")
-                    GlesGpuCompletion.awaitSubmittedWork("Quad Bayer frame retirement", ::checkGlError)
                     detachRenderTargets()
-                    releaseTexturesFrom(transientStart)
+                    releaseTexturesFromExcept(
+                        transientStart, if (support >= QUAD_MIN_FRAME_SUPPORT) intArrayOf(flow.texture) else intArrayOf(),
+                    )
                     GlesGpuScheduler.yieldToUiRenderer()
                 }
             }
-            releaseTexturesFrom(mergeTextureStart)
-            timeline.mark(GpuStackCompletionStage.NORMAL_ALIGNMENT)
-
-            // The reference texture has no consumers here. Reuse it for the normalized mosaic,
-            // then retire the weighted sums before allocating the full-resolution RGB result.
-            GLES30.glUseProgram(normalize)
-            bindTexture(normalize, "uAccumulation", 0, accumulation)
-            uniform1f(normalize, "uWhiteLevel", QUAD_NORMALIZED_WHITE)
-            drawQuadBands(normalize, width, height, raw)
-            GlesGpuCompletion.awaitSubmittedWork("Quad Bayer weighted-mosaic retirement", ::checkGlError)
             detachRenderTargets()
-            releaseOwnedTexture(accumulation, "Quad Bayer accumulated sums")
-
+            releaseTexturesFromExcept(alignmentStart, aligned.map { it.flow.texture }.toIntArray())
+            timeline.mark(GpuStackCompletionStage.NORMAL_ALIGNMENT)
             val shading = if (hasLensShading()) createLensShadingTexture() else 0
-            val exportedTexture = if (exportGpuLinearRgbSource && gpuLinearRgbStorage == GpuLinearRgbStorage.RGBA16F) {
-                val output = createTexture(width, height, GLES30.GL_RGBA16F, GLES30.GL_NEAREST)
-                renderQuadReconstruction(reconstruction, raw, output, height, 0, shading)
-                output
+            val floatOutput = exportGpuLinearRgbSource && gpuLinearRgbStorage == GpuLinearRgbStorage.RGBA16F
+            val exportedTexture = if (exportGpuLinearRgbSource) {
+                val format = if (floatOutput) GLES30.GL_RGBA16F else GLES30.GL_RGBA16UI
+                createTexture(width, height, format, GLES30.GL_NEAREST)
             } else {
-                val output = if (exportGpuLinearRgbSource) {
-                    createTexture(width, height, GLES30.GL_RGBA16UI, GLES30.GL_NEAREST)
-                } else {
-                    val bytes = width.toLong() * height * 3 * Short.SIZE_BYTES
-                    cpuOutput = checkNotNull(LargeDirectBuffer.allocate(bytes, "Quad Bayer RGB16 output"))
-                    0
-                }
-                reconstructQuadRgb16(reconstruction, raw, output, cpuOutput, blockSize, shading)
-                output
+                val bytes = width.toLong() * height * 3 * Short.SIZE_BYTES
+                cpuOutput = checkNotNull(LargeDirectBuffer.allocate(bytes, "Quad Bayer RGB16 output"))
+                0
             }
+            reconstructQuadBurst(
+                upload, referenceSource, referenceCalibration, referenceGuideTexture, aligned, blockSize,
+                shading, floatOutput, exportedTexture, cpuOutput,
+            )
+            val mergedFrameCount = aligned.size + 1
 
             val result = RawStackResult(
                 fusedBayerBuffer = cpuOutput,
@@ -2732,7 +2743,11 @@ internal class GlesMgcRawSpatialStacker(
                 mgcDenoiseTuningSnr = snr,
                 mgcSharpenTuningSnr = snr,
             )
-            PLog.i(SABRE_TAG, "Quad Bayer output=${width}x$height merged=$mergedFrameCount/${frames.size} snr=$snr")
+            PLog.i(
+                SABRE_TAG,
+                "Quad Bayer RGB gather output=${width}x$height CFA=$cfaPattern " +
+                    "merged=$mergedFrameCount/${frames.size} snr=$snr",
+            )
             returned = true
             return result
         } catch (error: Exception) {
@@ -2741,7 +2756,7 @@ internal class GlesMgcRawSpatialStacker(
         } finally {
             frames.forEach { it.image.close() }
             timeline.releasePending()
-            reconstruction.release()
+            upload.close()
             release()
             GlesGpuScheduler.restoreCurrentThreadPriority(originalPriority, SABRE_TAG)
             if (!returned) LargeDirectBuffer.free(cpuOutput)
@@ -2758,37 +2773,48 @@ internal class GlesMgcRawSpatialStacker(
         return QuadFrameCalibration(black, scale, shot, read, exposureGain)
     }
 
-    private fun estimateQuadReferenceGreen(
-        image: SafeImage,
-        calibration: QuadFrameCalibration,
+    private fun uploadQuadAlignmentFrame(
+        upload: QuadBurstRawUpload,
+        source: QuadBurstRawUpload.Plane,
+        texture: Int,
         blockSize: Int,
+        calibration: QuadFrameCalibration? = null,
     ): Float {
-        val plane = image.planes.first()
-        val buffer = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
-        val base = buffer.position() + sourceBounds.top * plane.rowStride + sourceBounds.left * plane.pixelStride
         val period = 2 * blockSize
         val left = (width / 8 / period) * period
         val top = (height / 8 / period) * period
         val right = (width - left) / period * period
         val bottom = (height - top) / period * period
+        val step = period * 4
         val greenPhases = (0 until 4).filter { canonicalChannelAtPhase(it) in 1..2 }
         var sum = 0.0
         var count = 0
-        for (y in top until bottom step period * 4) {
-            for (x in left until right step period * 4) {
-                for (phase in greenPhases) {
-                    val channel = canonicalChannelAtPhase(phase)
-                    val px = x + (phase and 1) * blockSize
-                    val py = y + (phase shr 1) * blockSize
-                    val offset = base + py * plane.rowStride + px * plane.pixelStride
-                    val code = buffer.getShort(offset).toInt() and 0xffff
-                    val value = (code - calibration.black[channel]) * calibration.scale[channel]
-                    sum += sqrt(value.coerceIn(0f, 1f)).toDouble()
-                    count++
+        for (firstRow in 0 until height step QUAD_BAND_ROWS) {
+            val rows = minOf(QUAD_BAND_ROWS, height - firstRow)
+            val inspect: ((ByteBuffer, Int) -> Unit)? = calibration?.let { calibrated ->
+                { buffer, stride ->
+                    for (phase in greenPhases) {
+                        val channel = canonicalChannelAtPhase(phase)
+                        val phaseX = (phase and 1) * blockSize
+                        val phaseY = (phase shr 1) * blockSize
+                        val start = top + phaseY
+                        val firstSample = start + ceilDiv(maxOf(0, firstRow - start), step) * step
+                        for (y in firstSample until minOf(firstRow + rows, bottom + phaseY) step step) {
+                            val rowOffset = buffer.position() + (y - firstRow) * stride * Short.SIZE_BYTES
+                            for (x in (left + phaseX) until (right + phaseX) step step) {
+                                val code = buffer.getShort(rowOffset + x * Short.SIZE_BYTES).toInt() and 0xffff
+                                val value = (code - calibrated.black[channel]) * calibrated.scale[channel]
+                                sum += sqrt(value.coerceIn(0f, 1f)).toDouble()
+                                count++
+                            }
+                        }
+                    }
                 }
             }
+            upload.upload(source, texture, firstRow, rows, firstRow, inspect)
         }
-        val average = sum / count
+        checkGlError("upload Quad Bayer alignment RAW")
+        val average = if (count > 0) sum / count else 0.0
         return (average * average).toFloat()
     }
 
@@ -2806,156 +2832,287 @@ internal class GlesMgcRawSpatialStacker(
         val guideWidth = width / 2
         val guideHeight = height / 2
         val guide = createTexture(guideWidth, guideHeight, GLES30.GL_R16I, GLES30.GL_NEAREST)
+        renderQuadGrayGuide(raw, guide, blockSize, calibration, 0, QuadStrip(0, guideHeight))
+        return downsampleGrayPyramid(guide, guideWidth, guideHeight)
+    }
+
+    private fun renderQuadGrayGuide(
+        raw: Int,
+        guide: Int,
+        blockSize: Int,
+        calibration: QuadFrameCalibration,
+        rawOrigin: Int,
+        guideRows: QuadStrip,
+    ) {
         val program = rawToGrayProgram
         GLES30.glUseProgram(program)
         bindQuadGeometry(program, blockSize)
         bindTexture(program, "uRaw", 0, raw)
+        uniform1i(program, "uRawOriginY", rawOrigin)
+        uniform1i(program, "uGuideOriginY", guideRows.top)
         uniform4fv(program, "uBlack", calibration.black)
         uniform4fv(program, "uGuideScale", FloatArray(4) { channel ->
             calculationWhiteBalance[channel] * calibration.scale[channel] * calibration.exposureGain
         })
-        drawQuadBands(program, guideWidth, guideHeight, guide)
-        return downsampleGrayPyramid(guide, guideWidth, guideHeight)
+        draw(program, width / 2, guideRows.rows, intArrayOf(guide))
     }
 
-    private fun bindQuadAccumulation(
+    private fun bindQuadAdmission(
         program: Int,
         blockSize: Int,
-        referenceRaw: Int,
-        currentRaw: Int,
         referenceGuide: Int,
         currentGuide: Int,
         flow: ConvertedAlignment,
         reference: QuadFrameCalibration,
         current: QuadFrameCalibration,
     ) {
-        val exposure = current.exposureGain
-        val shot = FloatArray(4) { current.shot[it] * exposure }
-        val read = FloatArray(4) { current.read[it] * exposure * exposure }
         GLES30.glUseProgram(program)
-        bindQuadGeometry(program, blockSize)
-        bindTexture(program, "uReference", 0, referenceRaw)
-        bindTexture(program, "uCurrent", 1, currentRaw)
-        bindTexture(program, "uReferenceGuide", 2, referenceGuide)
-        bindTexture(program, "uCurrentGuide", 3, currentGuide)
-        bindTexture(program, "uFlow", 4, flow.texture)
+        uniform2i(program, "uRawSize", width, height)
+        bindTexture(program, "uReferenceGuide", 0, referenceGuide)
+        bindTexture(program, "uCurrentGuide", 1, currentGuide)
+        bindTexture(program, "uFlow", 2, flow.texture)
         uniformFlowScaleOffset(program, flow)
-        uniform4fv(program, "uReferenceBlack", reference.black)
-        uniform4fv(program, "uCurrentBlack", current.black)
-        uniform4fv(program, "uReferenceScale", reference.scale)
-        uniform4fv(program, "uCurrentScale", current.scale)
-        uniform4fv(program, "uReferenceShot", reference.shot)
-        uniform4fv(program, "uReferenceRead", reference.read)
-        uniform4fv(program, "uCurrentShot", shot)
-        uniform4fv(program, "uCurrentRead", read)
-        uniform1f(program, "uExposureGain", exposure)
+        bindQuadGuideNoise(program, blockSize, reference, current)
+    }
+
+    private fun bindQuadGuideNoise(
+        program: Int,
+        blockSize: Int,
+        reference: QuadFrameCalibration,
+        current: QuadFrameCalibration,
+    ) {
+        val exposure = current.exposureGain
         val guideSampleCount = (2 * blockSize) * (2 * blockSize)
         // Each complete period contains equal populations of R, Gr, Gb and B.
-        val guideShot = (0 until 4).maxOf { calculationWhiteBalance[it] * (reference.shot[it] + shot[it]) }
+        val guideShot = (0 until 4).maxOf {
+            calculationWhiteBalance[it] * (reference.shot[it] + current.shot[it] * exposure)
+        }
         var guideRead = 0f
         for (channel in 0 until 4) {
             val gain = calculationWhiteBalance[channel]
             val sourceStep = reference.scale[channel]
             val currentStep = current.scale[channel] * exposure
             val quantization = (sourceStep * sourceStep + currentStep * currentStep) / 12f
-            guideRead += gain * gain * (reference.read[channel] + read[channel] + quantization)
+            guideRead += gain * gain * (
+                reference.read[channel] + current.read[channel] * exposure * exposure + quantization
+            )
         }
         uniform2f(program, "uGuideNoise", guideShot / guideSampleCount, guideRead / (4 * guideSampleCount))
     }
 
-    private fun drawQuadBands(program: Int, bandWidth: Int, bandHeight: Int, target: Int) {
-        bindRenderTargets(intArrayOf(target), "Quad Bayer band output")
-        GLES30.glViewport(0, 0, bandWidth, bandHeight)
-        GLES30.glUseProgram(program)
-        GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
-        try {
-            for (top in 0 until bandHeight step QUAD_BAND_ROWS) {
-                val rows = minOf(QUAD_BAND_ROWS, bandHeight - top)
-                GLES30.glScissor(0, top, bandWidth, rows)
-                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-            }
-        } finally {
-            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    private fun quadStripSource(output: QuadStrip, frame: QuadAlignedFrame, blockSize: Int): QuadStripSource {
+        val flowHeight = frame.flowRows.size / 2
+        fun flowRow(row: Int): Int {
+            val uv = (row + 0.5f) / height * frame.flow.scaleY + frame.flow.offsetY
+            return floor(uv * flowHeight).toInt().coerceIn(0, flowHeight - 1)
         }
-        checkGlError("Quad Bayer band output")
-    }
-
-    private fun renderQuadReconstruction(
-        reconstruction: GlesMgcQuadBayerReconstruction,
-        raw: Int,
-        output: Int,
-        rows: Int,
-        originY: Int,
-        lensShadingTexture: Int,
-    ) {
-        reconstruction.render(
-            sourceTextureId = raw,
-            outputTextureId = output,
-            width = width,
-            height = rows,
-            cfaPattern = cfaPattern,
-            blackLevels = FloatArray(4),
-            whiteLevel = QUAD_NORMALIZED_WHITE,
-            calculationGains = calculationWhiteBalance,
-            globalOriginY = originY,
-            bindLensShading = if (lensShadingTexture == 0) null else { program, _, _ ->
-                // These are Camera2 gains already rebased to the physical RAW crop. Use
-                // the same normalized coordinate and row-green convention as single RAW.
-                bindTexture(program, "uLensShadingMap", 1, lensShadingTexture)
-                uniform1i(program, "uLensShadingEnabled", 1)
-                uniform2i(program, "uFullImageSize", width, height)
-                uniform2f(program, "uLensShadingMapSize", lensShadingWidth.toFloat(), lensShadingHeight.toFloat())
-            },
+        // Include one adjacent grid row for CPU/GPU rounding at a nearest-sampling boundary.
+        val first = maxOf(0, flowRow(output.top) - 1)
+        val last = minOf(flowHeight - 1, flowRow(output.end - 1) + 1)
+        var minFlow = Float.POSITIVE_INFINITY
+        var maxFlow = Float.NEGATIVE_INFINITY
+        for (row in first..last) {
+            minFlow = minOf(minFlow, frame.flowRows[2 * row])
+            maxFlow = maxOf(maxFlow, frame.flowRows[2 * row + 1])
+        }
+        val top = (floor(output.top + minFlow * height).toInt() - 1).coerceIn(0, height - 1)
+        val lastRaw = (ceil(output.end - 1 + maxFlow * height).toInt() + 1).coerceIn(0, height - 1)
+        val guide = QuadStrip(
+            maxOf(0, (top - 1) / 2),
+            minOf(height / 2, lastRaw / 2 + 2),
         )
+        // Guide bilinear taps read a full CFA repeat at each half-resolution site.
+        val period = 2 * blockSize
+        fun guideRawStart(row: Int): Int = (2 * row + 1 - blockSize).coerceIn(0, height - period)
+        val raw = QuadStrip(
+            minOf(maxOf(0, top - blockSize), guideRawStart(guide.top)),
+            maxOf(minOf(height, lastRaw + blockSize + 1), guideRawStart(guide.end - 1) + period),
+        )
+        return QuadStripSource(raw, guide)
     }
 
-    private fun reconstructQuadRgb16(
-        reconstruction: GlesMgcQuadBayerReconstruction,
-        raw: Int,
-        gpuOutput: Int,
-        cpuOutput: ByteBuffer?,
+    private fun reconstructQuadBurst(
+        upload: QuadBurstRawUpload,
+        reference: QuadBurstRawUpload.Plane,
+        calibration: QuadFrameCalibration,
+        referenceGuide: Int,
+        frames: List<QuadAlignedFrame>,
         blockSize: Int,
         lensShadingTexture: Int,
+        floatOutput: Boolean,
+        gpuOutput: Int,
+        cpuOutput: ByteBuffer?,
     ) {
-        val pack = linkProgram(GlesMgcQuadBayerFusionShaders.packRgb, "quad_burst_pack_rgb")
-        val halo = 4 * blockSize
+        val accumulationProgram = linkProgram(GlesMgcQuadBayerRgbAccumulationShaders.accumulate, "quad_rgb_accumulate")
+        val colorProgram = linkProgram(GlesMgcQuadBayerRgbResolveShaders.colorGuide, "quad_rgb_color_guide")
+        val resolveProgram = linkProgram(GlesMgcQuadBayerRgbResolveShaders.resolve, "quad_rgb_resolve")
+        val packProgram = if (floatOutput) 0 else linkProgram(GlesMgcQuadBayerFusionShaders.packRgb, "quad_rgb_pack")
         val coreRows = minOf(height, QUAD_BAND_ROWS)
-        val workRows = minOf(height, coreRows + 2 * halo)
-        val mosaicTile = createTexture(width, workRows, GLES30.GL_R16UI, GLES30.GL_NEAREST)
-        val rgbTile = createTexture(width, workRows, GLES30.GL_RGBA16F, GLES30.GL_NEAREST)
-        val packedTile = createTexture(width, coreRows, GLES30.GL_RGBA16UI, GLES30.GL_NEAREST)
+        val referenceHalo = 6 * blockSize
+        val referenceRaw = createTexture(
+            width, minOf(height, coreRows + 2 * referenceHalo), GLES30.GL_R16UI, GLES30.GL_NEAREST,
+        )
+        val colorGuide = createTexture(
+            width / blockSize, minOf(height, coreRows + 4 * blockSize) / blockSize,
+            GLES30.GL_RGBA16F, GLES30.GL_NEAREST,
+        )
+        val accumulation = IntArray(3) {
+            createTexture(
+                width, minOf(height, coreRows + 4 * blockSize), GLES30.GL_RGBA16F, GLES30.GL_NEAREST,
+            )
+        }
+        val strips = (0 until height step coreRows).map { QuadStrip(it, minOf(it + coreRows, height)) }
+        val donorSources = strips.map { core ->
+            val expanded = core.extend(2 * blockSize, height)
+            frames.map { quadStripSource(expanded, it, blockSize) }
+        }
+        val rawRows = donorSources.maxOfOrNull { sources -> sources.maxOfOrNull { it.raw.rows } ?: 0 } ?: 0
+        val guideRows = donorSources.maxOfOrNull { sources -> sources.maxOfOrNull { it.guide.rows } ?: 0 } ?: 0
+        val currentRaw = if (rawRows == 0) 0 else createTexture(width, rawRows, GLES30.GL_R16UI, GLES30.GL_NEAREST)
+        val currentGuide = if (guideRows == 0) 0 else createTexture(
+            width / 2, guideRows, GLES30.GL_R16I, GLES30.GL_NEAREST,
+        )
+        val rgbTile = if (floatOutput) 0 else createTexture(width, coreRows, GLES30.GL_RGBA16F, GLES30.GL_NEAREST)
+        val packedTile = if (floatOutput) 0 else createTexture(width, coreRows, GLES30.GL_RGBA16UI, GLES30.GL_NEAREST)
         val readback = cpuOutput?.let {
             val bytes = width.toLong() * coreRows * 4 * Short.SIZE_BYTES
             checkNotNull(LargeDirectBuffer.allocate(bytes, "Quad Bayer RGB16 tile readback"))
         }
         try {
-            for (top in 0 until height step coreRows) {
-                val bottom = minOf(height, top + coreRows)
-                val tileTop = maxOf(0, top - halo)
-                val tileBottom = minOf(height, bottom + halo)
-                copyQuadRows(raw, mosaicTile, tileTop, 0, tileBottom - tileTop)
-                renderQuadReconstruction(
-                    reconstruction, mosaicTile, rgbTile, tileBottom - tileTop, tileTop, lensShadingTexture,
+            for ((index, core) in strips.withIndex()) {
+                val expanded = core.extend(2 * blockSize, height)
+                val referenceRows = core.extend(referenceHalo, height)
+                val chromaRows = QuadStrip(expanded.top / blockSize, expanded.end / blockSize)
+                upload.upload(reference, referenceRaw, referenceRows.top, referenceRows.rows)
+
+                bindQuadResolveReference(colorProgram, blockSize, referenceRaw, referenceRows, calibration, chromaRows)
+                draw(colorProgram, width / blockSize, chromaRows.rows, intArrayOf(colorGuide))
+
+                // The reference overwrites all attachments, then each donor adds its
+                // measured contributions. Unresolved colors never enter the sums.
+                bindQuadGather(
+                    accumulationProgram, blockSize, expanded, referenceRaw, referenceRows, referenceGuide,
+                    referenceGuide, QuadStrip(0, height / 2), calibration, calibration,
+                    ConvertedAlignment.constant(colorGuide), isReference = true,
                 )
-                val rows = bottom - top
-                GLES30.glUseProgram(pack)
-                bindTexture(pack, "uRgb", 0, rgbTile)
-                uniform2i(pack, "uOrigin", 0, top - tileTop)
-                draw(pack, width, rows, intArrayOf(packedTile))
-                if (cpuOutput != null) {
-                    readRgbTile(
-                        packedTile, MgcSpatialRgbRect(0, top, width, rows), checkNotNull(readback), cpuOutput,
+                draw(accumulationProgram, width, expanded.rows, accumulation)
+                for ((frameIndex, frame) in frames.withIndex()) {
+                    val source = donorSources[index][frameIndex]
+                    upload.upload(frame.source, currentRaw, source.raw.top, source.raw.rows)
+                    renderQuadGrayGuide(
+                        currentRaw, currentGuide, blockSize, frame.calibration, source.raw.top, source.guide,
                     )
+                    bindQuadGather(
+                        accumulationProgram, blockSize, expanded, currentRaw, source.raw, referenceGuide,
+                        currentGuide, source.guide, calibration, frame.calibration, frame.flow, isReference = false,
+                    )
+                    GLES30.glEnable(GLES30.GL_BLEND)
+                    GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
+                    GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE)
+                    try {
+                        draw(accumulationProgram, width, expanded.rows, accumulation, preserveBlend = true)
+                    } finally {
+                        GLES30.glDisable(GLES30.GL_BLEND)
+                    }
+                }
+
+                bindQuadResolveReference(
+                    resolveProgram, blockSize, referenceRaw, referenceRows, calibration, chromaRows,
+                )
+                bindTexture(resolveProgram, "uColorGuide", 1, colorGuide)
+                bindTexture(resolveProgram, "uSum", 2, accumulation[0])
+                bindTexture(resolveProgram, "uWeight", 3, accumulation[1])
+                bindTexture(resolveProgram, "uSupport", 4, accumulation[2])
+                bindTexture(
+                    resolveProgram, "uLensShadingMap", 5,
+                    if (lensShadingTexture != 0) lensShadingTexture else colorGuide,
+                )
+                uniform1i(resolveProgram, "uLensShadingEnabled", if (lensShadingTexture != 0) 1 else 0)
+                uniform2f(resolveProgram, "uLensShadingMapSize", lensShadingWidth.toFloat(), lensShadingHeight.toFloat())
+                uniform4fv(resolveProgram, "uReferenceShot", calibration.shot)
+                uniform4fv(resolveProgram, "uReferenceRead", calibration.read)
+                uniform1i(resolveProgram, "uAccumulationOriginY", expanded.top)
+                uniform1i(resolveProgram, "uAccumulationRows", expanded.rows)
+                uniform1i(resolveProgram, "uOutputOriginY", if (floatOutput) 0 else core.top)
+                if (floatOutput) {
+                    drawRegion(resolveProgram, gpuOutput, 0, core.top, width, core.rows)
                 } else {
-                    copyQuadRows(packedTile, gpuOutput, 0, top, rows)
-                    GlesGpuCompletion.awaitSubmittedWork("Quad Bayer packed RGB tile", ::checkGlError)
+                    draw(resolveProgram, width, core.rows, intArrayOf(rgbTile))
+                    GLES30.glUseProgram(packProgram)
+                    bindTexture(packProgram, "uRgb", 0, rgbTile)
+                    uniform2i(packProgram, "uOrigin", 0, 0)
+                    draw(packProgram, width, core.rows, intArrayOf(packedTile))
+                    if (cpuOutput != null) {
+                        readRgbTile(
+                            packedTile, MgcSpatialRgbRect(0, core.top, width, core.rows),
+                            checkNotNull(readback), cpuOutput,
+                        )
+                    } else {
+                        copyQuadRows(packedTile, gpuOutput, 0, core.top, core.rows)
+                    }
                 }
                 GlesGpuScheduler.yieldToUiRenderer()
             }
         } finally {
             LargeDirectBuffer.free(readback)
         }
+    }
+
+    private fun bindQuadGather(
+        program: Int,
+        blockSize: Int,
+        output: QuadStrip,
+        raw: Int,
+        source: QuadStrip,
+        referenceGuide: Int,
+        currentGuide: Int,
+        guideRows: QuadStrip,
+        reference: QuadFrameCalibration,
+        current: QuadFrameCalibration,
+        flow: ConvertedAlignment,
+        isReference: Boolean,
+    ) {
+        GLES30.glUseProgram(program)
+        bindQuadGeometry(program, blockSize)
+        bindTexture(program, "uRaw", 0, raw)
+        bindTexture(program, "uReferenceGuide", 1, referenceGuide)
+        bindTexture(program, "uCurrentGuide", 2, currentGuide)
+        bindTexture(program, "uFlow", 3, flow.texture)
+        uniformFlowScaleOffset(program, flow)
+        uniform1i(program, "uOutputOriginY", output.top)
+        uniform1i(program, "uSourceOriginY", source.top)
+        uniform1i(program, "uSourceRows", source.rows)
+        uniform1i(program, "uReferenceGuideOriginY", 0)
+        uniform1i(program, "uCurrentGuideOriginY", guideRows.top)
+        uniform1i(program, "uCurrentGuideRows", guideRows.rows)
+        uniform1i(program, "uIsReference", if (isReference) 1 else 0)
+        uniform4fv(program, "uBlack", current.black)
+        uniform4fv(program, "uScale", current.scale)
+        uniform4fv(program, "uCalculationGains", calculationWhiteBalance)
+        uniform1f(program, "uWhiteLevel", sensorWhiteLevel)
+        uniform1f(program, "uExposureGain", current.exposureGain)
+        bindQuadGuideNoise(program, blockSize, reference, current)
+    }
+
+    private fun bindQuadResolveReference(
+        program: Int,
+        blockSize: Int,
+        raw: Int,
+        rawRows: QuadStrip,
+        calibration: QuadFrameCalibration,
+        guideRows: QuadStrip,
+    ) {
+        GLES30.glUseProgram(program)
+        bindQuadGeometry(program, blockSize)
+        bindTexture(program, "uReference", 0, raw)
+        uniform1i(program, "uReferenceOriginY", rawRows.top)
+        uniform1i(program, "uReferenceRows", rawRows.rows)
+        uniform1i(program, "uGuideOriginY", guideRows.top)
+        uniform1i(program, "uGuideRows", guideRows.rows)
+        uniform4fv(program, "uReferenceBlack", calibration.black)
+        uniform4fv(program, "uReferenceScale", calibration.scale)
+        uniform4fv(program, "uCalculationGains", calculationWhiteBalance)
+        uniform1f(program, "uWhiteLevel", sensorWhiteLevel)
     }
 
     private fun copyQuadRows(source: Int, destination: Int, sourceTop: Int, destinationTop: Int, rows: Int) {
@@ -8449,7 +8606,6 @@ internal class GlesMgcRawSpatialStacker(
 
         const val TAG = "GlesMgcRawSpatial"
         const val SABRE_TAG = "GlesMgcRawSabre"
-        const val QUAD_NORMALIZED_WHITE = 16384f
         const val QUAD_MIN_EXPOSURE_GAIN = 0.70710677f
         const val QUAD_MAX_EXPOSURE_GAIN = 1.4142135f
         const val QUAD_MIN_FRAME_SUPPORT = 0.2f
