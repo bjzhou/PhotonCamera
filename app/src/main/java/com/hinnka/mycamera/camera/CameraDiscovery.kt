@@ -964,6 +964,18 @@ class CameraDiscovery(private val context: Context) {
                 // Calculate before AF filtering so an unreliable-AF lens can still be retained
                 // when it is the widest usable ultra-wide candidate.
                 val intrinsicZoomRatio = calculateIntrinsicZoomRatio(cameraId, characteristics, lensFacing)
+                if (lensFacing == CameraCharacteristics.LENS_FACING_BACK &&
+                    UltraHighResolutionProfiles.isXiaomi17UltraCamera(cameraId)
+                ) {
+                    // The full-resolution profile needs a standalone camera, including the 1x ID.
+                    PLog.d(TAG, "Probed standalone Ultra HD camera $cameraId: intrinsicZoom=$intrinsicZoomRatio")
+                    foundIds.add(cameraId)
+                    foundMap[cameraId] = intrinsicZoomRatio
+                    if (isValidIntrinsicZoomRatio(intrinsicZoomRatio)) {
+                        normalBackCameraZoomRatios.add(intrinsicZoomRatio)
+                    }
+                    continue
+                }
 
                 when (
                     getAutomaticallyDiscoveredLensDisposition(
@@ -1429,9 +1441,19 @@ class CameraDiscovery(private val context: Context) {
         if (!existing.isCustomLensId && candidate.isCustomLensId) return true
         if (existing.isCustomLensId != candidate.isCustomLensId) return false
 
+        val existingSupportsUltraHd = hasStandaloneXiaomiUltraHighResolutionProfile(existing)
+        val candidateSupportsUltraHd = hasStandaloneXiaomiUltraHighResolutionProfile(candidate)
+        if (existingSupportsUltraHd != candidateSupportsUltraHd) return candidateSupportsUltraHd
+
         val existingHasPhysicalBinding = existing.physicalCameras.isNotEmpty()
         val candidateHasPhysicalBinding = candidate.physicalCameras.isNotEmpty()
         return existingHasPhysicalBinding && !candidateHasPhysicalBinding
+    }
+
+    private fun hasStandaloneXiaomiUltraHighResolutionProfile(camera: CameraInfo): Boolean {
+        val cameraId = camera.cameraId
+        return cameraId == camera.getOpenCameraId() && camera.outputPhysicalCameraId == null &&
+            UltraHighResolutionProfiles.isXiaomi17UltraCamera(cameraId)
     }
 
     private fun isSameFocalLength(firstZoomRatio: Float, secondZoomRatio: Float): Boolean {

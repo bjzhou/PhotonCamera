@@ -2779,7 +2779,7 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
-        isUltraHighResolutionRaw: Boolean = false,
+        useDynamicWhiteLevel: Boolean = false,
     ) = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
         val diagnostics = DngCaptureDiagnostics.currentContext()
         rawDngWriteSlots.acquire()
@@ -2833,8 +2833,7 @@ object GalleryManager {
                 height = sourceRawHeight,
                 characteristics = characteristics,
                 captureResult = resolvedCaptureResult,
-                cfaPeriod = configuredCfa?.let { RawCfaCorrection.repeatPatternDim(it)[0] }
-                    ?: if (isUltraHighResolutionRaw) 4 else 2,
+                cfaPeriod = configuredCfa?.let { RawCfaCorrection.repeatPatternDim(it)[0] } ?: 2,
             )
             val rawWidth = physicalRawCrop.width
             val rawHeight = physicalRawCrop.height
@@ -2872,6 +2871,7 @@ object GalleryManager {
                 userExposureBias = exposureBias,
                 captureExposureCompensationEv = captureExposureCompensationEv,
                 sourceFormat = image.sourceFormat,
+                useDynamicWhiteLevel = useDynamicWhiteLevel,
             ).let(physicalRawCrop::rebase).copy(
                 exposureCompensation = captureExposureCompensationEv,
             )
@@ -3304,7 +3304,7 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
-        isUltraHighResolutionRaw: Boolean = false,
+        useDynamicWhiteLevel: Boolean = false,
     ) {
         // 根据图像格式处理
         when (val format = image.format) {
@@ -3343,7 +3343,7 @@ object GalleryManager {
                     exposureBias = exposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = exportDngWithRawExport,
-                    isUltraHighResolutionRaw = isUltraHighResolutionRaw,
+                    useDynamicWhiteLevel = useDynamicWhiteLevel,
                 )
             }
 
@@ -3873,6 +3873,7 @@ object GalleryManager {
         rawMaxHdrFusionEnabled: Boolean = true,
         rawMaxSpatialOutputMode: MgcSpatialOutputMode = MgcSpatialOutputMode.BAYER,
         rawMaxMergeMethod: MgcMergeMethod = MgcMergeMethod.SPATIAL_BAYER,
+        useDynamicWhiteLevel: Boolean = false,
     ) = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
         val diagnostics = DngCaptureDiagnostics.currentContext()
         rawDngWriteSlots.acquire()
@@ -3924,6 +3925,7 @@ object GalleryManager {
                 captureExposureCompensationEv = captureExposureCompensationEv,
                 colorSpace = RawDemosaicProcessor.getInstance().getRawColorSpace(),
                 sourceFormat = images[0].sourceFormat,
+                useDynamicWhiteLevel = useDynamicWhiteLevel,
             ).let(physicalRawCrop::rebase).copy(
                 exposureCompensation = captureExposureCompensationEv,
             )
@@ -5118,6 +5120,7 @@ object GalleryManager {
         rawMaxHdrFusionEnabled: Boolean = true,
         rawMaxSpatialOutputMode: MgcSpatialOutputMode = MgcSpatialOutputMode.BAYER,
         rawMaxMergeMethod: MgcMergeMethod = MgcMergeMethod.SPATIAL_BAYER,
+        useDynamicWhiteLevel: Boolean = false,
     ) = withContext(Dispatchers.IO) {
         when (val format = images[0].format) {
             ImageFormat.YUV_420_888, ImageFormat.YCBCR_P010, ImageFormat.NV21 -> {
@@ -5165,6 +5168,7 @@ object GalleryManager {
                     rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,
                     rawMaxSpatialOutputMode = rawMaxSpatialOutputMode,
                     rawMaxMergeMethod = rawMaxMergeMethod,
+                    useDynamicWhiteLevel = useDynamicWhiteLevel,
                 )
             }
 

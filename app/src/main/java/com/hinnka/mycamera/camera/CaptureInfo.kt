@@ -49,6 +49,8 @@ data class CaptureInfo(
     // 色彩空间
     val colorSpace: ColorSpace.Named = ColorSpace.Named.SRGB,
     val isUltraHighResolutionRaw: Boolean = false,
+    val ultraHighResolutionCfaMode: String? = null,
+    val useDynamicRawWhiteLevel: Boolean = false,
 ) {
     /**
      * 格式化曝光时间为可读字符串

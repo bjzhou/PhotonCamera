@@ -318,6 +318,7 @@ data class RawMetadata(
             captureExposureCompensationEv: Float = 0f,
             colorSpace: ColorSpace = ColorSpace.SRGB,
             sourceFormat: Int? = null,
+            useDynamicWhiteLevel: Boolean = false,
         ): RawMetadata {
             // 1. 获取 CFA 排列模式
             val cfaId = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -370,11 +371,12 @@ data class RawMetadata(
                 ImageFormat.RAW12 -> 4095
                 else -> null
             }
-            val whiteLevel = if (packedMaximum != null) {
+            val whiteLevel = if (packedMaximum != null || useDynamicWhiteLevel) {
                 val declaredWhiteLevel = captureResult.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)?.takeIf { it > 0 }
                     ?: staticWhiteLevel?.takeIf { it > 0 }
                     ?: packedMaximum
-                minOf(declaredWhiteLevel, packedMaximum).toFloat()
+                    ?: 1023
+                (packedMaximum?.let { minOf(declaredWhiteLevel, it) } ?: declaredWhiteLevel).toFloat()
             } else {
                 staticWhiteLevel?.toFloat() ?: 1023f
             }

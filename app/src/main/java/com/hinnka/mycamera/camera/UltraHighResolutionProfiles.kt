@@ -3,9 +3,12 @@ package com.hinnka.mycamera.camera
 import android.graphics.ImageFormat
 import android.hardware.HardwareBuffer
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
+import android.util.Range
 import android.util.Size
+import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.utils.PLog
 
 internal interface UltraHighResolutionProfile {
@@ -13,10 +16,16 @@ internal interface UltraHighResolutionProfile {
     val previewSize: Size
     val rawFormat: Int
     val rawUsage: Long
-    val sensorModeRows: List<Int>
+    val previewRawUsage: Long get() = rawUsage
+    val cfaMode: String
     val variants: List<UltraHighResolutionVariant>
+    val companionSize: Size? get() = null
+    val captureStreamUseCase: Long? get() = null
+    val sessionTemplate: Int get() = CameraDevice.TEMPLATE_PREVIEW
+    val useDynamicRawWhiteLevel: Boolean get() = false
 
     fun applySessionParameters(builder: CaptureRequest.Builder)
+    fun applyPreviewParameters(builder: CaptureRequest.Builder) = Unit
     fun applyStillParameters(builder: CaptureRequest.Builder, sensorModeRow: Int)
 }
 
@@ -28,12 +37,20 @@ internal data class UltraHighResolutionVariant(
 internal object UltraHighResolutionProfiles {
     private const val TAG = "UltraHighResolution"
     private const val OPLUS_PHOTO_OPERATION_MODE = 0x8001
+    private const val XIAOMI_FULL_RESOLUTION_RAW_USE_CASE = 0x80103L
+    private const val USAGE_RENDERSCRIPT = 0x100000L
     private val findX9UltraModels = setOf("CPH2841", "PMA110", "PMA120")
     private val findX9UltraLenses = mapOf(
         "2" to LensRecipe(Size(8160, 6128), listOf(13, 12, 5)),
         "3" to LensRecipe(Size(8192, 6144), listOf(5, 9)),
         "4" to LensRecipe(Size(8192, 6144), listOf(8, 15, 39)),
         "5" to LensRecipe(Size(8192, 6144), listOf(25, 0)),
+    )
+    private val xiaomi17UltraModels = setOf("25128PNA1G", "25128PNA1C", "2512BPNDAG", "2512BPNDAC", "2512BPNDAI")
+    private val xiaomi17UltraLenses = mapOf(
+        "2" to Xiaomi17UltraProfile(Size(8192, 6144), Size(4096, 3072), sensorModeRow = 0, remosaic = true, main = true),
+        "3" to Xiaomi17UltraProfile(Size(8192, 6144), Size(4096, 3072), sensorModeRow = 0, remosaic = true),
+        "4" to Xiaomi17UltraProfile(Size(8160, 6144), Size(4080, 3072), sensorModeRow = 1),
     )
 
     private val sensorModeTableKey = CameraCharacteristics.Key(
@@ -52,16 +69,30 @@ internal object UltraHighResolutionProfiles {
         "com.oplus.engineercamera.agingtest.mode.select",
         Int::class.javaObjectType,
     )
+    private val xiaomiSensorModeKey = CaptureRequest.Key(
+        "org.codeaurora.qcamera3.sensor_meta_data.current_mode",
+        IntArray::class.java,
+    )
+    private val xiaomiRemosaicKey = CaptureRequest.Key("xiaomi.remosaic.enabled", ByteArray::class.java)
 
-    fun isSupportedDevice(): Boolean {
+    private fun isFindX9Ultra(): Boolean {
         if (!Build.MANUFACTURER?.trim().equals("OPPO", ignoreCase = true)) return false
         val model = Build.MODEL?.trim()
         return findX9UltraModels.any { it.equals(model, ignoreCase = true) }
     }
 
+    fun isXiaomi17UltraCamera(cameraId: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            !Build.MANUFACTURER?.trim().equals("Xiaomi", ignoreCase = true) || cameraId !in xiaomi17UltraLenses
+        ) return false
+        return Build.DEVICE?.startsWith("nezha", ignoreCase = true) == true ||
+            xiaomi17UltraModels.any { it.equals(Build.MODEL?.trim(), ignoreCase = true) }
+    }
+
     /** [cameraId] and [characteristics] must refer to the same standalone Camera2 device. */
     fun find(cameraId: String, characteristics: CameraCharacteristics): UltraHighResolutionProfile? {
-        if (!isSupportedDevice()) return null
+        if (isXiaomi17UltraCamera(cameraId)) return xiaomi17UltraLenses[cameraId]
+        if (!isFindX9Ultra()) return null
         val recipe = findX9UltraLenses[cameraId] ?: return null
         return try {
             readFindX9UltraProfile(cameraId, characteristics, recipe)
@@ -109,7 +140,9 @@ internal object UltraHighResolutionProfiles {
         }.maxByOrNull { it.width.toLong() * it.height }
             ?: previewSizes.maxByOrNull { it.width.toLong() * it.height }
             ?: return null
-        return FindX9UltraProfile(recipe.captureSize, previewSize, rows)
+        return FindX9UltraProfile(
+            recipe.captureSize, previewSize, rows, RawCfaCorrection.quadBayerModeForSensor(characteristics),
+        )
     }
 
     private fun IntArray.matchesSize(row: Int, size: Size): Boolean {
@@ -127,7 +160,8 @@ internal object UltraHighResolutionProfiles {
     private data class FindX9UltraProfile(
         override val captureSize: Size,
         override val previewSize: Size,
-        override val sensorModeRows: List<Int>,
+        val sensorModeRows: List<Int>,
+        override val cfaMode: String,
     ) : UltraHighResolutionProfile {
         override val rawFormat: Int = ImageFormat.RAW10
         override val rawUsage: Long = HardwareBuffer.USAGE_CPU_READ_OFTEN
@@ -146,6 +180,37 @@ internal object UltraHighResolutionProfiles {
         override fun applyStillParameters(builder: CaptureRequest.Builder, sensorModeRow: Int) {
             require(sensorModeRow in sensorModeRows)
             builder.set(sensorModeSelectKey, sensorModeRow)
+        }
+    }
+
+    private data class Xiaomi17UltraProfile(
+        override val captureSize: Size,
+        override val previewSize: Size,
+        val sensorModeRow: Int,
+        val remosaic: Boolean = false,
+        val main: Boolean = false,
+    ) : UltraHighResolutionProfile {
+        override val rawFormat: Int = ImageFormat.RAW_SENSOR
+        override val rawUsage: Long = HardwareBuffer.USAGE_CPU_READ_OFTEN or USAGE_RENDERSCRIPT
+        override val previewRawUsage: Long = HardwareBuffer.USAGE_CPU_READ_OFTEN
+        override val cfaMode: String = RawCfaCorrection.MODE_DEFAULT
+        override val variants = listOf(UltraHighResolutionVariant(sensorModeRow))
+        override val companionSize = Size(640, 480)
+        override val captureStreamUseCase: Long = XIAOMI_FULL_RESOLUTION_RAW_USE_CASE
+        override val sessionTemplate: Int = CameraDevice.TEMPLATE_STILL_CAPTURE
+        override val useDynamicRawWhiteLevel = true
+
+        override fun applySessionParameters(builder: CaptureRequest.Builder) {
+            if (main) builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
+        }
+
+        override fun applyPreviewParameters(builder: CaptureRequest.Builder) {
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
+        }
+
+        override fun applyStillParameters(builder: CaptureRequest.Builder, sensorModeRow: Int) {
+            builder.set(xiaomiSensorModeKey, intArrayOf(sensorModeRow))
+            if (remosaic) builder.set(xiaomiRemosaicKey, byteArrayOf(1))
         }
     }
 }

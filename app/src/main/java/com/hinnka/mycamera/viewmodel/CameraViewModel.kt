@@ -5234,11 +5234,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 PLog.e(TAG, "Failed to save image: camera characteristics unavailable")
                 return
             }
-            val cfaCorrectionMode = if (captureInfo.isUltraHighResolutionRaw) {
-                RawCfaCorrection.quadBayerModeForSensor(resolvedCharacteristics)
-            } else {
-                userPrefs?.rawCfaCorrectionModes?.get(currentCameraId) ?: RawCfaCorrection.MODE_DEFAULT
-            }
+            val cfaCorrectionMode = captureInfo.ultraHighResolutionCfaMode
+                ?: userPrefs?.rawCfaCorrectionModes?.get(currentCameraId)
+                ?: RawCfaCorrection.MODE_DEFAULT
 
             // 创建统一的 PhotoMetadata，包含编辑配置和拍摄信息
             val metadata = MediaMetadata(
@@ -5350,7 +5348,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     exposureBias = captureExposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = settings.preferences.exportDngWithRawExport,
-                    isUltraHighResolutionRaw = captureInfo.isUltraHighResolutionRaw,
+                    useDynamicWhiteLevel = captureInfo.useDynamicRawWhiteLevel,
                 )
             }
             if (isRawCapture && GalleryManager.getPhotoFile(context, photoId).length() == 0L) return
@@ -5650,11 +5648,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
             val captureExposureBias = settings.state.exposureBias
             val captureExposureCompensationEv = captureInfo.exposureCompensation ?: 0f
-            val cfaCorrectionMode = if (captureInfo.isUltraHighResolutionRaw) {
-                RawCfaCorrection.quadBayerModeForSensor(requireNotNull(characteristics))
-            } else {
-                userPrefs?.rawCfaCorrectionModes?.get(currentCameraId) ?: RawCfaCorrection.MODE_DEFAULT
-            }
+            val cfaCorrectionMode = captureInfo.ultraHighResolutionCfaMode
+                ?: userPrefs?.rawCfaCorrectionModes?.get(currentCameraId)
+                ?: RawCfaCorrection.MODE_DEFAULT
 
             // 创建统一的 PhotoMetadata，包含编辑配置和拍摄信息
             val metadata = MediaMetadata(
@@ -5775,6 +5771,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,
                     rawMaxSpatialOutputMode = rawSpatialOutputMode,
                     rawMaxMergeMethod = rawMaxMergeMethod,
+                    useDynamicWhiteLevel = captureInfo.useDynamicRawWhiteLevel,
                 )
             }
             if (isRawStack && GalleryManager.getPhotoFile(context, photoId).length() == 0L) {
