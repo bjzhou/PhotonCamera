@@ -6412,7 +6412,10 @@ object GalleryManager {
                     }
                 )
                 hdrSidecarTexture = rawResult?.hdrSidecarTexture
-                val processedBitmap = rawResult?.sdrBitmap
+                // 拍摄生成的 DNG 记录旋转，自拍镜像在生成成片时应用。
+                val processedBitmap = rawResult?.sdrBitmap?.let { bitmap ->
+                    mirrorBitmapIfNeeded(bitmap, rawMetadata.isMirrored)
+                }
 
                 if (processedBitmap != null) {
                     // 先写临时文件再替换，避免详情页或 HDR 任务读到半写入的 original.jpg。
