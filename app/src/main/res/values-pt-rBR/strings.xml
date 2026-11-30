@@ -511,4 +511,6 @@
     <string name="camera_looks_collapse">Recolher</string>
     <string name="preset_revert">Reverter</string>
     <string name="camera_white_balance_auto">Auto</string>
+    <string name="settings_raw_preview_stream">Fluxo de visualização</string>
+    <string name="settings_raw_preview_stream_description">Fonte de imagem para o visor no modo profissional padrão. A captura de fotos RAW continua disponível com a visualização em YUV.</string>
 </resources>

@@ -238,6 +238,8 @@
     <string name="settings_section_quality_perf">Качество и производительность</string>
     <string name="settings_section_photo_mode">Настройки фоторежима</string>
     <string name="settings_section_professional_mode">Настройки профессионального режима</string>
+    <string name="settings_raw_preview_stream">Поток предпросмотра</string>
+    <string name="settings_raw_preview_stream_description">Источник изображения для видоискателя в обычном профессиональном режиме. Съёмка в RAW доступна и при выборе предпросмотра YUV.</string>
     <string name="settings_professional_parameters">Профессиональные параметры</string>
     <string name="preset_professional_mode_only">Доступно только в профессиональном режиме</string>
     <string name="settings_professional_group_max_hdr">Многокадровая съёмка</string>

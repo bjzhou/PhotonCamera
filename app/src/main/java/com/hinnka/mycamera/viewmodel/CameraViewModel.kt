@@ -1811,6 +1811,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         syncPreference({ it.applyUltraHDR }, cameraController::setApplyUltraHDR)
+        syncPreference({ it.rawPreviewStream }, cameraController::setRawPreviewStream)
         syncPreference({ it.useP010 }, cameraController::setUseP010)
         syncPreference({ it.useP3ColorSpace }, cameraController::setUseP3ColorSpace)
         syncPreference({ it.videoAudioInputId }, cameraController::setVideoAudioInputId)
@@ -2060,6 +2061,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val prefs = userPreferencesRepository.userPreferences.firstOrNull()
             if (prefs != null) {
+                cameraController.setRawPreviewStream(prefs.rawPreviewStream)
                 cameraController.setCaptureSettingsRetention(
                     prefs.retainCaptureSettings,
                     prefs.customCaptureSettings,
@@ -4564,6 +4566,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 CameraFeatureUpdate(useRaw = SettingValue(useRaw))
             )
         }
+    }
+
+    fun setRawPreviewStream(stream: RawPreviewStream) {
+        userPreferencesRepository.updateAsync { rawPreviewStream = stream }
     }
 
     // ==================== 新增设置项方法 ====================

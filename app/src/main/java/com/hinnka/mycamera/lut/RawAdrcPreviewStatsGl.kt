@@ -467,7 +467,9 @@ internal class RawAdrcPreviewStatsGl {
                 float peak = 0.0;
                 for (int tile = lane; tile < ${GROUPS_X * GROUPS_Y}; tile += $REDUCE_GROUP_SIZE) {
                     sum += tiles[2 * tile];
-                    peak = mergePeak(peak, tiles[2 * tile + 1].x);
+                    // Load the readonly SSBO value before the call for Mali drivers.
+                    float tilePeak = tiles[2 * tile + 1].x;
+                    peak = mergePeak(peak, tilePeak);
                 }
                 moments[lane] = sum;
                 peaks[lane] = peak;

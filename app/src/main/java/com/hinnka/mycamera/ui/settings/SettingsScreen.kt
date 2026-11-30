@@ -134,6 +134,7 @@ import com.hinnka.mycamera.camera.LensType
 import com.hinnka.mycamera.camera.MultiFrameConfig
 import com.hinnka.mycamera.camera.NoiseReductionLevel
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
+import com.hinnka.mycamera.camera.RawPreviewStream
 import com.hinnka.mycamera.camera.VendorCaptureKey
 import com.hinnka.mycamera.camera.VendorCaptureSettings
 import com.hinnka.mycamera.camera.VendorCaptureSettingsByLens
@@ -2072,6 +2073,24 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.PROFESSIONAL_MODE -> {
+                    SettingsSection(
+                        title = stringResource(R.string.settings_raw_preview_stream),
+                        showTitle = false,
+                    ) {
+                        QualityLevelSetting(
+                            title = stringResource(R.string.settings_raw_preview_stream),
+                            description = stringResource(R.string.settings_raw_preview_stream_description),
+                            levels = listOf(
+                                RawPreviewStream.RAW to stringResource(R.string.settings_raw_preview_stream_raw),
+                                RawPreviewStream.YUV to stringResource(R.string.settings_raw_preview_stream_yuv),
+                            ),
+                            currentLevel = userPreferences.rawPreviewStream,
+                            onLevelSelected = viewModel::setRawPreviewStream,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+
                     // 专业模式使用 HDR+，融合模式决定是否支持包围曝光。
                     SettingsSection(
                         title = stringResource(R.string.settings_professional_group_max_hdr)

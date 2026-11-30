@@ -511,4 +511,6 @@
     <string name="camera_looks_collapse">접기</string>
     <string name="preset_revert">되돌리기</string>
     <string name="camera_white_balance_auto">자동</string>
+    <string name="settings_raw_preview_stream">미리보기 스트림</string>
+    <string name="settings_raw_preview_stream_description">일반 프로 모드에서 미리보기 화면의 소스를 선택합니다. YUV 미리보기에서도 RAW 사진을 촬영할 수 있습니다.</string>
 </resources>

@@ -274,6 +274,10 @@ class Camera2Controller(private val context: Context) {
     private var imageReader: ImageReader? = null
     val previewRawChannel = PreviewRawFrameChannel()
     private var rawPreviewReader: ImageReader? = null
+    @Volatile
+    private var requestedRawPreviewStream = RawPreviewStream.deviceDefault
+    private var sessionRawPreviewStream = requestedRawPreviewStream
+    private val applyRawPreviewStream = Runnable { reconfigureRawPreviewStreamIfNeeded() }
     private var ultraHighResolutionPreviewReader: ImageReader? = null
     private data class UltraHighResolutionAttempt(
         val cameraId: String,
@@ -3655,8 +3659,9 @@ class Camera2Controller(private val context: Context) {
         val captureMode = sessionState.captureMode
         val reader = imageReader
         val ultraAttempt = ultraHighResolutionAttempt
+        sessionRawPreviewStream = requestedRawPreviewStream
         rawPreviewReader = ultraHighResolutionPreviewReader ?: reader?.takeIf {
-            sessionState.isProfessionalMode && isRawCaptureReader(it)
+            sessionState.isProfessionalMode && isRawCaptureReader(it) && sessionRawPreviewStream == RawPreviewStream.RAW
         }
             ?.takeIf {
                 val characteristics = activeOutputPhysicalCameraId
@@ -4469,6 +4474,7 @@ class Camera2Controller(private val context: Context) {
             return
         }
         captureSession = session
+        if (reconfigureRawPreviewStreamIfNeeded()) return
         activeStabilizationInput = stabilizationInput
         stabilizationInputFirstTimestampNs = 0L
         _state.update { it.copy(previewFirstFrameTimestampNs = null) }
@@ -6131,6 +6137,32 @@ class Camera2Controller(private val context: Context) {
             return
         }
         restartCameraForRawCaptureOutputMismatch("RAW setting changed")
+    }
+
+    fun setRawPreviewStream(stream: RawPreviewStream) {
+        if (requestedRawPreviewStream == stream) return
+        requestedRawPreviewStream = stream
+        cameraHandler?.let { handler ->
+            handler.removeCallbacks(applyRawPreviewStream)
+            handler.post(applyRawPreviewStream)
+        }
+    }
+
+    private fun reconfigureRawPreviewStreamIfNeeded(): Boolean {
+        val state = _state.value
+        if (sessionRawPreviewStream == requestedRawPreviewStream || captureSession == null ||
+            !state.isProfessionalMode || ultraHighResolutionAttempt != null || !isRawCaptureReader(imageReader)
+        ) return false
+        if (state.isCapturing || photoCaptures.isNotEmpty()) {
+            cameraHandler?.let { handler ->
+                handler.removeCallbacks(applyRawPreviewStream)
+                handler.postDelayed(applyRawPreviewStream, RAW_PREVIEW_FALLBACK_RETRY_MS)
+            }
+            return false
+        }
+        PLog.i(TAG, "Changing professional preview stream: $sessionRawPreviewStream -> $requestedRawPreviewStream")
+        createPreviewSession(openGeneration = cameraOpenGeneration)
+        return true
     }
 
     fun setRawMinShutterSpeedNs(value: Long) {
@@ -8067,12 +8099,15 @@ class Camera2Controller(private val context: Context) {
         _state.value = state
         val wasQuadBayer = rawPreviewCfaOverride(previous)?.let(RawMetadata::isQuadBayer) == true
         val isQuadBayer = rawPreviewCfaOverride(state)?.let(RawMetadata::isQuadBayer) == true
-        if (!state.isProfessionalMode || !wasQuadBayer || isQuadBayer) return
+        if (!state.isProfessionalMode || requestedRawPreviewStream != RawPreviewStream.RAW ||
+            !wasQuadBayer || isQuadBayer
+        ) return
         val handler = cameraHandler ?: return
         handler.post(object : Runnable {
             override fun run() {
                 val current = _state.value
                 if (current.currentCameraId != state.currentCameraId || !current.isProfessionalMode ||
+                    requestedRawPreviewStream != RawPreviewStream.RAW ||
                     rawPreviewReader != null || cameraDevice == null || previewSurface == null ||
                     rawPreviewCfaOverride(current)?.let(RawMetadata::isQuadBayer) == true
                 ) return
