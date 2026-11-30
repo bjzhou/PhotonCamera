@@ -214,10 +214,6 @@ internal class RawAdrcPreviewTmcGl {
                 return ToneControls(gain, darkBoost, lowLight);
             }
 
-            float srgbToLinear(float x) {
-                return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
-            }
-
             float endpointSlope(vec2 lengths, vec2 deltas) {
                 return clamp(((2.0 * lengths.x + lengths.y) * deltas.x - lengths.x * deltas.y) /
                     (lengths.x + lengths.y), 0.0, 3.0 * deltas.x);
@@ -254,7 +250,10 @@ internal class RawAdrcPreviewTmcGl {
                 float darkLuma = darkStats.y > 1e-6 ? exp(darkStats.x / darkStats.y) : 350.0;
                 float midLuma = exp(logAverage);
                 float brightLuma = brightStats.y > 1e-6 ? exp(brightStats.x / brightStats.y) : 8000.0;
-                float target = srgbToLinear(0.55 - 0.15 * controls.lowLight);
+                // Keep the histogram exposure target in linear light. The quadratic
+                // matches the daylight, twilight and low-light target anchors.
+                float lowLight = controls.lowLight;
+                float target = mix(0.2632734, 0.1328683, lowLight) - 0.0257764 * lowLight * (1.0 - lowLight);
                 float sceneKey = clamp(2.0 * log(midLuma + 1.0) / log(SENSOR_FULL_SCALE + 1.0) - 1.0, -1.0, 1.0);
                 float adaptiveTarget = target * pow(sceneKey > 0.0 ? 1.5 : 2.0, sceneKey * 0.30);
                 float histGain = clamp(adaptiveTarget / max(midLuma / SENSOR_FULL_SCALE, 1e-3),
@@ -368,7 +367,7 @@ internal class RawAdrcPreviewTmcGl {
                 barrier();
 
                 // GTM10 and LTM14 consume different x grids. The fixed Gamma16
-                // guide is in the LTM block, before the IPE Gamma15 display stage.
+                // guide is in the LTM block, before the final display contrast curve.
                 if (lane <= 64) {
                     float linear = min((tableCode(GTM_OFFSET, lane) + 1.0) / SENSOR_FULL_SCALE, 1.0);
                     float gain = curveGain(linear);

@@ -14,7 +14,6 @@ internal class RawAdrcPgtmExportGl {
     /** The caller owns [textureId] after a successful bake. */
     data class Result(val gains: FloatArray, val diagnostics: FloatArray, val textureId: Int)
 
-    private val gamma = RawQualcommPreviewToneGl()
     private var program = 0
     private var outputBuffer = 0
     private var capacity = 0
@@ -55,7 +54,6 @@ internal class RawAdrcPgtmExportGl {
             GLES31.glUseProgram(program)
             RawAdrcPreviewLtmGl.bindInput(program, 0, "uTone", toneTexture)
             RawAdrcPreviewLtmGl.bindInput(program, 1, "uGuide", guideTexture)
-            if (!gamma.bindGamma(program, 2)) return null
             GLES31.glUniform1i(pointCountLocation, pointCount)
             GLES31.glUniform1f(stepLocation, intensityStep)
             GLES31.glBindImageTexture(0, texture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_R32F)
@@ -182,14 +180,12 @@ internal class RawAdrcPgtmExportGl {
     }
 
     fun reset() {
-        gamma.reset()
         program = 0
         outputBuffer = 0
         capacity = 0
     }
 
     fun release() {
-        gamma.release()
         if (program != 0) GLES31.glDeleteProgram(program)
         if (outputBuffer != 0) GLES31.glDeleteBuffers(1, intArrayOf(outputBuffer), 0)
         reset()

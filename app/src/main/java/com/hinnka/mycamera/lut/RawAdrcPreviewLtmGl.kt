@@ -15,7 +15,6 @@ import com.hinnka.mycamera.utils.PLog
  */
 internal class RawAdrcPreviewLtmGl {
     private val quad = RawFullscreenQuad()
-    private val gamma = RawQualcommPreviewToneGl()
     private val identity = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private val scratch = IntArray(3)
     private var filterProgram = 0
@@ -40,7 +39,6 @@ internal class RawAdrcPreviewLtmGl {
         if (guideTexture == 0 || !ensureOutput(width, height)) return 0
 
         GLES30.glUseProgram(renderProgram)
-        if (!gamma.bindGamma(renderProgram, 3)) return 0
         GLES30.glUniform1f(location(renderProgram, "uBaselineGain"), rendererBaselineGain)
         bindInput(renderProgram, 0, "uSource", inputTexture)
         bindInput(renderProgram, 1, "uTone", toneTexture)
@@ -170,7 +168,6 @@ internal class RawAdrcPreviewLtmGl {
     }
 
     fun reset() {
-        gamma.reset()
         scratch.fill(0)
         filterProgram = 0
         guideProgram = 0
@@ -183,7 +180,6 @@ internal class RawAdrcPreviewLtmGl {
     }
 
     fun release() {
-        gamma.release()
         if (filterProgram != 0) GLES30.glDeleteProgram(filterProgram)
         if (guideProgram != 0) GLES30.glDeleteProgram(guideProgram)
         if (renderProgram != 0) GLES30.glDeleteProgram(renderProgram)
@@ -198,13 +194,33 @@ internal class RawAdrcPreviewLtmGl {
         private const val LINE_LANES = GlesComputeWorkGroup.LINEAR_SIZE
         private const val SCAN_SIZE = LINE_LANES * 2
 
+        // Linear output levels for the existing Gamma16 code knots. Calibrated with
+        // the small S and forward ACR3 against the Gamma15 reference, including black and white.
+        private val LTM_OUTPUT_LEVELS = floatArrayOf(
+            0f, 0.0191313f, 0.0343920f, 0.0463653f, 0.0567395f, 0.0656986f, 0.0745372f, 0.0826438f,
+            0.0904090f, 0.0980124f, 0.1047454f, 0.1113443f, 0.1175806f, 0.1238428f, 0.1300668f, 0.1358732f,
+            0.1417047f, 0.1480410f, 0.1536835f, 0.1602625f, 0.1668373f, 0.1729552f, 0.1796420f, 0.1864856f,
+            0.1931626f, 0.1999722f, 0.2070758f, 0.2139881f, 0.2216458f, 0.2288577f, 0.2362543f, 0.2441522f,
+            0.2524855f, 0.2603270f, 0.2687710f, 0.2776528f, 0.2862364f, 0.2950274f, 0.3049816f, 0.3141757f,
+            0.3240518f, 0.3348327f, 0.3447522f, 0.3561687f, 0.3674567f, 0.3787412f, 0.3933348f, 0.4071932f,
+            0.4199385f, 0.4341129f, 0.4514274f, 0.4672521f, 0.4850115f, 0.5040884f, 0.5252051f, 0.5481960f,
+            0.5739187f, 0.6023935f, 0.6344914f, 0.6717231f, 0.7131494f, 0.7669590f, 0.8297434f, 0.9113436f,
+            1f,
+        )
+        private val LTM_GAMMA16_KNOTS = FloatArray(RAW_ADRC_CAMX_GAMMA16.size * 2).also { knots ->
+            RAW_ADRC_CAMX_GAMMA16.forEachIndexed { index, code ->
+                knots[index * 2] = code.toFloat()
+                knots[index * 2 + 1] = LTM_OUTPUT_LEVELS[index]
+            }
+        }
+
         private fun location(program: Int, uniform: String): Int = GLES30.glGetUniformLocation(program, uniform)
 
         fun bindKnots(program: Int) {
             GLES30.glUseProgram(program)
             GLES30.glUniform1iv(location(program, "uCamxGtmX[0]"), RAW_ADRC_CAMX_GTM_X.size, RAW_ADRC_CAMX_GTM_X, 0)
-            GLES30.glUniform1iv(
-                location(program, "uCamxGamma16[0]"), RAW_ADRC_CAMX_GAMMA16.size, RAW_ADRC_CAMX_GAMMA16, 0,
+            GLES30.glUniform2fv(
+                location(program, "uLtmGamma16Knots[0]"), LTM_OUTPUT_LEVELS.size, LTM_GAMMA16_KNOTS, 0,
             )
         }
 
@@ -237,7 +253,7 @@ internal class RawAdrcPreviewLtmGl {
         private val camxToneGlsl = DngPhotonProfileGainTableGenerator.PXL_PROFILE_GAIN_TABLE_INPUT_WEIGHTS.let { w ->
             """
             uniform int uCamxGtmX[65];
-            uniform int uCamxGamma16[65];
+            uniform vec2 uLtmGamma16Knots[65];
             uniform highp sampler2D uTone;
             uniform float uBaselineGain;
             const float GUIDE_FLOOR = 1.0e-4;
@@ -272,22 +288,25 @@ internal class RawAdrcPreviewLtmGl {
             float encodeGamma16(float linear) {
                 float x = clamp(linear, 0.0, 1.0) * 64.0;
                 int lo = int(x);
-                return mix(float(uCamxGamma16[lo]), float(uCamxGamma16[min(lo + 1, 64)]),
+                return mix(uLtmGamma16Knots[lo].x, uLtmGamma16Knots[min(lo + 1, 64)].x,
                            x - float(lo)) / 1024.0;
             }
 
-            float decodeGamma16(float encoded) {
+            float decodeLtmIntensity(float encoded, float minLinear, float maxLinear) {
                 float code = clamp(encoded, 0.0, 1.0) * 1024.0;
                 int lo = 0;
                 int hi = 64;
                 for (int level = 0; level < 6; ++level) {
                     int mid = (lo + hi) / 2;
-                    if (code < float(uCamxGamma16[mid])) hi = mid;
+                    if (code < uLtmGamma16Knots[mid].x) hi = mid;
                     else lo = mid;
                 }
-                float from = float(uCamxGamma16[lo]);
-                float fraction = (code - from) / (float(uCamxGamma16[hi]) - from);
-                return (float(lo) + fraction) / 64.0;
+                float from = uLtmGamma16Knots[lo].x;
+                float fraction = (code - from) / (uLtmGamma16Knots[hi].x - from);
+                // TMC's gain limits are defined on the original linear axis.
+                float position = clamp(float(lo) + fraction, minLinear * 64.0, maxLinear * 64.0);
+                int knot = min(int(position), 63);
+                return mix(uLtmGamma16Knots[knot].y, uLtmGamma16Knots[knot + 1].y, position - float(knot));
             }
 
             float ltmScale(float localEncoded) {
@@ -404,9 +423,15 @@ internal class RawAdrcPreviewLtmGl {
 
         val TONE_MAPPING_GLSL = """
             $camxToneGlsl
-            ${RawQualcommPreviewToneGl.GAMMA_GLSL}
 
             uniform highp sampler2D uGuide;
+
+            float applyAdrcContrast(float x) {
+                // Gamma15's contrast relative to sRGB, expressed in linear light.
+                float toWhite = 1.0 - x;
+                float numerator = -0.741958 + x * (-4.543902 + x * (15.187020 + 170.932973 * x));
+                return x + x * toWhite * toWhite * numerator / (1.0 + 187.366917 * x * x);
+            }
 
             float adrcOutputGain(float baselineIntensity, vec2 uv) {
                 if (baselineIntensity <= 0.0) return 1.0;
@@ -419,9 +444,9 @@ internal class RawAdrcPreviewLtmGl {
                     float encoded = encodeGamma16(postGtm);
                     vec2 guide = textureLod(uGuide, uv, 0.0).rg;
                     float base = max(exp(guide.x * log(encoded + GUIDE_FLOOR) + guide.y) - GUIDE_FLOOR, 0.0);
-                    float mapped = decodeGamma16(encoded * (1.0 + ltmScale(base)));
                     float maxMapped = min(intensity * maxToneGain, 1.0);
-                    mappedIntensity = clamp(mapped, intensity * 0.05, maxMapped);
+                    float mapped = decodeLtmIntensity(encoded * (1.0 + ltmScale(base)), intensity * 0.05, maxMapped);
+                    mappedIntensity = applyAdrcContrast(mapped);
                 } else {
                     float slope = texelFetch(uTone, ivec2(${RawAdrcPreviewTmcGl.HIGHLIGHT_SLOPE_INDEX}, 0), 0).a;
                     float clipLimit = texelFetch(uTone, ivec2(${RawAdrcPreviewTmcGl.HIGHLIGHT_LIMIT_INDEX}, 0), 0).a;
@@ -429,8 +454,7 @@ internal class RawAdrcPreviewLtmGl {
                     if (headroom <= 0.0001) headroom = 0.15;
                     mappedIntensity = 1.0 + headroom * (1.0 - exp(-(intensity - 1.0) * slope / headroom));
                 }
-                // Share the DNG profile's scalar Gamma15 mapping for all RGB channels.
-                return clamp(min(applyQualcommGamma(mappedIntensity) / baselineIntensity,
+                return clamp(min(mappedIntensity / baselineIntensity,
                     maxToneGain * 1.25 * shortScale), 1.0 / 4096.0, 4096.0);
             }
         """.trimIndent()
