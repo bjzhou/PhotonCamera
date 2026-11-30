@@ -6,6 +6,7 @@ import com.google.gson.Gson
 import com.hinnka.mycamera.BuildConfig
 import kotlinx.coroutines.asContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** One photo's bounded log, independent of PLog's global UI history. */
 internal class DngCaptureLog(
@@ -76,6 +77,8 @@ internal object DngCaptureDiagnostics {
         context(DngCaptureLog(photoId, environment()))
 
     fun context(log: DngCaptureLog): CoroutineContext = active.asContextElement(log)
+
+    fun currentContext(): CoroutineContext = active.get()?.let(::context) ?: EmptyCoroutineContext
 
     fun put(name: String, value: Any?) = active.get()?.put(name, value)
 

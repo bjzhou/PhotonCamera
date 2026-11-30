@@ -4,6 +4,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
+import android.util.Base64
 import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
 import com.hinnka.mycamera.raw.RawCaptureExposureCompensationMetadata
 import com.hinnka.mycamera.raw.RawDigitalZoomResampling
@@ -25,6 +26,10 @@ import java.util.zip.GZIPOutputStream
 internal object RawHdrSidecarStore {
     private const val TAG = "RawHdrSidecarStore"
     private const val FILE_NAME = "raw_hdr_sidecar.bin"
+    private const val ORIGINAL_SOURCE = "rawJpegSource"
+    private const val ORIGINAL_LENS_SHADING = "rawJpegLensShading"
+    private const val ORIGINAL_NOISE_PROFILE = "rawJpegNoiseProfile"
+    private const val ORIGINAL_MGC_SHARPEN_ATTENUATION = "rawJpegMgcSharpenAttenuation"
     private const val MAGIC = 0x50485244 // PHRD
     private const val VERSION = 1
     private const val FINGERPRINT_BYTES = 32
@@ -35,11 +40,48 @@ internal object RawHdrSidecarStore {
 
     fun originalGeneration(originalFile: File): String? = originalFile.stamp()?.generationKey()
 
+    data class OriginalRenderSettings(
+        val applyLensShadingCorrection: Boolean,
+        val rawNoiseProfileId: String,
+        val mgcSharpenAttenuationScale: Float?,
+    )
+
+    fun recordOriginalSource(
+        originalFile: File,
+        metadata: MediaMetadata,
+        settings: OriginalRenderSettings,
+    ): MediaMetadata {
+        val generation = originalGeneration(originalFile) ?: return metadata
+        val properties = metadata.customProperties.toMutableMap()
+        properties[ORIGINAL_SOURCE] = originalSourceKey(generation, metadata)
+        properties[ORIGINAL_LENS_SHADING] = settings.applyLensShadingCorrection.toString()
+        properties[ORIGINAL_NOISE_PROFILE] = settings.rawNoiseProfileId
+        properties.remove(ORIGINAL_MGC_SHARPEN_ATTENUATION)
+        settings.mgcSharpenAttenuationScale?.let { properties[ORIGINAL_MGC_SHARPEN_ATTENUATION] = it.toString() }
+        return metadata.copy(customProperties = properties)
+    }
+
+    fun originalRenderSettings(generation: String, metadata: MediaMetadata): OriginalRenderSettings? {
+        val properties = metadata.customProperties
+        val sourceKey = properties[ORIGINAL_SOURCE] ?: return null
+        // RAW edits can update metadata while the JPEG still contains the earlier SDR rendering.
+        if (sourceKey != originalSourceKey(generation, metadata)) return null
+        return OriginalRenderSettings(
+            applyLensShadingCorrection = properties[ORIGINAL_LENS_SHADING]?.toBooleanStrictOrNull() ?: return null,
+            rawNoiseProfileId = properties[ORIGINAL_NOISE_PROFILE] ?: return null,
+            mgcSharpenAttenuationScale = properties[ORIGINAL_MGC_SHARPEN_ATTENUATION]?.toFloatOrNull(),
+        )
+    }
+
+    private fun originalSourceKey(generation: String, metadata: MediaMetadata): String =
+        "$generation:${Base64.encodeToString(sourceFingerprint(metadata), Base64.NO_WRAP)}"
+
     fun write(
         originalFile: File,
         pixels: RawHdrSidecarPixels,
         metadata: MediaMetadata,
         expectedOriginalGeneration: String? = null,
+        isCurrent: () -> Boolean = { true },
     ): Boolean {
         val original = originalFile.stamp() ?: return false
         if (expectedOriginalGeneration != null && original.generationKey() != expectedOriginalGeneration) return false
@@ -63,7 +105,7 @@ internal object RawHdrSidecarStore {
                 }
                 compressed.use { it.write(pixels.bytes) }
             }
-            if (originalFile.stamp() != original) return false
+            if (originalFile.stamp() != original || !isCurrent()) return false
             Os.rename(temp.absolutePath, sidecar.absolutePath)
             true
         } catch (error: IOException) {

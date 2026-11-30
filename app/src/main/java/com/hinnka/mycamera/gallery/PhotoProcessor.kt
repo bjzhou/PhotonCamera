@@ -7,6 +7,7 @@ import android.graphics.Gainmap
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.os.Build
+import android.util.Size
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.data.UserPreferencesRepository
 import com.hinnka.mycamera.frame.FrameManager
@@ -44,6 +45,7 @@ import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.raw.MgcBitmapNoiseModel
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -802,49 +804,14 @@ class PhotoProcessor(
     ): GainmapSourceSet? = withContext(Dispatchers.IO) {
         val rawSharpening = metadata.sharpening
             ?: if (metadata.isImported) RawSharpeningDefaults.DEFAULT_STRENGTH else sharpening
-        val rawNoiseReduction = resolveNoiseReduction(metadata, noiseReduction)
-        val rawChromaNoiseReduction = resolveChromaNoiseReduction(metadata, chromaNoiseReduction)
-        val rawResult = RawDemosaicProcessor.getInstance().processForHdrSources(
+        val rawResult = renderDngForHdrSources(
             context = context,
-            dngFilePath = dngPath,
+            dngPath = dngPath,
+            metadata = metadata,
+            rawSharpening = rawSharpening,
+            rawNoiseReduction = resolveNoiseReduction(metadata, noiseReduction),
+            rawChromaNoiseReduction = resolveChromaNoiseReduction(metadata, chromaNoiseReduction),
             includeHdrReference = true,
-            photonHdrRatio = RawPhotonHdrMetadata.read(metadata.customProperties),
-            photonSourceToShortGain = RawPhotonHdrMetadata.readFinalShortGain(metadata.customProperties),
-            aspectRatio = resolveRawAspectRatio(metadata),
-            cropRegion = metadata.cropRegion,
-            rotation = metadata.rotation,
-            exposureBias = metadata.exposureBias ?: 0f,
-            rawExposureCompensation = metadata.rawExposureCompensation ?: 0f,
-            rawHighlightsAdjustment = metadata.rawHighlightsAdjustment ?: 0f,
-            rawShadowsAdjustment = metadata.rawShadowsAdjustment ?: 0f,
-            rawBlackPointCorrection = metadata.rawBlackPointCorrection ?: 0f,
-            rawWhitePointCorrection = metadata.rawWhitePointCorrection ?: 0f,
-            applyLensShadingCorrection = resolveRawLensShadingCorrectionEnabled(metadata),
-            mgcTuningSnr = RawMgcTuningSnr.read(metadata.customProperties),
-            rawBlackLevelMode = metadata.rawBlackLevelMode,
-            rawCustomBlackLevel = metadata.rawCustomBlackLevel,
-            rawWhiteLevelMode = metadata.rawWhiteLevelMode,
-            rawCustomWhiteLevel = metadata.rawCustomWhiteLevel,
-            sharpeningValue = rawSharpening,
-            denoiseValue = rawNoiseReduction,
-            chromaDenoiseValue = rawChromaNoiseReduction,
-            rawDcpId = metadata.rawDcpId,
-            rawEmbeddedDngProfileId = metadata.rawEmbeddedDngProfileId,
-            rawNoiseProfileId = resolveRawNoiseProfileId(metadata),
-            rawHncsProfileId = metadata.rawHncsProfileId,
-            rawHncsRenderIntent = metadata.rawHncsRenderIntent,
-            rawHncsFilmCurveMode = metadata.rawHncsFilmCurveMode,
-            rawRenderingEngine = metadata.rawRenderingEngine,
-            rawToneMappingParameters = metadata.rawToneMappingParameters,
-            rawCfaCorrectionMode = metadata.rawCfaCorrectionMode,
-            rawBlackBorderCrop = metadata.rawBlackBorderCrop,
-            rawOutputScale = RawOutputScaling.read(metadata.customProperties),
-            rawOutputUpscaleMode = metadata.rawOutputUpscaleMode,
-            rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(metadata.customProperties),
-            spectralFilmStock = metadata.spectralFilmStock,
-            spectralFilmPrint = metadata.spectralFilmPrint,
-            spectralFilmTuning = metadata.decodeSpectralFilmTuning(),
-            fotufilmDocument = FotufilmDocumentStorage.decode(metadata.fotufilmDocument, "photo metadata")
         ) ?: return@withContext null
         var prepared: GainmapSourceSet? = null
         try {
@@ -870,6 +837,90 @@ class PhotoProcessor(
             }
         }
     }
+
+    internal suspend fun renderRawHdrSidecarFromDng(
+        context: Context,
+        dngFile: File,
+        metadata: MediaMetadata,
+        originalBounds: Size,
+        settings: RawHdrSidecarStore.OriginalRenderSettings,
+    ): RawHdrSidecarPixels? {
+        val rawResult = renderDngForHdrSources(
+            context = context,
+            dngPath = dngFile.absolutePath,
+            metadata = metadata,
+            rawSharpening = metadata.sharpening ?: RawSharpeningDefaults.DEFAULT_STRENGTH,
+            rawNoiseReduction = resolveNoiseReduction(metadata, 0f),
+            rawChromaNoiseReduction = resolveChromaNoiseReduction(metadata, 0f),
+            includeHdrReference = false,
+            originalRenderSettings = settings,
+        ) ?: return null
+        val texture = rawResult.hdrSidecarTexture
+        try {
+            rawResult.sdrBitmap.recycle()
+            if (texture == null || texture.sdrWidth != originalBounds.width || texture.sdrHeight != originalBounds.height) {
+                return null
+            }
+            return texture.readPixels()
+        } finally {
+            if (texture != null) withContext(NonCancellable) { texture.release() }
+        }
+    }
+
+    private suspend fun renderDngForHdrSources(
+        context: Context,
+        dngPath: String,
+        metadata: MediaMetadata,
+        rawSharpening: Float,
+        rawNoiseReduction: Float,
+        rawChromaNoiseReduction: Float,
+        includeHdrReference: Boolean,
+        originalRenderSettings: RawHdrSidecarStore.OriginalRenderSettings? = null,
+    ): RawHdrRenderResult? = RawDemosaicProcessor.getInstance().processForHdrSources(
+        context = context,
+        dngFilePath = dngPath,
+        includeHdrReference = includeHdrReference,
+        includeHdrSidecar = originalRenderSettings != null,
+        photonHdrRatio = RawPhotonHdrMetadata.read(metadata.customProperties),
+        photonSourceToShortGain = RawPhotonHdrMetadata.readFinalShortGain(metadata.customProperties),
+        aspectRatio = resolveRawAspectRatio(metadata),
+        cropRegion = metadata.cropRegion,
+        rotation = metadata.rotation,
+        exposureBias = metadata.exposureBias ?: 0f,
+        rawExposureCompensation = metadata.rawExposureCompensation ?: 0f,
+        rawHighlightsAdjustment = metadata.rawHighlightsAdjustment ?: 0f,
+        rawShadowsAdjustment = metadata.rawShadowsAdjustment ?: 0f,
+        rawBlackPointCorrection = metadata.rawBlackPointCorrection ?: 0f,
+        rawWhitePointCorrection = metadata.rawWhitePointCorrection ?: 0f,
+        applyLensShadingCorrection = originalRenderSettings?.applyLensShadingCorrection
+            ?: resolveRawLensShadingCorrectionEnabled(metadata),
+        mgcTuningSnr = RawMgcTuningSnr.read(metadata.customProperties),
+        processLocalMgcSharpenAttenuationScale = originalRenderSettings?.mgcSharpenAttenuationScale,
+        rawBlackLevelMode = metadata.rawBlackLevelMode,
+        rawCustomBlackLevel = metadata.rawCustomBlackLevel,
+        rawWhiteLevelMode = metadata.rawWhiteLevelMode,
+        rawCustomWhiteLevel = metadata.rawCustomWhiteLevel,
+        sharpeningValue = rawSharpening,
+        denoiseValue = rawNoiseReduction,
+        chromaDenoiseValue = rawChromaNoiseReduction,
+        rawDcpId = metadata.rawDcpId,
+        rawEmbeddedDngProfileId = metadata.rawEmbeddedDngProfileId,
+        rawNoiseProfileId = originalRenderSettings?.rawNoiseProfileId ?: resolveRawNoiseProfileId(metadata),
+        rawHncsProfileId = metadata.rawHncsProfileId,
+        rawHncsRenderIntent = metadata.rawHncsRenderIntent,
+        rawHncsFilmCurveMode = metadata.rawHncsFilmCurveMode,
+        rawRenderingEngine = metadata.rawRenderingEngine,
+        rawToneMappingParameters = metadata.rawToneMappingParameters,
+        rawCfaCorrectionMode = metadata.rawCfaCorrectionMode,
+        rawBlackBorderCrop = metadata.rawBlackBorderCrop,
+        rawOutputScale = RawOutputScaling.read(metadata.customProperties),
+        rawOutputUpscaleMode = metadata.rawOutputUpscaleMode,
+        rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(metadata.customProperties),
+        spectralFilmStock = metadata.spectralFilmStock,
+        spectralFilmPrint = metadata.spectralFilmPrint,
+        spectralFilmTuning = metadata.decodeSpectralFilmTuning(),
+        fotufilmDocument = FotufilmDocumentStorage.decode(metadata.fotufilmDocument, "photo metadata"),
+    )
 
     /** RAW development of [dngPath] to the base image (before bokeh, LUTs, geometry and frame). */
     private suspend fun developDng(

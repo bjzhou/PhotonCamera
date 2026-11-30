@@ -5353,6 +5353,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     isUltraHighResolutionRaw = captureInfo.isUltraHighResolutionRaw,
                 )
             }
+            if (isRawCapture && GalleryManager.getPhotoFile(context, photoId).length() == 0L) return
             PLog.d(TAG, "Image saved: $photoId, LUT: $lutIdToSave, Frame: $frameIdToSave")
             markCapturedThumbnailSaved(settings, photoId)
             _imageSavedEvent.emit(photoId)
@@ -5776,13 +5777,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     rawMaxMergeMethod = rawMaxMergeMethod,
                 )
             }
-            if (captureInfo.isUltraHighResolutionRaw &&
-                (GalleryManager.getPhotoFile(context, photoId).length() == 0L ||
-                    GalleryManager.getDngFile(context, photoId).length() == 0L)
-            ) {
-                PLog.e(TAG, "Ultra-high-resolution RAW burst did not publish both outputs: $photoId")
-                GalleryManager.deletePhotoOnly(context, photoId)
-                _ultraHighResolutionFailureEvent.emit(false)
+            if (isRawStack && GalleryManager.getPhotoFile(context, photoId).length() == 0L) {
+                if (captureInfo.isUltraHighResolutionRaw) {
+                    PLog.e(TAG, "Ultra-high-resolution RAW burst did not publish a JPEG: $photoId")
+                    GalleryManager.deletePhotoOnly(context, photoId)
+                    _ultraHighResolutionFailureEvent.emit(false)
+                }
                 return
             }
             PLog.d(TAG, "Image saved: $photoId, LUT: $lutIdToSave, Frame: $frameIdToSave")

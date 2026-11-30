@@ -271,6 +271,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private set
 
     fun requestGalleryScrollToPhoto(photoId: String?) {
+        prepareEditJob?.cancel()
         galleryScrollTarget = photoId?.let { GalleryScrollTarget(selectedTab, it) }
         PLog.d(TAG, "Gallery return target: $galleryScrollTarget")
     }
@@ -286,6 +287,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private set
     var preparingEditPhotoId by mutableStateOf<String?>(null)
         private set
+    private var prepareEditJob: Job? = null
 
     // LUT 编辑状态
     private val _editLook = MutableStateFlow(GalleryEditLook())
@@ -351,7 +353,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     // 照片刷新密钥，用于强制 UI 重新加载图片
     val photoRefreshKeys = SnapshotStateMap<String, Long>()
     private val preparedPhotoThumbnailRefreshKeys = SnapshotStateMap<String, Long>()
-    val rawPhotoStates = SnapshotStateMap<String, Boolean>()
+    private enum class RawPhotoState { WRITING_DNG, DNG_AVAILABLE }
+
+    private var rawPhotoStates by mutableStateOf<Map<String, RawPhotoState>>(emptyMap())
+    private val rawPhotoStatesMutex = Mutex()
 
     // 正在刷新的照片 ID 集合
     val refreshingPhotos = mutableStateListOf<String>()
@@ -1079,10 +1084,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (photoIds.isEmpty()) return
         _photos.update { current -> current.filterNot { it.id in photoIds } }
         selectedPhotos.removeAll { it.id in photoIds }
-        photoIds.forEach {
-            rawPhotoStates.remove(it)
-            invalidateGridThumbnailCache(it)
-        }
+        rawPhotoStates = rawPhotoStates - photoIds
+        photoIds.forEach(::invalidateGridThumbnailCache)
         _latestPhoto.value = _photos.value.firstOrNull()
         if (currentPhotoIndex >= _photos.value.size) {
             currentPhotoIndex = (_photos.value.size - 1).coerceAtLeast(0)
@@ -1100,17 +1103,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun updateRawPhotoStates(photos: List<MediaData>) {
         val context = getApplication<Application>()
-        val states = withContext(Dispatchers.IO) {
-            photos.associate { photo ->
-                photo.id to (photo.isImage && GalleryManager.getDngFile(context, photo.id).exists())
+        rawPhotoStatesMutex.withLock {
+            rawPhotoStates = withContext(Dispatchers.IO) {
+                buildMap {
+                    photos.forEach { photo ->
+                        if (!photo.isImage) return@forEach
+                        when {
+                            GalleryManager.getDngFile(context, photo.id).isFile -> put(photo.id, RawPhotoState.DNG_AVAILABLE)
+                            GalleryManager.isDeferredRawDngPending(photo.id) -> put(photo.id, RawPhotoState.WRITING_DNG)
+                        }
+                    }
+                }
             }
         }
-        rawPhotoStates.clear()
-        rawPhotoStates.putAll(states)
     }
 
     fun isRawInGallery(photoId: String): Boolean {
-        return rawPhotoStates[photoId] == true
+        return photoId in rawPhotoStates
     }
 
     fun getPreparedPhotoThumbnailRefreshKey(photoId: String): Long {
@@ -1669,9 +1678,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      */
     private suspend fun getDeleteRequest(photo: MediaData): android.app.PendingIntent? {
         val context = getApplication<Application>()
-        val metadataSnapshot = photo.metadata
         return withContext(Dispatchers.IO) {
-            val metadata = metadataSnapshot ?: GalleryManager.loadMetadata(context, photo.id)
+            GalleryManager.awaitDeferredRawDng(photo.id)
+            val metadata = GalleryManager.loadMetadata(context, photo.id) ?: photo.metadata
             GalleryManager.createDeleteRequest(context, photo.id, metadata)
         }
     }
@@ -1899,6 +1908,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
             withContext(Dispatchers.IO) {
                 toDelete.forEach { photo ->
+                    GalleryManager.awaitDeferredRawDng(photo.id)
                     val metadata = GalleryManager.loadMetadata(context, photo.id)
                     metadata?.exportedUris?.forEach { uriString ->
                         try {
@@ -2247,16 +2257,30 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         onReady: () -> Unit,
         onFailure: () -> Unit = {}
     ) {
-        viewModelScope.launch {
-            setCurrentPhoto(index)
-            val requestedPhoto = getCurrentPhoto()
-            if (requestedPhoto == null || requestedPhoto.id in processingPhotos.value) {
-                onFailure()
-                return@launch
-            }
-
-            preparingEditPhotoId = requestedPhoto.id
+        prepareEditJob?.cancel()
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
+                setCurrentPhoto(index)
+                val requestedPhoto = getCurrentPhoto()
+                if (requestedPhoto == null || requestedPhoto.id in processingPhotos.value) {
+                    onFailure()
+                    return@launch
+                }
+
+                preparingEditPhotoId = requestedPhoto.id
+                val requestedTab = selectedTab
+                val sourceId = requestedPhoto.relatedPhoto?.id ?: requestedPhoto.id
+                if (GalleryManager.isDeferredRawDngPending(sourceId)) {
+                    GalleryManager.awaitDeferredRawDng(sourceId)
+                    val dngAvailable = withContext(Dispatchers.IO) {
+                        GalleryManager.getDngFile(getApplication(), sourceId).isFile
+                    }
+                    if (!dngAvailable) {
+                        onFailure()
+                        return@launch
+                    }
+                }
+                if (selectedTab != requestedTab || getCurrentPhoto()?.id != requestedPhoto.id) return@launch
                 val prepared = preparePhotoForEdit(requestedPhoto)
                 if (prepared) {
                     enterEditMode()
@@ -2265,9 +2289,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     onFailure()
                 }
             } finally {
-                preparingEditPhotoId = null
+                if (prepareEditJob === coroutineContext[Job]) {
+                    prepareEditJob = null
+                    preparingEditPhotoId = null
+                }
             }
         }
+        prepareEditJob = job
+        job.start()
     }
 
     private suspend fun preparePhotoForEdit(photo: MediaData): Boolean {
@@ -3376,19 +3405,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun isRaw(photoId: String): Boolean {
         val context = getApplication<Application>()
-        if (selectedTab == GalleryTab.SYSTEM) {
-            currentPhotos.value.firstOrNull { it.id == photoId }?.relatedPhoto?.let { relatedPhoto ->
-                return GalleryManager.getDngFile(context, relatedPhoto.id).exists()
-            }
+        val sourceId = if (selectedTab == GalleryTab.SYSTEM) {
+            currentPhotos.value.firstOrNull { it.id == photoId }?.relatedPhoto?.id ?: photoId
+        } else {
+            photoId
         }
-        return GalleryManager.getDngFile(context, photoId).exists()
+        return rawPhotoStates[sourceId] == RawPhotoState.DNG_AVAILABLE ||
+            GalleryManager.getDngFile(context, sourceId).isFile
     }
 
     fun isRawMedia(photo: MediaData): Boolean {
         val context = getApplication<Application>()
-        if (GalleryManager.getDngFile(context, photo.id).exists()) return true
+        if (isRawInGallery(photo.id) || isRawCapture(context, photo.id)) return true
         photo.relatedPhoto?.let { relatedPhoto ->
-            if (GalleryManager.getDngFile(context, relatedPhoto.id).exists()) return true
+            if (isRawInGallery(relatedPhoto.id) || isRawCapture(context, relatedPhoto.id)) return true
             if (relatedPhoto.isRawLikeMedia()) return true
         }
         return photo.isRawLikeMedia()
@@ -3497,9 +3527,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (external != null) add(external)
     }
 
-    private fun isRawPreview(photo: MediaData, context: Context): Boolean =
-        GalleryManager.processingPhotos.value[photo.id]?.isRawSource == true ||
-            GalleryManager.getDngFile(context, photo.id).exists()
+    private fun isRawCapture(context: Context, photoId: String): Boolean =
+        GalleryManager.processingPhotos.value[photoId]?.isRawSource == true ||
+            GalleryManager.isDeferredRawDngPending(photoId) ||
+            GalleryManager.getDngFile(context, photoId).isFile
 
     private suspend fun <T : Any> loadPreviewInput(
         context: Context,
@@ -3755,7 +3786,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     return@withContext cached
                 }
 
-                val isRawPhoto = isRawPreview(photo, context)
+                val isRawPhoto = isRawCapture(context, photo.id)
                 val preserveExternalHdr = isSystemExternal && showOrigin && !useGlobalEdit
                 // 编辑中使用最后一次松手时确认的降噪基底，详情页使用已保存的强度。
                 val denoise = if (useGlobalEdit) photonDenoiseEditStrengths[photo.id] else finalNR to finalCNR
@@ -3824,7 +3855,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
 
-            val isRaw = isRawPreview(photo, context)
+            val isRaw = isRawCapture(context, photo.id)
             val wantsHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                 metadata.manualHdrEffectEnabled
             if (wantsHdr) {
@@ -4389,6 +4420,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             if (selectedTab == GalleryTab.SYSTEM) {
                 photoId = photo.relatedPhoto?.id ?: photoId
             }
+            GalleryManager.awaitDeferredRawDng(photoId)
             val metadata = GalleryManager.loadMetadata(getApplication(), photoId) ?: photo.metadata
             ?: MediaMetadata()
             val context = getApplication<Application>()
@@ -4519,14 +4551,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 photoId = photo.relatedPhoto?.id ?: photoId
             }
             val context = getApplication<Application>()
+            GalleryManager.awaitDeferredRawDng(photoId)
             val dngFile = GalleryManager.getDngFile(context, photoId)
             val metadata = GalleryManager.loadMetadata(context, photoId) ?: photo.metadata ?: MediaMetadata()
-            val success = if (dngFile.exists() && dngFile.length() > 0L) {
-                GalleryManager.exportDng(context, photoId, dngFile, metadata)
-                true
-            } else {
-                false
-            }
+            val success = GalleryManager.exportDng(context, photoId, dngFile, metadata)
             if (success) {
                 loadPhotos()
             }
@@ -4621,8 +4649,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         photo.id
                     } ?: return@withContext null
 
-                    val targetIsRaw =
-                        GalleryManager.getDngFile(context, targetPhotoId).exists()
+                    val targetIsRaw = isRawCapture(context, targetPhotoId)
                     val fallbackMetadata = photo.relatedPhoto?.metadata
                         ?: photo.metadata
                         ?: MediaMetadata(
@@ -4742,8 +4769,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                 photo.id
                             }
                             if (targetPhotoId != null) {
-                                val targetIsRaw =
-                                    GalleryManager.getDngFile(context, targetPhotoId).exists()
+                                val targetIsRaw = isRawCapture(context, targetPhotoId)
                                 val current = GalleryManager.loadMetadata(context, targetPhotoId)
                                     ?: photo.relatedPhoto?.metadata
                                     ?: photo.metadata
@@ -4869,6 +4895,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                 photo.id
                             }
                             if (photoId != null) {
+                                GalleryManager.awaitDeferredRawDng(photoId)
                                 val metadata = GalleryManager.loadMetadata(context, photoId)
                                     ?: photo.relatedPhoto?.metadata
                                     ?: photo.metadata
@@ -4939,6 +4966,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     mimeType = photo.mimeType ?: photo.metadata?.mimeType ?: "video/*"
                 )
             }
+            GalleryManager.awaitDeferredRawDng(photo.id)
             val metadata =
                 photo.metadata ?: GalleryManager.loadMetadata(context, photo.id) ?: MediaMetadata()
 
@@ -4972,6 +5000,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 ),
                 mimeType = "image/jpeg"
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to prepare shared photo", e)
             null

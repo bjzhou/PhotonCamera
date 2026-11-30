@@ -107,6 +107,9 @@ internal object RawAdrcReplayCapture {
     fun isEnabled(): Boolean =
         RawStackRuntimeDebug.enabled && SystemPropertiesUtil.get(PROPERTY) == "true"
 
+    /** Transfers the prepared input before archive writing can overlap the next capture. */
+    fun takePreparedSnapshot(): PreparedAdrcSnapshot? = latestPreparedSnapshot.getAndSet(null)
+
     fun recordPreparedAdrcInput(
         linearRgba: FloatArray,
         inputWidth: Int,
@@ -150,9 +153,9 @@ internal object RawAdrcReplayCapture {
         viewfinderMirroredHorizontally: Boolean,
         rendererBaselineExposureEv: Float,
         statsBounds: Rect?,
+        snapshot: PreparedAdrcSnapshot?,
     ) {
         if (!isEnabled()) return
-        val snapshot = latestPreparedSnapshot.getAndSet(null)
         try {
             require(
                 captureId.isNotEmpty() && captureId == File(captureId).name &&
