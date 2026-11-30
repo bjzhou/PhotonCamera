@@ -58,6 +58,10 @@ internal object RawStackRuntimeDebug {
             SystemPropertiesUtil.get("debug.photon.mgc_denoise.diagnostics")
                 ?.toBooleanStrictOrNull() == true
 
+    /** Isolates default-denoise stages with explicit completion waits in debug captures. */
+    val mgcDefaultDenoiseTimingEnabled: Boolean
+        get() = enabled && SystemPropertiesUtil.get("debug.photon.mgc_denoise.timing") == "true"
+
     inline fun d(tag: String, message: () -> String) {
         if (enabled) {
             PLog.d(tag, message())

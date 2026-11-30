@@ -43,6 +43,7 @@ internal class GlesMgcDenoise {
         width: Int,
         height: Int,
         metadata: RawMetadata,
+        timing: MgcDenoiseTiming,
     ): MgcRawStackNoiseObservation? {
         val tileSize = 8
         if (width < tileSize || height < tileSize) return null
@@ -50,75 +51,101 @@ internal class GlesMgcDenoise {
         val gridHeight = minOf(64, height / tileSize)
         val scratch = ScratchTextures()
         try {
-            val destination = scratch.allocate(GLES30.GL_RGBA32UI, gridWidth, gridHeight, "MGC RAW noise tiles")
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
-            GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
-            GLES30.glDisable(GLES30.GL_BLEND)
-            draw("rawNoiseTiles", destination, gridWidth, gridHeight) { p ->
-                bindTexture(p, "uSource", 0, source)
-                GLES30.glUniform2i(loc(p, "uInputSize"), width, height)
-                GLES30.glUniform2i(loc(p, "uTileGrid"), gridWidth, gridHeight)
-                GLES30.glUniform3fv(
-                    loc(p, "uWhiteBalance"), 1,
-                    MgcFullResolutionDenoise.normalizedRgbWhiteBalance(metadata.whiteBalanceGains), 0,
-                )
-            }
-            val samples = ByteBuffer.allocateDirect(gridWidth * gridHeight * 4 * Int.SIZE_BYTES)
-                .order(ByteOrder.nativeOrder()).asIntBuffer()
-            GLES30.glReadPixels(
-                0, 0, gridWidth, gridHeight, GLES30.GL_RGBA_INTEGER, GLES30.GL_UNSIGNED_INT, samples,
-            )
-            checkGlError("RAW stack noise observation")
-            val strength = metadata.mgcSpatialStrengthMap?.takeIf {
-                it.width == (width + 3) / 4 && it.height == (height + 3) / 4 &&
-                    it.q8.size == it.width * it.height
-            }
-            val lens = metadata.lensShadingMap?.takeIf {
-                metadata.lensShadingMapWidth > 0 && metadata.lensShadingMapHeight > 0 &&
-                    it.size.toLong() == metadata.lensShadingMapWidth.toLong() * metadata.lensShadingMapHeight * 4
-            }
-            val lensGrid = lensShadingGridTransform(
-                metadata.lensShadingMapGrid, metadata.lensShadingMapWidth, metadata.lensShadingMapHeight,
-                width, height,
-            )
-            val tiles = ArrayList<MgcRawStackNoiseObservation.Tile>(gridWidth * gridHeight)
-            for (y in 0 until gridHeight) {
-                for (x in 0 until gridWidth) {
-                    val offset = (y * gridWidth + x) * 4
-                    val mean = Float.fromBits(samples[offset + 3]) / 16383f
-                    if (!mean.isFinite() || mean <= 0f) continue
-                    val centerX = ((2 * x + 1) * width / (2 * gridWidth)).coerceIn(4, width - 4)
-                    val centerY = ((2 * y + 1) * height / (2 * gridHeight)).coerceIn(4, height - 4)
-                    val q8 = strength?.let { it.q8[(centerY / 4) * it.width + centerX / 4].toInt() and 0xffff }
-                        ?: 256
-                    if (q8 == 0) continue
-                    val gain = if (lens != null) {
-                        val lx = (centerX * lensGrid[0] + lensGrid[2]).coerceIn(0f, metadata.lensShadingMapWidth - 1f)
-                        val ly = (centerY * lensGrid[1] + lensGrid[3]).coerceIn(0f, metadata.lensShadingMapHeight - 1f)
-                        sampleLensLumaGain(lens, metadata.lensShadingMapWidth, metadata.lensShadingMapHeight, lx, ly)
-                    } else 1f
-                    val signal = mean / gain
-                    if (!signal.isFinite() || signal <= 0f) continue
-                    val varianceScale = (256f / q8) / (16383f * 16383f * gain * gain)
-                    val variance = FloatArray(3)
-                    val differenceVariance = FloatArray(3)
-                    for (channel in 0..2) {
-                        val packed = samples[offset + channel]
-                        val sigma = Half.toFloat(packed.toShort())
-                        val diffSigma = Half.toFloat((packed ushr 16).toShort())
-                        variance[channel] = sigma * sigma * varianceScale
-                        differenceVariance[channel] = diffSigma * diffSigma * varianceScale
-                    }
-                    if (variance.all(Float::isFinite) && differenceVariance.all(Float::isFinite)) {
-                        tiles += MgcRawStackNoiseObservation.Tile(signal, variance, differenceVariance)
-                    }
+            timing.measure("noiseTileSubmit") {
+                val destination = scratch.allocate(GLES30.GL_RGBA32UI, gridWidth, gridHeight, "MGC RAW noise tiles")
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
+                GLES30.glDisable(GLES30.GL_BLEND)
+                draw("rawNoiseTiles", destination, gridWidth, gridHeight) { p ->
+                    bindTexture(p, "uSource", 0, source)
+                    GLES30.glUniform2i(loc(p, "uInputSize"), width, height)
+                    GLES30.glUniform2i(loc(p, "uTileGrid"), gridWidth, gridHeight)
+                    GLES30.glUniform3fv(
+                        loc(p, "uWhiteBalance"), 1,
+                        MgcFullResolutionDenoise.normalizedRgbWhiteBalance(metadata.whiteBalanceGains), 0,
+                    )
                 }
             }
-            return MgcRawStackNoiseObservation.fit(tiles)
+            val wordCount = gridWidth * gridHeight * 4
+            val readback = ByteBuffer.allocateDirect(wordCount * Int.SIZE_BYTES)
+                .order(ByteOrder.nativeOrder()).asIntBuffer()
+            timing.awaitGpu("noiseTileGpuBoundary", ::checkGlError)
+            timing.measure("noiseReadback") {
+                GLES30.glReadPixels(
+                    0, 0, gridWidth, gridHeight, GLES30.GL_RGBA_INTEGER, GLES30.GL_UNSIGNED_INT, readback,
+                )
+                checkGlError("RAW stack noise observation")
+            }
+            val tiles = timing.measure("noiseDecode", trackThreadCpu = true) {
+                val samples = IntArray(wordCount)
+                // Android's direct buffer has a native call for each scalar get.
+                readback.get(samples)
+                decodeRawStackNoise(samples, gridWidth, gridHeight, width, height, metadata)
+            }
+            return timing.measure("noiseFit", trackThreadCpu = true) {
+                MgcRawStackNoiseObservation.fit(tiles)
+            }
         } finally {
             resetBindings()
             scratch.close()
         }
+    }
+
+    private fun decodeRawStackNoise(
+        samples: IntArray,
+        gridWidth: Int,
+        gridHeight: Int,
+        width: Int,
+        height: Int,
+        metadata: RawMetadata,
+    ): MgcRawStackNoiseObservation.Tiles {
+        val strength = metadata.mgcSpatialStrengthMap?.takeIf {
+            it.width == (width + 3) / 4 && it.height == (height + 3) / 4 &&
+                it.q8.size == it.width * it.height
+        }
+        val lensWidth = metadata.lensShadingMapWidth
+        val lensHeight = metadata.lensShadingMapHeight
+        val lens = metadata.lensShadingMap?.takeIf {
+            lensWidth > 0 && lensHeight > 0 && it.size.toLong() == lensWidth.toLong() * lensHeight * 4
+        }
+        val lensGrid = lensShadingGridTransform(metadata.lensShadingMapGrid, lensWidth, lensHeight, width, height)
+        val centerXs = IntArray(gridWidth) { x -> ((2 * x + 1) * width / (2 * gridWidth)).coerceIn(4, width - 4) }
+        val tiles = MgcRawStackNoiseObservation.Tiles(gridWidth * gridHeight)
+        val variance = FloatArray(3)
+        val differenceVariance = FloatArray(3)
+        for (y in 0 until gridHeight) {
+            val centerY = ((2 * y + 1) * height / (2 * gridHeight)).coerceIn(4, height - 4)
+            val lensY = if (lens != null) {
+                (centerY * lensGrid[1] + lensGrid[3]).coerceIn(0f, lensHeight - 1f)
+            } else 0f
+            for (x in 0 until gridWidth) {
+                val offset = (y * gridWidth + x) * 4
+                val mean = Float.fromBits(samples[offset + 3]) / 16383f
+                if (!mean.isFinite() || mean <= 0f) continue
+                val centerX = centerXs[x]
+                val q8 = strength?.let { it.q8[(centerY / 4) * it.width + centerX / 4].toInt() and 0xffff }
+                    ?: 256
+                if (q8 == 0) continue
+                val gain = if (lens != null) {
+                    val lensX = (centerX * lensGrid[0] + lensGrid[2]).coerceIn(0f, lensWidth - 1f)
+                    sampleLensLumaGain(lens, lensWidth, lensHeight, lensX, lensY)
+                } else 1f
+                val signal = mean / gain
+                if (!signal.isFinite() || signal <= 0f) continue
+                val varianceScale = (256f / q8) / (16383f * 16383f * gain * gain)
+                for (channel in 0..2) {
+                    val packed = samples[offset + channel]
+                    val sigma = Half.toFloat(packed.toShort())
+                    val diffSigma = Half.toFloat((packed ushr 16).toShort())
+                    variance[channel] = sigma * sigma * varianceScale
+                    differenceVariance[channel] = diffSigma * diffSigma * varianceScale
+                }
+                if (variance.all(Float::isFinite) && differenceVariance.all(Float::isFinite)) {
+                    tiles.add(signal, variance, differenceVariance)
+                }
+            }
+        }
+        return tiles
     }
 
     private fun sampleLensLumaGain(lens: FloatArray, width: Int, height: Int, x: Float, y: Float): Float {
@@ -218,7 +245,15 @@ internal class GlesMgcDenoise {
             ensurePlaceholders()
             // 1. Convert source RGBA16F -> padded Q14 S16 Y or YUV.
             val yuvFormat = if (chromaConfig != null) GLES30.GL_RGBA16I else GLES30.GL_R16I
-            val initYuv = scratch.allocate(yuvFormat, paddedW, paddedH, "MGC denoise init YUV")
+            // When luma writes its own YUV output, the initial YUV storage can become the
+            // chroma reconstruction target. Only its logical extent is used until then.
+            val chromaReconHalo = if (lumaConfig != null && chromaConfig != null) {
+                GlesMgcChromaDenoiseShaders.RECON_HALO
+            } else 0
+            val initYuv = scratch.allocate(
+                yuvFormat, paddedW + 2 * chromaReconHalo, paddedH + 2 * chromaReconHalo,
+                "MGC denoise init YUV",
+            )
             draw("rgbToYuv", initYuv, paddedW, paddedH) { p ->
                 bindTexture(p, "uSource", 0, source)
                 GLES30.glUniform2i(loc(p, "uSourceMax"), width - 1, height - 1)
@@ -316,7 +351,9 @@ internal class GlesMgcDenoise {
                 runChromaPyramid(
                     scratch = scratch,
                     inputTex = chromaInputTex,
-                    outputTex = initYuv,
+                    // Level 0 finishes reading its input during reconstruction, before the
+                    // final bilateral pass writes the result back into that allocation.
+                    outputTex = chromaInputTex,
                     width = paddedW,
                     height = paddedH,
                     strengthTex = strengthTex,
@@ -324,9 +361,9 @@ internal class GlesMgcDenoise {
                     strengthH = strengthH,
                     log2StrengthDecimation = 2,
                     params = chromaFullParams,
+                    reconstructionScratch = if (lumaOutTex != 0) initYuv else 0,
                 )
-                finalYuvTex = initYuv
-                scratch.discard(lumaOutTex)
+                finalYuvTex = chromaInputTex
 
                 if (chromaLowParams != null) {
                     lowW = paddedW shr lowFreqLog2
@@ -612,6 +649,7 @@ internal class GlesMgcDenoise {
         log2StrengthDecimation: Int,
         params: MgcChromaNoiseModel.PyramidParams,
         lowBaseline: Int = 0,
+        reconstructionScratch: Int = 0,
     ) {
         val w = IntArray(4) { level -> width shr level }
         val h = IntArray(4) { level -> height shr level }
@@ -628,9 +666,11 @@ internal class GlesMgcDenoise {
 
         val reconHalo = GlesMgcChromaDenoiseShaders.RECON_HALO
         val blf0Halo = GlesMgcChromaDenoiseShaders.BLF0_HALO
-        val recon = scratch.allocate(
-            GLES30.GL_RGBA16I, width + 2 * reconHalo, height + 2 * reconHalo, "MGC chroma recon",
-        )
+        val recon = if (reconstructionScratch != 0) reconstructionScratch else {
+            scratch.allocate(
+                GLES30.GL_RGBA16I, width + 2 * reconHalo, height + 2 * reconHalo, "MGC chroma recon",
+            )
+        }
         val blf0 = scratch.allocate(
             GLES30.GL_RGBA16I, width + 2 * blf0Halo, height + 2 * blf0Halo, "MGC chroma blf0",
         )

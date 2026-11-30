@@ -38,6 +38,7 @@ import com.hinnka.mycamera.processor.GpuLinearRgbStorage
 import com.hinnka.mycamera.processor.GpuStackCompletionTimeline
 import com.hinnka.mycamera.processor.RawNoiseModel
 import com.hinnka.mycamera.processor.RawStackResult
+import com.hinnka.mycamera.processor.RawStackRuntimeDebug
 import com.hinnka.mycamera.utils.DngCaptureDiagnostics
 import com.hinnka.mycamera.utils.DirectBufferPixelPacker
 import com.hinnka.mycamera.utils.LargeDirectBuffer
@@ -1028,6 +1029,12 @@ class RawDemosaicProcessor {
         var workingFloatTexture = 0
         var transientDenoiseTargetTexture = 0
         var demosaicNoiseTransfer: DemosaicNoiseTransfer? = null
+        val timing = MgcDenoiseTiming(applyDefaultDenoise && RawStackRuntimeDebug.mgcDefaultDenoiseTimingEnabled)
+        val sourceTimeline = if (gpuLinearRgbSource != null) {
+            gpuLinearRgbSource.stackCompletionTimeline
+        } else {
+            gpuBayerSource?.stackCompletionTimeline
+        }
         val totalStartNs = System.nanoTime()
         try {
             val hasDirectFloatSource =
@@ -1044,7 +1051,7 @@ class RawDemosaicProcessor {
                             GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
                     )
                     // Producer and consumer share this GL context and submit in command order.
-                    gpuLinearRgbSource.stackCompletionTimeline?.releasePending()
+                    if (!timing.enabled) sourceTimeline?.releasePending()
                     if (gpuLinearRgbSource.storage == GpuLinearRgbStorage.RGBA16F) {
                         workingFloatTexture = gpuLinearRgbSource.textureId
                         "SPATIAL_RGB16F_GPU"
@@ -1073,7 +1080,7 @@ class RawDemosaicProcessor {
                         GLES31.GL_FRAMEBUFFER_BARRIER_BIT or
                             GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
                     )
-                    gpuBayerSource.stackCompletionTimeline?.releasePending()
+                    if (!timing.enabled) sourceTimeline?.releasePending()
                     if (rawTextureId != 0 && rawTextureId != gpuBayerSource.textureId) {
                         GLES30.glDeleteTextures(1, intArrayOf(rawTextureId), 0)
                     }
@@ -1235,6 +1242,7 @@ class RawDemosaicProcessor {
             val preparationMs = (System.nanoTime() - preparationStartNs) / 1_000_000L
             var parameterMs = 0L
             var denoiseMs = 0L
+            var noiseModel = "not-applied"
             if (applyDefaultDenoise) {
                 val preparedTransfer = demosaicNoiseTransfer.takeIf {
                     mode == MgcSpatialGpuDenoiseMode.SPATIAL_DEFAULT
@@ -1262,27 +1270,42 @@ class RawDemosaicProcessor {
                 }) {
                     "MGC $mode default denoise is missing output-frame SNR"
                 }
+                if (timing.enabled && sourceTimeline != null) {
+                    timing.measure("noiseUpstreamCheckpoints") {
+                        sourceTimeline.awaitPending("MGC_DENOISE_NOISE_INPUT", ::checkGlError)
+                    }
+                }
+                timing.awaitGpu("noiseInputGpuBoundary", ::checkGlError)
                 val observedStackNoise = runCatching {
-                    mgcDenoise.observeRawStackNoise(workingFloatTexture, width, height, defaultDenoiseMetadata)
+                    mgcDenoise.observeRawStackNoise(
+                        source = workingFloatTexture,
+                        width = width,
+                        height = height,
+                        metadata = defaultDenoiseMetadata,
+                        timing = timing,
+                    )
                 }.onFailure { error ->
                     PLog.w(TAG, "MGC $mode could not measure merged noise", error)
                 }.getOrNull()
-                val denoiseConfig = checkNotNull(
-                    MgcFullResolutionDenoise.prepareRawGpuDenoiseConfig(
-                        fullWidth = width,
-                        fullHeight = height,
-                        outputScale = 1f,
-                        metadata = defaultDenoiseMetadata,
-                        sourceIsBayer = isBayerInput,
-                        preparedYuvNoiseModel = preparedTransfer,
-                        applyLensShadingToDenoiseStrength = applyLscStrength,
-                        tuningSnr = tuningSnr,
-                        pass = defaultDenoisePass,
-                        lumaStrengthScale = resolvedLumaStrength,
-                        chromaStrengthScale = resolvedChromaStrength,
-                        observedStackNoise = observedStackNoise,
-                    ),
-                ) { "MGC $mode GPU denoise config failed" }
+                noiseModel = if (observedStackNoise != null) "observed" else "metadata"
+                val denoiseConfig = timing.measure("noiseConfig") {
+                    checkNotNull(
+                        MgcFullResolutionDenoise.prepareRawGpuDenoiseConfig(
+                            fullWidth = width,
+                            fullHeight = height,
+                            outputScale = 1f,
+                            metadata = defaultDenoiseMetadata,
+                            sourceIsBayer = isBayerInput,
+                            preparedYuvNoiseModel = preparedTransfer,
+                            applyLensShadingToDenoiseStrength = applyLscStrength,
+                            tuningSnr = tuningSnr,
+                            pass = defaultDenoisePass,
+                            lumaStrengthScale = resolvedLumaStrength,
+                            chromaStrengthScale = resolvedChromaStrength,
+                            observedStackNoise = observedStackNoise,
+                        ),
+                    ) { "MGC $mode GPU denoise config failed" }
+                }
                 DngCaptureDiagnostics.put("denoise.measureMoire", denoiseConfig.measureMoireEnabled)
                 if (observedStackNoise != null) {
                     DngCaptureDiagnostics.put("denoise.observedSnr", observedStackNoise.snr)
@@ -1294,25 +1317,25 @@ class RawDemosaicProcessor {
                 parameterMs = (System.nanoTime() - parameterStartNs) / 1_000_000L
 
                 val denoiseStartNs = System.nanoTime()
-                transientDenoiseTargetTexture = MgcGlesSurfaces.texture(
-                    GLES30.GL_RGBA16F,
-                    width,
-                    height,
-                    "MGC default denoise target",
-                )
-                mgcDenoise.render(
-                    source = workingFloatTexture,
-                    target = transientDenoiseTargetTexture,
-                    width = width,
-                    height = height,
-                    globalOriginX = 0,
-                    globalOriginY = 0,
-                    fullWidth = width,
-                    fullHeight = height,
-                    config = denoiseConfig,
-                )
+                transientDenoiseTargetTexture = timing.measure("denoiseTargetAllocation") {
+                    MgcGlesSurfaces.texture(GLES30.GL_RGBA16F, width, height, "MGC default denoise target")
+                }
+                timing.measure("denoiseSubmit", trackThreadCpu = true) {
+                    mgcDenoise.render(
+                        source = workingFloatTexture,
+                        target = transientDenoiseTargetTexture,
+                        width = width,
+                        height = height,
+                        globalOriginX = 0,
+                        globalOriginY = 0,
+                        fullWidth = width,
+                        fullHeight = height,
+                        config = denoiseConfig,
+                    )
+                }
                 workingFloatTexture = transientDenoiseTargetTexture
                 denoiseMs = (System.nanoTime() - denoiseStartNs) / 1_000_000L
+                timing.awaitGpu("denoiseGpuBoundary", ::checkGlError)
             } else {
                 PLog.i(
                     TAG,
@@ -1321,21 +1344,32 @@ class RawDemosaicProcessor {
             }
 
             val gpuReturnStartNs = System.nanoTime()
-            exportedTexture = gpuLinearRgbSource
-                ?.takeIf { it.storage == GpuLinearRgbStorage.RGBA16UI }
-                ?.textureId
-                ?: createNormalizedLinearRawTexture(width, height).also {
-                    createdExportedTexture = true
+            exportedTexture = timing.measure("exportTargetAllocation") {
+                gpuLinearRgbSource?.takeIf { it.storage == GpuLinearRgbStorage.RGBA16UI }?.textureId
+                    ?: createNormalizedLinearRawTexture(width, height).also {
+                        createdExportedTexture = true
+                    }
+            }
+            if (timing.enabled) {
+                timing.measure("exportProgram") {
+                    check(linearFloatToUintPass.initialize()) { "Linear RAW float-to-uint program unavailable" }
                 }
-            renderLinearRawFloatToUint(
-                sourceTextureId = workingFloatTexture,
-                targetTextureId = exportedTexture,
-                width = width,
-                height = height,
-            )
-            exportedStackTextureIds += exportedTexture
+            }
+            timing.measure("exportSubmit") {
+                renderLinearRawFloatToUint(
+                    sourceTextureId = workingFloatTexture,
+                    targetTextureId = exportedTexture,
+                    width = width,
+                    height = height,
+                )
+            }
             val gpuReturnSubmitMs =
                 (System.nanoTime() - gpuReturnStartNs) / 1_000_000L
+            timing.awaitGpu("exportGpuBoundary", ::checkGlError)
+            exportedStackTextureIds += exportedTexture
+            if (timing.enabled) {
+                PLog.i(TAG, "MGC default denoise diagnostic pass=$mode size=${width}x$height ${timing.logFields()}")
+            }
             completed = true
             PLog.i(
                 TAG,
@@ -1348,6 +1382,7 @@ class RawDemosaicProcessor {
                     }} " +
                     "luma=$resolvedLumaStrength " +
                     "chroma=$resolvedChromaStrength " +
+                    "noiseModel=$noiseModel " +
                     "frames=${metadata.frameCount} " +
                     "readNoise=${metadata.mgcDenoiseReadNoise?.contentToString()} " +
                     "shotNoise=${metadata.mgcDenoiseShotNoise?.contentToString()} " +
@@ -1388,6 +1423,7 @@ class RawDemosaicProcessor {
             PLog.e(TAG, "Failed to process MGC Spatial GPU output", error)
             null
         } finally {
+            if (timing.enabled) sourceTimeline?.releasePending()
             if (transientDenoiseTargetTexture != 0) {
                 MgcGlesSurfaces.deleteTextures(transientDenoiseTargetTexture)
             }
