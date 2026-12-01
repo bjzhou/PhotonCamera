@@ -1813,6 +1813,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraController.onUltraHighResolutionFailure = { exhausted ->
             viewModelScope.launch { _ultraHighResolutionFailureEvent.emit(exhausted) }
         }
+        cameraController.onRawPreviewFallback = {
+            userPreferencesRepository.updateAsync {
+                if (rawPreviewStream == RawPreviewStream.RAW) rawPreviewStream = RawPreviewStream.YUV
+            }
+        }
         cameraController.onCameraError = { code, message, canRetry ->
             // 只记录错误日志，不在这里重试打开相机
             // 相机恢复应该由 CameraScreen 的 ON_RESUME 生命周期事件处理
@@ -6229,6 +6234,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         cameraController.onEnhancedStabilizationUnavailable = null
+        cameraController.onRawPreviewFallback = null
         cameraReopenJob?.cancel()
         cameraErrorRecoveryJob?.cancel()
         previewEyeFocusProcessor.close()

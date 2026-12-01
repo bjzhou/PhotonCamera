@@ -9,6 +9,6 @@ enum class RawPreviewStream {
 
     companion object {
         val deviceDefault: RawPreviewStream
-            get() = if (Build.MODEL.equals("M2011K2C", ignoreCase = true)) YUV else RAW
+            get() = RAW
     }
 }
