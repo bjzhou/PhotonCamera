@@ -49,7 +49,9 @@ class DepthBokehProcessor(context: Context) {
         }
 
         var depthMap: RelativeDepthMap? = null
-        val floatDepthFile = photoId?.let { GalleryManager.getFloatDepthFile(context, it) }
+        val floatDepthFile = photoId?.let {
+            GalleryManager.getFloatDepthFile(context, it).takeIf { file -> file.parentFile?.isDirectory == true }
+        }
         if (floatDepthFile != null && floatDepthFile.exists()) {
             depthMap = try {
                 RelativeDepthMapFile.read(floatDepthFile, DepthModelManager.OFFICIAL_MODEL_ID)

@@ -7,7 +7,6 @@ import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import com.hinnka.mycamera.gallery.db.GalleryMediaStore
 import com.hinnka.mycamera.utils.PLog
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +23,6 @@ import kotlin.math.roundToInt
  */
 internal object PrivatePhotoDirectoryRecovery {
     private const val TAG = "PrivatePhotoRecovery"
-    private const val PHOTOS_DIR = "photos"
     private const val PHOTO_FILE = "original.jpg"
     private const val HIGH_QUALITY_PHOTO_FILE = "original.heic"
     private const val VIDEO_FILE = "video.mp4"
@@ -36,11 +34,10 @@ internal object PrivatePhotoDirectoryRecovery {
         return withContext(Dispatchers.IO) {
             val appContext = context.applicationContext
             val existingIds = GalleryMediaStore.getPhotoIds(appContext).toMutableSet()
-            val photoDirs = getPhotosBaseDir(appContext)
-                .listFiles()
-                ?.filter { it.isDirectory && it.name.isNotBlank() }
-                ?.sortedByDescending { it.lastModified() }
-                ?: emptyList()
+            val photoDirs = GalleryPhotoDirectories.list(appContext)
+                .filter { it.name.isNotBlank() }
+                .sortedByDescending { it.lastModified() }
+                .toList()
 
             var restoredCount = 0
             var skippedExistingCount = 0
@@ -194,10 +191,6 @@ internal object PrivatePhotoDirectoryRecovery {
             isImported = false,
             captureMode = "video"
         )
-    }
-
-    private fun getPhotosBaseDir(context: Context): File {
-        return File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), PHOTOS_DIR)
     }
 
     private fun readPrivateVideoFileInfo(videoFile: File): GalleryManager.VideoRecordInfo? {

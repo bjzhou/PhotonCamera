@@ -685,7 +685,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 val file = GalleryManager.getAiDenoiseFile(context, photo.id)
-                file.parentFile?.mkdirs()
                 FileOutputStream(file).use { outputStream ->
                     denoised.compress(Bitmap.CompressFormat.JPEG, 95, outputStream)
                 }
