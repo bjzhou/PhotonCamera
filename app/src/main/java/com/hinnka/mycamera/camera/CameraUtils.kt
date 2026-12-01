@@ -195,12 +195,18 @@ object CameraUtils {
 
     data class RawCaptureOutput(val format: Int, val size: Size)
 
-    /** Select the first supported Bayer format in capture and viewfinder preference order. */
+    /** Try the preferred Bayer format, then select from the remaining formats in automatic order. */
     fun getRawCaptureOutput(
         characteristics: CameraCharacteristics,
+        preferredFormat: RawCaptureFormat = RawCaptureFormat.AUTO,
         isFormatAllowed: (Int) -> Boolean = { true },
     ): RawCaptureOutput? {
-        for (format in intArrayOf(ImageFormat.RAW_SENSOR, ImageFormat.RAW10, ImageFormat.RAW12)) {
+        val automaticOrder = RawCaptureFormat.automaticOrder
+        val preferred = preferredFormat.imageFormat
+        val formats = if (preferred == null) automaticOrder else {
+            listOf(preferred) + automaticOrder.filterNot { it == preferred }
+        }
+        for (format in formats) {
             if (!isFormatAllowed(format)) continue
             val size = getRawCaptureSize(characteristics, format) ?: continue
             return RawCaptureOutput(format, size)

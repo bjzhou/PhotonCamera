@@ -1541,6 +1541,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { userPreferencesRepository.flow(select).collect { apply(it) } }
     }
 
+    private fun resolveRawPreviewLevelOverrides(prefs: UserPreferences): Map<String, RawPreviewLevelOverrides> {
+        val blackModes = prefs.rawBlackLevelModes
+        val whiteModes = prefs.rawWhiteLevelModes
+        val customBlackLevels = prefs.rawCustomBlackLevels
+        val customWhiteLevels = prefs.rawCustomWhiteLevels
+        return buildMap {
+            for (lensId in blackModes.keys + whiteModes.keys) {
+                val black = RawProcessor.resolveBlackLevelOverride(blackModes[lensId], customBlackLevels[lensId])
+                val white = RawWhiteLevelCorrection.resolveWhiteLevelOverride(whiteModes[lensId], customWhiteLevels[lensId])
+                if (black != null || white != null) put(lensId, RawPreviewLevelOverrides(black, white))
+            }
+        }
+    }
+
     private val isShutterSoundEnabled: Boolean
         get() = userPreferencesRepository.current.shutterSoundEnabled
     private val isVibrationEnabled: Boolean
@@ -1830,7 +1844,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         syncPreference({ it.applyUltraHDR }, cameraController::setApplyUltraHDR)
+        syncPreference({ it.rawCaptureFormat }, cameraController::setRawCaptureFormat)
         syncPreference({ it.rawPreviewStream }, cameraController::setRawPreviewStream)
+        syncPreference({ it.rawLensShadingCorrectionEnabled }, cameraController::setRawPreviewLensShadingCorrectionEnabled)
         syncPreference({ it.useP010 }, cameraController::setUseP010)
         syncPreference({ it.useP3ColorSpace }, cameraController::setUseP3ColorSpace)
         syncPreference({ it.videoAudioInputId }, cameraController::setVideoAudioInputId)
@@ -2083,7 +2099,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val prefs = userPreferencesRepository.userPreferences.firstOrNull()
             if (prefs != null) {
+                cameraController.setRawCaptureFormat(prefs.rawCaptureFormat)
                 cameraController.setRawPreviewStream(prefs.rawPreviewStream)
+                cameraController.setRawPreviewLensShadingCorrectionEnabled(prefs.rawLensShadingCorrectionEnabled)
                 cameraController.setCaptureSettingsRetention(
                     prefs.retainCaptureSettings,
                     prefs.customCaptureSettings,
@@ -2132,7 +2150,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
                 cameraController.setUseMultipleExposure(prefs.useMultipleExposure)
                 cameraController.setRawCfaCorrectionModes(prefs.rawCfaCorrectionModes)
-                cameraController.setRawPreviewBlackLevelOverrides(prefs.rawBlackLevelModes, prefs.rawCustomBlackLevels)
+                cameraController.setRawPreviewLevelOverrides(resolveRawPreviewLevelOverrides(prefs))
                 cameraController.setMultiFrameOutputScale(
                     resolveMultiFrameOutputScale(
                         useJpgMax = prefs.effectiveUseJpgMax,
@@ -2163,9 +2181,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 defaultLut?.let { applyLut(CameraLookSelection(it.id)) }
             }
 
-            syncPreference({ it.rawBlackLevelModes to it.rawCustomBlackLevels }) { (modes, customLevels) ->
-                cameraController.setRawPreviewBlackLevelOverrides(modes, customLevels)
-            }
+            syncPreference(::resolveRawPreviewLevelOverrides, cameraController::setRawPreviewLevelOverrides)
             _isInitialized.value = true
             StartupTrace.mark("CameraViewModel.isInitialized set to true")
         }
@@ -4597,6 +4613,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setRawPreviewStream(stream: RawPreviewStream) {
         userPreferencesRepository.updateAsync { rawPreviewStream = stream }
+    }
+
+    fun setRawCaptureFormat(format: RawCaptureFormat) {
+        userPreferencesRepository.updateAsync { rawCaptureFormat = format }
     }
 
     // ==================== 新增设置项方法 ====================

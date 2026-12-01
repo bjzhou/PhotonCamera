@@ -516,4 +516,7 @@
     <string name="camera_white_balance_auto">Otomatis</string>
     <string name="settings_raw_preview_stream">Aliran pratinjau</string>
     <string name="settings_raw_preview_stream_description">Sumber gambar untuk jendela bidik dalam mode Pro standar. Foto RAW tetap dapat diambil dengan pratinjau YUV.</string>
+    <string name="settings_raw_capture_format">Format RAW</string>
+    <string name="settings_raw_capture_format_description">Digunakan untuk pengambilan gambar RAW dan jendela bidik RAW. Mode otomatis mencoba RAW12, RAW10, lalu RAW_SENSOR. Jika format yang dipilih tidak tersedia, mode otomatis digunakan.</string>
+    <string name="settings_raw_capture_format_auto">Otomatis</string>
 </resources>

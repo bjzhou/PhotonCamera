@@ -1,7 +1,6 @@
 package com.hinnka.mycamera.raw
 
 import android.R
-import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.params.ColorSpaceTransform
@@ -319,6 +318,7 @@ data class RawMetadata(
             colorSpace: ColorSpace = ColorSpace.SRGB,
             sourceFormat: Int? = null,
             useDynamicWhiteLevel: Boolean = false,
+            includeLensShadingMap: Boolean = true,
         ): RawMetadata {
             // 1. 获取 CFA 排列模式
             val cfaId = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
@@ -366,11 +366,7 @@ data class RawMetadata(
 
             // 2. 获取白电平
             val staticWhiteLevel = characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
-            val packedMaximum = when (sourceFormat) {
-                ImageFormat.RAW10 -> 1023
-                ImageFormat.RAW12 -> 4095
-                else -> null
-            }
+            val packedMaximum = RawWhiteLevelCorrection.packedWhiteLevelMaximum(sourceFormat)
             val whiteLevel = if (packedMaximum != null || useDynamicWhiteLevel) {
                 val declaredWhiteLevel = captureResult.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)?.takeIf { it > 0 }
                     ?: staticWhiteLevel?.takeIf { it > 0 }
@@ -489,7 +485,9 @@ data class RawMetadata(
             val colorTemperature = whitePointXy?.let(DngSdkColorSpec::colorTemperatureForXy)
 
             // 6. 获取镜头阴影校正
-            val shadingMap = captureResult.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)
+            val shadingMap = if (includeLensShadingMap) {
+                captureResult.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)
+            } else null
             var lensShadingMap: FloatArray? = null
             var shadingWidth = 0
             var shadingHeight = 0

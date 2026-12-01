@@ -5,6 +5,8 @@ import android.hardware.camera2.CaptureResult
 import com.hinnka.mycamera.model.SafeImage
 import java.util.concurrent.atomic.AtomicReference
 
+internal data class RawPreviewLevelOverrides(val black: Float?, val white: Float?)
+
 internal class PreviewRawFrame(
     val image: SafeImage,
     val result: CaptureResult,
@@ -13,9 +15,10 @@ internal class PreviewRawFrame(
     val sessionGeneration: Long,
     val cameraId: String,
     val cfaPatternOverride: Int?,
-    val blackLevelOverride: Float?,
+    val levelOverrides: RawPreviewLevelOverrides?,
     val rawBlackBorderCrop: RawBlackBorderCrop?,
     val exposureCompensationEv: Float,
+    val lensShadingCorrectionEnabled: Boolean,
 ) : AutoCloseable {
     override fun close() = image.close()
 }

@@ -1,5 +1,7 @@
 package com.hinnka.mycamera.raw
 
+import android.graphics.ImageFormat
+
 object RawWhiteLevelCorrection {
     const val MODE_DEFAULT = "Default"
     const val MODE_RAW10 = "RAW10"
@@ -12,15 +14,21 @@ object RawWhiteLevelCorrection {
         defaultWhiteLevel: Float,
         mode: String?,
         customWhiteLevel: Float? = null
-    ): Float {
-        return when (mode) {
-            MODE_RAW10 -> 1023f
-            MODE_RAW12 -> 4095f
-            MODE_RAW14 -> 16383f
-            MODE_RAW_SENSOR -> 65535f
-            MODE_CUSTOM -> customWhiteLevel?.takeIf { it > 0f } ?: defaultWhiteLevel
-            else -> defaultWhiteLevel
-        }
+    ): Float = resolveWhiteLevelOverride(mode, customWhiteLevel) ?: defaultWhiteLevel
+
+    internal fun resolveWhiteLevelOverride(mode: String?, customWhiteLevel: Float?): Float? = when (mode) {
+        MODE_RAW10 -> 1023f
+        MODE_RAW12 -> 4095f
+        MODE_RAW14 -> 16383f
+        MODE_RAW_SENSOR -> 65535f
+        MODE_CUSTOM -> customWhiteLevel?.takeIf { it > 0f }
+        else -> null
+    }
+
+    internal fun packedWhiteLevelMaximum(format: Int?): Int? = when (format) {
+        ImageFormat.RAW10 -> 1023
+        ImageFormat.RAW12 -> 4095
+        else -> null
     }
 
     fun isOverrideMode(mode: String?): Boolean {

@@ -243,6 +243,9 @@
     <string name="settings_section_ultra_high_resolution_mode">Настройки режима «Ультра HD»</string>
     <string name="settings_raw_preview_stream">Поток предпросмотра</string>
     <string name="settings_raw_preview_stream_description">Источник изображения для видоискателя в обычном профессиональном режиме. Съёмка в RAW доступна и при выборе предпросмотра YUV.</string>
+    <string name="settings_raw_capture_format">Формат RAW</string>
+    <string name="settings_raw_capture_format_description">Используется для съёмки в RAW и RAW-предпросмотра. В автоматическом режиме форматы проверяются в порядке RAW12, RAW10, RAW_SENSOR. Если выбранный формат недоступен, используется автоматический режим.</string>
+    <string name="settings_raw_capture_format_auto">Авто</string>
     <string name="settings_professional_parameters">Профессиональные параметры</string>
     <string name="preset_professional_mode_only">Доступно только в профессиональном режиме</string>
     <string name="settings_professional_group_max_hdr">Многокадровая съёмка</string>

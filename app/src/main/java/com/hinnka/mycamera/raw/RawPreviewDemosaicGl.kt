@@ -8,6 +8,7 @@ import android.media.Image
 import android.opengl.GLES30
 import android.opengl.GLES31
 import android.util.Half
+import com.hinnka.mycamera.camera.PreviewRawFrame
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.utils.PLog
@@ -98,20 +99,16 @@ internal class RawPreviewDemosaicGl {
     private var packedShadingMap: ShortBuffer? = null
     private var rejectedBlackLevelOverrideBits: Int? = null
 
-    /** Borrows a layout-validated [image] for the synchronous upload. The caller closes it. */
+    /** Borrows a layout-validated frame for the synchronous upload. The caller closes it. */
     fun render(
-        image: Image,
-        result: CaptureResult,
-        characteristics: CameraCharacteristics,
+        frame: PreviewRawFrame,
         maxLongEdge: Int = 1280,
-        cfaPatternOverride: Int? = null,
-        blackLevelOverride: Float? = null,
         streamAspectRatio: Float? = null,
-        rawBlackBorderCrop: RawBlackBorderCrop? = null,
-        exposureCompensationEv: Float = 0f,
     ): Frame? {
         require(maxLongEdge > 0)
         try {
+            val image = frame.image.image
+            val characteristics = frame.characteristics
             val width = image.width
             val height = image.height
             val format = image.format
@@ -124,12 +121,12 @@ internal class RawPreviewDemosaicGl {
             val isPacked = groupShift != 0
             val groupPixels = 1 shl groupShift
             // RAW frames from monochrome or non-Bayer sources have a different sample layout.
-            val cfa = cfaPatternOverride
+            val cfa = frame.cfaPatternOverride
                 ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
                 ?: return null
             if (cfa !in CFA_OFFSETS.indices) return null
             val activeProgram = getProgram() ?: return null
-            val crop = resolveCrop(width, height, characteristics, result, streamAspectRatio, rawBlackBorderCrop)
+            val crop = resolveCrop(width, height, characteristics, frame.result, streamAspectRatio, frame.rawBlackBorderCrop)
             val source = crop.sourceBounds
             // Packed rows must start on a whole group. The shader skips any leading sites.
             val groupBytes = groupPixels + 1
@@ -147,10 +144,7 @@ internal class RawPreviewDemosaicGl {
             val inputWidth = sourceRowWidth.coerceAtMost(maxTextureSize)
             val inputHeight = height.coerceAtMost(maxTextureSize)
             if (inputRegion.width() > inputWidth || inputRegion.height() > inputHeight) return null
-            val metadata = resolveMetadata(
-                width, height, format, characteristics, result, cfaPatternOverride, blackLevelOverride,
-                exposureCompensationEv,
-            )
+            val metadata = resolveMetadata(frame, width, height, format)
             if (metadata.blackLevel.any { !it.isFinite() || it >= metadata.whiteLevel }) return null
 
             val cellWidth = crop.width / 2
@@ -172,7 +166,7 @@ internal class RawPreviewDemosaicGl {
                 previewHeight, useShading,
             )
             checkGl("demosaic")
-            val faceSamplingArea = if (rawBlackBorderCrop != null && metadata.faceRects.isNotEmpty()) {
+            val faceSamplingArea = if (frame.rawBlackBorderCrop != null && metadata.faceRects.isNotEmpty()) {
                 val active = crop.activeSourceBounds
                 PhotonPgtmSamplingArea(
                     originH = (source.left - active.left).toDouble() / active.width(),
@@ -194,23 +188,26 @@ internal class RawPreviewDemosaicGl {
     }
 
     private fun resolveMetadata(
+        frame: PreviewRawFrame,
         width: Int,
         height: Int,
         format: Int,
-        characteristics: CameraCharacteristics,
-        result: CaptureResult,
-        cfaPatternOverride: Int?,
-        blackLevelOverride: Float?,
-        exposureCompensationEv: Float,
     ): RawMetadata {
+        val result = frame.result
         val metadata = RawMetadata.create(
-            width, height, characteristics, result, colorSpace = ColorSpace.ProPhoto, sourceFormat = format,
-            captureExposureCompensationEv = exposureCompensationEv,
+            width, height, frame.characteristics, result, colorSpace = ColorSpace.ProPhoto, sourceFormat = format,
+            captureExposureCompensationEv = frame.exposureCompensationEv,
+            useDynamicWhiteLevel = true,
+            includeLensShadingMap = frame.lensShadingCorrectionEnabled,
         )
-        val white = result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
-            ?.takeIf { format == ImageFormat.RAW_SENSOR }
-            ?.takeIf { it > 0 }?.toFloat() ?: metadata.whiteLevel
-        val validOverride = blackLevelOverride?.takeIf { it.isFinite() && it >= 0f && it < white }
+        val blackLevelOverride = frame.levelOverrides?.black
+        val white = frame.levelOverrides?.white?.takeIf { candidate ->
+            val maximum = RawWhiteLevelCorrection.packedWhiteLevelMaximum(format) ?: UShort.MAX_VALUE.toInt()
+            candidate > 0f && candidate <= maximum &&
+                (blackLevelOverride?.isValidBlackLevel(candidate) == true ||
+                    metadata.blackLevel.all { it.isValidBlackLevel(candidate) })
+        } ?: metadata.whiteLevel
+        val validOverride = blackLevelOverride?.takeIf { it.isValidBlackLevel(white) }
         val rejectedOverrideBits = blackLevelOverride?.takeIf { validOverride == null }?.toBits()
         if (rejectedOverrideBits != rejectedBlackLevelOverrideBits) {
             rejectedBlackLevelOverrideBits = rejectedOverrideBits
@@ -218,7 +215,7 @@ internal class RawPreviewDemosaicGl {
                 PLog.w(TAG, "RAW preview black level override $blackLevelOverride is outside [0, $white)")
             }
         }
-        val cfa = cfaPatternOverride ?: metadata.cfaPattern
+        val cfa = frame.cfaPatternOverride ?: metadata.cfaPattern
         val black = when {
             validOverride != null -> FloatArray(4) { validOverride }
             cfa == metadata.cfaPattern -> metadata.blackLevel
@@ -238,6 +235,8 @@ internal class RawPreviewDemosaicGl {
             ),
         )
     }
+
+    private fun Float.isValidBlackLevel(white: Float): Boolean = this >= 0f && this < white
 
     private fun resolveCrop(
         width: Int,
