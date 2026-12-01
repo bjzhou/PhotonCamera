@@ -36,7 +36,7 @@ class DeviceConfigurationTest {
         val x8 = builtIn("oppo_x8_ultra")
         assertEquals(listOf("PKJ110", "PKU110"), x8.models)
         assertEquals(x8.models, DeviceConfiguration.parse(x8.serialize()).models)
-        assertEquals(listOf("PMA110"), builtIn("oppo_x9_ultra").models)
+        assertEquals(listOf("CPH2841", "PMA110", "PMA120"), builtIn("oppo_x9_ultra").models)
 
         val legacy = DeviceConfiguration.parse(
             """{"format":"photon_device_configuration","version":1,"name":"Legacy","model":"PKJ110","overrides":{"preferred_main_camera_id":"2"}}""",
@@ -77,8 +77,8 @@ class DeviceConfigurationTest {
         )
         DeviceConfigurationFields.apply(preferences, builtIn("oppo_x8_ultra"))
         assertEquals("2", preferences[stringPreferencesKey("preferred_main_camera_id")])
-        assertEquals("99:20.0,2:59,3:0,4:0", preferences[stringPreferencesKey("raw_custom_black_levels")])
-        assertEquals("2:Custom,3:Custom,4:Custom", preferences[stringPreferencesKey("raw_black_level_modes")])
+        assertEquals("99:20.0", preferences[stringPreferencesKey("raw_custom_black_levels")])
+        assertNull(preferences[stringPreferencesKey("raw_black_level_modes")])
         assertEquals(true, preferences[booleanPreferencesKey("show_grid")])
 
         val x9 = builtIn("oppo_x9_ultra")
@@ -86,13 +86,11 @@ class DeviceConfigurationTest {
         val firstApply = preferences.toPreferences()
         DeviceConfigurationFields.apply(preferences, x9)
         assertEquals(firstApply, preferences.toPreferences())
-        val lenses = IszLensConfig.deserializeList(preferences[stringPreferencesKey("isz_lens_configs")])
-        assertEquals(listOf("2", "4"), lenses.map { it.baseCameraId })
-        assertEquals(listOf(2f, 2f), lenses.map { it.iszZoomRatio })
-        assertEquals(listOf("oplus_agingtest_mode_select_22", "oplus_agingtest_mode_select_19"), lenses.map { it.vendorCaptureProfileId })
-        lenses.forEach {
-            assertEquals(RawBlackBorderCrop(leftPx = 508), it.migrateLegacyPortraitCrop(90).rawBlackBorderCropForPortraitDisplay(90))
-        }
+        val lens = IszLensConfig.deserializeList(preferences[stringPreferencesKey("isz_lens_configs")]).single()
+        assertEquals("2", lens.baseCameraId)
+        assertEquals(2f, lens.iszZoomRatio)
+        assertEquals("oplus_agingtest_mode_select_22", lens.vendorCaptureProfileId)
+        assertEquals(RawBlackBorderCrop(leftPx = 508), lens.migrateLegacyPortraitCrop(90).rawBlackBorderCropForPortraitDisplay(90))
         val noise = JsonParser.parseString(preferences[stringPreferencesKey("raw_noise_profile_ids_by_lens")]).asJsonObject
         assertEquals("builtin_noise_x9_ultra", noise["2"].asString)
         assertEquals("builtin_noise_x9_ultra_3x", noise["4"].asString)

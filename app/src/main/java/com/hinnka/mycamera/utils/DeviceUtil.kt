@@ -50,6 +50,8 @@ internal fun formatExifLensModel(
 }
 
 object DeviceUtil {
+    private val oplusFamilyBrands = setOf("oppo", "oneplus", "realme")
+
     val model: String
         get() {
             return SystemPropertiesUtil.get("ro.vivo.market.name")
@@ -127,6 +129,10 @@ object DeviceUtil {
             return Build.MANUFACTURER.equals("oppo", ignoreCase = true)
                     || Build.BRAND.equals("oppo", ignoreCase = true)
         }
+
+    val isOplusFamily: Boolean
+        get() = Build.MANUFACTURER.trim().lowercase() in oplusFamilyBrands ||
+            Build.BRAND.trim().lowercase() in oplusFamilyBrands
 
     val canShowPhantom: Boolean
         get() = BuildConfig.FLAVOR != "google"

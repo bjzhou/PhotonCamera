@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.preferencesDataStore
+import com.hinnka.mycamera.utils.DeviceUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +29,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
         listOf(
             RemovedAiServicePreferencesMigration(),
             BuiltInDeviceConfigurationMigration.create(context),
+            OplusRawBlackLevelMigration(DeviceUtil.isOplusFamily),
             PresetPreferencesMigration(),
             UltraHighResolutionPreferencesMigration(),
         )

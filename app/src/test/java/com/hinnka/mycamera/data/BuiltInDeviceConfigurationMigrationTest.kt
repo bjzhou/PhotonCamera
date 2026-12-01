@@ -26,7 +26,7 @@ class BuiltInDeviceConfigurationMigrationTest {
             .filter { it.extension == "json" }.map { it.inputStream().use(DeviceConfiguration::read) }
 
     @Test
-    fun firstDatastoreEmissionIncludesDefaultsAndRestartPreservesUserChanges() = runBlocking {
+    fun firstDatastoreEmissionIncludesDefaultsAndUpgradeOnlyResetsBlackLevels() = runBlocking {
         val file = File(temporaryFolder.root, "startup.preferences_pb")
         val firstJob = SupervisorJob()
         val firstStore = PreferenceDataStoreFactory.create(
@@ -44,16 +44,23 @@ class BuiltInDeviceConfigurationMigrationTest {
                 it[stringPreferencesKey("preferred_main_camera_id")] = "0"
                 it.remove(stringPreferencesKey("isz_lens_configs"))
                 it[booleanPreferencesKey("show_grid")] = true
+                it[stringPreferencesKey("raw_black_level_modes")] = "2:Custom"
+                it[stringPreferencesKey("raw_custom_black_levels")] = "2:59"
+                it[stringPreferencesKey("raw_white_level_modes")] = "2:RAW12"
             }
         } finally {
             firstJob.cancelAndJoin()
         }
 
         val restartJob = SupervisorJob()
+        val blackLevelMigration = OplusRawBlackLevelMigration(isOplusFamily = true)
         val restartedStore = PreferenceDataStoreFactory.create(
-            migrations = listOf(BuiltInDeviceConfigurationMigration("oppo", "pma110", {
-                error("An applied device must not reload or reapply defaults on restart")
-            })),
+            migrations = listOf(
+                BuiltInDeviceConfigurationMigration("oppo", "pma110", {
+                    error("An applied device must not reload or reapply defaults on restart")
+                }),
+                blackLevelMigration,
+            ),
             scope = CoroutineScope(restartJob + Dispatchers.IO),
             produceFile = { file },
         )
@@ -62,6 +69,10 @@ class BuiltInDeviceConfigurationMigrationTest {
             assertEquals("0", preferences[stringPreferencesKey("preferred_main_camera_id")])
             assertNull(preferences[stringPreferencesKey("isz_lens_configs")])
             assertEquals(true, preferences[booleanPreferencesKey("show_grid")])
+            assertNull(preferences[stringPreferencesKey("raw_black_level_modes")])
+            assertNull(preferences[stringPreferencesKey("raw_custom_black_levels")])
+            assertEquals("2:RAW12", preferences[stringPreferencesKey("raw_white_level_modes")])
+            assertFalse(blackLevelMigration.shouldMigrate(preferences))
         } finally {
             restartJob.cancelAndJoin()
         }
@@ -74,7 +85,8 @@ class BuiltInDeviceConfigurationMigrationTest {
             assertTrue(migration.shouldMigrate(emptyPreferences()))
             val preferences = migration.migrate(mutablePreferencesOf(booleanPreferencesKey("show_grid") to true))
             assertEquals("2", preferences[stringPreferencesKey("preferred_main_camera_id")])
-            assertEquals("2:59,3:0,4:0", preferences[stringPreferencesKey("raw_custom_black_levels")])
+            assertNull(preferences[stringPreferencesKey("raw_black_level_modes")])
+            assertNull(preferences[stringPreferencesKey("raw_custom_black_levels")])
             assertEquals(true, preferences[booleanPreferencesKey("show_grid")])
             assertFalse(migration.shouldMigrate(preferences))
         }

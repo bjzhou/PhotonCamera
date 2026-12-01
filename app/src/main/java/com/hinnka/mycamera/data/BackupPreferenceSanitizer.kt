@@ -71,6 +71,7 @@ internal object BackupPreferenceSanitizer {
         "oppo_super_stabilization_enabled",
         "camera_startup_defaults_restored_v1",
         BuiltInDeviceConfigurationMigration.APPLIED_DEVICE_KEY_NAME,
+        OplusRawBlackLevelMigration.RESET_APPLIED_KEY_NAME,
     )
 
     private val deviceSpecificPresetFields = setOf(
