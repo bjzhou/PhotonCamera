@@ -1,12 +1,13 @@
 package com.hinnka.mycamera.processor
 
+import android.util.Half
 import com.hinnka.mycamera.ml.RelativeDepthMap
 import com.hinnka.mycamera.ml.SubjectMask
+import java.util.concurrent.CompletableFuture
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.roundToInt
-import java.util.concurrent.CompletableFuture
 
 /**
  * CPU-side masks of the layered depth (docs/lrmobile-lens-blur-evidence.md §9).
@@ -32,12 +33,12 @@ internal object DepthLayerMasks {
     const val FOCAL_FLOOD_PADDING = 0.05f
 
     /**
-     * Interior weights at the subject mask's grid, interleaved RG:
+     * Interior weights at the subject mask's grid, packed as interleaved RG half floats:
      * R = Gauss(erode7(M > 1/255)), G = Gauss(erode6(dilate1(erode6(1 - bin)))).
      * Outside an interior crop edge the mask is zero (R = 0, G = 1); the
      * original image edge replicates, as `cv::erode` does not erode from it.
      */
-    fun subjectInterior(mask: SubjectMask, imageWidth: Int, imageHeight: Int): FloatArray {
+    fun subjectInterior(mask: SubjectMask, imageWidth: Int, imageHeight: Int): ShortArray {
         val width = mask.width
         val height = mask.height
         val region = mask.region
@@ -48,25 +49,27 @@ internal object DepthLayerMasks {
         val scaleY = lensTexel / texelY
         val edges = CropEdges(region.left > 0f, region.right < 1f, region.top > 0f, region.bottom < 1f)
 
-        // The two layers are independent; the background chain runs on a pool worker.
+        val subject = ByteArray(width * height)
+        val background = ByteArray(width * height)
+        for (index in subject.indices) {
+            if (mask.values[index] > SUBJECT_THRESHOLD) {
+                subject[index] = 1
+            } else {
+                background[index] = 1
+            }
+        }
+        val output = ShortArray(width * height * 2)
+        // The workers write separate channels and join before the upload consumes them.
         val backgroundInterior = CompletableFuture.supplyAsync {
-            val background = ByteArray(width * height) { if (mask.values[it] > SUBJECT_THRESHOLD) 0 else 1 }
             morph(background, width, height, scaleX, scaleY, BACKGROUND_ERODE, false, edges, 1)
                 .let { morph(it, width, height, scaleX, scaleY, BACKGROUND_DILATE, true, edges, 1) }
                 .let { morph(it, width, height, scaleX, scaleY, BACKGROUND_ERODE, false, edges, 1) }
-                .let { blur(it, width, height, scaleX, scaleY, edges, 1f) }
+                .let { blur(it, width, height, scaleX, scaleY, edges, 1, output, channel = 1) }
         }
-        val subject = ByteArray(width * height) { if (mask.values[it] > SUBJECT_THRESHOLD) 1 else 0 }
-        val subjectValues = morph(subject, width, height, scaleX, scaleY, SUBJECT_ERODE, false, edges, 0)
-            .let { blur(it, width, height, scaleX, scaleY, edges, 0f) }
-        val backgroundValues = backgroundInterior.join()
-
-        return FloatArray(width * height * 2).also { out ->
-            for (index in 0 until width * height) {
-                out[2 * index] = subjectValues[index]
-                out[2 * index + 1] = backgroundValues[index]
-            }
-        }
+        morph(subject, width, height, scaleX, scaleY, SUBJECT_ERODE, false, edges, 0)
+            .let { blur(it, width, height, scaleX, scaleY, edges, 0, output, channel = 0) }
+        backgroundInterior.join()
+        return output
     }
 
     /**
@@ -226,8 +229,10 @@ internal object DepthLayerMasks {
         scaleX: Float,
         scaleY: Float,
         edges: CropEdges,
-        outside: Float,
-    ): FloatArray {
+        outside: Byte,
+        output: ShortArray,
+        channel: Int,
+    ) {
         fun kernel(scale: Float): FloatArray {
             val half = ceil(BLUR_HALF_WIDTH * scale).toInt()
             val sigma = BLUR_SIGMA * scale
@@ -240,23 +245,33 @@ internal object DepthLayerMasks {
         val halfX = kernelX.size / 2
         val halfY = kernelY.size / 2
         val horizontal = FloatArray(width * height)
-        val row = FloatArray(width + 2 * halfX)
+        val row = ByteArray(width + 2 * halfX)
+        val fullWeight = kernelX.sum()
         for (y in 0 until height) {
+            val rowBase = y * width
             for (i in row.indices) {
                 val x = i - halfX
                 row[i] = if ((x < 0 && edges.left) || (x >= width && edges.right)) {
                     outside
                 } else {
-                    source[y * width + x.coerceIn(0, width - 1)].toFloat()
+                    source[rowBase + x.coerceIn(0, width - 1)]
                 }
             }
+            var setCount = 0
+            for (i in kernelX.indices) setCount += row[i]
             for (x in 0 until width) {
-                var sum = 0f
-                for (i in kernelX.indices) sum += kernelX[i] * row[x + i]
-                horizontal[y * width + x] = sum
+                horizontal[rowBase + x] = when (setCount) {
+                    0 -> 0f
+                    kernelX.size -> fullWeight
+                    else -> {
+                        var sum = 0f
+                        for (i in kernelX.indices) sum += kernelX[i] * row[x + i]
+                        sum
+                    }
+                }
+                if (x + 1 < width) setCount += row[x + kernelX.size] - row[x]
             }
         }
-        val result = FloatArray(width * height)
         val sum = FloatArray(width)
         for (y in 0 until height) {
             sum.fill(0f)
@@ -272,8 +287,9 @@ internal object DepthLayerMasks {
                 }
             }
             val rowBase = y * width
-            for (x in 0 until width) result[rowBase + x] = sum[x].coerceIn(0f, 1f)
+            for (x in 0 until width) {
+                output[2 * (rowBase + x) + channel] = Half.toHalf(sum[x].coerceIn(0f, 1f))
+            }
         }
-        return result
     }
 }

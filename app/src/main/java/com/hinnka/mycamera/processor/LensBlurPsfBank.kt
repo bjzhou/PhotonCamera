@@ -469,34 +469,36 @@ internal class LensBlurLayout(
             )
         }
         val s = radiusScale
+        val maxBandRadius = MAX_RADIUS_BIN.toFloat()
         bands = listOf(
             LensBlurTent(0f, 0f, 4f * s, 6f * s),
             LensBlurTent(2f * s, 4f * s, 24f * s, 30f * s),
-            LensBlurTent(18f * s, 24f * s, 300f, 300f),
+            LensBlurTent(18f * s, 24f * s, maxBandRadius, maxBandRadius),
         )
     }
 
-    private companion object {
+    companion object {
+        const val BAND_COUNT = 3
+        const val MAX_RADIUS_BIN = 300
+
         /** Largest scatter radius of a bounded splat domain, in that domain's pixels. */
-        const val SPLAT_DOMAIN_RADIUS = 16f
+        private const val SPLAT_DOMAIN_RADIUS = 16f
         /** Working-pixel radius range over which adjacent domains cross-fade. */
-        const val SPLAT_DOMAIN_OVERLAP = 2f
-        const val SPLAT_LEVELS = 3
+        private const val SPLAT_DOMAIN_OVERLAP = 2f
+        private const val SPLAT_LEVELS = 3
     }
 
-    /** `Process_32` band selection: bands whose radius range holds at least one source. */
-    fun activeBands(histogram: IntArray): List<Int> {
-        val cumulative = IntArray(histogram.size)
-        var running = 0
-        for (i in histogram.indices) {
-            running += histogram[i]
-            cumulative[i] = running
-        }
-        return bands.indices.filter { index ->
-            val band = bands[index]
-            val low = floor(band.a).toInt().coerceIn(0, cumulative.lastIndex)
-            val high = ceil(band.d).toInt().coerceIn(0, cumulative.lastIndex)
-            cumulative[high] > cumulative[low] || (low == 0 && cumulative[0] >= 1)
-        }
+    /** `Process_32` uses (floor(a), ceil(d)] for band selection, including bin zero when a floors to zero. */
+    fun firstBin(band: LensBlurTent): Int {
+        val low = floor(band.a).toInt().coerceIn(0, MAX_RADIUS_BIN)
+        return if (low == 0) 0 else low + 1
     }
+
+    fun lastBin(band: LensBlurTent): Int = ceil(band.d).toInt().coerceIn(0, MAX_RADIUS_BIN)
+
+    fun bandBit(bandIndex: Int, nearField: Boolean): Int =
+        1 shl (bandIndex + if (nearField) 0 else BAND_COUNT)
+
+    fun activeBands(mask: Int, nearField: Boolean): List<Int> =
+        bands.indices.filter { mask and bandBit(it, nearField) != 0 }
 }

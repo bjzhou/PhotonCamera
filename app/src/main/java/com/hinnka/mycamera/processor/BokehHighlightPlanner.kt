@@ -1,8 +1,5 @@
 package com.hinnka.mycamera.processor
 
-import android.util.Half
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.sqrt
@@ -10,12 +7,11 @@ import kotlin.math.sqrt
 /**
  * CPU planning of the previous renderer's swirl highlights and soap bubbles,
  * unchanged, with its defocus curve ([legacyCocPixels], original-image
- * pixels) and maximum radius ([legacyMaxBlurRadius]). Inputs are the
- * working-resolution readbacks of the classifier / bubble-source fields and
- * of the layered depth ([DepthClassification]).
+ * pixels) and maximum radius ([legacyMaxBlurRadius]). The readback supplies
+ * occupied highlight tiles and the depth classifications needed by each style.
  */
 internal object BokehHighlightPlanner {
-    private const val HIGHLIGHT_MASK_THRESHOLD = 0.03f
+    const val HIGHLIGHT_MASK_THRESHOLD = 0.03f
     private const val MIN_ANALYTIC_COC_PIXELS = 20f
     private const val FOCUS_DEPTH_DEAD_BAND = 0.015f
     // Synthetic-highlight defocus gate. A depth sample is accepted when
@@ -114,91 +110,38 @@ internal object BokehHighlightPlanner {
         val cappedCount: Int,
     )
 
-    data class DepthClassification(
-        val otherDepth: ByteArray,
-        val subjectMask: ByteArray,
-    )
-
-    /**
-     * Swirl: compact highlights of the classifier field [buffer] (RGBA8, or
-     * RGBA16F when [halfFloat]) as analytic disc centers with their CoC.
-     */
+    /** Swirl: compact highlights of the classifier field as analytic disc centers with their CoC. */
     fun extractAnalyticHighlights(
-        buffer: ByteBuffer,
+        sources: BokehStyleReadback,
         width: Int,
         height: Int,
-        halfFloat: Boolean,
-        refinedDepthPixels: ByteArray,
-        subjectMaskPixels: ByteArray,
         originalWidth: Int,
         originalHeight: Int,
         focusDepth: Float,
         cocPixels: (Float) -> Float,
         maxBlurRadius: Float,
     ): AnalyticHighlightExtraction {
-        val pixelCount = width.toLong() * height.toLong()
-        check(pixelCount == refinedDepthPixels.size.toLong()) {
-            "Highlight/depth working domains do not match"
-        }
-        check(subjectMaskPixels.size == refinedDepthPixels.size) { "Subject mask/depth domains do not match" }
-
         run {
-            buffer.order(ByteOrder.nativeOrder())
-            buffer.position(0)
-
             // Connected topology is used only to identify coherent pre-existing
             // bokeh. A dense point-light component is split into spatial cells so
             // that it can retain several strong representative centers instead of
             // collapsing to one centroid or being rejected as a whole.
-            val activeMask = ByteArray(pixelCount.toInt())
-            val halfPixels = if (halfFloat) buffer.asShortBuffer() else null
+            val activeMask = ByteArray(sources.pixelCount)
+            sources.forEachSource { index, _ -> activeMask[index] = 1 }
 
             fun readPeak(index: Int): ComponentPeak {
-                val channelOffset = index * 4
-                val red: Float
-                val green: Float
-                val blue: Float
-                val alpha: Float
-                if (halfPixels != null) {
-                    red = Half.toFloat(halfPixels.get(channelOffset))
-                    green = Half.toFloat(halfPixels.get(channelOffset + 1))
-                    blue = Half.toFloat(halfPixels.get(channelOffset + 2))
-                    alpha = Half.toFloat(halfPixels.get(channelOffset + 3))
-                } else {
-                    red = (buffer.get(channelOffset).toInt() and 0xff) / 255.0f
-                    green = (buffer.get(channelOffset + 1).toInt() and 0xff) / 255.0f
-                    blue = (buffer.get(channelOffset + 2).toInt() and 0xff) / 255.0f
-                    alpha = (buffer.get(channelOffset + 3).toInt() and 0xff) / 255.0f
-                }
-                val finiteRed = if (red.isFinite()) red.coerceAtLeast(0.0f) else 0.0f
-                val finiteGreen = if (green.isFinite()) green.coerceAtLeast(0.0f) else 0.0f
-                val finiteBlue = if (blue.isFinite()) blue.coerceAtLeast(0.0f) else 0.0f
-                val finiteAlpha = if (alpha.isFinite()) alpha.coerceAtLeast(0.0f) else 0.0f
+                val offset = sources.sourceOffset(index)
+                val red = sources.channel(offset, 0)
+                val green = sources.channel(offset, 1)
+                val blue = sources.channel(offset, 2)
                 return ComponentPeak(
                     pixelIndex = index,
-                    score = finiteRed * 0.2126f +
-                        finiteGreen * 0.7152f + finiteBlue * 0.0722f,
-                    red = finiteRed,
-                    green = finiteGreen,
-                    blue = finiteBlue,
-                    alpha = finiteAlpha,
+                    score = red * 0.2126f + green * 0.7152f + blue * 0.0722f,
+                    red = red,
+                    green = green,
+                    blue = blue,
+                    alpha = sources.channel(offset, 3),
                 )
-            }
-
-            if (halfPixels != null) {
-                for (index in activeMask.indices) {
-                    val alpha = Half.toFloat(halfPixels.get(index * 4 + 3))
-                    if (alpha.isFinite() && alpha >= HIGHLIGHT_MASK_THRESHOLD) {
-                        activeMask[index] = 1
-                    }
-                }
-            } else {
-                for (index in activeMask.indices) {
-                    val alpha = (buffer.get(index * 4 + 3).toInt() and 0xff) / 255.0f
-                    if (alpha >= HIGHLIGHT_MASK_THRESHOLD) {
-                        activeMask[index] = 1
-                    }
-                }
             }
 
             val originalPixelsPerWorkingX = originalWidth.toFloat() / width.toFloat()
@@ -221,18 +164,12 @@ internal object BokehHighlightPlanner {
                 isPreExistingBokeh: Boolean,
                 sourceRadiusPixels: Float = 0.0f,
             ) {
-                if (sampleWorkingDepth(subjectMaskPixels, width, height, centerX, centerY) > 0.01f) {
+                val classification = sources.swirlClassification(centerX.toInt(), centerY.toInt())
+                if (classification ushr 8 > 2) {
                     depthGateRejectedCount++
                     return
                 }
-                val centerDepth = sampleWorkingDepth(
-                    refinedDepthPixels,
-                    width,
-                    height,
-                    centerX,
-                    centerY,
-                    interpolate = false,
-                )
+                val centerDepth = (classification and 0xff) / 255f
 
                 val depthCocPixels = cocPixels(centerDepth)
                 if (depthCocPixels < MIN_ANALYTIC_COC_PIXELS && !isPreExistingBokeh) return
@@ -248,8 +185,7 @@ internal object BokehHighlightPlanner {
                 }
                 if (discCocPixels < MIN_ANALYTIC_COC_PIXELS) return
                 if (!hasEligibleDefocusedSupport(
-                        refinedDepthPixels = refinedDepthPixels,
-                        subjectMaskPixels = subjectMaskPixels,
+                        sources = sources,
                         width = width,
                         height = height,
                         originalWidth = originalWidth,
@@ -448,44 +384,28 @@ internal object BokehHighlightPlanner {
      * 每个泡泡的能量、颜色、位置与尺寸都来自其所属像素，区域总能量守恒。
      */
     fun planBubbleHighlights(
-        buffer: ByteBuffer,
+        sources: BokehStyleReadback,
         width: Int,
         height: Int,
-        depthClassification: DepthClassification,
         originalWidth: Int,
         originalHeight: Int,
         cocPixels: (Float) -> Float,
         maxBlurRadius: Float,
     ): BubblePlan {
-        val pixelCount = width * height
-        check(depthClassification.otherDepth.size == pixelCount) {
-            "Bubble source/depth domains do not match"
-        }
-
         run {
-            buffer.order(ByteOrder.nativeOrder())
-            buffer.position(0)
-            val pixels = buffer.asShortBuffer()
-
-            fun channel(index: Int, component: Int): Float {
-                val value = Half.toFloat(pixels.get(index * 4 + component))
-                return if (value.isFinite()) value.coerceAtLeast(0.0f) else 0.0f
-            }
-
+            val pixelCount = sources.pixelCount
             val energyLuma = FloatArray(pixelCount)
             val active = BooleanArray(pixelCount)
-            for (index in 0 until pixelCount) {
-                if (channel(index, 3) <= 0.0f) continue
+            sources.forEachSource { index, offset ->
                 active[index] = true
-                energyLuma[index] = channel(index, 0) * 0.2126f +
-                    channel(index, 1) * 0.7152f + channel(index, 2) * 0.0722f
+                energyLuma[index] = sources.channel(offset, 0) * 0.2126f +
+                    sources.channel(offset, 1) * 0.7152f + sources.channel(offset, 2) * 0.0722f
             }
 
             // Depth is quantized to 8 bits, so CoC and focus side are exact tables.
             val cocByDepth = FloatArray(256) { depthByte ->
                 cocPixels(depthByte / 255.0f)
             }
-            val depthPixels = depthClassification.otherDepth
             val originalPixelsPerWorkingX = originalWidth.toFloat() / width.toFloat()
             val originalPixelsPerWorkingY = originalHeight.toFloat() / height.toFloat()
             val workingPixelArea = originalPixelsPerWorkingX * originalPixelsPerWorkingY
@@ -508,7 +428,7 @@ internal object BokehHighlightPlanner {
                 var componentCocMoment = 0.0f
                 while (head < tail) {
                     val index = componentPixels[head++]
-                    val depthByte = depthPixels[index].toInt() and 0xff
+                    val depthByte = sources.bubbleDepth(sources.sourceOffset(index))
                     componentEnergy += energyLuma[index]
                     componentCocMoment += energyLuma[index] * cocByDepth[depthByte]
                     val x = index % width
@@ -608,10 +528,11 @@ internal object BokehHighlightPlanner {
                         }
                     }
                     val weight = energyLuma[index]
-                    val depthByte = depthPixels[index].toInt() and 0xff
-                    red[owner] += channel(index, 0)
-                    green[owner] += channel(index, 1)
-                    blue[owner] += channel(index, 2)
+                    val offset = sources.sourceOffset(index)
+                    val depthByte = sources.bubbleDepth(offset)
+                    red[owner] += sources.channel(offset, 0)
+                    green[owner] += sources.channel(offset, 1)
+                    blue[owner] += sources.channel(offset, 2)
                     luma[owner] += weight
                     momentX[owner] += x * weight
                     momentY[owner] += y * weight
@@ -725,35 +646,6 @@ internal object BokehHighlightPlanner {
     private fun minimumHighlightCenterSpacing(maxBlurRadius: Float): Float =
         maxOf(maxBlurRadius * HIGHLIGHT_MIN_CENTER_SPACING_SCALE, 1.0f)
 
-    private fun sampleWorkingDepth(
-        depthPixels: ByteArray,
-        width: Int,
-        height: Int,
-        x: Float,
-        y: Float,
-        interpolate: Boolean = true,
-    ): Float {
-        if (!interpolate) {
-            val sampleX = floor(x + 0.5f).toInt().coerceIn(0, width - 1)
-            val sampleY = floor(y + 0.5f).toInt().coerceIn(0, height - 1)
-            return (depthPixels[sampleY * width + sampleX].toInt() and 0xff) / 255.0f
-        }
-        val x0 = floor(x).toInt().coerceIn(0, width - 1)
-        val y0 = floor(y).toInt().coerceIn(0, height - 1)
-        val x1 = minOf(x0 + 1, width - 1)
-        val y1 = minOf(y0 + 1, height - 1)
-        val fx = (x - x0.toFloat()).coerceIn(0.0f, 1.0f)
-        val fy = (y - y0.toFloat()).coerceIn(0.0f, 1.0f)
-
-        fun depthAt(sampleX: Int, sampleY: Int): Float =
-            (depthPixels[sampleY * width + sampleX].toInt() and 0xff) / 255.0f
-
-        val top = depthAt(x0, y0) * (1.0f - fx) + depthAt(x1, y0) * fx
-        val bottom = depthAt(x0, y1) * (1.0f - fx) + depthAt(x1, y1) * fx
-        return top * (1.0f - fy) + bottom * fy
-    }
-
-
     private fun isSyntheticHighlightDefocusedDepth(
         depth: Float,
         focusDepth: Float,
@@ -763,8 +655,7 @@ internal object BokehHighlightPlanner {
                 depth <= MAX_HIGHLIGHT_BACKGROUND_DEPTH)
 
     private fun hasEligibleDefocusedSupport(
-        refinedDepthPixels: ByteArray,
-        subjectMaskPixels: ByteArray,
+        sources: BokehStyleReadback,
         width: Int,
         height: Int,
         originalWidth: Int,
@@ -798,9 +689,9 @@ internal object BokehHighlightPlanner {
             for (sampleX in xStart..xEnd) {
                 val deltaX = (sampleX.toFloat() - centerX) * originalPixelsPerWorkingX
                 if (deltaX * deltaX + deltaY * deltaY > clearanceRadiusSquared) continue
-                if ((subjectMaskPixels[sampleY * width + sampleX].toInt() and 0xff) > 2) return false
-                val depthByte = refinedDepthPixels[sampleY * width + sampleX].toInt() and 0xff
-                val depth = depthByte / 255.0f
+                val classification = sources.swirlClassification(sampleX, sampleY)
+                if (classification ushr 8 > 2) return false
+                val depth = (classification and 0xff) / 255f
                 if (!isSyntheticHighlightDefocusedDepth(depth, focusDepth)) return false
             }
         }

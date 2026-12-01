@@ -13,8 +13,10 @@ import com.hinnka.mycamera.ml.RelativeDepthMap
 import com.hinnka.mycamera.ml.SubjectMask
 import com.hinnka.mycamera.utils.LargeDirectBuffer
 import com.hinnka.mycamera.utils.PLog
+import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.IntBuffer
 import java.util.concurrent.CompletableFuture
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -75,9 +77,6 @@ class OglBokehProcessor {
         private const val LAYER_MEDIAN_FLAT_THRESHOLD = 0.01f
         private const val LAYER_MEDIAN_EDGE_WEIGHT = 1e-5f
 
-        /** Pixels per bulk copy of the RGBA8 depth classification readback. */
-        private const val CLASSIFICATION_CHUNK_PIXELS = 16384
-
         /** Indirect dispatch arguments (x, y, z) and padding ahead of the median tile list. */
         private const val TILE_LIST_HEADER_WORDS = 4
         private const val GPU_SLICES_IN_FLIGHT = 2
@@ -91,6 +90,25 @@ class OglBokehProcessor {
         val psf: LensBlurPsfBank,
         val psfBuffer: Int,
     )
+
+    private data class DomainStrip(
+        val domainIndex: Int,
+        val rowLow: Int,
+        val rowHigh: Int,
+        val sourceLow: Int,
+        val sourceGroups: Int,
+    ) {
+        fun hasBand(rows: IntArray, bit: Int): Boolean {
+            val tileSize = GlesComputeWorkGroup.IMAGE_TILE_SIZE
+            val first = sourceLow / tileSize
+            // Keep the padded lanes the scatter dispatch can actually read.
+            val end = min(rows.size, GlesComputeWorkGroup.imageGroupCount(sourceLow + sourceGroups * tileSize))
+            for (row in first until end) {
+                if (rows[row] and bit != 0) return true
+            }
+            return false
+        }
+    }
 
     /** Swirl / bubble inputs of the scatter and composite. */
     private class StyleSources(
@@ -110,6 +128,7 @@ class OglBokehProcessor {
     private var layerMedianMetaProgramId = 0
     private var layerMedianSlidingProgramId = 0
     private var layerMedianTileProgramId = 0
+    private var jbuMaskGridProgramId = 0
     private var jbuUpsampleProgramId = 0
     private var depthRefineProgramId = 0
     private var cocProgramId = 0
@@ -119,14 +138,15 @@ class OglBokehProcessor {
     private var guideCombineProgramId = 0
     private var compositeProgramId = 0
     private var maxProgramId = 0
-    private var histogramProgramId = 0
+    private var bandCoverageProgramId = 0
     private var scatterProgramId = 0
     private var integrateProgramId = 0
     private var upsampleAddProgramId = 0
     private var alphaBlendProgramId = 0
     private var storeProgramId = 0
     private var clearProgramId = 0
-    private var depthReadbackProgramId = 0
+    private var depthClassificationProgramId = 0
+    private var styleReadbackProgramId = 0
     private var layerColorProgramId = 0
     private var styleSourceProgramId = 0
     private var styleSpriteProgramId = 0
@@ -139,6 +159,7 @@ class OglBokehProcessor {
     private var eglSurface = EGL14.EGL_NO_SURFACE
 
     private var gpuWindow: GlesGpuScheduler.PassWindow? = null
+    private var passTiming: BokehPassTiming? = null
     private val textures = mutableSetOf<Int>()
     private val buffers = mutableSetOf<Int>()
     private var maxStorageBlockSize = 0L
@@ -195,7 +216,8 @@ class OglBokehProcessor {
 
             initEGL(originalImage.width, originalImage.height)
             gpuWindow = GlesGpuScheduler.PassWindow(TAG, GPU_SLICES_IN_FLIGHT)
-            initGL(bokehStyle, medianRadius)
+            initGL(bokehStyle, medianRadius, halfFloatOutput)
+            passTiming = BokehPassTiming.create()
             GLES30.glDisable(GLES30.GL_DITHER)
             GLES30.glDisable(GLES30.GL_BLEND)
 
@@ -221,12 +243,14 @@ class OglBokehProcessor {
                     createScalarTexture(layerMask.width, layerMask.height, layerMask.values, "layer mask")
                 )
                 val layerInteriorTex = track(
-                    createScalarTexture(layerMask.width, layerMask.height, interior, "layer interior", channels = 2)
+                    createLayerInteriorTexture(layerMask.width, layerMask.height, interior)
                 )
+                val layeredDepthStartedAtMs = SystemClock.elapsedRealtime()
                 val layersTex = renderLayeredDepth(
                     framebuffer, inputTex, guidedDepthTex, subjectMaskTex, layerInteriorTex, layerMask,
                     focusDepth, linearInput, workingWidth, workingHeight, medianRadius,
                 )
+                val layeredDepthSubmittedAtMs = SystemClock.elapsedRealtime()
                 release(guidedDepthTex)
                 release(subjectMaskTex)
                 release(layerInteriorTex)
@@ -235,11 +259,14 @@ class OglBokehProcessor {
                     linearInput, halfFloatOutput, originalImage, workingWidth, workingHeight,
                 )
 
+                val guideStartedAtMs = SystemClock.elapsedRealtime()
                 val (guideTex, guideScale) = renderHighlightGuide(framebuffer, inputTex, originalImage, linearInput)
+                val guideFinishedAtMs = SystemClock.elapsedRealtime()
                 val workingLod = log2(originalLongEdge.toFloat() / max(workingWidth, workingHeight)).coerceAtLeast(0f)
                 val psfWaitStartedAtMs = SystemClock.elapsedRealtime()
                 val psfBanks = banks.map { it.join() }
                 val psfWaitMs = SystemClock.elapsedRealtime() - psfWaitStartedAtMs
+                val cocStartedAtMs = SystemClock.elapsedRealtime()
                 val targets = layout.domains.mapIndexed { index, domain ->
                     val width = ceilDiv(workingWidth, 1 shl domain.level)
                     val height = ceilDiv(workingHeight, 1 shl domain.level)
@@ -256,18 +283,19 @@ class OglBokehProcessor {
                 }
                 release(layersTex)
 
-                val histogram = buildHistogram(targets, layout)
-                val nearBands = layout.activeBands(histogram.copyOfRange(0, BokehShaders.HISTOGRAM_BINS)).reversed()
-                val farBands = layout.activeBands(
-                    histogram.copyOfRange(BokehShaders.HISTOGRAM_BINS, 2 * BokehShaders.HISTOGRAM_BINS)
-                )
+                val bandRows = buildBandCoverage(targets, layout)
+                val activeMask = bandRows.fold(0) { mask, rows -> rows.fold(mask, Int::or) }
+                val nearBands = layout.activeBands(activeMask, NEAR_PASS).reversed()
+                val farBands = layout.activeBands(activeMask, FAR_PASS)
+                val cocFinishedAtMs = SystemClock.elapsedRealtime()
 
                 val nearTex = track(createStorageTexture(workingWidth, workingHeight))
                 val farTex = track(createStorageTexture(workingWidth, workingHeight))
                 renderStrips(
-                    targets, layout, params, style, nearBands, farBands, inputTex, guideTex, guideScale,
+                    targets, layout, params, style, nearBands, farBands, bandRows, inputTex, guideTex, guideScale,
                     workingLod, workingWidth, workingHeight, nearTex, farTex, radiusScale, originalImage, linearInput,
                 )
+                val stripsSubmittedAtMs = SystemClock.elapsedRealtime()
                 release(guideTex)
                 val highlightTex = style?.let {
                     release(it.sourceTexture)
@@ -300,7 +328,7 @@ class OglBokehProcessor {
                     val rows = min(OUTPUT_BAND_ROWS, originalImage.height - bandRow)
                     paced("lens blur composite") {
                         GLES30.glScissor(0, bandRow, originalImage.width, rows)
-                        drawQuad(compositeProgramId)
+                        profilePass("composite") { drawQuad(compositeProgramId) }
                     }
                     bandRow += rows
                 }
@@ -311,11 +339,16 @@ class OglBokehProcessor {
 
                 val result = readback(originalImage, outputTex, halfFloatOutput) ?: return null
                 val readbackFinishedAtMs = SystemClock.elapsedRealtime()
+                passTiming?.report()
                 PLog.d(
                     TAG,
                     "Lens blur completed: nearBands=$nearBands, farBands=$farBands, " +
                         "total=${readbackFinishedAtMs - startedAtMs}ms, " +
                         "layerInterior=${interiorBuildMs}ms (wait ${interiorWaitMs}ms), " +
+                        "layeredDepthSubmit=${layeredDepthSubmittedAtMs - layeredDepthStartedAtMs}ms, " +
+                        "highlightGuide=${guideFinishedAtMs - guideStartedAtMs}ms, " +
+                        "cocAndBandCoverage=${cocFinishedAtMs - cocStartedAtMs}ms, " +
+                        "stripsSubmit=${stripsSubmittedAtMs - cocFinishedAtMs}ms, " +
                         "psfs=${psfBanks.map { it.psfCount }}, psfBuild=${psfBanks.map { it.buildMillis }}ms " +
                         "(wait ${psfWaitMs}ms), " +
                         "setupUpload=${renderStartedAtMs - startedAtMs}ms, " +
@@ -331,6 +364,7 @@ class OglBokehProcessor {
             PLog.e(TAG, "Error applying OGL Bokeh: ${e.message}")
             return null
         } finally {
+            passTiming = null
             releaseGL()
         }
     }
@@ -367,7 +401,7 @@ class OglBokehProcessor {
         uniform1f(guidedMomentsProgramId, "uGuideLod", halfLod)
         uniform1i(guidedMomentsProgramId, "uRadius", radius)
         uniform1i(guidedMomentsProgramId, "uLinearInput", if (linearInput) 1 else 0)
-        GLES31.glDispatchCompute(groupsX, groupsY, 1)
+        profileDispatch("guided.moments", groupsX, groupsY)
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
 
         val coefficients = createBuffer(halfPixels * 16, "guided filter coefficients")
@@ -377,7 +411,7 @@ class OglBokehProcessor {
         GLES31.glUniform2i(GLES31.glGetUniformLocation(guidedSolveProgramId, "uSize"), halfWidth, halfHeight)
         uniform1i(guidedSolveProgramId, "uRadius", radius)
         uniform1f(guidedSolveProgramId, "uEpsilon", GUIDED_EPSILON)
-        GLES31.glDispatchCompute(groupsX, groupsY, 1)
+        profileDispatch("guided.solve", groupsX, groupsY)
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
         releaseBuffer(moments)
 
@@ -395,7 +429,7 @@ class OglBokehProcessor {
                 GLES31.glGetUniformLocation(guidedMeanProgramId, "uDirection"),
                 if (horizontal) 1 else 0, if (horizontal) 0 else 1,
             )
-            GLES31.glDispatchCompute(groupsX, groupsY, 1)
+            profileDispatch("guided.coefficientMean", groupsX, groupsY)
             GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
         }
         releaseBuffer(meanScratch)
@@ -409,10 +443,10 @@ class OglBokehProcessor {
         GLES31.glUniform2i(GLES31.glGetUniformLocation(guidedApplyProgramId, "uHalfSize"), halfWidth, halfHeight)
         uniform1f(guidedApplyProgramId, "uGuideLod", workingLod)
         uniform1i(guidedApplyProgramId, "uLinearInput", if (linearInput) 1 else 0)
-        GLES31.glDispatchCompute(
+        profileDispatch(
+            "guided.apply",
             GlesComputeWorkGroup.imageGroupCount(width),
             GlesComputeWorkGroup.imageGroupCount(height),
-            1,
         )
         GLES31.glMemoryBarrier(
             GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_FRAMEBUFFER_BARRIER_BIT or
@@ -442,6 +476,23 @@ class OglBokehProcessor {
         height: Int,
         medianRadius: Int,
     ): Int {
+        val apron = BokehShaders.JBU_GRID_APRON
+        val gridWidth = layerMask.width + 2 * apron
+        val gridHeight = layerMask.height + 2 * apron
+        val maskGridTex = track(createNearestStorageTexture(gridWidth, gridHeight, GLES30.GL_RGBA32F))
+        useProgram(jbuMaskGridProgramId)
+        bindSampler(jbuMaskGridProgramId, "uLowResDepth", 0, guidedDepthTex)
+        bindSampler(jbuMaskGridProgramId, "uHighResGuide", 1, inputTex)
+        setLayerMaskGridUniforms(jbuMaskGridProgramId, layerMask, linearInput)
+        GLES31.glUniform2i(GLES31.glGetUniformLocation(jbuMaskGridProgramId, "uGridSize"), gridWidth, gridHeight)
+        GLES31.glBindImageTexture(0, maskGridTex, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
+        profileDispatch(
+            "depth.jbuGrid", GlesComputeWorkGroup.imageGroupCount(gridWidth), GlesComputeWorkGroup.imageGroupCount(gridHeight),
+        )
+        GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT)
+        GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
+        requireNoGlError("layer mask grid")
+
         val upsampledTex = track(createRenderTexture(width, height))
         bindTargets(framebuffer, upsampledTex)
         requireFramebufferComplete("depth upsample")
@@ -451,16 +502,12 @@ class OglBokehProcessor {
         bindSampler(jbuUpsampleProgramId, "uHighResGuide", 1, inputTex)
         bindSampler(jbuUpsampleProgramId, "uSubjectMask", 2, layerMaskTex)
         bindSampler(jbuUpsampleProgramId, "uLayerInterior", 3, layerInteriorTex)
-        uniform2f(jbuUpsampleProgramId, "uMaskTexelSize", 1f / layerMask.width, 1f / layerMask.height)
-        GLES30.glUniform4f(
-            GLES30.glGetUniformLocation(jbuUpsampleProgramId, "uMaskBounds"),
-            layerMask.region.left, layerMask.region.top,
-            layerMask.region.width, layerMask.region.height,
-        )
+        bindSampler(jbuUpsampleProgramId, "uMaskGrid", 4, maskGridTex)
+        setLayerMaskGridUniforms(jbuUpsampleProgramId, layerMask, linearInput)
         uniform1f(jbuUpsampleProgramId, "uFocusDepth", focusDepth)
-        uniform1i(jbuUpsampleProgramId, "uLinearInput", if (linearInput) 1 else 0)
-        drawQuad(jbuUpsampleProgramId)
+        profilePass("depth.jbu") { drawQuad(jbuUpsampleProgramId) }
         requireNoGlError("layer mask / layered upsample RGBA16F")
+        release(maskGridTex)
 
         val refinedTex = track(createRenderTexture(width, height))
         bindTargets(framebuffer, refinedTex)
@@ -477,14 +524,14 @@ class OglBokehProcessor {
         )
         uniform1f(depthRefineProgramId, "uFocusDepth", focusDepth)
         uniform1i(depthRefineProgramId, "uLinearInput", if (linearInput) 1 else 0)
-        drawQuad(depthRefineProgramId)
+        profilePass("depth.rgbRefine") { drawQuad(depthRefineProgramId) }
         requireNoGlError("RGB mask / layered depth refine RGBA16F")
         release(upsampledTex)
 
         val layersTex = track(createStorageTexture(width, height))
-        val metaTex = track(createUintStorageTexture(width, height, GLES30.GL_RGBA16UI))
+        val metaTex = track(createNearestStorageTexture(width, height, GLES30.GL_RGBA16UI))
         val chunkRows = ceilDiv(height, GlesComputeWorkGroup.IMAGE_TILE_SIZE)
-        val chunkTex = track(createUintStorageTexture(width, chunkRows, GLES30.GL_R32UI))
+        val chunkTex = track(createNearestStorageTexture(width, chunkRows, GLES30.GL_R32UI))
         val groupsX = GlesComputeWorkGroup.imageGroupCount(width)
         // Alternating lists: resetting one band's header never waits for the previous band's dispatch.
         val tileLists = IntArray(2) {
@@ -495,6 +542,7 @@ class OglBokehProcessor {
         }
         val bandGroupRows = BokehShaders.LAYER_MEDIAN_BAND_ROWS / GlesComputeWorkGroup.IMAGE_TILE_SIZE
         val bandCount = ceilDiv(height, BokehShaders.LAYER_MEDIAN_BAND_ROWS)
+        val slidingGroupsPerBand = BokehShaders.LAYER_MEDIAN_BAND_ROWS / BokehShaders.LAYER_MEDIAN_SLIDING_GROUP_ROWS
 
         useProgram(layerMedianMetaProgramId)
         GLES31.glBindImageTexture(0, metaTex, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16UI)
@@ -504,7 +552,7 @@ class OglBokehProcessor {
         for (band in 0 until bandCount) {
             paced("layer median meta") {
                 uniform1i(layerMedianMetaProgramId, "uGroupRowOffset", band * bandGroupRows)
-                GLES31.glDispatchCompute(groupsX, min(bandGroupRows, chunkRows - band * bandGroupRows), 1)
+                profileDispatch("depth.medianMeta", groupsX, min(bandGroupRows, chunkRows - band * bandGroupRows))
             }
         }
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
@@ -530,14 +578,19 @@ class OglBokehProcessor {
                 uniform1f(layerMedianSlidingProgramId, "uRangeSigmaBins", LAYER_MEDIAN_SIGMA_BINS)
                 uniform1f(layerMedianSlidingProgramId, "uEdgeWeight", LAYER_MEDIAN_EDGE_WEIGHT)
                 uniform1i(layerMedianSlidingProgramId, "uGroupRowOffset", band)
-                GLES31.glDispatchCompute(groupsX, 1, 1)
+                profileDispatch("depth.medianSliding", groupsX, slidingGroupsPerBand)
                 GLES31.glMemoryBarrier(GLES31.GL_COMMAND_BARRIER_BIT or GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
 
                 useProgram(layerMedianTileProgramId)
                 bindSampler(layerMedianTileProgramId, "uDepthTexture", 0, refinedTex)
                 uniform1f(layerMedianTileProgramId, "uRangeSigmaBins", LAYER_MEDIAN_SIGMA_BINS)
                 uniform1f(layerMedianTileProgramId, "uEdgeWeight", LAYER_MEDIAN_EDGE_WEIGHT)
-                GLES31.glDispatchComputeIndirect(0)
+                profilePass("depth.medianRadix") { GLES31.glDispatchComputeIndirect(0) }
+                passTiming?.let { timing ->
+                    GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
+                    val radixTiles = readIntBuffer(tileList, TILE_LIST_HEADER_WORDS)[0]
+                    timing.recordMedianTiles(radixTiles, groupsX * min(bandGroupRows, chunkRows - band * bandGroupRows))
+                }
             }
         }
         GLES31.glMemoryBarrier(
@@ -554,6 +607,16 @@ class OglBokehProcessor {
         release(chunkTex)
         release(refinedTex)
         return layersTex
+    }
+
+    private fun setLayerMaskGridUniforms(program: Int, layerMask: SubjectMask, linearInput: Boolean) {
+        uniform2f(program, "uMaskTexelSize", 1f / layerMask.width, 1f / layerMask.height)
+        GLES30.glUniform4f(
+            GLES30.glGetUniformLocation(program, "uMaskBounds"),
+            layerMask.region.left, layerMask.region.top,
+            layerMask.region.width, layerMask.region.height,
+        )
+        uniform1i(program, "uLinearInput", if (linearInput) 1 else 0)
     }
 
     /** Highlight guide H / max(H) at a short edge of 512 px; returns the texture and 1 / max(H). */
@@ -577,7 +640,7 @@ class OglBokehProcessor {
         bindSampler(guideLuminanceProgramId, "uInputTexture", 0, inputTex)
         uniform1f(guideLuminanceProgramId, "uSourceLod", lod)
         uniform1i(guideLuminanceProgramId, "uLinearInput", if (linearInput) 1 else 0)
-        drawQuad(guideLuminanceProgramId)
+        profilePass("guide.luminance") { drawQuad(guideLuminanceProgramId) }
         requireNoGlError("highlight guide luminance")
         val maxLuminance = textureMax(luminanceTex, width, height)
 
@@ -587,7 +650,7 @@ class OglBokehProcessor {
         useProgram(guideGradientProgramId)
         bindSampler(guideGradientProgramId, "uLuminanceTexture", 0, luminanceTex)
         uniform1f(guideGradientProgramId, "uInverseMax", if (maxLuminance > 0f) 1f / maxLuminance else 0f)
-        drawQuad(guideGradientProgramId)
+        profilePass("guide.gradient") { drawQuad(guideGradientProgramId) }
         requireNoGlError("highlight guide gradient mask")
         release(luminanceTex)
 
@@ -596,7 +659,7 @@ class OglBokehProcessor {
         requireFramebufferComplete("highlight guide")
         useProgram(guideCombineProgramId)
         bindSampler(guideCombineProgramId, "uGradientTexture", 0, gradientTex)
-        drawQuad(guideCombineProgramId)
+        profilePass("guide.combine") { drawQuad(guideCombineProgramId) }
         requireNoGlError("highlight guide")
         release(gradientTex)
         val maxGuide = textureMax(guideTex, width, height)
@@ -625,16 +688,21 @@ class OglBokehProcessor {
     ): StyleSources {
         val bubble = bokehStyle == BokehStyle.BUBBLE
         val maxBlurRadius = BokehHighlightPlanner.legacyMaxBlurRadius(originalImage.width)
-        val classification = readDepthClassification(framebuffer, layersTex, width, height)
+        // Keep depth quantization at the same raster sample positions used by the planner.
+        val classificationTex = track(createNearestStorageTexture(width, height, GLES30.GL_RG8))
+        bindTargets(framebuffer, classificationTex)
+        requireFramebufferComplete("depth classification")
+        GLES30.glViewport(0, 0, width, height)
+        useProgram(depthClassificationProgramId)
+        bindSampler(depthClassificationProgramId, "uDepthTexture", 0, layersTex)
+        profilePass("style.depthClassification") { drawQuad(depthClassificationProgramId) }
 
         // Bubble energy carries reconstructed clipped radiance above 1.
         val halfFloatSource = halfFloatOutput || bubble
-        val sourceTex = track(createMipmappedTexture(width, height, halfFloatSource))
+        val sourceTex = track(createRenderTexture(width, height, halfFloatSource))
         bindTargets(framebuffer, sourceTex)
         requireFramebufferComplete(if (bubble) "bubble source field" else "compact bokeh highlight")
         GLES30.glViewport(0, 0, width, height)
-        GLES30.glClearColor(0f, 0f, 0f, 0f)
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glEnable(GLES30.GL_DITHER)
         val program = styleSourceProgramId
         useProgram(program)
@@ -662,26 +730,17 @@ class OglBokehProcessor {
                 BokehHighlightPlanner.MIN_HIGHLIGHT_NEIGHBOR_LUMA_DIFFERENCE,
             )
         }
-        drawQuad(program)
+        profilePass("style.classifyHighlights") { drawQuad(program) }
         GLES30.glDisable(GLES30.GL_DITHER)
         requireNoGlError(if (bubble) "bubble source field RGBA16F" else "compact bokeh highlight")
 
         val cocPixels = { disparity: Float ->
             BokehHighlightPlanner.legacyCocPixels(disparity, focusDepth, aperture, maxBlurRadius)
         }
-        val bytesPerPixel = if (halfFloatSource) 8L else 4L
-        val buffer = LargeDirectBuffer.allocate(width.toLong() * height * bytesPerPixel, "OGL style-source readback")
-            ?: throw IllegalStateException("Unable to allocate style-source readback buffer")
-        val highlights = try {
-            GLES30.glReadPixels(
-                0, 0, width, height, GLES30.GL_RGBA,
-                if (halfFloatSource) GLES30.GL_HALF_FLOAT else GLES30.GL_UNSIGNED_BYTE,
-                buffer,
-            )
-            requireNoGlError("style source readback")
+        val highlights = withStyleSources(sourceTex, classificationTex, width, height, bubble, halfFloatSource) { sources ->
             if (bubble) {
                 BokehHighlightPlanner.planBubbleHighlights(
-                    buffer, width, height, classification, originalImage.width, originalImage.height,
+                    sources, width, height, originalImage.width, originalImage.height,
                     cocPixels, maxBlurRadius,
                 ).also { plan ->
                     PLog.d(
@@ -693,7 +752,7 @@ class OglBokehProcessor {
                 }.bubbles
             } else {
                 BokehHighlightPlanner.extractAnalyticHighlights(
-                    buffer, width, height, halfFloatSource, classification.otherDepth, classification.subjectMask,
+                    sources, width, height,
                     originalImage.width, originalImage.height, focusDepth, cocPixels, maxBlurRadius,
                 ).also { extraction ->
                     PLog.d(
@@ -706,14 +765,14 @@ class OglBokehProcessor {
                     )
                 }.highlights
             }
-        } finally {
-            LargeDirectBuffer.free(buffer)
         }
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
-        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        release(classificationTex)
 
         val layerColorTex = if (bubble) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
             track(createMipmappedTexture(width, height, halfFloat = true)).also { texture ->
                 bindTargets(framebuffer, texture)
                 requireFramebufferComplete("premultiplied bokeh layer")
@@ -721,64 +780,79 @@ class OglBokehProcessor {
                 bindSampler(layerColorProgramId, "uInputTexture", 0, inputTex)
                 bindSampler(layerColorProgramId, "uDepthTexture", 1, layersTex)
                 uniform1i(layerColorProgramId, "uLinearInput", if (linearInput) 1 else 0)
-                drawQuad(layerColorProgramId)
+                profilePass("style.layerColor") { drawQuad(layerColorProgramId) }
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
                 GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
             }
         } else {
+            release(sourceTex)
             0
         }
         requireNoGlError("style sources")
         return StyleSources(
             shaderStyle = if (bubble) 2 else 1,
-            sourceTexture = sourceTex,
+            sourceTexture = if (bubble) sourceTex else 0,
             layerColorTexture = layerColorTex,
             highlights = highlights,
         )
     }
 
-    /** RGBA8 copy of the non-subject disparity and the subject coverage for CPU planning. */
-    private fun readDepthClassification(
-        framebuffer: Int,
-        layersTex: Int,
+    private fun withStyleSources(
+        sourceTex: Int,
+        classificationTex: Int,
         width: Int,
         height: Int,
-    ): BokehHighlightPlanner.DepthClassification {
-        val readbackTex = track(createRenderTexture(width, height, halfFloat = false, filterNearest = true))
-        bindTargets(framebuffer, readbackTex)
-        requireFramebufferComplete("depth classification resolve")
-        GLES30.glViewport(0, 0, width, height)
-        useProgram(depthReadbackProgramId)
-        bindSampler(depthReadbackProgramId, "uDepthTexture", 0, layersTex)
-        drawQuad(depthReadbackProgramId)
-        val pixelCount = width * height
-        val buffer = LargeDirectBuffer.allocate(pixelCount.toLong() * 4L, "OGL bokeh refined-depth readback")
-            ?: throw IllegalStateException("Unable to allocate refined-depth readback buffer")
+        bubble: Boolean,
+        halfFloat: Boolean,
+        plan: (BokehStyleReadback) -> List<BokehHighlightPlanner.AnalyticHighlight>,
+    ): List<BokehHighlightPlanner.AnalyticHighlight> {
+        val groupsX = GlesComputeWorkGroup.imageGroupCount(width)
+        val groupsY = GlesComputeWorkGroup.imageGroupCount(height)
+        val maxTiles = groupsX * groupsY
+        val tileWords = BokehStyleReadback.tileWords(halfFloat)
+        val depthWords = BokehStyleReadback.depthWords(width, height, bubble)
+        val headerWords = BokehStyleReadback.HEADER_WORDS
+        val buffer = createBuffer((headerWords + depthWords + maxTiles.toLong() * tileWords) * 4, "style readback")
         return try {
-            GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1)
-            GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buffer)
-            requireNoGlError("depth / subject mask RGBA8 readback")
-            buffer.position(0)
-            val depth = ByteArray(pixelCount)
-            val mask = ByteArray(pixelCount)
-            // Bulk copies of whole-pixel chunks; per-byte direct-buffer reads are bounds checked.
-            val chunk = ByteArray(CLASSIFICATION_CHUNK_PIXELS * 4)
-            var first = 0
-            while (first < pixelCount) {
-                val count = min(CLASSIFICATION_CHUNK_PIXELS, pixelCount - first)
-                buffer.get(chunk, 0, count * 4)
-                for (index in 0 until count) {
-                    depth[first + index] = chunk[index * 4]
-                    mask[first + index] = chunk[index * 4 + 1]
+            clearBuffer(buffer, headerWords)
+            val program = styleReadbackProgramId
+            useProgram(program)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, buffer)
+            bindSampler(program, "uSourceTexture", 0, sourceTex)
+            bindSampler(program, "uClassificationTexture", 1, classificationTex)
+            val packStartedAtMs = SystemClock.elapsedRealtime()
+            val bandGroups = GlesComputeWorkGroup.imageGroupCount(OUTPUT_BAND_ROWS)
+            for (groupRow in 0 until groupsY step bandGroups) {
+                paced("style source pack") {
+                    uniform1i(program, "uGroupRowOffset", groupRow)
+                    profileDispatch("style.pack", groupsX, min(bandGroups, groupsY - groupRow))
+                    GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
                 }
-                first += count
             }
-            BokehHighlightPlanner.DepthClassification(depth, mask)
+            requireNoGlError("style source pack")
+            val mapStartedAtMs = SystemClock.elapsedRealtime()
+            val tileCount = readIntBuffer(buffer, headerWords).single()
+            val headerMappedAtMs = SystemClock.elapsedRealtime()
+            check(tileCount in 0..maxTiles) { "Invalid style tile count $tileCount (max $maxTiles)" }
+            val wordCount = if (tileCount == 0) headerWords else headerWords + depthWords + tileCount * tileWords
+            var payloadReadyAtMs = headerMappedAtMs
+            val highlights = if (tileCount == 0) emptyList() else withMappedIntBuffer(buffer, wordCount) { mapped ->
+                val sources = BokehStyleReadback(mapped, width, height, bubble, halfFloat, tileCount)
+                payloadReadyAtMs = SystemClock.elapsedRealtime()
+                plan(sources)
+            }
+            val finishedAtMs = SystemClock.elapsedRealtime()
+            PLog.d(
+                TAG, "Lens blur style readback: tiles=$tileCount/$maxTiles, bytes=${wordCount * 4}, " +
+                    "packSubmit=${mapStartedAtMs - packStartedAtMs}ms, " +
+                    "headerWait=${headerMappedAtMs - mapStartedAtMs}ms, " +
+                    "payloadSetup=${payloadReadyAtMs - headerMappedAtMs}ms, planning=${finishedAtMs - payloadReadyAtMs}ms",
+            )
+            highlights
         } finally {
-            GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
-            LargeDirectBuffer.free(buffer)
-            release(readbackTex)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
+            releaseBuffer(buffer)
         }
     }
 
@@ -899,7 +973,7 @@ class OglBokehProcessor {
         bindSampler(cocProgramId, "uDepthTexture", 0, layersTex)
         setCocUniforms(cocProgramId, focalRange, params)
         uniform1f(cocProgramId, "uSpreadCap", SPREAD_CAP_PIXELS / layout.maxRadiusFull)
-        drawQuad(cocProgramId)
+        profilePass("coc.signed") { drawQuad(cocProgramId) }
         requireNoGlError("lens blur CoC")
         if (domain.cocSpreadRadius <= 0f) return cocTex
 
@@ -919,7 +993,9 @@ class OglBokehProcessor {
                 if (horizontal) 0 else 1,
             )
             uniform1i(cocSpreadProgramId, "uFinalize", if (horizontal) 0 else 1)
-            drawQuad(cocSpreadProgramId)
+            profilePass(if (horizontal) "coc.spreadHorizontal" else "coc.spreadVertical") {
+                drawQuad(cocSpreadProgramId)
+            }
             requireNoGlError("lens blur CoC spread")
         }
         release(spreadTex)
@@ -934,27 +1010,38 @@ class OglBokehProcessor {
         uniform1f(program, "uBlurAmount", params.blurAmount)
     }
 
-    /** Near bins [0, 301) and far bins [301, 602) of the radius histogram over every domain. */
-    private fun buildHistogram(targets: List<DomainTargets>, layout: LensBlurLayout): IntArray {
-        val words = 2 * BokehShaders.HISTOGRAM_BINS
-        val buffer = createBuffer(words * 4L, "lens blur histogram")
-        clearBuffer(buffer, words)
-        useProgram(histogramProgramId)
+    private fun buildBandCoverage(targets: List<DomainTargets>, layout: LensBlurLayout): List<IntArray> {
+        // Each group covers eight source rows and initializes its own word.
+        val groupsByDomain = targets.map { GlesComputeWorkGroup.imageGroupCount(it.height) }
+        val words = groupsByDomain.sum()
+        val buffer = createBuffer(words * 4L, "lens blur band coverage")
+        useProgram(bandCoverageProgramId)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, buffer)
-        uniform1f(histogramProgramId, "uMaxRadius", layout.maxRadius)
-        for (target in targets) {
-            bindSampler(histogramProgramId, "uCocTexture", 0, target.cocTexture)
-            GLES31.glDispatchCompute(
-                GlesComputeWorkGroup.imageGroupCount(target.width),
-                GlesComputeWorkGroup.imageGroupCount(target.height),
+        uniform1f(bandCoverageProgramId, "uMaxRadius", layout.maxRadius)
+        val firstBins = layout.bands.map(layout::firstBin).toIntArray()
+        val lastBins = layout.bands.map(layout::lastBin).toIntArray()
+        GLES30.glUniform3iv(GLES30.glGetUniformLocation(bandCoverageProgramId, "uFirstBin"), 1, firstBins, 0)
+        GLES30.glUniform3iv(GLES30.glGetUniformLocation(bandCoverageProgramId, "uLastBin"), 1, lastBins, 0)
+        val offsetLocation = GLES30.glGetUniformLocation(bandCoverageProgramId, "uRowOffset")
+        var offset = 0
+        for ((index, target) in targets.withIndex()) {
+            bindSampler(bandCoverageProgramId, "uCocTexture", 0, target.cocTexture)
+            GLES30.glUniform1ui(offsetLocation, offset)
+            profileDispatch(
+                "coc.bandCoverage",
                 1,
+                groupsByDomain[index],
             )
+            offset += groupsByDomain[index]
         }
         GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
-        val histogram = readIntBuffer(buffer, words)
+        val masks = readIntBuffer(buffer, words)
         releaseBuffer(buffer)
-        requireNoGlError("lens blur histogram")
-        return histogram
+        requireNoGlError("lens blur band coverage")
+        offset = 0
+        return groupsByDomain.map { groups ->
+            masks.copyOfRange(offset, offset + groups).also { offset += groups }
+        }
     }
 
     private fun renderStrips(
@@ -964,6 +1051,7 @@ class OglBokehProcessor {
         style: StyleSources?,
         nearBands: List<Int>,
         farBands: List<Int>,
+        bandRows: List<IntArray>,
         inputTex: Int,
         guideTex: Int,
         guideScale: Float,
@@ -1011,47 +1099,57 @@ class OglBokehProcessor {
         )
 
         var stripRow = 0
+        var dispatchedDomains = 0
+        var emptyDomains = 0
         while (stripRow < height) {
             val stripRows = min(STRIP_ROWS, height - stripRow)
+            val stripDomains = targets.mapIndexed { index, target ->
+                resolveStripDomain(index, target, style, stripRow, stripRows)
+            }
             for ((nearField, bands) in listOf(NEAR_PASS to nearBands, FAR_PASS to farBands)) {
-                for (bandIndex in bands) paced("lens blur band") {
+                for (bandIndex in bands) {
                     val band = layout.bands[bandIndex]
-                    targets.forEachIndexed { domainIndex, target ->
-                        val domain = target.domain
-                        if (!band.overlaps(domain.minRadius, domain.maxRadius)) return@forEachIndexed
-                        val (rowLow, rowHigh) = if (domain.level == 0) {
-                            stripRow to stripRow + stripRows
+                    val bit = layout.bandBit(bandIndex, nearField)
+                    val active = stripDomains.filter { strip ->
+                        val domain = targets[strip.domainIndex].domain
+                        if (!band.overlaps(domain.minRadius, domain.maxRadius)) {
+                            false
+                        } else if (!strip.hasBand(bandRows[strip.domainIndex], bit)) {
+                            emptyDomains++
+                            false
                         } else {
-                            // Domain rows of the bilinear upsample taps at (y + 0.5) / 2^level - 0.5.
-                            val factor = (1 shl domain.level).toDouble()
-                            val low = max(0, floor((stripRow + 0.5) / factor - 0.5).toInt())
-                            val high = min(
-                                target.height,
-                                floor((stripRow + stripRows - 0.5) / factor - 0.5).toInt() + 2,
-                            )
-                            low to high
-                        }
-                        scatter(
-                            target, deltaBuffers[domainIndex], rowLow, rowHigh, nearField, band, params, style,
-                            layout, inputTex, guideTex, guideScale, workingLod + domain.level, boostRadius,
-                            radiusScale, linearInput, bubbleBackgroundLod,
-                        )
-                        if (domain.level == 0) {
-                            integrate(deltaBuffers[domainIndex], bandBuffer, target.width, rowHigh - rowLow, true)
-                        } else {
-                            val integrated = integratedBuffers[domainIndex]
-                            integrate(deltaBuffers[domainIndex], integrated, target.width, rowHigh - rowLow, false)
-                            upsampleAdd(integrated, bandBuffer, width, stripRow, stripRows, target, rowLow, rowHigh)
+                            true
                         }
                     }
-                    alphaBlend(
-                        bandBuffer,
-                        if (nearField) nearBuffer else farBuffer,
-                        width,
-                        stripRows,
-                        if (nearField) LensBlurParams.NEAR_ALPHA_GAIN else LensBlurParams.FAR_ALPHA_GAIN,
-                        linearInput,
-                    )
+                    if (active.isEmpty()) continue
+                    dispatchedDomains += active.size
+                    paced("lens blur band") {
+                        for (strip in active) {
+                            val index = strip.domainIndex
+                            val target = targets[index]
+                            val rows = strip.rowHigh - strip.rowLow
+                            scatter(
+                                target, deltaBuffers[index], strip, nearField, band, params, style,
+                                layout, inputTex, guideTex, guideScale, workingLod + target.domain.level, boostRadius,
+                                radiusScale, linearInput, bubbleBackgroundLod,
+                            )
+                            if (target.domain.level == 0) {
+                                integrate(deltaBuffers[index], bandBuffer, target.width, rows, true)
+                            } else {
+                                val integrated = integratedBuffers[index]
+                                integrate(deltaBuffers[index], integrated, target.width, rows, false)
+                                upsampleAdd(integrated, bandBuffer, width, stripRow, stripRows, target, strip.rowLow, strip.rowHigh)
+                            }
+                        }
+                        alphaBlend(
+                            bandBuffer,
+                            if (nearField) nearBuffer else farBuffer,
+                            width,
+                            stripRows,
+                            if (nearField) LensBlurParams.NEAR_ALPHA_GAIN else LensBlurParams.FAR_ALPHA_GAIN,
+                            linearInput,
+                        )
+                    }
                 }
             }
             paced("lens blur store") {
@@ -1068,13 +1166,42 @@ class OglBokehProcessor {
         releaseBuffer(bandBuffer)
         releaseBuffer(nearBuffer)
         releaseBuffer(farBuffer)
+        PLog.d(TAG, "Lens blur strips: scatterDispatches=$dispatchedDomains skippedEmptyDomains=$emptyDomains")
+    }
+
+    private fun resolveStripDomain(
+        index: Int,
+        target: DomainTargets,
+        style: StyleSources?,
+        stripRow: Int,
+        stripRows: Int,
+    ): DomainStrip {
+        val domain = target.domain
+        val (rowLow, rowHigh) = if (domain.level == 0) {
+            stripRow to stripRow + stripRows
+        } else {
+            // Domain rows of the bilinear upsample taps at (y + 0.5) / 2^level - 0.5.
+            val factor = (1 shl domain.level).toDouble()
+            val low = max(0, floor((stripRow + 0.5) / factor - 0.5).toInt())
+            val high = min(target.height, floor((stripRow + stripRows - 0.5) / factor - 0.5).toInt() + 2)
+            low to high
+        }
+        // The warped pupil reaches extent x tangential scale x (1 + shear) of the CoC.
+        val pupilReach = style?.let {
+            val warp = it.pupilWarp
+            ceil(APERTURE_EXTENT * max(warp[0], warp[1]) * (1f + warp[2]) * domain.maxRadius * domain.scale).toInt()
+        } ?: 0
+        val reach = max(target.psf.maxHalfSize, pupilReach) + 1
+        val sourceLow = max(0, rowLow - reach)
+        val sourceHigh = min(target.height, rowHigh + reach)
+        val sourceGroups = GlesComputeWorkGroup.imageGroupCount(sourceHigh - sourceLow)
+        return DomainStrip(index, rowLow, rowHigh, sourceLow, sourceGroups)
     }
 
     private fun scatter(
         target: DomainTargets,
         deltaBuffer: Int,
-        rowLow: Int,
-        rowHigh: Int,
+        strip: DomainStrip,
         nearField: Boolean,
         band: LensBlurTent,
         params: LensBlurParams,
@@ -1090,15 +1217,6 @@ class OglBokehProcessor {
         bubbleBackgroundLod: Float,
     ) {
         val domain = target.domain
-        // The warped pupil reaches extent x tangential scale x (1 + shear) of the CoC.
-        val pupilReach = style?.let {
-            val warp = it.pupilWarp
-            ceil(APERTURE_EXTENT * max(warp[0], warp[1]) * (1f + warp[2]) * domain.maxRadius * domain.scale).toInt()
-        } ?: 0
-        val reach = max(target.psf.maxHalfSize, pupilReach) + 1
-        val sourceLow = max(0, rowLow - reach)
-        val sourceHigh = min(target.height, rowHigh + reach)
-        if (sourceHigh <= sourceLow) return
         val program = scatterProgramId
         useProgram(program)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, deltaBuffer)
@@ -1107,8 +1225,8 @@ class OglBokehProcessor {
         bindSampler(program, "uInputTexture", 1, inputTex)
         bindSampler(program, "uGuideTexture", 2, guideTex)
         GLES31.glUniform2i(GLES31.glGetUniformLocation(program, "uDomainSize"), target.width, target.height)
-        uniform1i(program, "uSourceRow", sourceLow)
-        GLES31.glUniform2i(GLES31.glGetUniformLocation(program, "uStripRows"), rowLow, rowHigh)
+        uniform1i(program, "uSourceRow", strip.sourceLow)
+        GLES31.glUniform2i(GLES31.glGetUniformLocation(program, "uStripRows"), strip.rowLow, strip.rowHigh)
         uniform1i(program, "uNearField", if (nearField) 1 else 0)
         uniform4f(program, "uBandTent", band)
         uniform4f(program, "uDomainTent", domain.tent)
@@ -1124,17 +1242,17 @@ class OglBokehProcessor {
         uniform1i(program, "uLinearInput", if (linearInput) 1 else 0)
         uniform1i(program, "uStyle", style?.shaderStyle ?: 0)
         // Every sampler gets a valid texture, also where its branch is off.
-        bindSampler(program, "uBubbleSourceTexture", 3, style?.sourceTexture ?: inputTex)
+        bindSampler(program, "uBubbleSourceTexture", 3, style?.sourceTexture?.takeIf { it != 0 } ?: inputTex)
         bindSampler(program, "uLayerColorTexture", 4, style?.layerColorTexture?.takeIf { it != 0 } ?: inputTex)
         if (style != null) {
             GLES30.glUniform3fv(GLES30.glGetUniformLocation(program, "uPupilWarp"), 1, style.pupilWarp, 0)
             uniform1f(program, "uSourceLod", domain.level.toFloat())
             uniform1f(program, "uBubbleBackgroundLod", bubbleBackgroundLod)
         }
-        GLES31.glDispatchCompute(
+        profileDispatch(
+            "strips.scatter",
             GlesComputeWorkGroup.imageGroupCount(target.width),
-            GlesComputeWorkGroup.imageGroupCount(sourceHigh - sourceLow),
-            1,
+            strip.sourceGroups,
         )
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
     }
@@ -1150,7 +1268,7 @@ class OglBokehProcessor {
         uniform1i(integrateProgramId, "uWidth", width)
         uniform1i(integrateProgramId, "uRows", rows)
         uniform1i(integrateProgramId, "uAccumulate", if (accumulate) 1 else 0)
-        GLES31.glDispatchCompute(rows, 1, 1)
+        profileDispatch("strips.integrate", rows, 1)
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
     }
 
@@ -1174,10 +1292,10 @@ class OglBokehProcessor {
         uniform1i(upsampleAddProgramId, "uSourceRow", sourceRow)
         uniform1i(upsampleAddProgramId, "uSourceRows", sourceRowEnd - sourceRow)
         uniform1f(upsampleAddProgramId, "uScale", target.domain.scale)
-        GLES31.glDispatchCompute(
+        profileDispatch(
+            "strips.upsample",
             GlesComputeWorkGroup.imageGroupCount(width),
             GlesComputeWorkGroup.imageGroupCount(stripRows),
-            1,
         )
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
     }
@@ -1190,10 +1308,10 @@ class OglBokehProcessor {
         uniform1i(alphaBlendProgramId, "uRows", rows)
         uniform1f(alphaBlendProgramId, "uGain", gain)
         uniform1i(alphaBlendProgramId, "uLinearInput", if (linearInput) 1 else 0)
-        GLES31.glDispatchCompute(
+        profileDispatch(
+            "strips.blend",
             GlesComputeWorkGroup.imageGroupCount(width),
             GlesComputeWorkGroup.imageGroupCount(rows),
-            1,
         )
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
     }
@@ -1215,10 +1333,10 @@ class OglBokehProcessor {
         uniform1i(storeProgramId, "uWidth", width)
         uniform1i(storeProgramId, "uStripRow", stripRow)
         uniform1i(storeProgramId, "uRows", rows)
-        GLES31.glDispatchCompute(
+        profileDispatch(
+            "strips.store",
             GlesComputeWorkGroup.imageGroupCount(width),
             GlesComputeWorkGroup.imageGroupCount(rows),
-            1,
         )
         GLES31.glMemoryBarrier(
             GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT,
@@ -1234,10 +1352,10 @@ class OglBokehProcessor {
         useProgram(maxProgramId)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, buffer)
         bindSampler(maxProgramId, "uTexture", 0, texture)
-        GLES31.glDispatchCompute(
+        profileDispatch(
+            "guide.maximum",
             GlesComputeWorkGroup.imageGroupCount(width),
             GlesComputeWorkGroup.imageGroupCount(height),
-            1,
         )
         GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
         val bits = readIntBuffer(buffer, 1)[0]
@@ -1286,16 +1404,24 @@ class OglBokehProcessor {
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
     }
 
-    private fun readIntBuffer(buffer: Int, words: Int): IntArray {
+    private fun readIntBuffer(buffer: Int, words: Int): IntArray = withMappedIntBuffer(buffer, words) { mapped ->
+        IntArray(words).also { mapped.get(it) }
+    }
+
+    private inline fun <T> withMappedIntBuffer(buffer: Int, words: Int, read: (IntBuffer) -> T): T {
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, buffer)
-        val mapped = GLES31.glMapBufferRange(
-            GLES31.GL_SHADER_STORAGE_BUFFER, 0, words * 4, GLES31.GL_MAP_READ_BIT,
-        ) as? ByteBuffer ?: error("lens blur buffer map failed")
-        val values = IntArray(words)
-        mapped.order(ByteOrder.nativeOrder()).asIntBuffer().get(values)
-        GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
-        GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
-        return values
+        try {
+            val mapped = GLES31.glMapBufferRange(
+                GLES31.GL_SHADER_STORAGE_BUFFER, 0, words * Int.SIZE_BYTES, GLES31.GL_MAP_READ_BIT,
+            ) as? ByteBuffer ?: error("lens blur buffer map failed")
+            try {
+                return read(mapped.order(ByteOrder.nativeOrder()).asIntBuffer())
+            } finally {
+                check(GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)) { "lens blur buffer unmap failed" }
+            }
+        } finally {
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
+        }
     }
 
     private fun releaseBuffer(buffer: Int) {
@@ -1429,8 +1555,7 @@ class OglBokehProcessor {
         return texture
     }
 
-    /** Immutable unsigned-integer image (RGBA16UI / R32UI) written and read through image units only. */
-    private fun createUintStorageTexture(width: Int, height: Int, internalFormat: Int): Int {
+    private fun createNearestStorageTexture(width: Int, height: Int, internalFormat: Int): Int {
         val texture = IntArray(1)
         GLES30.glGenTextures(1, texture, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -1438,7 +1563,7 @@ class OglBokehProcessor {
         GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, internalFormat, width, height)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
-        requireNoGlError("lens blur integer image ${width}x$height")
+        requireNoGlError("lens blur nearest texture ${width}x$height")
         return texture[0]
     }
 
@@ -1456,6 +1581,15 @@ class OglBokehProcessor {
         }
     }
 
+    private fun profileDispatch(label: String, groupsX: Int, groupsY: Int) {
+        profilePass(label) { GLES31.glDispatchCompute(groupsX, groupsY, 1) }
+    }
+
+    private fun profilePass(label: String, submit: () -> Unit) {
+        val timing = passTiming
+        if (timing == null) submit() else timing.measure(label, submit)
+    }
+
     /** Immutable RGBA16F target of write-only image stores, sampled with linear filtering afterwards. */
     private fun createStorageTexture(width: Int, height: Int): Int {
         val texture = IntArray(1)
@@ -1471,26 +1605,51 @@ class OglBokehProcessor {
         return texture[0]
     }
 
-    /** R16F (1 channel) or RG16F (2 channels, interleaved) float texture with linear filtering. */
     private fun createScalarTexture(
         width: Int,
         height: Int,
         values: FloatArray,
         label: String,
-        channels: Int = 1,
     ): Int {
-        require(channels == 1 || channels == 2) { "$label: unsupported channel count $channels" }
-        require(values.size.toLong() == width.toLong() * height * channels) { "$label: size mismatch" }
+        require(values.size.toLong() == width.toLong() * height) { "$label: size mismatch" }
         val byteCount = values.size.toLong() * Float.SIZE_BYTES
         val uploadBuffer = LargeDirectBuffer.allocate(byteCount, "OGL $label upload")
             ?: throw IllegalStateException("Unable to allocate $label upload buffer")
+        try {
+            val floats = uploadBuffer.order(ByteOrder.nativeOrder()).asFloatBuffer()
+            floats.put(values)
+            floats.position(0)
+            return uploadDepthTexture(width, height, GLES30.GL_R16F, GLES30.GL_RED, GLES30.GL_FLOAT, floats, label)
+        } finally {
+            LargeDirectBuffer.free(uploadBuffer)
+        }
+    }
+
+    private fun createLayerInteriorTexture(width: Int, height: Int, weights: ShortArray): Int {
+        require(weights.size.toLong() == width.toLong() * height * 2) { "layer interior: size mismatch" }
+        val buffer = LargeDirectBuffer.allocate(weights.size.toLong() * Short.SIZE_BYTES, "OGL layer interior upload")
+            ?: error("Unable to allocate layer interior upload buffer")
+        try {
+            val half = buffer.order(ByteOrder.nativeOrder()).asShortBuffer()
+            half.put(weights)
+            half.position(0)
+            return uploadDepthTexture(width, height, GLES30.GL_RG16F, GLES30.GL_RG, GLES30.GL_HALF_FLOAT, half, "layer interior")
+        } finally {
+            LargeDirectBuffer.free(buffer)
+        }
+    }
+
+    private fun uploadDepthTexture(
+        width: Int,
+        height: Int,
+        internalFormat: Int,
+        format: Int,
+        type: Int,
+        values: Buffer,
+        label: String,
+    ): Int {
         val texture = IntArray(1)
         try {
-            uploadBuffer.order(ByteOrder.nativeOrder())
-            val floatBuffer = uploadBuffer.asFloatBuffer()
-            floatBuffer.put(values)
-            floatBuffer.position(0)
-
             GLES30.glGenTextures(1, texture, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture[0])
@@ -1500,16 +1659,13 @@ class OglBokehProcessor {
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
             GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
             GLES30.glTexImage2D(
-                GLES30.GL_TEXTURE_2D, 0, if (channels == 1) GLES30.GL_R16F else GLES30.GL_RG16F, width, height, 0,
-                if (channels == 1) GLES30.GL_RED else GLES30.GL_RG, GLES30.GL_FLOAT, floatBuffer,
+                GLES30.GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, values,
             )
             requireNoGlError("$label float upload")
             return texture[0]
         } catch (error: Throwable) {
             if (texture[0] != 0) GLES30.glDeleteTextures(1, texture, 0)
             throw error
-        } finally {
-            LargeDirectBuffer.free(uploadBuffer)
         }
     }
 
@@ -1605,7 +1761,7 @@ class OglBokehProcessor {
         check(maxComputeImages >= 2) { "Lens blur needs 2 compute image units" }
     }
 
-    private fun initGL(bokehStyle: BokehStyle, medianRadius: Int) {
+    private fun initGL(bokehStyle: BokehStyle, medianRadius: Int, halfFloatOutput: Boolean) {
         val vs = GlUtils.compileShader(GLES30.GL_VERTEX_SHADER, Shaders.SIMPLE_VERTEX_SHADER)
         check(vs != 0) { "Bokeh vertex shader compilation failed" }
         try {
@@ -1622,8 +1778,8 @@ class OglBokehProcessor {
             guideCombineProgramId = createProgram(vs, BokehShaders.GUIDE_COMBINE_FRAGMENT_SHADER, "highlight guide")
             compositeProgramId = createProgram(vs, BokehShaders.COMPOSITE_FRAGMENT_SHADER, "lens blur composite")
             if (bokehStyle != BokehStyle.NATURAL) {
-                depthReadbackProgramId = createProgram(
-                    vs, BokehStyleShaders.DEPTH_READBACK_FRAGMENT_SHADER, "depth classification",
+                depthClassificationProgramId = createProgram(
+                    vs, BokehStyleShaders.DEPTH_CLASSIFICATION_FRAGMENT_SHADER, "depth classification",
                 )
                 styleSourceProgramId = if (bokehStyle == BokehStyle.BUBBLE) {
                     layerColorProgramId = createProgram(
@@ -1641,6 +1797,9 @@ class OglBokehProcessor {
         }
         if (bokehStyle != BokehStyle.NATURAL) {
             val bubble = bokehStyle == BokehStyle.BUBBLE
+            styleReadbackProgramId = createComputeProgram(
+                BokehStyleReadback.computeShader(bubble, halfFloatOutput || bubble), "style source pack",
+            )
             val spriteVs = GlUtils.compileShader(
                 GLES30.GL_VERTEX_SHADER,
                 if (bubble) BokehStyleShaders.SOAP_BUBBLE_VERTEX_SHADER
@@ -1658,6 +1817,7 @@ class OglBokehProcessor {
                 GLES30.glDeleteShader(spriteVs)
             }
         }
+        jbuMaskGridProgramId = createComputeProgram(BokehShaders.JBU_MASK_GRID_COMPUTE_SHADER, "layer mask grid")
         guidedMomentsProgramId = createComputeProgram(BokehShaders.GUIDED_MOMENTS_COMPUTE_SHADER, "guided depth moments")
         guidedSolveProgramId = createComputeProgram(BokehShaders.GUIDED_SOLVE_COMPUTE_SHADER, "guided depth solve")
         guidedMeanProgramId = createComputeProgram(BokehShaders.GUIDED_MEAN_COMPUTE_SHADER, "guided depth mean")
@@ -1672,7 +1832,7 @@ class OglBokehProcessor {
             BokehShaders.layerMedianTileComputeShader(medianRadius), "layer depth median tiles",
         )
         maxProgramId = createComputeProgram(BokehShaders.MAX_COMPUTE_SHADER, "lens blur maximum")
-        histogramProgramId = createComputeProgram(BokehShaders.HISTOGRAM_COMPUTE_SHADER, "lens blur histogram")
+        bandCoverageProgramId = createComputeProgram(BokehShaders.BAND_COVERAGE_COMPUTE_SHADER, "lens blur band coverage")
         scatterProgramId = createComputeProgram(BokehShaders.SCATTER_COMPUTE_SHADER, "lens blur scatter")
         integrateProgramId = createComputeProgram(BokehShaders.INTEGRATE_COMPUTE_SHADER, "lens blur integrate")
         upsampleAddProgramId = createComputeProgram(BokehShaders.UPSAMPLE_ADD_COMPUTE_SHADER, "lens blur upsample")
@@ -1763,10 +1923,12 @@ class OglBokehProcessor {
             buffers.forEach { GLES31.glDeleteBuffers(1, intArrayOf(it), 0) }
             listOf(
                 guidedMomentsProgramId, guidedSolveProgramId, guidedMeanProgramId, guidedApplyProgramId,
-                layerMedianMetaProgramId, layerMedianSlidingProgramId, layerMedianTileProgramId, jbuUpsampleProgramId, depthRefineProgramId, cocProgramId, cocSpreadProgramId,
+                layerMedianMetaProgramId, layerMedianSlidingProgramId, layerMedianTileProgramId,
+                jbuMaskGridProgramId, jbuUpsampleProgramId, depthRefineProgramId, cocProgramId, cocSpreadProgramId,
                 guideLuminanceProgramId, guideGradientProgramId, guideCombineProgramId, compositeProgramId,
-                maxProgramId, histogramProgramId, scatterProgramId, integrateProgramId, upsampleAddProgramId,
-                alphaBlendProgramId, storeProgramId, clearProgramId, depthReadbackProgramId, layerColorProgramId,
+                maxProgramId, bandCoverageProgramId, scatterProgramId, integrateProgramId, upsampleAddProgramId,
+                alphaBlendProgramId, storeProgramId, clearProgramId,
+                depthClassificationProgramId, styleReadbackProgramId, layerColorProgramId,
                 styleSourceProgramId, styleSpriteProgramId,
             ).filter { it != 0 }.forEach(GLES30::glDeleteProgram)
             listOf(vertexBufferId, texCoordBufferId, indexBufferId)
@@ -1793,6 +1955,7 @@ class OglBokehProcessor {
         layerMedianMetaProgramId = 0
         layerMedianSlidingProgramId = 0
         layerMedianTileProgramId = 0
+        jbuMaskGridProgramId = 0
         jbuUpsampleProgramId = 0
         depthRefineProgramId = 0
         cocProgramId = 0
@@ -1802,14 +1965,15 @@ class OglBokehProcessor {
         guideCombineProgramId = 0
         compositeProgramId = 0
         maxProgramId = 0
-        histogramProgramId = 0
+        bandCoverageProgramId = 0
         scatterProgramId = 0
         integrateProgramId = 0
         upsampleAddProgramId = 0
         alphaBlendProgramId = 0
         storeProgramId = 0
         clearProgramId = 0
-        depthReadbackProgramId = 0
+        depthClassificationProgramId = 0
+        styleReadbackProgramId = 0
         layerColorProgramId = 0
         styleSourceProgramId = 0
         styleSpriteProgramId = 0

@@ -225,6 +225,46 @@ internal object BokehShaders {
         }
     """.trimIndent()
 
+    // JBU uses p0 + [-1, 2]. Its last window touching the mask on either side
+    // reaches three texels outside the crop, where coverage is zero.
+    const val JBU_GRID_APRON = 3
+
+    /** Samples depth and the colour guide once per mask-grid node for JBU. */
+    val JBU_MASK_GRID_COMPUTE_SHADER = """#version 310 es
+        precision highp float;
+        precision highp int;
+        precision highp sampler2D;
+        layout(local_size_x = ${GlesComputeWorkGroup.IMAGE_TILE_SIZE}, local_size_y = ${GlesComputeWorkGroup.IMAGE_TILE_SIZE}) in;
+
+        layout(rgba32f, binding = 0) writeonly uniform highp image2D uMaskGrid;
+        uniform sampler2D uLowResDepth;
+        uniform sampler2D uHighResGuide;
+        uniform ivec2 uGridSize;
+        uniform vec2 uMaskTexelSize;
+        uniform vec4 uMaskBounds;
+
+        $GUIDE_SPACE
+
+        void main() {
+            ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+            if (any(greaterThanEqual(pixel, uGridSize))) return;
+            ivec2 sampleIndex = pixel - $JBU_GRID_APRON;
+            vec2 imageMaskTexel = uMaskTexelSize * uMaskBounds.zw;
+            vec2 sampleCoord = uMaskBounds.xy + (vec2(sampleIndex) + 0.5) * imageMaskTexel;
+            if (any(lessThan(sampleCoord, vec2(0.0))) || any(greaterThan(sampleCoord, vec2(1.0)))) {
+                // Guided depth is in [0, 1]. Negative depth marks a tap beyond the image.
+                imageStore(uMaskGrid, pixel, vec4(0.0, 0.0, 0.0, -1.0));
+                return;
+            }
+            float depth = textureLod(uLowResDepth, sampleCoord, 0.0).r;
+            vec3 color = guideSpace(textureGrad(
+                uHighResGuide, sampleCoord,
+                vec2(imageMaskTexel.x, 0.0), vec2(0.0, imageMaskTexel.y)
+            ).rgb);
+            imageStore(uMaskGrid, pixel, vec4(color, depth));
+        }
+    """.trimIndent()
+
     /**
      * U2NetP 显著性 mask（或焦点不在主体时的深度焦平面 mask）经 RGB 引导上采样，
      * 并分别重建 M / 1-M 的深度。借鉴 Kim et al., CVPR 2022 的分层契约；深度细化使用同层归一化卷积。
@@ -235,6 +275,7 @@ internal object BokehShaders {
      */
     val JBU_UPSAMPLE_FRAGMENT_SHADER = """#version 300 es
         precision highp float;
+        precision highp int;
         precision highp sampler2D;
         in vec2 vTexCoord;
         out vec4 fragColor;
@@ -243,6 +284,7 @@ internal object BokehShaders {
         uniform sampler2D uSubjectMask;
         uniform sampler2D uLayerInterior; // R = subject interior, G = background interior, mask grid
         uniform sampler2D uHighResGuide;
+        uniform sampler2D uMaskGrid; // RGB = transformed guide, A = guided disparity, with apron
         uniform vec2 uMaskTexelSize;
         uniform vec4 uMaskBounds; // original-image origin.xy and extent.zw
         uniform float uFocusDepth;
@@ -254,13 +296,17 @@ internal object BokehShaders {
 
         void main() {
             vec3 guideColor = guideSpace(texture(uHighResGuide, vTexCoord).rgb);
-
             float baseDepth = texture(uLowResDepth, vTexCoord).r;
-            
             ivec2 lowResSize = textureSize(uSubjectMask, 0);
             vec2 imageMaskTexel = uMaskTexelSize * uMaskBounds.zw;
             vec2 pos = (vTexCoord - uMaskBounds.xy) / imageMaskTexel - 0.5;
             ivec2 p0 = ivec2(floor(pos));
+            if (any(lessThan(p0, ivec2(-2))) || any(greaterThan(p0, lowResSize))) {
+                // The window misses the crop. Coverage is zero, the subject
+                // has no samples and the background interior keeps baseDepth.
+                fragColor = vec4(vec3(baseDepth), 0.0);
+                return;
+            }
             vec2 f = fract(pos);
             
             float totalWeight = 0.0;
@@ -271,29 +317,15 @@ internal object BokehShaders {
             for (int y = -1; y <= 2; y++) {
                 for (int x = -1; x <= 2; x++) {
                     ivec2 sampleIndex = p0 + ivec2(x, y);
-                    // Extend the local grid over the image with zero mask support.
-                    // Outside the crop, depth and guide still need valid samples.
-                    vec2 sampleCoord = uMaskBounds.xy + (vec2(sampleIndex) + 0.5) * imageMaskTexel;
-                    if (any(lessThan(sampleCoord, vec2(0.0))) ||
-                        any(greaterThan(sampleCoord, vec2(1.0)))) {
-                        continue;
-                    }
-
-                    // Mask and depth models have independent output grids but
-                    // share original-image UVs; never use mask indices for depth.
-                    float d = texture(uLowResDepth, sampleCoord).r;
-                    vec3 c = guideSpace(textureGrad(
-                        uHighResGuide,
-                        sampleCoord,
-                        vec2(imageMaskTexel.x, 0.0),
-                        vec2(0.0, imageMaskTexel.y)
-                    ).rgb);
+                    vec4 sampleValue = texelFetch(uMaskGrid, sampleIndex + $JBU_GRID_APRON, 0);
+                    float d = sampleValue.a;
+                    if (d < 0.0) continue;
 
                     vec2 delta = vec2(float(x), float(y)) - f;
                     float wS = exp(
                         -dot(delta, delta) / (2.0 * SIGMA_S * SIGMA_S)
                     );
-                    float dC = distance(guideColor, c);
+                    float dC = distance(guideColor, sampleValue.rgb);
                     // A positive range kernel keeps normalized convolution defined
                     // even for HDR highlights far from the local guide colors.
                     float wC = 1.0 / (1.0 + dC * dC / (SIGMA_R * SIGMA_R));
@@ -339,6 +371,7 @@ internal object BokehShaders {
     /** RGB 局部双颜色模型细化软 mask；仅在轮廓带内以同层可靠样本补全深度。 */
     val DEPTH_REFINE_FRAGMENT_SHADER = """#version 300 es
         precision highp float;
+        precision highp int;
         precision highp sampler2D;
         in vec2 vTexCoord;
         out vec4 fragColor;
@@ -351,54 +384,79 @@ internal object BokehShaders {
         $BOKEH_LAYER_SAMPLING
         $GUIDE_SPACE
 
+        vec2 modelWeights(vec2 uv, int squaredOffset) {
+            // The layered input has only level 0 and uses linear filtering.
+            float coverage = textureLod(uDepthTexture, uv, 0.0).a;
+            float spatialWeight = exp(-float(squaredOffset) * 0.38);
+            // Uncertain boundary pixels must not define either color model.
+            return vec2(smoothstep(0.65, 0.95, coverage),
+                1.0 - smoothstep(0.05, 0.35, coverage)) * spatialWeight;
+        }
+
         void main() {
             vec4 center = sampleBokehLayers(vTexCoord);
             vec3 color = guideSpace(texture(uHighResGuide, vTexCoord).rgb);
+            vec2 modelWeight = vec2(0.0);
+            for (int y = -2; y <= 2; y++) {
+                for (int x = -2; x <= 2; x++) {
+                    vec2 uv = clamp(vTexCoord + vec2(float(x), float(y)) * uRefineStep, 0.0, 1.0);
+                    modelWeight += modelWeights(uv, x * x + y * y);
+                }
+            }
+            // The clamped U and V offsets are independent. Evaluate derivatives for all
+            // fragments before the support test, including across the image border.
+            vec4 gradients[5];
+            for (int i = -2; i <= 2; i++) {
+                vec2 uv = clamp(vTexCoord + float(i) * uRefineStep, 0.0, 1.0);
+                gradients[i + 2] = vec4(dFdx(uv), dFdy(uv));
+            }
+            if (!(min(modelWeight.x, modelWeight.y) > 0.01)) {
+                fragColor = vec4(mix(center.b, center.g, center.a), center.gb, center.a);
+                return;
+            }
+
+            ivec2 size = textureSize(uDepthTexture, 0);
             vec2 depthSum = vec2(0.0);
             vec2 depthWeight = vec2(0.0);
-            vec2 modelWeight = vec2(0.0);
             vec3 subjectColor = vec3(0.0);
             vec3 otherColor = vec3(0.0);
             vec2 colorSquared = vec2(0.0);
             for (int y = -2; y <= 2; y++) {
                 for (int x = -2; x <= 2; x++) {
                     vec2 uv = clamp(vTexCoord + vec2(float(x), float(y)) * uRefineStep, 0.0, 1.0);
-                    vec4 layer = sampleBokehLayers(uv);
-                    vec3 guide = guideSpace(texture(uHighResGuide, uv).rgb);
-                    float spatialWeight = exp(-float(x * x + y * y) * 0.38);
-                    // Uncertain boundary pixels must not define either color model.
-                    vec2 reliable = vec2(smoothstep(0.65, 0.95, layer.a),
-                        1.0 - smoothstep(0.05, 0.35, layer.a)) * spatialWeight;
-                    modelWeight += reliable;
+                    vec2 dx = vec2(gradients[x + 2].x, gradients[y + 2].y);
+                    vec2 dy = vec2(gradients[x + 2].z, gradients[y + 2].w);
+                    ivec2 pixel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
+                    vec2 layerDepth = texelFetch(uDepthTexture, pixel, 0).gb;
+                    vec3 guide = guideSpace(textureGrad(uHighResGuide, uv, dx, dy).rgb);
+                    vec2 reliable = modelWeights(uv, x * x + y * y);
                     subjectColor += guide * reliable.x;
                     otherColor += guide * reliable.y;
                     colorSquared += dot(guide, guide) * reliable;
-                    vec2 delta = layer.gb - center.gb;
+                    vec2 delta = layerDepth - center.gb;
                     vec2 weights = reliable / (vec2(1.0) + delta * delta / (0.06 * 0.06));
-                    if ((layer.b - uFocusDepth) * (center.b - uFocusDepth) < 0.0) {
+                    if ((layerDepth.y - uFocusDepth) * (center.b - uFocusDepth) < 0.0) {
                         weights.y = 0.0;
                     }
-                    depthSum += layer.gb * weights;
+                    depthSum += layerDepth * weights;
                     depthWeight += weights;
                 }
             }
             float mask = center.a;
             vec2 depths = center.gb;
-            if (min(modelWeight.x, modelWeight.y) > 0.01) {
-                subjectColor /= modelWeight.x;
-                otherColor /= modelWeight.y;
-                vec2 variance = max(colorSquared / modelWeight
-                    - vec2(dot(subjectColor, subjectColor), dot(otherColor, otherColor)), 0.0);
-                vec3 axis = subjectColor - otherColor;
-                float separation = dot(axis, axis);
-                float matte = clamp(dot(color - otherColor, axis) / max(separation, 0.0001), 0.0, 1.0);
-                vec3 residual = color - mix(otherColor, subjectColor, matte);
-                float confidence = separation / (separation + variance.x + variance.y + 0.005);
-                confidence *= 1.0 / (1.0 + dot(residual, residual) / 0.01);
-                mask = mix(mask, matte, confidence);
-                if (depthWeight.x > 0.0) depths.x = depthSum.x / depthWeight.x;
-                if (depthWeight.y > 0.0) depths.y = depthSum.y / depthWeight.y;
-            }
+            subjectColor /= modelWeight.x;
+            otherColor /= modelWeight.y;
+            vec2 variance = max(colorSquared / modelWeight
+                - vec2(dot(subjectColor, subjectColor), dot(otherColor, otherColor)), 0.0);
+            vec3 axis = subjectColor - otherColor;
+            float separation = dot(axis, axis);
+            float matte = clamp(dot(color - otherColor, axis) / max(separation, 0.0001), 0.0, 1.0);
+            vec3 residual = color - mix(otherColor, subjectColor, matte);
+            float confidence = separation / (separation + variance.x + variance.y + 0.005);
+            confidence *= 1.0 / (1.0 + dot(residual, residual) / 0.01);
+            mask = mix(mask, matte, confidence);
+            if (depthWeight.x > 0.0) depths.x = depthSum.x / depthWeight.x;
+            if (depthWeight.y > 0.0) depths.y = depthSum.y / depthWeight.y;
             fragColor = vec4(mix(depths.y, depths.x, mask), depths, mask);
         }
     """.trimIndent()
@@ -447,6 +505,9 @@ internal object BokehShaders {
         shared uint highG[8];
         shared uint lowB[8];
         shared uint highB[8];
+        // One-pixel halo around the 8x8 group, shared by all 3x3 flatness tests.
+        const int tileSize = 10;
+        shared vec2 tileDepth[tileSize * tileSize];
 
         int depthBin(float value) {
             return int(clamp(value, 0.0, 1.0) * 255.0);
@@ -456,7 +517,12 @@ internal object BokehShaders {
             ivec2 size = textureSize(uDepthTexture, 0);
             ivec2 local = ivec2(gl_LocalInvocationID.xy);
             ivec2 group = ivec2(gl_WorkGroupID.xy) + ivec2(0, uGroupRowOffset);
-            ivec2 pixel = group * 8 + local;
+            ivec2 origin = group * 8;
+            ivec2 pixel = origin + local;
+            for (int i = int(gl_LocalInvocationIndex); i < tileSize * tileSize; i += 64) {
+                ivec2 tap = clamp(origin + ivec2(i % tileSize, i / tileSize) - 1, ivec2(0), size - 1);
+                tileDepth[i] = texelFetch(uDepthTexture, tap, 0).gb;
+            }
             if (local.y == 0) {
                 lowG[local.x] = 255u;
                 highG[local.x] = 0u;
@@ -465,11 +531,12 @@ internal object BokehShaders {
             }
             barrier();
             if (pixel.x < size.x && pixel.y < size.y) {
-                vec2 layers = texelFetch(uDepthTexture, pixel, 0).gb;
+                int center = (local.y + 1) * tileSize + local.x + 1;
+                vec2 layers = tileDepth[center];
                 bvec2 isFlat = bvec2(true);
                 for (int y = -1; y <= 1; y++) {
                     for (int x = -1; x <= 1; x++) {
-                        vec2 neighbour = texelFetch(uDepthTexture, clamp(pixel + ivec2(x, y), ivec2(0), size - 1), 0).gb;
+                        vec2 neighbour = tileDepth[center + y * tileSize + x];
                         isFlat = bvec2(isFlat.x && abs(neighbour.x - layers.x) <= uFlatThreshold,
                             isFlat.y && abs(neighbour.y - layers.y) <= uFlatThreshold);
                     }
@@ -496,13 +563,15 @@ internal object BokehShaders {
 
     const val LAYER_MEDIAN_SEGMENT_ROWS = 32
     const val LAYER_MEDIAN_SLIDING_BINS = 16
-    /** Rows of one sliding dispatch: an 8x8 group of column segments. */
+    private const val LAYER_MEDIAN_SLIDING_GROUP_SEGMENTS = 4
+    const val LAYER_MEDIAN_SLIDING_GROUP_ROWS = LAYER_MEDIAN_SLIDING_GROUP_SEGMENTS * LAYER_MEDIAN_SEGMENT_ROWS
+    /** Rows of one sliding dispatch, across two work groups in Y. */
     const val LAYER_MEDIAN_BAND_ROWS = 8 * LAYER_MEDIAN_SEGMENT_ROWS
 
     /**
-     * Sliding-histogram pass. Shared memory: three 16-bin integer histograms
-     * per invocation (12 KiB, lane-minor) and the range table, within the
-     * GLES 3.1 minimum of 16 KiB.
+     * Sliding-histogram pass. An 8-column by 4-segment group updates both
+     * layers from each fetched sample. Three 16-bin integer histograms per
+     * layer and invocation use 12 KiB (lane-minor).
      */
     fun layerMedianSlidingComputeShader(radius: Int): String {
         require(radius in 1..LAYER_MEDIAN_MAX_RADIUS) { "Layer median radius $radius out of range" }
@@ -511,12 +580,15 @@ internal object BokehShaders {
         precision highp int;
         precision highp sampler2D;
         precision highp uimage2D;
-        layout(local_size_x = 8, local_size_y = 8) in;
+        layout(local_size_x = 8, local_size_y = $LAYER_MEDIAN_SLIDING_GROUP_SEGMENTS) in;
 
         const int RADIUS = $radius;
         const int SEGMENT = $LAYER_MEDIAN_SEGMENT_ROWS;
+        const int SEGMENTS_PER_GROUP = $LAYER_MEDIAN_SLIDING_GROUP_SEGMENTS;
+        const int SEGMENTS_PER_BAND = ${LAYER_MEDIAN_BAND_ROWS / LAYER_MEDIAN_SEGMENT_ROWS};
         const int BINS = $LAYER_MEDIAN_SLIDING_BINS;
-        const int LANES = 64;
+        const int LANES = 8 * SEGMENTS_PER_GROUP;
+        const int LAYER_SLOTS = BINS * LANES;
         // Fixed-point depth: (2R+1)^2 samples of |depth| <= 4 stay inside int32.
         const float DEPTH_SCALE = 1048576.0;
         // Flat votes count in the low half, edge votes in the high half.
@@ -537,29 +609,35 @@ internal object BokehShaders {
         uniform float uEdgeWeight;
         uniform int uGroupRowOffset;
 
-        shared int histCount[BINS * LANES];
-        shared int histFlatDepth[BINS * LANES];
-        shared int histEdgeDepth[BINS * LANES];
-        shared float rangeWeight[256];
-        shared uint segmentFailed[8];
+        shared int histCount[2 * LAYER_SLOTS];
+        shared int histFlatDepth[2 * LAYER_SLOTS];
+        shared int histEdgeDepth[2 * LAYER_SLOTS];
+        shared float rangeWeight[BINS];
+        shared uint segmentFailed[SEGMENTS_PER_GROUP];
 
         ivec2 size;
         int lane;
 
-        void addRow(int column, int row, int layer, int low, int direction) {
+        void addSample(int slot, uint depthBits, bool isFlat, int direction) {
+            float depth = unpackHalf2x16(depthBits).x;
+            int quantized = direction * int(round(depth * DEPTH_SCALE));
+            if (isFlat) {
+                histCount[slot] += direction;
+                histFlatDepth[slot] += quantized;
+            } else {
+                histCount[slot] += direction * EDGE_COUNT;
+                histEdgeDepth[slot] += quantized;
+            }
+        }
+
+        void addRow(int column, int row, ivec2 low, int direction) {
             int y = clamp(row, 0, size.y - 1);
             for (int dx = -RADIUS; dx <= RADIUS; dx++) {
                 uvec4 meta = imageLoad(uMetaImage, ivec2(clamp(column + dx, 0, size.x - 1), y));
-                int slot = (int((meta.x >> uint(8 * layer)) & 255u) - low) * LANES + lane;
-                float depth = unpackHalf2x16(layer == 0 ? meta.z : meta.w).x;
-                int quantized = direction * int(round(depth * DEPTH_SCALE));
-                if (((meta.y >> uint(layer)) & 1u) != 0u) {
-                    histCount[slot] += direction;
-                    histFlatDepth[slot] += quantized;
-                } else {
-                    histCount[slot] += direction * EDGE_COUNT;
-                    histEdgeDepth[slot] += quantized;
-                }
+                int subjectSlot = (int(meta.x & 255u) - low.x) * LANES + lane;
+                int otherSlot = (int(meta.x >> 8) - low.y) * LANES + lane + LAYER_SLOTS;
+                addSample(subjectSlot, meta.z, (meta.y & 1u) != 0u, direction);
+                addSample(otherSlot, meta.w, (meta.y & 2u) != 0u, direction);
             }
         }
 
@@ -568,15 +646,15 @@ internal object BokehShaders {
             return float(count & 65535) + uEdgeWeight * float(count >> 16);
         }
 
-        float median(int low, int centerBin) {
+        float median(int base, int low, int binCount, int centerBin) {
             float total = 0.0;
-            for (int i = 0; i < BINS; i++) {
-                total += vote(i * LANES + lane) * rangeWeight[abs(low + i - centerBin)];
+            for (int i = 0; i < binCount; i++) {
+                total += vote(base + i * LANES) * rangeWeight[abs(low + i - centerBin)];
             }
             float halfTotal = 0.5 * total;
             float below = 0.0;
-            for (int i = 0; i < BINS; i++) {
-                int slot = i * LANES + lane;
+            for (int i = 0; i < binCount; i++) {
+                int slot = base + i * LANES;
                 float binVote = vote(slot);
                 below += binVote * rangeWeight[abs(low + i - centerBin)];
                 if (below > halfTotal) {
@@ -585,8 +663,8 @@ internal object BokehShaders {
                 }
             }
             // No bin reaching half the vote leaves the last bin, as the radix search does.
-            int lastSlot = (255 - low) * LANES + lane;
-            if (255 - low < BINS && vote(lastSlot) > 0.0) {
+            int lastSlot = base + (255 - low) * LANES;
+            if (255 - low < binCount && vote(lastSlot) > 0.0) {
                 return (float(histFlatDepth[lastSlot]) + uEdgeWeight * float(histEdgeDepth[lastSlot])) /
                     (DEPTH_SCALE * vote(lastSlot));
             }
@@ -596,18 +674,21 @@ internal object BokehShaders {
         void main() {
             size = imageSize(uMetaImage);
             lane = int(gl_LocalInvocationIndex);
-            for (int i = lane; i < 256; i += LANES) {
-                rangeWeight[i] = exp(-float(i * i) / (2.0 * uRangeSigmaBins * uRangeSigmaBins));
+            // The center and every voted bin of a sliding segment are within the same 16-bin span.
+            if (lane < BINS) {
+                rangeWeight[lane] = exp(-float(lane * lane) / (2.0 * uRangeSigmaBins * uRangeSigmaBins));
             }
             int segment = int(gl_LocalInvocationID.y);
             if (gl_LocalInvocationID.x == 0u) segmentFailed[segment] = 0u;
             barrier();
 
             int column = int(gl_GlobalInvocationID.x);
-            int firstRow = ((int(gl_WorkGroupID.y) + uGroupRowOffset) * 8 + segment) * SEGMENT;
+            int firstRow = (uGroupRowOffset * SEGMENTS_PER_BAND
+                + int(gl_WorkGroupID.y) * SEGMENTS_PER_GROUP + segment) * SEGMENT;
             bool inBounds = column < size.x && firstRow < size.y;
             int endRow = min(firstRow + SEGMENT, size.y);
             ivec2 low = ivec2(0);
+            ivec2 binCount = ivec2(0);
             if (inBounds) {
                 int firstChunk = max(firstRow - RADIUS, 0) / 8;
                 int lastChunk = min(endRow - 1 + RADIUS, size.y - 1) / 8;
@@ -625,6 +706,7 @@ internal object BokehShaders {
                     atomicOr(segmentFailed[segment], 1u);
                 }
                 low = ivec2(minBin);
+                binCount = ivec2(maxBin - minBin) + 1;
             }
             barrier();
 
@@ -640,33 +722,29 @@ internal object BokehShaders {
             }
             if (!inBounds) return;
 
-            float subject[SEGMENT];
             for (int layer = 0; layer < 2; layer++) {
-                int layerLow = low[layer];
-                for (int i = 0; i < BINS; i++) {
-                    int slot = i * LANES + lane;
+                // The covered chunks bound every histogram entry in this segment.
+                for (int i = 0; i < binCount[layer]; i++) {
+                    int slot = i * LANES + lane + layer * LAYER_SLOTS;
                     histCount[slot] = 0;
                     histFlatDepth[slot] = 0;
                     histEdgeDepth[slot] = 0;
                 }
-                for (int row = firstRow - RADIUS; row <= firstRow + RADIUS; row++) {
-                    addRow(column, row, layer, layerLow, 1);
-                }
-                for (int row = firstRow; row < endRow; row++) {
-                    uvec4 meta = imageLoad(uMetaImage, ivec2(column, row));
-                    float filtered = median(layerLow, int((meta.x >> uint(8 * layer)) & 255u));
-                    if (layer == 0) {
-                        subject[row - firstRow] = filtered;
-                    } else {
-                        vec4 center = texelFetch(uDepthTexture, ivec2(column, row), 0);
-                        float subjectDepth = subject[row - firstRow];
-                        imageStore(uLayerImage, ivec2(column, row),
-                            vec4(mix(filtered, subjectDepth, center.a), subjectDepth, filtered, center.a));
-                    }
-                    if (row + 1 < endRow) {
-                        addRow(column, row - RADIUS, layer, layerLow, -1);
-                        addRow(column, row + RADIUS + 1, layer, layerLow, 1);
-                    }
+            }
+            for (int row = firstRow - RADIUS; row <= firstRow + RADIUS; row++) {
+                addRow(column, row, low, 1);
+            }
+            for (int row = firstRow; row < endRow; row++) {
+                ivec2 pixel = ivec2(column, row);
+                uint centerBins = imageLoad(uMetaImage, pixel).x;
+                float subjectDepth = median(lane, low.x, binCount.x, int(centerBins & 255u));
+                float otherDepth = median(lane + LAYER_SLOTS, low.y, binCount.y, int(centerBins >> 8));
+                float coverage = texelFetch(uDepthTexture, pixel, 0).a;
+                imageStore(uLayerImage, pixel,
+                    vec4(mix(otherDepth, subjectDepth, coverage), subjectDepth, otherDepth, coverage));
+                if (row + 1 < endRow) {
+                    addRow(column, row - RADIUS, low, -1);
+                    addRow(column, row + RADIUS + 1, low, 1);
                 }
             }
         }
@@ -676,7 +754,7 @@ internal object BokehShaders {
     /**
      * Per-pixel weighted median of the tiles listed by the sliding pass, one
      * 8x8 work group per listed tile. The window radius is compiled in, sizing
-     * the shared tile to the window; the three window passes per layer only
+     * the shared tile to the window; the two window passes per layer only
      * read shared memory. The radix counters are per invocation, lane-minor in
      * shared memory; shared memory stays within the GLES 3.1 minimum of 16 KiB
      * at [LAYER_MEDIAN_MAX_RADIUS].
@@ -694,12 +772,13 @@ internal object BokehShaders {
         const int TILE = 8 + 2 * RADIUS;
         const int LANES = 64;
         const int RADIX = 16;
-        // Per tile sample: G, B depth and bins / flatness (bits 0-7 G bin, 8-15 B bin, 16 G flat, 17 B flat).
-        shared vec2 tileDepth[TILE * TILE];
+        // Pack G/B half depths into one word. Metadata holds bins and flatness (8 + 8 + 1 + 1 bits).
+        shared uint tileDepth[TILE * TILE];
         shared uint tileMeta[TILE * TILE];
         shared float rangeWeight[256];
         // Radix counters of each invocation at [digit * LANES + lane].
         shared float radixWeight[RADIX * LANES];
+        shared float fineValue[RADIX * LANES];
 
         layout(rgba16ui, binding = 1) readonly uniform highp uimage2D uMetaImage;
         layout(rgba16f, binding = 0) writeonly uniform highp image2D uLayerImage;
@@ -752,15 +831,23 @@ internal object BokehShaders {
                 below = next;
             }
 
-            // Fine digit inside the coarse bin.
-            for (int d = 0; d < RADIX; d++) radixWeight[d * LANES + lane] = 0.0;
+            // Accumulate each fine bin's vote and weighted depth in the same sample order.
+            for (int d = 0; d < RADIX; d++) {
+                int slot = d * LANES + lane;
+                radixWeight[slot] = 0.0;
+                fineValue[slot] = 0.0;
+            }
             for (int y = -RADIUS; y <= RADIUS; y++) {
                 int row = (local.y + y) * TILE + local.x;
                 for (int x = -RADIUS; x <= RADIUS; x++) {
                     uint meta = tileMeta[row + x];
                     int b = sampleBin(meta, layer);
                     if ((b >> 4) == coarse) {
-                        radixWeight[(b & 15) * LANES + lane] += sampleWeight(meta, layer, b, centerBin);
+                        int slot = (b & 15) * LANES + lane;
+                        float w = sampleWeight(meta, layer, b, centerBin);
+                        float depth = unpackHalf2x16(tileDepth[row + x])[layer];
+                        radixWeight[slot] += w;
+                        fineValue[slot] += w * depth;
                     }
                 }
             }
@@ -770,23 +857,9 @@ internal object BokehShaders {
                 below += radixWeight[d * LANES + lane];
                 if (below > halfTotal) { fine = d; break; }
             }
-            int medianBin = coarse * RADIX + fine;
-
-            float binWeight = 0.0;
-            float binValue = 0.0;
-            for (int y = -RADIUS; y <= RADIUS; y++) {
-                int row = (local.y + y) * TILE + local.x;
-                for (int x = -RADIUS; x <= RADIUS; x++) {
-                    uint meta = tileMeta[row + x];
-                    int b = sampleBin(meta, layer);
-                    if (b == medianBin) {
-                        float w = sampleWeight(meta, layer, b, centerBin);
-                        binWeight += w;
-                        binValue += w * tileDepth[row + x][layer];
-                    }
-                }
-            }
-            return binWeight > 0.0 ? binValue / binWeight : float(medianBin) / 255.0;
+            int slot = fine * LANES + lane;
+            float binWeight = radixWeight[slot];
+            return binWeight > 0.0 ? fineValue[slot] / binWeight : float(coarse * RADIX + fine) / 255.0;
         }
 
         void main() {
@@ -798,7 +871,7 @@ internal object BokehShaders {
             for (int i = lane; i < TILE * TILE; i += LANES) {
                 ivec2 pixel = clamp(origin + ivec2(i % TILE, i / TILE), ivec2(0), size - 1);
                 uvec4 meta = imageLoad(uMetaImage, pixel);
-                tileDepth[i] = vec2(unpackHalf2x16(meta.z).x, unpackHalf2x16(meta.w).x);
+                tileDepth[i] = meta.z | (meta.w << 16);
                 tileMeta[i] = meta.x | (meta.y << 16);
             }
             for (int i = lane; i < 256; i += LANES) {
@@ -826,8 +899,6 @@ internal object BokehShaders {
 
     /** Source radiance limit that keeps the fixed-point gradient sums inside int32. */
     const val MAX_SCATTER_RADIANCE = 16.0f
-
-    const val HISTOGRAM_BINS = 301
 
     private val LINEAR_FUNCTIONS = """
         uniform int uLinearInput;
@@ -1092,30 +1163,62 @@ internal object BokehShaders {
         }
     """.trimIndent()
 
-    /** Near / far radius histograms (floor and ceil bins) of every weighted layer, as `sub_2F35938` builds them. */
-    val HISTOGRAM_COMPUTE_SHADER = """#version 310 es
+    /** Near/far band occupancy of each eight-row block in a splat domain. */
+    val BAND_COVERAGE_COMPUTE_SHADER = """#version 310 es
         precision highp float;
         precision highp int;
         precision highp sampler2D;
-        layout(local_size_x = 8, local_size_y = 8) in;
+        layout(local_size_x = ${GlesComputeWorkGroup.LINEAR_SIZE}) in;
 
-        layout(std430, binding = 0) buffer Histogram { uint bins[]; };
+        layout(std430, binding = 0) writeonly buffer BandRows { uint rowMasks[]; };
         uniform sampler2D uCocTexture;
         uniform float uMaxRadius;
+        uniform ivec3 uFirstBin;
+        uniform ivec3 uLastBin;
+        uniform uint uRowOffset;
+
+        const int LANES = ${GlesComputeWorkGroup.LINEAR_SIZE};
+        const int ROWS = ${GlesComputeWorkGroup.IMAGE_TILE_SIZE};
+        const int COLUMNS = LANES / ROWS;
+        const uint ALL_BANDS = (1u << ${2 * LensBlurLayout.BAND_COUNT}u) - 1u;
+        shared uint laneMasks[LANES];
+        shared uint columnMasks[COLUMNS];
+
+        uint layerBands(float coc) {
+            float radius = min(abs(coc) * uMaxRadius, ${LensBlurLayout.MAX_RADIUS_BIN}.0);
+            // floor(r) <= last and ceil(r) >= first, expressed as strict comparisons.
+            uvec3 first = uvec3(greaterThan(vec3(radius), vec3(uFirstBin) - 1.0));
+            uvec3 last = uvec3(lessThan(vec3(radius), vec3(uLastBin) + 1.0));
+            uvec3 valid = uvec3(lessThanEqual(uFirstBin, uLastBin));
+            uvec3 bits = first & last & valid;
+            uint mask = bits.x | (bits.y << 1u) | (bits.z << 2u);
+            return coc < 0.0 ? mask : mask << ${LensBlurLayout.BAND_COUNT}u;
+        }
 
         void main() {
+            int lane = int(gl_LocalInvocationIndex);
             ivec2 size = textureSize(uCocTexture, 0);
-            ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-            if (pixel.x >= size.x || pixel.y >= size.y) return;
-            vec4 cocs = texelFetch(uCocTexture, pixel, 0);
-            for (int layer = 0; layer < 2; layer++) {
-                float layerWeight = layer == 0 ? cocs.b : 1.0 - cocs.b;
-                if (layerWeight <= 0.0) continue;
-                float coc = layer == 0 ? cocs.r : cocs.g;
-                float radius = min(abs(coc) * uMaxRadius, float($HISTOGRAM_BINS - 1));
-                int side = coc < 0.0 ? 0 : $HISTOGRAM_BINS;
-                atomicAdd(bins[side + int(floor(radius))], 1u);
-                atomicAdd(bins[side + int(ceil(radius))], 1u);
+            int y = int(gl_WorkGroupID.y) * ROWS + lane / COLUMNS;
+            uint mask = 0u;
+            if (y < size.y) {
+                for (int x = lane % COLUMNS; x < size.x && mask != ALL_BANDS; x += COLUMNS) {
+                    vec4 cocs = texelFetch(uCocTexture, ivec2(x, y), 0);
+                    if (cocs.b > 0.0) mask |= layerBands(cocs.r);
+                    if (cocs.b < 1.0) mask |= layerBands(cocs.g);
+                }
+            }
+            laneMasks[lane] = mask;
+            barrier();
+            if (lane < COLUMNS) {
+                uint columnMask = 0u;
+                for (int row = 0; row < ROWS; row++) columnMask |= laneMasks[lane + row * COLUMNS];
+                columnMasks[lane] = columnMask;
+            }
+            barrier();
+            if (lane == 0) {
+                uint groupMask = 0u;
+                for (int column = 0; column < COLUMNS; column++) groupMask |= columnMasks[column];
+                rowMasks[uRowOffset + gl_WorkGroupID.y] = groupMask;
             }
         }
     """.trimIndent()
@@ -1296,13 +1399,22 @@ internal object BokehShaders {
             return mix(linear, background.rgb / background.a, clamp(membership, 0.0, 1.0));
         }
 
-        void scatterLayer(int x, int y, float coc, float layerWeight, vec3 baseColor, float guide) {
-            if ((coc < 0.0) != (uNearField != 0)) return;
-            float radius = abs(coc) * uMaxRadius;
-            float weight = layerWeight * lensTent(uBandTent, radius) * lensTent(uDomainTent, radius);
-            if (weight <= 0.0) return;
+        float scatterWeight(float coc, float layerWeight, float radius) {
+            if ((coc < 0.0) != (uNearField != 0)) return 0.0;
+            return layerWeight * lensTent(uBandTent, radius) * lensTent(uDomainTent, radius);
+        }
 
+        void scatterLayer(int x, int y, float radius, float weight, vec3 baseColor, float guide) {
             float domainRadius = radius * uDomainScale;
+            float low = 0.4 + 0.45 * (1.0 - uHighlightsBoost);
+            float boostRamp = clamp((radius - 0.5 * uBoostRadius) / (0.5 * uBoostRadius), 0.0, 1.0);
+            vec3 color = baseColor * (1.0 + 5.0 * uHighlightsBoost * smoothstep(low, 1.0, guide) * boostRamp);
+            color = min(color, vec3($MAX_SCATTER_RADIANCE));
+            if (uStyle != 0 && domainRadius >= MIN_PUPIL_RADIUS) {
+                scatterPupil(x, y, domainRadius, color, weight);
+                return;
+            }
+
             int psfCount = psf[0];
             int maxIntegerRadius = psf[1];
             int integerRadius = int(floor(domainRadius));
@@ -1316,16 +1428,6 @@ internal object BokehShaders {
             int halfSize = psf[header];
             int rowTable = psf[header + 1];
             int entryBase = psf[header + 2];
-
-            float low = 0.4 + 0.45 * (1.0 - uHighlightsBoost);
-            float boostRamp = clamp((radius - 0.5 * uBoostRadius) / (0.5 * uBoostRadius), 0.0, 1.0);
-            vec3 color = baseColor * (1.0 + 5.0 * uHighlightsBoost * smoothstep(low, 1.0, guide) * boostRamp);
-            color = min(color, vec3($MAX_SCATTER_RADIANCE));
-            if (uStyle != 0 && domainRadius >= MIN_PUPIL_RADIUS) {
-                scatterPupil(x, y, domainRadius, color, weight);
-                return;
-            }
-
             int rowFirst = max(-halfSize, uStripRows.x - y);
             int rowLast = min(halfSize, uStripRows.y - 1 - y);
             float catEye = uCatEyeAmount * clamp((radius / uRadiusScale - 4.0) * 0.25, 0.0, 1.0);
@@ -1377,21 +1479,27 @@ internal object BokehShaders {
             int y = uSourceRow + int(gl_GlobalInvocationID.y);
             if (x >= uDomainSize.x || y >= uDomainSize.y) return;
             vec4 cocs = texelFetch(uCocTexture, ivec2(x, y), 0);
+            vec2 radii = abs(cocs.rg) * uMaxRadius;
+            float subjectWeight = scatterWeight(cocs.r, cocs.b, radii.x);
+            float otherWeight = scatterWeight(cocs.g, 1.0 - cocs.b, radii.y);
+            // Opposite fields and inactive tents contribute no deltas.
+            if (subjectWeight <= 0.0 && otherWeight <= 0.0) return;
+
             vec2 uv = (vec2(x, y) + 0.5) / vec2(uDomainSize);
             vec3 color = toLinear(textureLod(uInputTexture, uv, uColorLod).rgb);
-            float guide = min(lstar(clamp(luminance(color), 0.0, 1.0)),
-                textureLod(uGuideTexture, uv, 0.0).r * uGuideScale);
+            float guideLimit = textureLod(uGuideTexture, uv, 0.0).r * uGuideScale;
+            float guide = min(lstar(clamp(luminance(color), 0.0, 1.0)), guideLimit);
             // Layered depth: each surface is scattered with its matte as weight.
-            scatterLayer(x, y, cocs.r, cocs.b, color, guide);
+            if (subjectWeight > 0.0) scatterLayer(x, y, radii.x, subjectWeight, color, guide);
+            if (otherWeight <= 0.0) return;
             if (uStyle == 2) {
                 vec3 background = removeBubbleSource(color, uv);
                 if (background != color) {
-                    guide = min(lstar(clamp(luminance(background), 0.0, 1.0)),
-                        textureLod(uGuideTexture, uv, 0.0).r * uGuideScale);
+                    guide = min(lstar(clamp(luminance(background), 0.0, 1.0)), guideLimit);
                     color = background;
                 }
             }
-            scatterLayer(x, y, cocs.g, 1.0 - cocs.b, color, guide);
+            scatterLayer(x, y, radii.y, otherWeight, color, guide);
         }
     """.trimIndent()
 

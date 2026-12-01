@@ -26,8 +26,8 @@ internal object BokehStyleShaders {
     /** Pupil warp of the soap-bubble background (mild mechanical vignetting). */
     val BUBBLE_PUPIL_WARP = floatArrayOf(0.78f, 1.02f, 0.03f)
 
-    /** CPU 高光判定副本：R=非主体视差，G=主体 mask；渲染仍使用 RGBA16F 分层数据。 */
-    val DEPTH_READBACK_FRAGMENT_SHADER = """#version 300 es
+    /** Quantizes non-subject disparity and subject coverage at the raster's interpolated UVs. */
+    val DEPTH_CLASSIFICATION_FRAGMENT_SHADER = """#version 300 es
         precision highp float;
         in vec2 vTexCoord;
         out vec4 fragColor;
@@ -114,8 +114,10 @@ internal object BokehStyleShaders {
 
         const float LENS_GAMMA = 2.2;
         const float MIN_HIGHLIGHT_CORE_RADIUS_PIXELS = 2.5;
-        const float MIN_HIGHLIGHT_CORE_DIRECTION_COUNT = 12.0;
-        const vec2 PROBE_DIRECTIONS[16] = vec2[](
+        const float CORE_DEPTH_REJECTION_THRESHOLD = 0.10;
+        const int PROBE_DIRECTION_COUNT = 16;
+        const int MIN_HIGHLIGHT_CORE_DIRECTION_COUNT = 12;
+        const vec2 PROBE_DIRECTIONS[PROBE_DIRECTION_COUNT] = vec2[](
             vec2( 1.0,  0.0),
             vec2( 0.92387953,  0.38268343),
             vec2( 0.70710678,  0.70710678),
@@ -179,7 +181,7 @@ internal object BokehStyleShaders {
             }
 
             bool allRingSamplesAreDarker = true;
-            for (int i = 0; i < 16; i++) {
+            for (int i = 0; i < PROBE_DIRECTION_COUNT; i++) {
                 vec2 ringUV = centerUV +
                     PROBE_DIRECTIONS[i] * ringProbeRadius * uTexelSize;
                 vec3 ringLinear = toLinear(
@@ -199,16 +201,20 @@ internal object BokehStyleShaders {
                 maxRingLuma = max(maxRingLuma, ringLuma);
                 ringBrightnessMoment += PROBE_DIRECTIONS[i] * ringLuma;
             }
-            surroundLinear *= 1.0 / 16.0;
+            surroundLinear *= 1.0 / float(PROBE_DIRECTION_COUNT);
             return allRingSamplesAreDarker ? 1 : 0;
         }
 
         void main() {
             vec2 depthUV = vTexCoord;
             vec4 centerLayers = sampleBokehLayers(depthUV);
+            if (centerLayers.a > 0.01) {
+                fragColor = vec4(0.0);
+                return;
+            }
             float centerDepth = centerLayers.b;
             float coc = computeCoc(centerDepth);
-            if (coc < 1.5 || centerLayers.a > 0.01) {
+            if (coc < 1.5) {
                 fragColor = vec4(0.0);
                 return;
             }
@@ -269,33 +275,38 @@ internal object BokehStyleShaders {
                 return;
             }
 
-            // Validate source footprint in the input image, independently from
-            // the compact classifier response area. A single hot/bright pixel
-            // has a dark core neighborhood and must never become a bokeh disc.
             float surroundLuma = luminance(surroundLinear);
+            float contrast = max(centerLuma - surroundLuma, 0.0);
+            if (contrast <= uMinNeighborhoodLumaDifference) {
+                fragColor = vec4(0.0);
+                return;
+            }
+
+            // A single bright pixel has a dark core neighborhood. Check the
+            // source footprint independently of the classifier response area.
             float coreBrightnessThreshold = mix(
                 surroundLuma,
                 centerLuma,
                 0.35
             );
-            float brightCoreSampleCount = 0.0;
-            for (int i = 0; i < 16; i++) {
+            int brightCoreSampleCount = 0;
+            for (int i = 0; i < PROBE_DIRECTION_COUNT; i++) {
                 vec2 coreUV = vTexCoord + PROBE_DIRECTIONS[i]
                     * MIN_HIGHLIGHT_CORE_RADIUS_PIXELS * uTexelSize;
                 float coreLuma = luminance(toLinear(
                     textureLod(uInputTexture, coreUV, 0.0).rgb
                 ));
                 if (coreLuma >= coreBrightnessThreshold) {
-                    brightCoreSampleCount += 1.0;
+                    brightCoreSampleCount++;
+                    if (brightCoreSampleCount == MIN_HIGHLIGHT_CORE_DIRECTION_COUNT) break;
+                } else if (brightCoreSampleCount + (PROBE_DIRECTION_COUNT - i - 1) < MIN_HIGHLIGHT_CORE_DIRECTION_COUNT) {
+                    fragColor = vec4(0.0);
+                    return;
                 }
-            }
-            if (brightCoreSampleCount < MIN_HIGHLIGHT_CORE_DIRECTION_COUNT) {
-                fragColor = vec4(0.0);
-                return;
             }
 
             float maximumCoreDepthDelta = 0.0;
-            for (int i = 0; i < 16; i++) {
+            for (int i = 0; i < PROBE_DIRECTION_COUNT; i++) {
                 vec2 coreDepthUV = clamp(
                     depthUV + PROBE_DIRECTIONS[i]
                         * MIN_HIGHLIGHT_CORE_RADIUS_PIXELS * uTexelSize,
@@ -312,14 +323,17 @@ internal object BokehStyleShaders {
                     maximumCoreDepthDelta,
                     abs(coreDepth - centerDepth)
                 );
+                if (maximumCoreDepthDelta >= CORE_DEPTH_REJECTION_THRESHOLD) {
+                    fragColor = vec4(0.0);
+                    return;
+                }
             }
             float depthCoherenceGate = 1.0 - smoothstep(
                 0.035,
-                0.10,
+                CORE_DEPTH_REJECTION_THRESHOLD,
                 maximumCoreDepthDelta
             );
 
-            float contrast = max(centerLuma - surroundLuma, 0.0);
             float relativeContrast = contrast / max(centerLuma, 0.06);
             float neighborhoodContrastGate = smoothstep(
                 uMinNeighborhoodLumaDifference,
@@ -350,7 +364,7 @@ internal object BokehStyleShaders {
             // region instead of many overlapping PSF emitters.
             float peakDominance = centerLuma - maxRingLuma;
             float localMaximumGate = smoothstep(0.0, 0.05, peakDominance);
-            float normalizedMoment = length(ringBrightnessMoment / 16.0)
+            float normalizedMoment = length(ringBrightnessMoment / float(PROBE_DIRECTION_COUNT))
                 / max(centerLuma, 0.06);
             float centerednessGate = 1.0 - smoothstep(
                 0.05,
@@ -473,12 +487,21 @@ internal object BokehStyleShaders {
 
         void main() {
             vec4 layers = sampleBokehLayers(vTexCoord);
+            if (layers.a >= 0.01) {
+                fragColor = vec4(0.0);
+                return;
+            }
+            float depthGate = smoothstep(
+                uMinBubbleDepthGap,
+                uMinBubbleDepthGap + 0.12,
+                behindFocusGap(layers.b)
+            );
+            if (depthGate <= 0.0) {
+                fragColor = vec4(0.0);
+                return;
+            }
             float coc = computeCoc(layers.b);
-            float defocusGate = smoothstep(
-                    uMinBubbleDepthGap,
-                    uMinBubbleDepthGap + 0.12,
-                    behindFocusGap(layers.b)
-                )
+            float defocusGate = depthGate
                 * smoothstep(uMinCocPixels, uMinCocPixels * 1.35, coc)
                 * (1.0 - smoothstep(0.0, 0.01, layers.a));
             if (defocusGate <= 0.0) {
@@ -487,6 +510,11 @@ internal object BokehStyleShaders {
             }
 
             vec3 color = toLinear(textureLod(uInputTexture, vTexCoord, uSourceLod).rgb);
+            float sourceLuma = luminance(color);
+            if (sourceLuma <= MIN_SOURCE_LUMA) {
+                fragColor = vec4(0.0);
+                return;
+            }
             vec3 background = toLinear(
                 textureLod(uInputTexture, vTexCoord, uBackgroundLod).rgb
             );
@@ -500,7 +528,6 @@ internal object BokehStyleShaders {
             }
             background *= 1.0 / 9.0;
 
-            float sourceLuma = luminance(color);
             float backgroundLuma = luminance(background);
             float excess = sourceLuma - backgroundLuma;
             float relativeExcess = excess / max(backgroundLuma, 0.02);
