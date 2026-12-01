@@ -96,6 +96,7 @@ internal class RawPreviewDemosaicGl {
     private var lastShadingWidth = 0
     private var lastShadingHeight = 0
     private var packedShadingMap: ShortBuffer? = null
+    private var rejectedBlackLevelOverrideBits: Int? = null
 
     /** Borrows a layout-validated [image] for the synchronous upload. The caller closes it. */
     fun render(
@@ -104,6 +105,7 @@ internal class RawPreviewDemosaicGl {
         characteristics: CameraCharacteristics,
         maxLongEdge: Int = 1280,
         cfaPatternOverride: Int? = null,
+        blackLevelOverride: Float? = null,
         streamAspectRatio: Float? = null,
         rawBlackBorderCrop: RawBlackBorderCrop? = null,
         exposureCompensationEv: Float = 0f,
@@ -146,7 +148,8 @@ internal class RawPreviewDemosaicGl {
             val inputHeight = height.coerceAtMost(maxTextureSize)
             if (inputRegion.width() > inputWidth || inputRegion.height() > inputHeight) return null
             val metadata = resolveMetadata(
-                width, height, format, characteristics, result, cfaPatternOverride, exposureCompensationEv,
+                width, height, format, characteristics, result, cfaPatternOverride, blackLevelOverride,
+                exposureCompensationEv,
             )
             if (metadata.blackLevel.any { !it.isFinite() || it >= metadata.whiteLevel }) return null
 
@@ -197,27 +200,43 @@ internal class RawPreviewDemosaicGl {
         characteristics: CameraCharacteristics,
         result: CaptureResult,
         cfaPatternOverride: Int?,
+        blackLevelOverride: Float?,
         exposureCompensationEv: Float,
     ): RawMetadata {
         val metadata = RawMetadata.create(
             width, height, characteristics, result, colorSpace = ColorSpace.ProPhoto, sourceFormat = format,
             captureExposureCompensationEv = exposureCompensationEv,
-        ).copy(
+        )
+        val white = result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
+            ?.takeIf { format == ImageFormat.RAW_SENSOR }
+            ?.takeIf { it > 0 }?.toFloat() ?: metadata.whiteLevel
+        val validOverride = blackLevelOverride?.takeIf { it.isFinite() && it >= 0f && it < white }
+        val rejectedOverrideBits = blackLevelOverride?.takeIf { validOverride == null }?.toBits()
+        if (rejectedOverrideBits != rejectedBlackLevelOverrideBits) {
+            rejectedBlackLevelOverrideBits = rejectedOverrideBits
+            if (rejectedOverrideBits != null) {
+                PLog.w(TAG, "RAW preview black level override $blackLevelOverride is outside [0, $white)")
+            }
+        }
+        val cfa = cfaPatternOverride ?: metadata.cfaPattern
+        val black = when {
+            validOverride != null -> FloatArray(4) { validOverride }
+            cfa == metadata.cfaPattern -> metadata.blackLevel
+            else -> {
+                val originalOffsets = CFA_OFFSETS[metadata.cfaPattern]
+                val offsets = CFA_OFFSETS[cfa]
+                FloatArray(4) { channel -> metadata.blackLevel[originalOffsets.indexOf(offsets[channel])] }
+            }
+        }
+        return metadata.copy(
+            cfaPattern = cfa,
+            blackLevel = black,
+            whiteLevel = white,
             postRawSensitivityBoost = 1f,
             baselineExposure = DngBaselineExposure.fromPostRawSensitivityBoost(
                 result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST),
             ),
         )
-        val white = result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
-            ?.takeIf { format == ImageFormat.RAW_SENSOR }
-            ?.takeIf { it > 0 }?.toFloat() ?: metadata.whiteLevel
-        if (cfaPatternOverride == null || cfaPatternOverride == metadata.cfaPattern) {
-            return if (white == metadata.whiteLevel) metadata else metadata.copy(whiteLevel = white)
-        }
-        val originalOffsets = CFA_OFFSETS[metadata.cfaPattern]
-        val overrides = CFA_OFFSETS[cfaPatternOverride]
-        val black = FloatArray(4) { channel -> metadata.blackLevel[originalOffsets.indexOf(overrides[channel])] }
-        return metadata.copy(whiteLevel = white, cfaPattern = cfaPatternOverride, blackLevel = black)
     }
 
     private fun resolveCrop(
@@ -441,6 +460,7 @@ internal class RawPreviewDemosaicGl {
         lastShadingWidth = 0
         lastShadingHeight = 0
         packedShadingMap = null
+        rejectedBlackLevelOverrideBits = null
     }
 
     companion object {

@@ -13,6 +13,7 @@ internal class PreviewRawFrame(
     val sessionGeneration: Long,
     val cameraId: String,
     val cfaPatternOverride: Int?,
+    val blackLevelOverride: Float?,
     val rawBlackBorderCrop: RawBlackBorderCrop?,
     val exposureCompensationEv: Float,
 ) : AutoCloseable {

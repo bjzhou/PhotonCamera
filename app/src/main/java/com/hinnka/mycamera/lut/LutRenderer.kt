@@ -1671,6 +1671,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         } else null
         val source = rawPreviewDemosaic.render(
             raw.image.image, raw.result, raw.characteristics, cfaPatternOverride = raw.cfaPatternOverride,
+            blackLevelOverride = raw.blackLevelOverride,
             streamAspectRatio = stabilizationAspect,
             rawBlackBorderCrop = raw.rawBlackBorderCrop,
             exposureCompensationEv = raw.exposureCompensationEv,

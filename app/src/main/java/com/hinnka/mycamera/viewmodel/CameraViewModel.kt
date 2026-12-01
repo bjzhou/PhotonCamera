@@ -2117,6 +2117,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
                 cameraController.setUseMultipleExposure(prefs.useMultipleExposure)
                 cameraController.setRawCfaCorrectionModes(prefs.rawCfaCorrectionModes)
+                cameraController.setRawPreviewBlackLevelOverrides(prefs.rawBlackLevelModes, prefs.rawCustomBlackLevels)
                 cameraController.setMultiFrameOutputScale(
                     resolveMultiFrameOutputScale(
                         useJpgMax = prefs.effectiveUseJpgMax,
@@ -2146,6 +2147,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 defaultLut?.let { applyLut(CameraLookSelection(it.id)) }
             }
 
+            syncPreference({ it.rawBlackLevelModes to it.rawCustomBlackLevels }) { (modes, customLevels) ->
+                cameraController.setRawPreviewBlackLevelOverrides(modes, customLevels)
+            }
             _isInitialized.value = true
             StartupTrace.mark("CameraViewModel.isInitialized set to true")
         }

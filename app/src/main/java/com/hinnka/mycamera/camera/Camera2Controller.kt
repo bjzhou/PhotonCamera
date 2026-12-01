@@ -53,6 +53,7 @@ import com.hinnka.mycamera.stabilization.normalizeStabilizationLookahead
 import com.hinnka.mycamera.stabilization.normalizeStabilizationStrength
 import com.hinnka.mycamera.utils.DeviceUtil
 import com.hinnka.mycamera.utils.OrientationObserver
+import com.hinnka.mycamera.utils.RawProcessor
 import com.hinnka.mycamera.video.CaptureMode
 import com.hinnka.mycamera.video.VideoAspectRatio
 import com.hinnka.mycamera.video.VIDEO_AUDIO_INPUT_AUTO
@@ -275,6 +276,9 @@ class Camera2Controller(private val context: Context) {
     private var imageReader: ImageReader? = null
     val previewRawChannel = PreviewRawFrameChannel()
     private var rawPreviewReader: ImageReader? = null
+    private var rawPreviewLensId: String? = null
+    @Volatile
+    private var rawPreviewBlackLevelOverrides: Map<String, Float> = emptyMap()
     @Volatile
     private var requestedRawPreviewStream = RawPreviewStream.deviceDefault
     private var sessionRawPreviewStream = requestedRawPreviewStream
@@ -299,6 +303,7 @@ class Camera2Controller(private val context: Context) {
         val characteristics: CameraCharacteristics,
         val cameraId: String,
         val cfaPatternOverride: Int?,
+        val blackLevelOverride: Float?,
         val timestamps: List<Long>,
         val exposureCompensationEv: Float,
     )
@@ -368,6 +373,7 @@ class Camera2Controller(private val context: Context) {
             characteristics = characteristics,
             cameraId = cameraId,
             cfaPatternOverride = rawPreviewCfaOverride(state),
+            blackLevelOverride = rawPreviewLensId?.let { rawPreviewBlackLevelOverrides[it] },
             timestamps = timestamps,
             exposureCompensationEv = (compensationSteps ?: 0) * state.getExposureCompensationStep(),
         )
@@ -451,6 +457,7 @@ class Camera2Controller(private val context: Context) {
                 sessionGeneration = previewSessionGeneration,
                 cameraId = frame.cameraId,
                 cfaPatternOverride = frame.cfaPatternOverride,
+                blackLevelOverride = frame.blackLevelOverride,
                 rawBlackBorderCrop = rawPreviewBlackBorderCrop,
                 exposureCompensationEv = frame.exposureCompensationEv,
             )
@@ -509,6 +516,7 @@ class Camera2Controller(private val context: Context) {
 
     private fun clearRawPreview() {
         rawPreviewReader = null
+        rawPreviewLensId = null
         rawPreviewBlackBorderCrop = null
         rawZslRepeatingRequest = null
         rawZslCameraId = null
@@ -3711,6 +3719,7 @@ class Camera2Controller(private val context: Context) {
                 if (!supported) PLog.w(TAG, "RAW preview unavailable for the configured CFA; using preview YUV")
                 supported
             }
+        rawPreviewLensId = rawPreviewReader?.let { sessionState.currentCameraId }
         rawPreviewBlackBorderCrop = rawPreviewReader?.let {
             sessionState.getCurrentCameraInfo()
                 ?.takeIf { it.isVirtualIszLens && it.rawBlackBorderCrop.hasCrop }
@@ -8203,6 +8212,15 @@ class Camera2Controller(private val context: Context) {
 
     fun setGridOverlay(visible: Boolean, style: GridStyle) {
         _state.update { it.copy(showGrid = visible, gridStyle = style) }
+    }
+
+    internal fun setRawPreviewBlackLevelOverrides(modes: Map<String, String>, customLevels: Map<String, Float>) {
+        rawPreviewBlackLevelOverrides = buildMap {
+            for ((lensId, mode) in modes) {
+                val level = RawProcessor.resolveBlackLevelOverride(mode, customLevels[lensId]) ?: continue
+                put(lensId, level)
+            }
+        }
     }
 
     fun setRawCfaCorrectionModes(modes: Map<String, String>) {

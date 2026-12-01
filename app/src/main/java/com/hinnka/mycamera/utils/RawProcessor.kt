@@ -52,18 +52,19 @@ object RawProcessor {
         blackLevelMode: String?,
         customBlackLevel: Float?,
     ): FloatArray {
-        val overrideBlackLevel = when (blackLevelMode) {
-            "0" -> 0f
-            "16" -> 16f
-            "64" -> 64f
-            "256" -> 256f
-            "512" -> 512f
-            "Custom" -> customBlackLevel ?: 0f
-            else -> null
-        }
-        return overrideBlackLevel?.let { level ->
+        return resolveBlackLevelOverride(blackLevelMode, customBlackLevel)?.let { level ->
             FloatArray(defaultBlackLevel.size.coerceAtLeast(4)) { level }
         } ?: defaultBlackLevel.copyOf()
+    }
+
+    internal fun resolveBlackLevelOverride(mode: String?, customBlackLevel: Float?): Float? = when (mode) {
+        "0" -> 0f
+        "16" -> 16f
+        "64" -> 64f
+        "256" -> 256f
+        "512" -> 512f
+        "Custom" -> customBlackLevel ?: 0f
+        else -> null
     }
 
     fun isBlackLevelOverrideMode(blackLevelMode: String?): Boolean =
