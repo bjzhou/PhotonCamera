@@ -7,6 +7,7 @@
     <string name="flash">Lampu Kilat</string>
     <string name="timer">Timer</string>
     <string name="capture_mode_ultra_high_resolution">Ultra HD</string>
+    <string name="settings_section_ultra_high_resolution_mode">Pengaturan mode Ultra HD</string>
     <string name="camera_ultra_high_resolution_retry">Pemotretan Ultra HD tidak selesai. Tekan tombol rana lagi.</string>
     <string name="camera_ultra_high_resolution_unavailable">Ultra HD tidak tersedia untuk lensa ini. Kamera telah kembali ke resolusi standar.</string>
     <string name="histogram">Histogram</string>
@@ -325,6 +326,9 @@
     <string name="settings_jpg_multi_frame_denoise_output_scale">Skala keluaran denoise multi-frame</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_description">1x mempertahankan dimensi asli. Lebar dan tinggi hingga 2x. Hanya berlaku untuk denoise multi-frame.</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_value">%1$.2f×</string>
+    <string name="settings_hdr_plus_frame_count">Jumlah bingkai per bidikan</string>
+    <string name="settings_raw_max_default_luma_denoise">Pengurangan noise luminans</string>
+    <string name="settings_raw_max_default_chroma_denoise">Pengurangan noise warna</string>
     <string name="settings_color_palette">Palet warna</string>
     <string name="settings_color_palette_description">Tampilkan palet warna di editor untuk menyesuaikan tonalitas dan saturasi secara bersamaan.</string>
     <string name="settings_auto_rotate">Putar otomatis</string>

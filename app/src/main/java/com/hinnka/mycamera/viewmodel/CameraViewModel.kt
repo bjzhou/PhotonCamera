@@ -225,10 +225,11 @@ private fun rawProcessingMetadataProperties(
 private fun resolveCaptureSharpening(
     isRawCapture: Boolean,
     userPrefs: UserPreferences?,
-): Float = if (isRawCapture) {
-    userPrefs?.rawMaxSharpening ?: RawSharpeningDefaults.DEFAULT_STRENGTH
-} else {
-    0f
+    isUltraHighResolution: Boolean = false,
+): Float = when {
+    !isRawCapture -> 0f
+    isUltraHighResolution -> userPrefs?.ultraHighResolutionSharpening ?: RawSharpeningDefaults.DEFAULT_STRENGTH
+    else -> userPrefs?.rawMaxSharpening ?: RawSharpeningDefaults.DEFAULT_STRENGTH
 }.let(RawSharpeningDefaults::normalize)
 
 internal data class CaptureDenoiseStrengths(
@@ -239,7 +240,7 @@ internal data class CaptureDenoiseStrengths(
 )
 
 /**
- * RAW captures take the RAWmax luma / chroma strengths from the settings. A merge bakes them into
+ * RAW captures take the luma / chroma strengths configured for their mode. A merge bakes them into
  * its default denoise before the DNG is written, so its editable strengths start at 0; a single
  * frame has no default denoise, so the same strengths become its editable initial values and the
  * user-adjustment denoise applies them: MGC USER_ADJUSTMENT pass.
@@ -248,13 +249,24 @@ internal fun resolveCaptureDenoiseStrengths(
     isRawCapture: Boolean,
     isMergedCapture: Boolean,
     userPrefs: UserPreferences?,
+    isUltraHighResolution: Boolean = false,
 ): CaptureDenoiseStrengths {
     if (!isRawCapture) return CaptureDenoiseStrengths(0f, 0f, null, null)
+    val configuredLuma = if (isUltraHighResolution) {
+        userPrefs?.ultraHighResolutionNoiseReduction
+    } else {
+        userPrefs?.rawMaxNoiseReduction
+    }
+    val configuredChroma = if (isUltraHighResolution) {
+        userPrefs?.ultraHighResolutionChromaNoiseReduction
+    } else {
+        userPrefs?.rawMaxChromaNoiseReduction
+    }
     val luma = RawDenoiseDefaults.normalize(
-        userPrefs?.rawMaxNoiseReduction ?: RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH
+        configuredLuma ?: RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH
     )
     val chroma = RawDenoiseDefaults.normalize(
-        userPrefs?.rawMaxChromaNoiseReduction ?: RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH
+        configuredChroma ?: RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH
     )
     return if (isMergedCapture) {
         CaptureDenoiseStrengths(editableLuma = 0f, editableChroma = 0f, bakedLuma = luma, bakedChroma = chroma)
@@ -1894,6 +1906,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (currentCameraState.hdrPlusFrameCount != it.hdrPlusFrameCount) {
                     cameraController.setHdrPlusFrameCount(it.hdrPlusFrameCount)
                 }
+                if (currentCameraState.ultraHighResolutionFrameCount != it.ultraHighResolutionFrameCount) {
+                    cameraController.setUltraHighResolutionFrameCount(it.ultraHighResolutionFrameCount)
+                }
                 if (currentCameraState.useJpgMaxHdrComposition != it.useJpgMaxHdrComposition) {
                     cameraController.setUseJpgMaxHdrComposition(it.useJpgMaxHdrComposition)
                 }
@@ -2132,6 +2147,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 cameraController.setHdrPlusMergeMode(prefs.hdrPlusMergeMode)
                 cameraController.setHdrPlusFrameCount(prefs.hdrPlusFrameCount)
+                cameraController.setUltraHighResolutionFrameCount(prefs.ultraHighResolutionFrameCount)
                 cameraController.setUseJpgMaxHdrComposition(prefs.useJpgMaxHdrComposition)
                 cameraController.setHdrPlusBracketExposureEnabled(
                     prefs.hdrPlusBracketExposureEnabled
@@ -5193,11 +5209,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val sharpeningValue = resolveCaptureSharpening(
                 isRawCapture = isRawCapture,
                 userPrefs = userPrefs,
+                isUltraHighResolution = captureInfo.isUltraHighResolutionRaw,
             )
             val denoiseStrengths = resolveCaptureDenoiseStrengths(
                 isRawCapture = isRawCapture,
                 isMergedCapture = false,
                 userPrefs = userPrefs,
+                isUltraHighResolution = captureInfo.isUltraHighResolutionRaw,
             )
             val noiseReductionValue = denoiseStrengths.editableLuma
             val chromaNoiseReductionValue = denoiseStrengths.editableChroma
@@ -5581,11 +5599,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val sharpeningValue = resolveCaptureSharpening(
                 isRawCapture = isRawStack,
                 userPrefs = userPrefs,
+                isUltraHighResolution = captureInfo.isUltraHighResolutionRaw,
             )
             val denoiseStrengths = resolveCaptureDenoiseStrengths(
                 isRawCapture = isRawStack,
                 isMergedCapture = true,
                 userPrefs = userPrefs,
+                isUltraHighResolution = captureInfo.isUltraHighResolutionRaw,
             )
             val noiseReductionValue = denoiseStrengths.editableLuma
             val chromaNoiseReductionValue = denoiseStrengths.editableChroma

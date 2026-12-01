@@ -15,6 +15,9 @@ object MultiFrameConfig {
     const val MIN_HDR_PLUS_FRAME_COUNT = 1
     const val MIN_HDR_PLUS_BRACKET_FRAME_COUNT = 2
     const val DEFAULT_HDR_PLUS_FRAME_COUNT = 3
+    const val MIN_ULTRA_HIGH_RESOLUTION_FRAME_COUNT = 1
+    const val MAX_ULTRA_HIGH_RESOLUTION_FRAME_COUNT = 20
+    const val DEFAULT_ULTRA_HIGH_RESOLUTION_FRAME_COUNT = 3
     const val MAX_FRAME_COUNT = 20
     const val DEFAULT_HDR_PLUS_BRACKET_EXPOSURE = false
     const val MIN_OUTPUT_SCALE = 1f
@@ -44,6 +47,9 @@ object MultiFrameConfig {
     fun normalizeDenoiseFrameCount(frameCount: Int): Int {
         return frameCount.coerceIn(MIN_DENOISE_FRAME_COUNT, MAX_FRAME_COUNT)
     }
+
+    fun normalizeUltraHighResolutionFrameCount(frameCount: Int): Int =
+        frameCount.coerceIn(MIN_ULTRA_HIGH_RESOLUTION_FRAME_COUNT, MAX_ULTRA_HIGH_RESOLUTION_FRAME_COUNT)
 
     fun normalizeHdrPlusFrameCount(
         frameCount: Int,

@@ -234,6 +234,7 @@
     <string name="settings_section_quality_perf">画质与性能</string>
     <string name="settings_section_photo_mode">照片模式设置</string>
     <string name="settings_section_professional_mode">专业模式设置</string>
+    <string name="settings_section_ultra_high_resolution_mode">超清模式设置</string>
     <string name="settings_raw_preview_stream">预览流</string>
     <string name="settings_raw_preview_stream_description">普通专业模式的取景画面来源。使用 YUV 预览时仍可拍摄 RAW。</string>
     <string name="settings_professional_parameters">专业模式参数</string>

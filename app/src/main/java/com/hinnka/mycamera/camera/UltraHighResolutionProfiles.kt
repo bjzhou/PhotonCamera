@@ -80,9 +80,13 @@ internal object UltraHighResolutionProfiles {
         return findX9UltraModels.any { it.equals(model, ignoreCase = true) }
     }
 
+    private fun isXiaomi17UltraDevice(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && Xiaomi17UltraOpticalZoom.isDevice()
+
+    fun isSupportedDevice(): Boolean = isFindX9Ultra() || isXiaomi17UltraDevice()
+
     fun isXiaomi17UltraCamera(cameraId: String): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            cameraId in xiaomi17UltraLenses && Xiaomi17UltraOpticalZoom.isDevice()
+        cameraId in xiaomi17UltraLenses && isXiaomi17UltraDevice()
 
     /** [cameraId] and [characteristics] must refer to the same standalone Camera2 device. */
     fun find(cameraId: String, characteristics: CameraCharacteristics): UltraHighResolutionProfile? {

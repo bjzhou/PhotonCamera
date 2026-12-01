@@ -29,6 +29,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
             RemovedAiServicePreferencesMigration(),
             BuiltInDeviceConfigurationMigration.create(context),
             PresetPreferencesMigration(),
+            UltraHighResolutionPreferencesMigration(),
         )
     },
 )

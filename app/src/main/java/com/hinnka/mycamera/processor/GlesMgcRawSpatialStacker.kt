@@ -2200,6 +2200,8 @@ internal class GlesMgcRawSpatialStacker(
                     "alignmentDomain=signed-s16",
             )
             uploadRaw(images.first(), referenceRaw, "Sabre reference")
+            // The upload copies the pixels into GL textures. Release the camera and unpacked RAW buffers now.
+            images.first().close()
             renderSabreExtract(referenceRaw, referenceExtracted, extractedWidth, extractedHeight)
             val referenceNoise = createSabreNoiseLut(
                 referenceCalibration,
@@ -2256,6 +2258,7 @@ internal class GlesMgcRawSpatialStacker(
                     calibration.cameraRgbShotNoise,
                 )
                 uploadRaw(images[index], currentRaw, "Sabre frame $index")
+                images[index].close()
                 renderSabreExtract(currentRaw, currentExtracted, extractedWidth, extractedHeight)
                 val noiseTexture = createSabreNoiseLut(referenceCalibration, calibration)
                 renderSabreGuideAndCovariance(

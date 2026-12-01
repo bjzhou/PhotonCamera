@@ -176,6 +176,7 @@
     <string name="settings_section_quality_perf">คุณภาพของภาพและประสิทธิภาพ</string>
     <string name="settings_section_photo_mode">การตั้งค่าโหมดภาพถ่าย</string>
     <string name="settings_section_professional_mode">การตั้งค่าโหมดโปร</string>
+    <string name="settings_section_ultra_high_resolution_mode">การตั้งค่าโหมดคมชัดสูง</string>
     <string name="settings_raw_preview_stream">สตรีมภาพตัวอย่าง</string>
     <string name="settings_raw_preview_stream_description">เลือกแหล่งภาพสำหรับช่องมองภาพในโหมดโปรปกติ เมื่อใช้ภาพตัวอย่างแบบ YUV ยังถ่ายภาพ RAW ได้</string>
     <string name="preset_professional_mode_only">ใช้ได้เฉพาะในโหมดโปรเท่านั้น</string>
@@ -902,6 +903,9 @@
     <string name="settings_jpg_multi_frame_denoise_output_scale">สเกลเอาต์พุตลดนอยส์หลายเฟรม</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_description">1x คือขนาดต้นฉบับ ปรับความกว้างและความสูงได้สูงสุด 2x มีผลเฉพาะการลดนอยส์หลายเฟรม</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_value">%1$.2f×</string>
+    <string name="settings_hdr_plus_frame_count">จำนวนเฟรมที่ถ่าย</string>
+    <string name="settings_raw_max_default_luma_denoise">ลดนอยส์ด้านความสว่าง</string>
+    <string name="settings_raw_max_default_chroma_denoise">ลดนอยส์สี</string>
     <string name="settings_color_palette">จานสี</string>
     <string name="settings_color_palette_description">แสดงจานสีในหน้าแก้ไขเพื่อปรับโทนแสงและความอิ่มสีพร้อมกัน</string>
     <string name="settings_auto_rotate">หมุนอัตโนมัติ</string>

@@ -240,6 +240,7 @@
     <string name="settings_section_quality_perf">Calidad y rendimiento</string>
     <string name="settings_section_photo_mode">Ajustes del modo foto</string>
     <string name="settings_section_professional_mode">Ajustes del modo profesional</string>
+    <string name="settings_section_ultra_high_resolution_mode">Ajustes del modo Ultra HD</string>
     <string name="settings_raw_preview_stream">Flujo de vista previa</string>
     <string name="settings_raw_preview_stream_description">Fuente de imagen para el visor del modo profesional estándar. Con la vista previa YUV también puedes hacer fotos en RAW.</string>
     <string name="settings_professional_parameters">Parámetros profesionales</string>

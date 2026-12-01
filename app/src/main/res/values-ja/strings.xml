@@ -466,6 +466,7 @@
     <string name="settings_section_quality_perf">画質 &amp; パフォーマンス</string>
     <string name="settings_section_photo_mode">写真モード設定</string>
     <string name="settings_section_professional_mode">プロモード設定</string>
+    <string name="settings_section_ultra_high_resolution_mode">超高解像度モード設定</string>
     <string name="settings_raw_preview_stream">プレビューストリーム</string>
     <string name="settings_raw_preview_stream_description">通常のプロモードで使うプレビュー映像の取得元を選びます。YUV プレビューでも RAW 撮影は可能です。</string>
     <string name="settings_professional_parameters">プロパラメータ</string>

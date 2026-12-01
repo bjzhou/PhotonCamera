@@ -7,6 +7,7 @@
     <string name="flash">Blitz</string>
     <string name="timer">Timer</string>
     <string name="capture_mode_ultra_high_resolution">Ultra-HD</string>
+    <string name="settings_section_ultra_high_resolution_mode">Ultra-HD-Moduseinstellungen</string>
     <string name="camera_ultra_high_resolution_retry">Die Ultra-HD-Aufnahme wurde nicht abgeschlossen. Drücke den Auslöser erneut.</string>
     <string name="camera_ultra_high_resolution_unavailable">Ultra-HD ist für dieses Objektiv nicht verfügbar. Die Kamera verwendet wieder die Standardauflösung.</string>
     <string name="histogram">Histogramm</string>
@@ -325,6 +326,9 @@
     <string name="settings_jpg_multi_frame_denoise_output_scale">Ausgabeskalierung der Mehrbild-Rauschreduzierung</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_description">1x entspricht der Originalgröße. Breite und Höhe bis zu 2x. Gilt nur für die Mehrbild-Rauschreduzierung.</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_value">%1$.2f×</string>
+    <string name="settings_hdr_plus_frame_count">Aufnahmen pro Auslösung</string>
+    <string name="settings_raw_max_default_luma_denoise">Luminanzrauschreduzierung</string>
+    <string name="settings_raw_max_default_chroma_denoise">Farbrauschreduzierung</string>
     <string name="settings_color_palette">Farbpalette</string>
     <string name="settings_color_palette_description">Farbpalette im Editor anzeigen, um Tonwerte und Sättigung gleichzeitig anzupassen.</string>
     <string name="settings_auto_rotate">Automatisch drehen</string>

@@ -7,6 +7,7 @@
     <string name="flash">Flash</string>
     <string name="timer">Temporizador</string>
     <string name="capture_mode_ultra_high_resolution">Ultra HD</string>
+    <string name="settings_section_ultra_high_resolution_mode">Configurações do modo Ultra HD</string>
     <string name="camera_ultra_high_resolution_retry">A captura em Ultra HD não foi concluída. Pressione o obturador novamente.</string>
     <string name="camera_ultra_high_resolution_unavailable">Ultra HD está indisponível para esta lente. A câmera voltou à resolução padrão.</string>
     <string name="histogram">Histograma</string>
@@ -326,6 +327,9 @@
     <string name="settings_jpg_multi_frame_denoise_output_scale">Escala de saída da redução de ruído multiframes</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_description">1x mantém as dimensões originais. Até 2x na largura e na altura. Aplica-se somente à redução de ruído multiframes.</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_value">%1$.2f×</string>
+    <string name="settings_hdr_plus_frame_count">Número de quadros por captura</string>
+    <string name="settings_raw_max_default_luma_denoise">Redução de ruído de luminância</string>
+    <string name="settings_raw_max_default_chroma_denoise">Redução de ruído de cor</string>
     <string name="settings_color_palette">Paleta de cores</string>
     <string name="settings_color_palette_description">Mostrar a paleta no editor para ajustar o equilíbrio tonal e a saturação ao mesmo tempo.</string>
     <string name="settings_auto_rotate">Girar automaticamente</string>

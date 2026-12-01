@@ -7,6 +7,7 @@
     <string name="flash">플래시</string>
     <string name="timer">타이머</string>
     <string name="capture_mode_ultra_high_resolution">초고화질</string>
+    <string name="settings_section_ultra_high_resolution_mode">초고화질 모드 설정</string>
     <string name="camera_ultra_high_resolution_retry">초고화질 촬영이 완료되지 않았습니다. 셔터를 다시 눌러 주세요.</string>
     <string name="camera_ultra_high_resolution_unavailable">이 렌즈에서는 초고화질을 사용할 수 없어 표준 해상도로 전환했습니다.</string>
     <string name="histogram">히스토그램</string>
@@ -326,6 +327,9 @@
     <string name="settings_jpg_multi_frame_denoise_output_scale">멀티 프레임 노이즈 감소 출력 배율</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_description">1x는 원본 크기입니다. 너비와 높이를 최대 2x까지 설정할 수 있습니다. 멀티 프레임 노이즈 감소에만 적용됩니다.</string>
     <string name="settings_jpg_multi_frame_denoise_output_scale_value">%1$.2f×</string>
+    <string name="settings_hdr_plus_frame_count">촬영 프레임 수</string>
+    <string name="settings_raw_max_default_luma_denoise">휘도 노이즈 감소</string>
+    <string name="settings_raw_max_default_chroma_denoise">색상 노이즈 감소</string>
     <string name="settings_color_palette">색상 팔레트</string>
     <string name="settings_color_palette_description">편집 화면에 색상 팔레트를 표시하여 명암과 채도를 함께 조정합니다.</string>
     <string name="settings_auto_rotate">자동 회전</string>

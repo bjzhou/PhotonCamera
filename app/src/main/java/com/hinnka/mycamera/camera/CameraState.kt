@@ -384,6 +384,7 @@ data class CameraState(
     val isRawSupported: Boolean = false,
     val ultraHighResolutionSupported: Boolean = false,
     val ultraHighResolutionEnabled: Boolean = false,
+    val ultraHighResolutionFrameCount: Int = MultiFrameConfig.DEFAULT_ULTRA_HIGH_RESOLUTION_FRAME_COUNT,
     val rawCfaCorrectionModes: Map<String, String> = emptyMap(),
     val multiFrameOutputScale: Float? = null,
     val jpgMultiFrameDenoiseFrameCount: Int = MultiFrameConfig.DEFAULT_DENOISE_FRAME_COUNT,
@@ -443,7 +444,6 @@ data class CameraState(
     companion object {
         const val MAX_PHOTO_PREVIEW_SHUTTER_SPEED_NS = 1_000_000_000L / 15
         const val MAX_VIDEO_MANUAL_SHUTTER_SPEED_NS = 1_000_000_000L / 6
-        const val ULTRA_HIGH_RESOLUTION_MAX_FRAMES = 5
     }
 
     /**
@@ -454,7 +454,7 @@ data class CameraState(
 
     val isMultiFrameEnabled: Boolean
         get() = if (ultraHighResolutionEnabled) {
-            ultraHighResolutionFrameCount > 1
+            normalizedUltraHighResolutionFrameCount > 1
         } else {
             multiFrameOutputScale != null &&
                 (!useRaw || (isRawSupported && isRawMultiFrameSupported && normalizedHdrPlusFrameCount > 1))
@@ -476,8 +476,8 @@ data class CameraState(
             RawCfaCorrection.patternFromMode(rawCfaCorrectionModes[currentCameraId])
                 ?.let { !RawMetadata.isQuadBayer(it) } != false
 
-    private val ultraHighResolutionFrameCount: Int
-        get() = hdrPlusFrameCount.coerceIn(1, ULTRA_HIGH_RESOLUTION_MAX_FRAMES)
+    private val normalizedUltraHighResolutionFrameCount: Int
+        get() = MultiFrameConfig.normalizeUltraHighResolutionFrameCount(ultraHighResolutionFrameCount)
 
     /** Whether capture itself needs a Camera2 multi-request sequence. */
     val requiresMultiFrameCaptureSequence: Boolean
@@ -498,7 +498,7 @@ data class CameraState(
 
     val activeMultiFrameCount: Int
         get() = when {
-            ultraHighResolutionEnabled -> ultraHighResolutionFrameCount
+            ultraHighResolutionEnabled -> normalizedUltraHighResolutionFrameCount
             isJpgMaxEnabled -> MultiFrameConfig.normalizeDenoiseFrameCount(
                 jpgMultiFrameDenoiseFrameCount
             )

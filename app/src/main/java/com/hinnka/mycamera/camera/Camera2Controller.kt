@@ -3339,7 +3339,7 @@ class Camera2Controller(private val context: Context) {
                     val captureReader = if (ultraProfile != null) {
                         ImageReader.newInstance(
                             captureSize.width, captureSize.height, captureFormat,
-                            CameraState.ULTRA_HIGH_RESOLUTION_MAX_FRAMES, ultraProfile.rawUsage,
+                            MultiFrameConfig.MAX_ULTRA_HIGH_RESOLUTION_FRAME_COUNT, ultraProfile.rawUsage,
                         )
                     } else {
                         ImageReader.newInstance(captureSize.width, captureSize.height, captureFormat, readerMaxImages)
@@ -8275,6 +8275,12 @@ class Camera2Controller(private val context: Context) {
         )
     }
 
+    fun setUltraHighResolutionFrameCount(frameCount: Int) {
+        _state.update {
+            it.copy(ultraHighResolutionFrameCount = MultiFrameConfig.normalizeUltraHighResolutionFrameCount(frameCount))
+        }
+    }
+
     fun setHdrPlusMergeMode(mode: MgcRawMaxMode) {
         val currentState = _state.value
         _state.value = currentState.copy(
@@ -8385,8 +8391,8 @@ class Camera2Controller(private val context: Context) {
         device: CameraDevice,
         reader: ImageReader,
         baseExposureResult: CaptureResult?,
+        currentState: CameraState,
     ) {
-        val currentState = _state.value
         val useMultiFrameTorch = shouldUseMultiFrameTorch(currentState)
         val needsPrecapture =
             isFlashSupported &&
@@ -8524,7 +8530,7 @@ class Camera2Controller(private val context: Context) {
             if (state.currentCameraId != attempt.cameraId) return
             if (!state.ultraHighResolutionEnabled || !state.isPreviewActive || photoCaptures.isNotEmpty()) return
             if (acquiredUltraHighResolutionStills.get() + state.activeMultiFrameCount >
-                CameraState.ULTRA_HIGH_RESOLUTION_MAX_FRAMES
+                MultiFrameConfig.MAX_ULTRA_HIGH_RESOLUTION_FRAME_COUNT
             ) return
         }
         if (state.isCapturing) {
@@ -8611,11 +8617,11 @@ class Camera2Controller(private val context: Context) {
             )
             // 只有在【自动曝光 + 单次闪光】时才使用预闪流程
             // 手动曝光模式下，AE_PRECAPTURE_TRIGGER 不生效（因为 AE_MODE=OFF），直接拍照
-            val currentState = _state.value
+            val currentState = if (shot.ultraHighResolutionAttempt != null) shot.state else _state.value
             if (currentState.requiresMultiFrameCaptureSequence) {
                 burstGyroRecorder.start(cameraHandler)
             }
-            prepareCaptureLighting(device, reader, baseExposureResult)
+            prepareCaptureLighting(device, reader, baseExposureResult, currentState)
 
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to capture", e)
@@ -9197,7 +9203,11 @@ class Camera2Controller(private val context: Context) {
             val isRawCapture = isRawCaptureReader(reader)
             val shot = activePhotoCapture ?: error("Missing photo capture reservation")
             val isRawZslTopUp = shot.cachedFrameCount > 0
-            val currentState = if (isRawZslTopUp) shot.state else stillFlashCaptureState ?: _state.value
+            val currentState = if (isRawZslTopUp || shot.ultraHighResolutionAttempt != null) {
+                shot.state
+            } else {
+                stillFlashCaptureState ?: _state.value
+            }
             val useMultiFrameTorch = isMultiFrameTorchCaptureActive
             if (shouldUseJpgMaxHdrCapture(currentState, isRawCapture)) {
                 val session = captureSession ?: run {
