@@ -77,6 +77,7 @@ internal class RawPreviewDemosaicGl {
         val previewSize = uniform("uPreviewSize")
         val blackLevel = uniform("uBlackLevel")
         val whiteLevel = uniform("uWhiteLevel")
+        val cameraWhite = uniform("uCameraWhite")
         val cfaOffsets = uniform("uCfaOffsets")
         val shadingEnabled = uniform("uShadingEnabled")
         val shadingActiveSize = uniform("uShadingActiveSize")
@@ -381,6 +382,8 @@ internal class RawPreviewDemosaicGl {
         GLES31.glUniform2i(program.previewSize, previewWidth, previewHeight)
         GLES31.glUniform4fv(program.blackLevel, 1, metadata.blackLevel, 0)
         GLES31.glUniform1f(program.whiteLevel, metadata.whiteLevel)
+        val cameraWhite = metadata.cameraWhite
+        GLES31.glUniform4f(program.cameraWhite, cameraWhite[0], cameraWhite[1], cameraWhite[1], cameraWhite[2])
         GLES31.glUniform4iv(program.cfaOffsets, 1, CFA_OFFSETS[metadata.cfaPattern], 0)
         GLES31.glUniform1i(program.shadingEnabled, if (useShading) 1 else 0)
         GLES31.glUniform2f(program.shadingActiveSize, active.width().toFloat(), active.height().toFloat())
@@ -488,6 +491,7 @@ internal class RawPreviewDemosaicGl {
             uniform ivec2 uPreviewSize;
             uniform vec4 uBlackLevel;
             uniform float uWhiteLevel;
+            uniform vec4 uCameraWhite;
             uniform ivec4 uCfaOffsets;
             uniform bool uShadingEnabled;
             uniform vec2 uShadingActiveSize;
@@ -519,7 +523,8 @@ internal class RawPreviewDemosaicGl {
                 float value = float(rawValue(p));
                 float black = uBlackLevel[channel];
                 float rawSignal = clamp((value - black) / (uWhiteLevel - black), 0.0, 1.0);
-                float signal = rawSignal;
+                // Match Spatial RGB resolve: source CameraWhite bounds the unshaded sensor signal.
+                float signal = min(rawSignal, uCameraWhite[channel]);
                 if (uShadingEnabled) {
                     // Camera2 map vertices span the first and last active pixel centers.
                     vec2 sensorUv = vec2(p + uShadingOrigin) / max(uShadingActiveSize - 1.0, 1.0);
