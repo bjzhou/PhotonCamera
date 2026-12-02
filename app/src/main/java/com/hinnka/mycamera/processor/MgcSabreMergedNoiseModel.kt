@@ -7,9 +7,15 @@ internal object MgcSabreMergedNoiseModel {
 
     data class Output(val read: FloatArray, val shot: FloatArray, val correlation: FloatArray)
 
-    fun merge(frames: List<Frame>, referenceSnr: Float, noiseSpectrumSeed: Float): Output {
+    fun merge(
+        frames: List<Frame>,
+        referenceSnr: Float,
+        noiseTuning: PhotonNoiseModelTuning,
+    ): Output {
         require(frames.isNotEmpty())
-        require(noiseSpectrumSeed.isFinite() && noiseSpectrumSeed >= 0f)
+        require(noiseTuning.defaultSpectrumSeed.isFinite() && noiseTuning.defaultSpectrumSeed >= 0f)
+        val spectrumScale = noiseTuning.sabreCorrelationSpectrumScale
+        require(spectrumScale.isFinite() && spectrumScale >= 0f)
         val readSum = DoubleArray(3)
         val shotSum = DoubleArray(3)
         var weightSum = 0.0
@@ -31,24 +37,26 @@ internal object MgcSabreMergedNoiseModel {
         }
         // The original accumulates in double and normalizes shot by the weighted signal gain.
         // All frame models were transported to reference exposure, so their signal gains are 1.
-        val samples = 1f / snrCorrection(referenceSnr)
+        val samples = 1f / snrCorrection(referenceSnr, noiseTuning)
         val correction = 1f / samples
-        val read = FloatArray(3) { readSum[it].toFloat() * correction }
-        val shot = FloatArray(3) { (shotSum[it] / weightSum).toFloat() * correction }
-        // This model has no measured input spectrum. AGC's lib_luma_noise_key sets the
-        // constructor seed; neither RBF weight statistics nor frame count scales it.
-        return Output(read, shot, FloatArray(128) { noiseSpectrumSeed })
+        // Sabre normalizes the separable merged spectrum and folds its mean squared
+        // into variance. Keep this in the propagated model used by SNR and DNG export.
+        val varianceScale = spectrumScale * spectrumScale
+        val read = FloatArray(3) { readSum[it].toFloat() * correction * varianceScale }
+        val shot = FloatArray(3) { (shotSum[it] / weightSum).toFloat() * correction * varianceScale }
+        return Output(read, shot, FloatArray(128) { noiseTuning.defaultSpectrumSeed })
     }
 
     /** Average(1 / d) scales every coefficient by d; it preserves the correlation spectrum. */
-    internal fun snrCorrection(referenceSnr: Float): Float {
+    internal fun snrCorrection(referenceSnr: Float, noiseTuning: PhotonNoiseModelTuning): Float {
         require(referenceSnr.isFinite() && referenceSnr >= 0f)
-        return when {
-            referenceSnr <= 0.5f -> 0.8f
-            referenceSnr < 4f -> interpolate(referenceSnr, 0.5f, 4f, 0.8f, 1f)
-            referenceSnr < 10f -> interpolate(referenceSnr, 4f, 10f, 1f, 0.7f)
-            else -> 0.7f
-        }
+        val nodes = noiseTuning.sabreMergedVarianceScaleByReferenceSnr
+        if (referenceSnr <= nodes.first().first) return nodes.first().second
+        val upper = nodes.indexOfFirst { it.first > referenceSnr }
+        if (upper < 0) return nodes.last().second
+        val (x0, y0) = nodes[upper - 1]
+        val (x1, y1) = nodes[upper]
+        return interpolate(referenceSnr, x0, x1, y0, y1)
     }
 
     private fun interpolate(x: Float, x0: Float, x1: Float, y0: Float, y1: Float): Float {

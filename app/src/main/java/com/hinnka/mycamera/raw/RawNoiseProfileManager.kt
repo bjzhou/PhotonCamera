@@ -26,7 +26,7 @@ class RawNoiseProfileManager(context: Context) {
     private val appContext = context.applicationContext
     private val customImportManager = CustomImportManager(appContext)
     private val calibratedCache = ConcurrentHashMap<String, CalibratedRawNoiseProfile>()
-    private val systemCamera2Selection: RawNoiseProfileSelection.Camera2 by lazy(
+    internal val systemCamera2Selection: RawNoiseProfileSelection.Camera2 by lazy(
         LazyThreadSafetyMode.SYNCHRONIZED,
     ) {
         val fallbackInfo = checkNotNull(

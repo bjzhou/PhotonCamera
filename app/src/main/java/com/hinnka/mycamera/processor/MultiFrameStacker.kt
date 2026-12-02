@@ -125,11 +125,11 @@ data class RawStackResult(
      */
     val mgcSpatialStrengthMap: MgcSpatialStrengthMap? = null,
     /**
-     * Merged output-frame SNR used by MGC FinishRaw to select luma/chroma tuning.
-     * This is the linear signal-domain SNR, not ISO or sensor gain.
+     * Merged output-frame SNR derived from the propagated noise model.
+     * Stored as a linear SNR for diagnostics and RAW rendering metadata.
      */
     val mgcDenoiseTuningSnr: Float? = null,
-    /** Reference-frame SNR for original MGC sharpen curve selection; not the merged SNR. */
+    /** Reference-frame SNR using Camera2 noise for final sharpening in both presets. */
     val mgcSharpenTuningSnr: Float? = null,
     /** MGC-derived attenuation applied to the final sharpen kernel. */
     val mgcSharpenAttenuationScale: Float? = null,
@@ -287,6 +287,7 @@ object MultiFrameStacker {
         whiteBalanceGains: FloatArray = floatArrayOf(1f, 1f, 1f, 1f),
         cameraWhite: FloatArray,
         noiseProfileSelection: RawNoiseProfileSelection,
+        sharpenReferenceNoiseProfile: RawNoiseProfileSelection.Camera2,
         lensShading: FloatArray? = null,
         lensShadingWidth: Int = 0,
         lensShadingHeight: Int = 0,
@@ -336,6 +337,7 @@ object MultiFrameStacker {
             whiteBalanceGains = whiteBalanceGains,
             cameraWhite = cameraWhite,
             noiseProfileSelection = noiseProfileSelection,
+            sharpenReferenceNoiseProfile = sharpenReferenceNoiseProfile,
             lensShading = stackLensShading,
             lensShadingWidth = if (stackLensShading != null) lensShadingWidth else 0,
             lensShadingHeight = if (stackLensShading != null) lensShadingHeight else 0,

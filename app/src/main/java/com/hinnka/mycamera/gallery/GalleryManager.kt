@@ -43,6 +43,7 @@ import com.hinnka.mycamera.processor.GpuLinearRgbStorage
 import com.hinnka.mycamera.processor.MgcSpatialOutputMode
 import com.hinnka.mycamera.processor.MgcMergeMethod
 import com.hinnka.mycamera.processor.MultiFrameStacker
+import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
 import com.hinnka.mycamera.processor.RawBurstCapture
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.processor.RawStackBufferLayout
@@ -917,9 +918,10 @@ object GalleryManager {
     private suspend fun resolveRawJpegRenderSettings(
         context: Context,
         metadata: MediaMetadata,
+        capturedNoiseProfileId: String? = null,
     ) = RawHdrSidecarStore.OriginalRenderSettings(
         applyLensShadingCorrection = resolveRawLensShadingCorrectionEnabled(context, metadata),
-        rawNoiseProfileId = resolveRawNoiseProfileId(context, metadata),
+        rawNoiseProfileId = capturedNoiseProfileId ?: resolveRawNoiseProfileId(context, metadata),
         mgcSharpenAttenuationScale = null,
     )
 
@@ -3948,12 +3950,13 @@ object GalleryManager {
             ).let(physicalRawCrop::rebase).copy(
                 exposureCompensation = captureExposureCompensationEv,
             )
-            val noiseProfileSelection = ContentRepository.getInstance(context)
-                .rawNoiseProfileManager
-                .resolveSelection(
-                    requestedId = resolveRawNoiseProfileId(context, metadata),
-                    metadata = captureRawMetadata,
-                )
+            val imagingPreset = PhotonCoreImagingTuning.active
+            val fixedNoiseProfileId = imagingPreset.noiseModel.fixedCaptureNoiseProfileId
+            val noiseProfileManager = ContentRepository.getInstance(context).rawNoiseProfileManager
+            val noiseProfileSelection = noiseProfileManager.resolveSelection(
+                requestedId = fixedNoiseProfileId ?: resolveRawNoiseProfileId(context, metadata),
+                metadata = captureRawMetadata,
+            )
             val rawMetadata = captureRawMetadata.withNoiseProfileSelection(noiseProfileSelection)
             val captureRawDefaultCrop = physicalRawCrop.outputBounds
             val captureBlackBorderCrop =
@@ -4096,6 +4099,7 @@ object GalleryManager {
                     whiteBalanceGains = rawMetadata.whiteBalanceGains,
                     cameraWhite = rawMetadata.cameraWhite,
                     noiseProfileSelection = noiseProfileSelection,
+                    sharpenReferenceNoiseProfile = noiseProfileManager.systemCamera2Selection,
                     lensShading = rawMetadata.lensShadingMap,
                     lensShadingWidth = rawMetadata.lensShadingMapWidth,
                     lensShadingHeight = rawMetadata.lensShadingMapHeight,
@@ -4113,6 +4117,7 @@ object GalleryManager {
             DngCaptureDiagnostics.put("merge.mergedFrameCount", finalStackResult.mergedFrameCount)
             DngCaptureDiagnostics.put("merge.outputSize", "${finalStackResult.width}x${finalStackResult.height}")
             DngCaptureDiagnostics.put("merge.tuningSnr", finalStackResult.mgcDenoiseTuningSnr)
+            DngCaptureDiagnostics.put("sharpen.referenceSnr", finalStackResult.mgcSharpenTuningSnr)
             DngCaptureDiagnostics.put("merge.readNoise", finalStackResult.mgcDenoiseReadNoise?.contentToString())
             DngCaptureDiagnostics.put("merge.shotNoise", finalStackResult.mgcDenoiseShotNoise?.contentToString())
             gpuSourceToRelease = finalStackResult.gpuLinearRgbSource
@@ -4286,7 +4291,11 @@ object GalleryManager {
                 )
 
             var updatedMetadata: MediaMetadata = stackedMetadata
-            val jpegRenderSettings = resolveRawJpegRenderSettings(context, stackedMetadata)
+            val jpegRenderSettings = resolveRawJpegRenderSettings(
+                context,
+                stackedMetadata,
+                capturedNoiseProfileId = noiseProfileSelection.id.takeIf { fixedNoiseProfileId != null },
+            )
             val rawSharpening = updatedMetadata.sharpening
                 ?: RawSharpeningDefaults.normalize(sharpeningValue)
             val rawNoiseReduction = resolveNoiseReduction(updatedMetadata, noiseReductionValue)

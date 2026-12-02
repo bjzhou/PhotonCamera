@@ -1,58 +1,57 @@
-# Photon 核心成像参数
+# Photon RAW 成像调参配置
 
-`PhotonCoreImagingTuning` 保持为本地默认值单例，不提供核心参数的持久化读写。
-「HDR+ 画质调优」（1.27.2.2 传感器面积调优）已移除，融合/降噪/锐化统一使用下列本地默认值，
-旧照片中残留的 `photonCoreTuningModel` / `photonSensorPhysicalAreaMm2` 属性在重处理时忽略。
+融合、重建、降噪和最终锐化的两套配置位于 [PhotonCoreImagingTuning.kt](../app/src/main/java/com/hinnka/mycamera/processor/PhotonCoreImagingTuning.kt)。
 
-## 本地默认值
+## 共用细节调参节点
 
-| 参数 | 默认值 |
+两档 RAWmax 降噪与最终锐化都使用 `photonDetailSnrNodes` 的 **4 / 8 / 16 / 32 / 48 / 64**。节点间线性插值，范围外取端点。降噪和锐化分别使用各自阶段的 SNR，两档在同一阶段使用同一计算口径。
+
+| 查表阶段 | 统一 SNR 口径 |
 | --- | --- |
-| Sabre `mergeGradientThreshold` | `-1` |
-| 参考信号缺失时的替代值 | `0.18` |
-| 噪声谱缩放 `noiseCorrelationScale` | `1` |
-| luma/chroma 五层强度倍率 | 全部 `1` |
-| revert/outlier 五层倍率 | 全部 `1` |
-| 频率响应 `(responseOffset-cos²)+(cos+cosineOffset)²` | offset=`1`，cosineOffset=`-1` |
-| Sabre strength/revert/outlier 绝对节点覆盖 | 全部不覆盖，使用原始资产 |
-| 新建噪声谱初值 `noiseSpectrumSeed` | `1`；已有测量谱保持自身幅度 |
+| RAWmax 默认降噪 | FinishRaw 输入的融合后实测 SNR。无法测量时，使用参考帧 Camera2 SNR × √合成帧数。 |
+| RAWmax 最终锐化 | 参考帧信号和 Camera2 噪声。Camera2 系数缺失时使用现有 Pixel 8 Pro 标定。 |
 
-移除此前 AGC p0 的固定默认调参：strength `[2.5,2.5,2.5,2.5,1.25]`、revert `2`、outlier `0.75`、
-responseOffset `0.9375`、噪声谱初值 `0.5`，以及 dl/dm/dh 的 strength/revert/outlier 绝对覆盖。
-历史 AGC 参数仅保留在显式测试样本中，用于验证原版插值语义，不参与运行期默认值。
+`denoise.rawMax` 的 `sabreLuma`、`spatialLuma`、`chroma` 都是与 SNR 节点一一对应的五层绝对参数，由细到粗。换算时先用原始 SNR 查资产并应用 Sabre 覆盖，再乘旧逐层倍率。AGC 的 0.3125 绝对回混最后写入。运行时只对强度应用 RAWmax 亮度 / 色度滑杆。单张 RAW 和 Bitmap 调整走共用默认资产。
 
-融合阈值 `-1` 对应 AGC `lib_sabre_denoise_control_key=-1.000`，原样进入
-`covariance_parameters1.z`。正常有限非负局部特征下，
-`clamp(1-(feature-threshold)/transition,0,1)` 为零，取消弱纹理区域向宽各向同性核的额外混合。
-显式 `null` 可使用原始 SNR 自适应阈值；归一化范围
-为 `-32..32`，允许负阈值通过。既有拍摄日志记录 `mergeGradientThreshold` 与最终 kernel 参数。
+例如，Sabre 在 SNR 48 使用以下参数。
 
-## 噪声模型
+| 参数 | Photon | AGC 清晰明亮 |
+| --- | --- | --- |
+| 五层亮度强度 | 0.303 / 0.125 / 0.09375 / 0.1428125 / 0.03125 | 0.265625 / 0.125 / 0.09375 / 0.1428125 / 0.03125 |
+| 五层色度强度 | 0.625 / 0.5 / 0.5 / 0.1 / 0.125 | 同左 |
+| 五层亮度回混 | 每层 0.3125 | 同左 |
 
-默认噪声模型为系统默认（Camera2 `SENSOR_NOISE_PROFILE`，缺失时回退 Pixel 8 Pro）。以下三个模型通过通用 `.c` 解析器加载，作为可选模型：
+两档锐化共用 SNR 与局部对比度坐标，各自定义三个频段相对输入对比度的增量。用户锐化滑杆缩放该增量。[锐化参数表](photon-sharpen-tuning.md)
 
-| 编号 | 文件 | 模拟增益 ISO 分界 |
+新节点由原曲线重采样，旧折点之间的插值响应会变化。旧 DNG 的 SNR 提示按原值读取。
+
+## 参与成像的独立参数
+
+| 项目 | Photon | AGC 清晰明亮主镜头 |
+| --- | --- | --- |
+| Sabre 弱纹理核展宽阈值 | −1 | −1 |
+| Sabre 协方差相干性缩放 | 0.05 | 0.05 |
+| Sabre 方向核缩放 | 有效 SNR 14/24/28/36 对应 0.33/0.28/0.28/0.25 | 有效 SNR 7.2/14.4 对应 0.33/0.25 |
+| Sabre 过滤 RGB 参考引导的 SNR 上限 | 22 | 10 |
+| Sabre Resolve 绿色相位差保留 | 参考帧 SNR 22/40/80 对应 0/0.5/1 | 参考帧 SNR 5/20/40 对应 0/0.5/1 |
+| Sabre Resolve 覆盖混合端点 | 8 帧以内采用等效覆盖 3/4，20 帧采用 8/14，中间按总帧数插值 | 等效覆盖 3/4 |
+| RAWmax 拍摄噪声档案 | Camera2 | GC02M1 / LMI Pro（AGC 26） |
+| RAWmax 降噪滤波方差 | 传播模型 | 传播模型 |
+| Sabre 合并噪声谱缩放 | 1 | 0.5 |
+| 降噪频率响应常量 | 6.5、−1 | 6.5、−1 |
+
+同一组 20 帧素材的参考帧 #275 在 Camera2 与 AGC 模型下的 SNR 分别为 19.9573 和 10.1980。Photon 的合并和重建节点以 Camera2 实测口径标定。当前素材覆盖 ISO 117 的静态场景。
+
+降噪阈值的方差同时取决于绝对强度的平方、滤波噪声模型与各频带的谱能量。噪声模型和频率响应独立可查。经典 Sabre 归一化合并相关谱，将其幅度平方计入 shot/read 系数。AGC 的 0.5 产生 0.25 倍方差。传播参数继续负责滤波和 DNG 噪声元数据。
+
+## 噪声模型数据
+
+系统档使用 Camera2 `SENSOR_NOISE_PROFILE`，缺失时回退 Pixel 8 Pro。以下为通过通用 `.c` 解析器加载的可选档案。
+
+| AGC 编号 | 文件 | 模拟增益 ISO 分界 |
 | --- | --- | --- |
 | 26 | `noise_profiles/GC02M1_LMIPRO.c` | 600 |
 | 48 | `noise_profiles/LGV50_IMX363.c` | 800 |
 | 70 | `noise_profiles/GalaxyM51_SLSI_GC5035_54.c` | 800 |
 
-26 号复用已有条目，系数与用户提供的 `.c` 文件完全一致。70 号的测试循环上限 1600 不代表
-模拟增益分界，实际使用文件函数中的 800。
-
-空域降噪的原版 `Scale(2)` 数值域转换保持原实现。
-
-## 锐化与除雾
-
-RAW 使用 `SharpenTo16Bit` 和 `GuidedUpsample` 的 GLES 实现。
-`PhotonCoreImagingTuning.sharpen` 提供本地 SNR 节点、三频段增强倍率及显式对比度控制点。
-默认值源自 `sharpen_default.binarypb`，第一频段的低对比度拐点设为 `0.008`。
-用户滑杆缩放曲线增益，内核单独处理光晕限幅。参数含义、完整默认表及公式见 [Photon 锐化参数表](photon-sharpen-tuning.md)。
-锐化选择曲线使用参考帧 SNR，合成后的降噪使用融合后 SNR。
-HDRNet Dehaze/DHA 继续使用本地默认值。完整链路见
-[Photon HDRNet Dehaze + DHA 链路](photon-dehaze-pipeline.md)。
-
-## 验证
-
-默认值校验确认单位倍率、无节点覆盖、频率响应与噪声谱初值为 `1`；融合参数校验确认 `-1` 经归一化
-进入 covariance uniform。原 AGC 插值回归使用显式历史样本，不再依赖生产默认参数。
+合并 DNG 保存已传播的系数。显影继续使用文件携带的噪声模型。

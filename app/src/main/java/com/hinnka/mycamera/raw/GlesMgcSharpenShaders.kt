@@ -1,5 +1,7 @@
 package com.hinnka.mycamera.raw
 
+import com.hinnka.mycamera.processor.photonSharpenContrastKnots
+
 /**
  * GLES implementation of MGC 9.6.080 V24 `gcam::SharpenTo16Bit` (libgcastartup.so entry
  * 0x4B77000) together with the former CPU adapters around it. The algorithm notes live in
@@ -69,10 +71,9 @@ internal object GlesMgcSharpenShaders {
     val kernel = """
         uniform highp sampler2D uLevel1;
         uniform highp sampler2D uLevel2;
-        // Per band, segments 0..3: start knot, response at the knot and slope.
-        uniform float uKnots[12];
-        uniform float uValues[12];
-        uniform float uSlopes[12];
+        // One input contrast axis, with the three band deltas packed alongside each knot.
+        uniform highp vec4 uSharpenResponse[${photonSharpenContrastKnots.size}];
+        uniform highp vec3 uSharpenSlope[${photonSharpenContrastKnots.lastIndex}];
         uniform float uLowerScale;
         uniform float uUpperScale;
 
@@ -88,15 +89,26 @@ internal object GlesMgcSharpenShaders {
                 + 0.5 * level2Column(p);
         }
 
-        // Odd, piecewise linear response through the curve points; the last segment extrapolates.
+        // Odd, piecewise linear correction. The response has unit slope beyond the last knot.
         float bandResponse(int band, float d) {
             float magnitude = abs(d);
-            int first = band * 4;
-            int segment = magnitude >= uKnots[first + 3] ? 3
-                : magnitude >= uKnots[first + 2] ? 2
-                : magnitude >= uKnots[first + 1] ? 1 : 0;
-            int index = first + segment;
-            return sign(d) * (uValues[index] + uSlopes[index] * (magnitude - uKnots[index]));
+            int lower = 0;
+            int upper = ${photonSharpenContrastKnots.lastIndex};
+            vec4 lastResponse = uSharpenResponse[upper];
+            if (magnitude >= lastResponse.x) {
+                return d + sign(d) * lastResponse[band + 1];
+            }
+            while (upper - lower > 1) {
+                int middle = (upper + lower) / 2;
+                if (magnitude < uSharpenResponse[middle].x) {
+                    upper = middle;
+                } else {
+                    lower = middle;
+                }
+            }
+            vec4 start = uSharpenResponse[lower];
+            float correction = start[band + 1] + uSharpenSlope[lower][band] * (magnitude - start.x);
+            return d + sign(d) * correction;
         }
 
         float sharpenedLuma(ivec2 p) {

@@ -1,6 +1,7 @@
 package com.hinnka.mycamera.raw
 
 import android.opengl.GLES30
+import com.hinnka.mycamera.processor.photonSharpenContrastKnots
 
 /**
  * Runs [GlesMgcSharpenShaders] (MGC V24 SharpenTo16Bit) from an encoded RGBA16F texture into an
@@ -22,10 +23,10 @@ internal class GlesMgcSharpen {
     private var level2Framebuffer = 0
     private var outputFramebuffer = 0
 
-    fun render(source: Int, target: Int, width: Int, height: Int, curves: FloatArray, attenuation: Float) {
+    fun render(source: Int, target: Int, width: Int, height: Int, contrastDeltas: FloatArray, attenuation: Float) {
         require(width > 0 && height > 0 && source != 0 && target != 0)
         require(attenuation.isFinite() && attenuation >= 0f)
-        val uniforms = KernelUniforms(curves, attenuation)
+        val uniforms = KernelUniforms(contrastDeltas, attenuation)
         ensurePrograms()
         ensurePlanes(width, height)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, outputFramebuffer)
@@ -144,30 +145,27 @@ internal class GlesMgcSharpen {
     }
 
     /**
-     * The band curves and overshoot scales of the kernel. Curves use [MgcSharpenCurveBuilder]'s
-     * [point, frequency, coordinate] layout on the encoded [0, 1] scale: per band five strictly
-     * increasing knots and their responses. Each of the four segments becomes its start knot,
-     * the response there and its slope.
+     * The shared input contrast knots, per-band corrections and overshoot scales of the kernel.
+     * A response uniform stores the input knot followed by the three effective contrast deltas.
      */
-    class KernelUniforms(curves: FloatArray, attenuation: Float) {
-        private val knots = FloatArray(12)
-        private val values = FloatArray(12)
-        private val slopes = FloatArray(12)
+    class KernelUniforms(contrastDeltas: FloatArray, attenuation: Float) {
+        private val responses = FloatArray(4 * photonSharpenContrastKnots.size)
+        private val slopes = FloatArray(3 * photonSharpenContrastKnots.lastIndex)
         private val lowerScale = 1f - attenuation
         private val upperScale = 1f + attenuation
 
         init {
-            require(curves.size == 30)
-            for (band in 0..2) {
-                for (k in 0..3) {
-                    val x0 = curves[5 * band + k]
-                    val x1 = curves[5 * band + k + 1]
-                    val y0 = curves[15 + 5 * band + k]
-                    val y1 = curves[15 + 5 * band + k + 1]
-                    require(x1 > x0) { "Sharpen knots must increase: band=$band segment=$k" }
-                    knots[band * 4 + k] = x0
-                    values[band * 4 + k] = y0
-                    slopes[band * 4 + k] = (y1 - y0) / (x1 - x0)
+            val knots = photonSharpenContrastKnots
+            require(contrastDeltas.size == 3 * knots.size)
+            for (point in knots.indices) {
+                responses[4 * point] = knots[point]
+                for (band in 0..2) {
+                    val index = 3 * point + band
+                    val delta = contrastDeltas[index]
+                    responses[4 * point + band + 1] = delta
+                    if (point < knots.lastIndex) {
+                        slopes[index] = (contrastDeltas[index + 3] - delta) / (knots[point + 1] - knots[point])
+                    }
                 }
             }
         }
@@ -175,9 +173,8 @@ internal class GlesMgcSharpen {
         /** Sets the [GlesMgcSharpenShaders.kernel] uniforms of the current [program]. */
         fun bind(program: Int) {
             fun location(name: String) = GLES30.glGetUniformLocation(program, name)
-            GLES30.glUniform1fv(location("uKnots"), knots.size, knots, 0)
-            GLES30.glUniform1fv(location("uValues"), values.size, values, 0)
-            GLES30.glUniform1fv(location("uSlopes"), slopes.size, slopes, 0)
+            GLES30.glUniform4fv(location("uSharpenResponse[0]"), responses.size / 4, responses, 0)
+            GLES30.glUniform3fv(location("uSharpenSlope[0]"), slopes.size / 3, slopes, 0)
             GLES30.glUniform1f(location("uLowerScale"), lowerScale)
             GLES30.glUniform1f(location("uUpperScale"), upperScale)
         }

@@ -90,7 +90,7 @@ internal class MgcGuidedUpsample {
     }
 
     /** Reconstructs [width] x [height] into the RGBA16F [target] from the low-resolution [source]. */
-    fun render(source: Int, target: Int, width: Int, height: Int, attenuation: Float, curves: FloatArray) {
+    fun render(source: Int, target: Int, width: Int, height: Int, attenuation: Float, contrastDeltas: FloatArray) {
         check(isPrepared && width == fullWidth && height == fullHeight)
         require(attenuation.isFinite() && attenuation >= 0f && source != 0 && target != 0)
         val padding = GlesMgcGuidedUpsampleShaders.GUIDED_PADDING
@@ -105,7 +105,7 @@ internal class MgcGuidedUpsample {
         val cellRows = cellOf(height - 1 + padding) + 1 - cellY0 + 1
         val guidedWidth = width + 2 * padding
         val guidedHeight = height + 2 * padding
-        val kernel = GlesMgcSharpen.KernelUniforms(curves, attenuation)
+        val kernel = GlesMgcSharpen.KernelUniforms(contrastDeltas, attenuation)
         val textures = IntArray(7)
         val framebuffers = IntArray(6)
         try {

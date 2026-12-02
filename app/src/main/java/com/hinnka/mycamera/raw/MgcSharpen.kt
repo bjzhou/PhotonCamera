@@ -16,16 +16,16 @@ internal class MgcSharpen {
         snr: Float,
         curveStrength: Float,
         haloSuppression: Float,
-        tuning: PhotonSharpenTuning = PhotonCoreImagingTuning.sharpen,
+        tuning: PhotonSharpenTuning = PhotonCoreImagingTuning.active.sharpen,
     ) {
         require(width > 0 && height > 0 && snr.isFinite() && snr >= 0f)
         require(haloSuppression.isFinite() && haloSuppression >= 0f)
         val curves = MgcSharpenCurveBuilder.build(snr, tuning, curveStrength)
         if (guided.isPrepared) {
-            guided.render(sourceTexture, targetTexture, width, height, haloSuppression, curves.points)
+            guided.render(sourceTexture, targetTexture, width, height, haloSuppression, curves.contrastDeltas)
             return
         }
-        sharpen.render(sourceTexture, targetTexture, width, height, curves.points, haloSuppression)
+        sharpen.render(sourceTexture, targetTexture, width, height, curves.contrastDeltas, haloSuppression)
     }
 
     fun releaseBuffers() {

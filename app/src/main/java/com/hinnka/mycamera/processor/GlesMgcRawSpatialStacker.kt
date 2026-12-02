@@ -64,6 +64,7 @@ internal class GlesMgcRawSpatialStacker(
     whiteLevel: Int,
     whiteBalanceGains: FloatArray,
     private val noiseProfileSelection: RawNoiseProfileSelection,
+    private val sharpenReferenceNoiseProfile: RawNoiseProfileSelection.Camera2,
     private val lensShading: FloatArray?,
     private val lensShadingWidth: Int,
     private val lensShadingHeight: Int,
@@ -303,6 +304,7 @@ internal class GlesMgcRawSpatialStacker(
         val referenceGreenShotNoiseFactor: Float,
         val referenceGreenReadVariance: Float,
         val referenceSnr: Float,
+        val sharpenReferenceSnr: Float,
         val baseSpatialScale: Float,
     )
 
@@ -684,7 +686,7 @@ internal class GlesMgcRawSpatialStacker(
                 frameCount = frames.size,
             )
             val finishRawSharpenAttenuationScale =
-                MgcSabreResolveTuning.demosaicSharpness(
+                MgcSabreResolve.demosaicExposureRatio(
                     desiredExposureProduct = frames.first().desiredExposureProduct,
                     actualExposureProduct = frames.first().exposureProduct,
                 )
@@ -1946,6 +1948,7 @@ internal class GlesMgcRawSpatialStacker(
                 "MGC Spatial ${outputMode.name} merge complete frames=$mergedFrames " +
                     "output=${outputWidth}x$outputHeight " +
                     "referenceSnr=${bayerKernelTuning.referenceSnr} " +
+                    "sharpenReferenceSnr=${bayerKernelTuning.sharpenReferenceSnr} " +
                     "finishRawDenoiseSnr=$finishRawDenoiseSnr " +
                     "finishRawDenoiseSnrSource=${if (propagatedOutputSnr != null) {
                         "spatial-output-noise-model"
@@ -2004,7 +2007,7 @@ internal class GlesMgcRawSpatialStacker(
                     ::mapSpatialStrengthToOutputCoordinates,
                 ),
                 mgcDenoiseTuningSnr = finishRawDenoiseSnr,
-                mgcSharpenTuningSnr = bayerKernelTuning.referenceSnr,
+                mgcSharpenTuningSnr = bayerKernelTuning.sharpenReferenceSnr,
                 mgcSharpenAttenuationScale = finishRawSharpenAttenuationScale,
                 mgcSpatialReferenceOnlyDiagnostic = referenceOnly,
             )
@@ -2161,15 +2164,20 @@ internal class GlesMgcRawSpatialStacker(
                 image = images.first(),
                 frameCount = frames.size,
             )
-            val sabreKernelParameters = MgcSabreKernelTuning.build(
+            val imagingTuning = PhotonCoreImagingTuning.active
+            val sabreKernelTuning = imagingTuning.sabreKernel
+            val sabreResolveTuning = imagingTuning.sabreResolve
+            val sabreKernelParameters = MgcSabreKernel.build(
                 referenceSnr = kernelTuning.referenceSnr,
                 frameCount = frames.size,
-                mergeGradientThreshold = PhotonCoreImagingTuning.fusion.mergeGradientThreshold,
+                tuning = sabreKernelTuning,
             )
-            val sabreResolveParameters = MgcSabreResolveTuning.build(
+            val sabreResolveParameters = MgcSabreResolve.build(
                 referenceSnr = kernelTuning.referenceSnr,
+                frameCount = frames.size,
                 desiredExposureProduct = frames.first().desiredExposureProduct,
                 actualExposureProduct = frames.first().exposureProduct,
+                tuning = sabreResolveTuning,
             )
             val referenceCalibration = calibrationForFrame(
                 frame = frames.first(),
@@ -2186,7 +2194,7 @@ internal class GlesMgcRawSpatialStacker(
                 SABRE_TAG,
                 "MGC Sabre NoiseModel meanSignal=${kernelTuning.referenceSignal} " +
                     "snr=${kernelTuning.referenceSnr} " +
-                    "effectiveSnr=${MgcSabreKernelTuning.effectiveSnr(kernelTuning.referenceSnr, frames.size)} " +
+                    "effectiveSnr=${MgcSabreKernel.effectiveSnr(kernelTuning.referenceSnr, frames.size, sabreKernelTuning)} " +
                     "kernelParams=${sabreKernelParameters.directionalScale}," +
                     "${sabreKernelParameters.isotropicScale}," +
                     "${sabreKernelParameters.gradientThreshold}," +
@@ -2194,7 +2202,7 @@ internal class GlesMgcRawSpatialStacker(
                     "${sabreKernelParameters.anisotropyScale}," +
                     "${sabreKernelParameters.coherenceScale} " +
                     "forceReferenceColorRgb=${sabreKernelParameters.forceReferenceColorRgb} " +
-                    "mergeGradientThreshold=${PhotonCoreImagingTuning.fusion.mergeGradientThreshold ?: "adaptive"} " +
+                    "weakTextureBroadeningThreshold=${sabreKernelTuning.weakTextureBroadeningThreshold ?: "adaptive"} " +
                     "guideColorSpace=sqrt noiseLut=qmc64x10 rejectionGuideFilter=bicubic-both-frames " +
                     "alignmentInputGain=${referenceCalibration.alignmentGain} " +
                     "alignmentDomain=signed-s16",
@@ -2242,6 +2250,7 @@ internal class GlesMgcRawSpatialStacker(
                 extractedWidth = extractedWidth,
                 extractedHeight = extractedHeight,
                 useFrameWeight = false,
+                kernelParameters = sabreKernelParameters,
             )
             GlesGpuScheduler.yieldToUiRenderer()
 
@@ -2343,6 +2352,7 @@ internal class GlesMgcRawSpatialStacker(
                     extractedWidth = extractedWidth,
                     extractedHeight = extractedHeight,
                     useFrameWeight = true,
+                    kernelParameters = sabreKernelParameters,
                 )
                 PLog.i(
                     SABRE_TAG,
@@ -2356,12 +2366,12 @@ internal class GlesMgcRawSpatialStacker(
             val mergedNoiseModel = MgcSabreMergedNoiseModel.merge(
                 noiseFrames,
                 kernelTuning.referenceSnr,
-                PhotonCoreImagingTuning.denoise.noiseSpectrumSeed,
+                noiseTuning = imagingTuning.noiseModel,
             )
             PLog.i(
                 SABRE_TAG,
                 "MGC Sabre merged NoiseModel " +
-                    "snrCorrection=${MgcSabreMergedNoiseModel.snrCorrection(kernelTuning.referenceSnr)} " +
+                    "snrCorrection=${MgcSabreMergedNoiseModel.snrCorrection(kernelTuning.referenceSnr, imagingTuning.noiseModel)} " +
                     "read=${mergedNoiseModel.read.contentToString()} " +
                     "shot=${mergedNoiseModel.shot.contentToString()} " +
                     "spectrumSeed=${mergedNoiseModel.correlation[0]}",
@@ -2382,8 +2392,6 @@ internal class GlesMgcRawSpatialStacker(
                 Short.MAX_VALUE.toInt(),
             )
                 .coerceAtLeast(1)
-            val demosaicBlendRange =
-                SABRE_DEMOSAIC_BLEND_END - SABRE_DEMOSAIC_BLEND_START
             PLog.i(
                 SABRE_TAG,
                 "MGC Sabre Resolve domain=mgc14 rawScale=$sabreResolveRawScale " +
@@ -2391,7 +2399,7 @@ internal class GlesMgcRawSpatialStacker(
                     "demosaicWhite=$demosaicWhiteLevel " +
                     "greenImbalanceRetention=" +
                     "${sabreResolveParameters.greenImbalanceRetention} " +
-                    "demosaicSharpness=${sabreResolveParameters.demosaicSharpness}",
+                    "demosaicExposureRatio=${sabreResolveParameters.demosaicExposureRatio}",
             )
             val lensShadingTexture = createLensShadingTexture()
             val fullOutput = MgcSpatialRgbRect(0, 0, width, height)
@@ -2407,10 +2415,10 @@ internal class GlesMgcRawSpatialStacker(
                 lensShadingTexture = lensShadingTexture,
                 output = resolvedRgb,
                 greenImbalanceRetention = sabreResolveParameters.greenImbalanceRetention,
-                demosaicBlendScale = -demosaicBlendRange * frames.size,
-                demosaicBlendBias = SABRE_DEMOSAIC_BLEND_END / demosaicBlendRange,
+                demosaicBlendScale = sabreResolveParameters.demosaicBlendScale,
+                demosaicBlendBias = sabreResolveParameters.demosaicBlendBias,
                 demosaicQuantizationScale =
-                    demosaicWhiteLevel * sabreResolveParameters.demosaicSharpness,
+                    demosaicWhiteLevel * sabreResolveParameters.demosaicExposureRatio,
             )
             PLog.i(
                 SABRE_TAG,
@@ -2487,6 +2495,7 @@ internal class GlesMgcRawSpatialStacker(
                 "MGC Sabre complete frames=${frames.size} native=${width}x$height " +
                     "output=${outputWidth}x$outputHeight " +
                     "referenceSnr=${kernelTuning.referenceSnr} " +
+                    "sharpenReferenceSnr=${kernelTuning.sharpenReferenceSnr} " +
                     "finishRawDenoiseSnr=$finishRawDenoiseSnr " +
                     "result=${if (exportedTexture != 0) gpuLinearRgbStorage.name + "_GPU" else "RGB16_CPU"} " +
                     "total=${elapsedMs(processStartNs)}ms",
@@ -2517,8 +2526,8 @@ internal class GlesMgcRawSpatialStacker(
                 mgcDenoiseShotNoise = mergedNoiseModel.shot,
                 mgcDenoiseCorrelation = mergedNoiseModel.correlation,
                 mgcDenoiseTuningSnr = finishRawDenoiseSnr,
-                mgcSharpenTuningSnr = kernelTuning.referenceSnr,
-                mgcSharpenAttenuationScale = sabreResolveParameters.demosaicSharpness,
+                mgcSharpenTuningSnr = kernelTuning.sharpenReferenceSnr,
+                mgcSharpenAttenuationScale = sabreResolveParameters.demosaicExposureRatio,
             )
             returned = true
             result
@@ -2608,6 +2617,7 @@ internal class GlesMgcRawSpatialStacker(
             val read = RawNoiseModel.bayerNoiseModelToRgb(referenceCalibration.read)
             val shot = RawNoiseModel.bayerNoiseModelToRgb(referenceCalibration.shot)
             val snr = referenceSignal / sqrt(max(read[1] + shot[1] * referenceSignal, 1.0e-10f))
+            val sharpenSnr = sharpenReferenceSnr(reference, referenceSignal)
             val admitted = buildList {
                 for (frame in frames.drop(1)) {
                     val gain = (referenceExposure / frame.exposureProduct).toFloat()
@@ -2742,14 +2752,14 @@ internal class GlesMgcRawSpatialStacker(
                 mergedFrameCount = mergedFrameCount,
                 mgcDenoiseReadNoise = read,
                 mgcDenoiseShotNoise = shot,
-                mgcDenoiseCorrelation = FloatArray(128) { PhotonCoreImagingTuning.denoise.noiseSpectrumSeed },
+                mgcDenoiseCorrelation = FloatArray(128) { PhotonCoreImagingTuning.active.noiseModel.defaultSpectrumSeed },
                 mgcDenoiseTuningSnr = snr,
-                mgcSharpenTuningSnr = snr,
+                mgcSharpenTuningSnr = sharpenSnr,
             )
             PLog.i(
                 SABRE_TAG,
                 "Quad Bayer RGB gather output=${width}x$height CFA=$cfaPattern " +
-                    "merged=$mergedFrameCount/${frames.size} snr=$snr",
+                    "merged=$mergedFrameCount/${frames.size} snr=$snr sharpenReferenceSnr=$sharpenSnr",
             )
             returned = true
             return result
@@ -3150,7 +3160,7 @@ internal class GlesMgcRawSpatialStacker(
         covariance: Int,
         guideWidth: Int,
         guideHeight: Int,
-        kernelParameters: MgcSabreKernelTuning.Parameters,
+        kernelParameters: MgcSabreKernel.Parameters,
     ) {
         val program = sabreGuideAndCovarianceProgram
         GLES30.glUseProgram(program)
@@ -3171,19 +3181,22 @@ internal class GlesMgcRawSpatialStacker(
         uniform4f(program, "uNoiseTextureScaleBias", 0.9f, 0.5f, 0.05f, 0.25f)
         uniform4fv(program, "uCovarianceParameters1", kernelParameters.covarianceParameters1)
         uniform4fv(program, "uCovarianceParameters2", kernelParameters.covarianceParameters2)
+        val redRange = kernelParameters.covarianceRedRange
+        val greenRange = kernelParameters.covarianceGreenRange
+        val blueRange = kernelParameters.covarianceBlueRange
         uniform4f(
             program,
             "uCovRangeRgFactors",
-            covariancePackOffset(kernelParameters.covarianceMinR, kernelParameters.covarianceMaxR),
-            covariancePackScale(kernelParameters.covarianceMinR, kernelParameters.covarianceMaxR),
-            covariancePackOffset(kernelParameters.covarianceMinG, kernelParameters.covarianceMaxG),
-            covariancePackScale(kernelParameters.covarianceMinG, kernelParameters.covarianceMaxG),
+            covariancePackOffset(redRange.start, redRange.endInclusive),
+            covariancePackScale(redRange.start, redRange.endInclusive),
+            covariancePackOffset(greenRange.start, greenRange.endInclusive),
+            covariancePackScale(greenRange.start, greenRange.endInclusive),
         )
         uniform2f(
             program,
             "uCovRangeBFactor",
-            covariancePackOffset(kernelParameters.covarianceMinB, kernelParameters.covarianceMaxB),
-            covariancePackScale(kernelParameters.covarianceMinB, kernelParameters.covarianceMaxB),
+            covariancePackOffset(blueRange.start, blueRange.endInclusive),
+            covariancePackScale(blueRange.start, blueRange.endInclusive),
         )
         uniform1f(program, "uGreenClippingPoint", calibration.greenClippingPoint)
         uniform4f(
@@ -3322,6 +3335,7 @@ internal class GlesMgcRawSpatialStacker(
         extractedWidth: Int,
         extractedHeight: Int,
         useFrameWeight: Boolean,
+        kernelParameters: MgcSabreKernel.Parameters,
     ) {
         val program = sabreMergeProgram
         GLES30.glUseProgram(program)
@@ -3344,15 +3358,18 @@ internal class GlesMgcRawSpatialStacker(
         uniform1i(program, "uUseFrameWeight", if (useFrameWeight) 1 else 0)
         uniform4fv(program, "uGains", calibration.gains)
         uniform4fv(program, "uBlackLevelsTimesGains", calibration.blackTerms)
+        val redRange = kernelParameters.covarianceRedRange
+        val greenRange = kernelParameters.covarianceGreenRange
+        val blueRange = kernelParameters.covarianceBlueRange
         uniform4f(
             program,
             "uCovRangeRg",
-            COV_MIN_R,
-            COV_MAX_R - COV_MIN_R,
-            COV_MIN_G,
-            COV_MAX_G - COV_MIN_G,
+            redRange.start,
+            redRange.endInclusive - redRange.start,
+            greenRange.start,
+            greenRange.endInclusive - greenRange.start,
         )
-        uniform2f(program, "uCovRangeB", COV_MIN_B, COV_MAX_B - COV_MIN_B)
+        uniform2f(program, "uCovRangeB", blueRange.start, blueRange.endInclusive - blueRange.start)
         GLES30.glEnable(GLES30.GL_BLEND)
         try {
             GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
@@ -4129,7 +4146,7 @@ internal class GlesMgcRawSpatialStacker(
         // every merge; a zero signal would select the strongest denoise node.
         val referenceSignal = resolveFusionReferenceSignal(
             measuredSignal = measuredReferenceSignal,
-            fallbackSignal = PhotonCoreImagingTuning.fusion.missingReferenceSignal,
+            fallbackSignal = PhotonCoreImagingTuning.active.noiseModel.missingReferenceSignal,
         )
         val noiseModel = noiseModelForFrame(frame)
         val shotNoise = noiseModel.normalizedShotNoiseForShader(cfaPattern)
@@ -4139,11 +4156,7 @@ internal class GlesMgcRawSpatialStacker(
             shotNoise = shotNoise,
             readNoise = readNoise,
         )
-        val referenceSnr = if (referenceNoiseVariance > MIN_NOISE_VARIANCE) {
-            referenceSignal / sqrt(referenceNoiseVariance)
-        } else {
-            0f
-        }.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        val referenceSnr = referenceSnrForVariance(referenceSignal, referenceNoiseVariance)
         val baseSpatialScale = MgcSpatialMergeTuning.baseSpatialScale(
             referenceSnr = referenceSnr,
             frameCount = frameCount,
@@ -4154,8 +4167,25 @@ internal class GlesMgcRawSpatialStacker(
             referenceGreenShotNoiseFactor = shotNoise.getOrElse(1) { 0f },
             referenceGreenReadVariance = readNoise.getOrElse(1) { 0f },
             referenceSnr = referenceSnr,
+            sharpenReferenceSnr = sharpenReferenceSnr(frame, referenceSignal),
             baseSpatialScale = baseSpatialScale,
         )
+    }
+
+    /** The shared sharpening curve indexes the reference frame with the Camera2 noise model. */
+    private fun sharpenReferenceSnr(frame: RawStackFrame, referenceSignal: Float): Float {
+        val model = resolveNoiseModelForFrame(frame, sharpenReferenceNoiseProfile).model
+        val variance = noiseVarianceAtSignal(
+            signal = referenceSignal,
+            shotNoise = model.normalizedShotNoiseForShader(cfaPattern),
+            readNoise = model.normalizedReadNoiseForShader(cfaPattern),
+        )
+        return referenceSnrForVariance(referenceSignal, variance)
+    }
+
+    private fun referenceSnrForVariance(signal: Float, variance: Float): Float {
+        val snr = if (variance > MIN_NOISE_VARIANCE) signal / sqrt(variance) else 0f
+        return snr.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
     }
 
     private fun estimateReferenceGreenSignal(
@@ -4238,9 +4268,12 @@ internal class GlesMgcRawSpatialStacker(
         }
     }
 
-    private fun resolveNoiseModelForFrame(frame: RawStackFrame): ResolvedRawNoiseModel =
+    private fun resolveNoiseModelForFrame(
+        frame: RawStackFrame,
+        selection: RawNoiseProfileSelection = noiseProfileSelection,
+    ): ResolvedRawNoiseModel =
         RawNoiseModelResolver.resolve(
-            selection = noiseProfileSelection,
+            selection = selection,
             sensitivity = frame.sensitivityIso,
             minimumSensitivityIso = frame.minimumSensitivityIso,
             maximumAnalogSensitivityIso = frame.maximumAnalogSensitivityIso,
@@ -8614,11 +8647,6 @@ internal class GlesMgcRawSpatialStacker(
         const val QUAD_MIN_FRAME_SUPPORT = 0.2f
         const val QUAD_PROBE_SIZE = 64
         const val QUAD_BAND_ROWS = 256
-        // MGC 9.6.080 SabreKernelParams defaults. BuildSabreKernelParamsForSnr tunes only the
-        // first six floats; these two Resolve interpolation endpoints remain 3 and 4. The
-        // original wrapper converts them to scale=-range*frameCount and bias=end/range.
-        const val SABRE_DEMOSAIC_BLEND_START = 3f
-        const val SABRE_DEMOSAIC_BLEND_END = 4f
         const val SABRE_RESOLVE_INPUT_WHITE_LEVEL = 16384f
         // Classic Bayer bounds generated by MergeRaw at libgcastartup.so 0x34942f4..0x3494360.
         // Guide/covariance has a wider filter footprint than rejection and RBF merge sampling.

@@ -22,8 +22,13 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -156,21 +161,21 @@ internal suspend fun DetailTileSource.displayInGallery(
                 ContentResolver.SCHEME_CONTENT -> SubSamplingImageSource.contentUri(candidate)
                 else -> continue
             }
-            val canDecode = try {
-                source.canBeSubSampled(context) &&
-                    canOpenRegionDecoder(context, candidate, path, requireHdr = allowHdrWindow && (isHdr || hdrPreview))
+            val samplingBorder = try {
+                if (!source.canBeSubSampled(context)) continue
+                detailTileSamplingBorder(context, candidate, path, requireHdr = allowHdrWindow && (isHdr || hdrPreview))
             } catch (e: IOException) {
                 PLog.w("GalleryDetailImage", "Unable to open detail tiles", e)
-                false
+                null
             } catch (e: SecurityException) {
                 PLog.w("GalleryDetailImage", "Unable to read detail tiles", e)
-                false
+                null
             } catch (e: IllegalArgumentException) {
                 PLog.w("GalleryDetailImage", "Invalid detail image source", e)
-                false
+                null
             }
-            if (canDecode) {
-                onReady(GalleryDetailTiles(source))
+            if (samplingBorder != null) {
+                onReady(GalleryDetailTiles(source, samplingBorder))
                 awaitCancellation()
             }
         }
@@ -179,6 +184,7 @@ internal suspend fun DetailTileSource.displayInGallery(
 
 internal class GalleryDetailTiles(
     private val source: SubSamplingImageSource,
+    private val samplingBorder: Int,
 ) : SubSamplingImageSource by source {
     private var imageSize by mutableStateOf(IntSize.Zero)
 
@@ -198,11 +204,74 @@ internal class GalleryDetailTiles(
         return ImageRegionDecoder.Factory { params ->
             val decoder = factory.create(params)
             imageSize = decoder.imageSize
-            // MainActivity controls the HDR window. Gainmaps stay attached to the tiles.
             object : ImageRegionDecoder by decoder {
                 override suspend fun decodeRegion(region: IntRect, sampleSize: Int): ImageRegionDecoder.DecodeResult {
-                    val tile = decoder.decodeRegion(region, sampleSize)
-                    return if (tile.hasUltraHdrContent) ImageRegionDecoder.DecodeResult(tile.painter, false) else tile
+                    val paddedRegion = region.withSamplingBorder(decoder.imageSize, sampleSize, samplingBorder)
+                    val tile = decoder.decodeRegion(paddedRegion, sampleSize)
+                    if (paddedRegion == region && !tile.hasUltraHdrContent) return tile
+                    val painter = if (paddedRegion == region) tile.painter else GalleryDetailTilePainter(
+                        painter = tile.painter,
+                        region = region,
+                        paddedRegion = paddedRegion,
+                    )
+                    // MainActivity controls the HDR window. Keep gainmaps on the decoded bitmaps.
+                    return ImageRegionDecoder.DecodeResult(painter, hasUltraHdrContent = false)
+                }
+            }
+        }
+    }
+}
+
+/** Give the bitmap filter real neighboring pixels and keep the original nonoverlapping draw bounds. */
+private fun IntRect.withSamplingBorder(imageSize: IntSize, sampleSize: Int, border: Int): IntRect {
+    if (left == 0 && top == 0 && right == imageSize.width && bottom == imageSize.height) return this
+    // Use a common sampling grid so adjacent reduced regions read the same source samples.
+    val sample = sampleSize.coerceAtLeast(1).toLong()
+    val padding = sample * border
+    fun before(edge: Int) = (edge / sample * sample - padding).coerceAtLeast(0).toInt()
+    fun after(edge: Int, limit: Int) =
+        (((edge + sample - 1) / sample) * sample + padding).coerceAtMost(limit.toLong()).toInt()
+    return IntRect(
+        left = before(left),
+        top = before(top),
+        right = after(right, imageSize.width),
+        bottom = after(bottom, imageSize.height),
+    )
+}
+
+private class GalleryDetailTilePainter(
+    private val painter: Painter,
+    private val region: IntRect,
+    private val paddedRegion: IntRect,
+) : Painter() {
+    override val intrinsicSize = Size(region.width.toFloat(), region.height.toFloat())
+    private var bitmapAlpha = 1f
+    private var bitmapColorFilter: ColorFilter? = null
+
+    override fun applyAlpha(alpha: Float): Boolean {
+        bitmapAlpha = alpha
+        return true
+    }
+
+    override fun applyColorFilter(colorFilter: ColorFilter?): Boolean {
+        bitmapColorFilter = colorFilter
+        return true
+    }
+
+    override fun DrawScope.onDraw() {
+        val scaleX = size.width / region.width
+        val scaleY = size.height / region.height
+        clipRect {
+            translate(
+                left = (paddedRegion.left - region.left) * scaleX,
+                top = (paddedRegion.top - region.top) * scaleY,
+            ) {
+                with(painter) {
+                    draw(
+                        size = Size(paddedRegion.width * scaleX, paddedRegion.height * scaleY),
+                        alpha = bitmapAlpha,
+                        colorFilter = bitmapColorFilter,
+                    )
                 }
             }
         }
@@ -210,12 +279,12 @@ internal class GalleryDetailTiles(
 }
 
 @Suppress("DEPRECATION")
-private suspend fun canOpenRegionDecoder(
+private suspend fun detailTileSamplingBorder(
     context: Context,
     uri: Uri,
     path: String?,
     requireHdr: Boolean,
-): Boolean = withContext(Dispatchers.IO) {
+): Int? = withContext(Dispatchers.IO) {
     val descriptor = if (path != null) {
         ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
     } else {
@@ -223,23 +292,28 @@ private suspend fun canOpenRegionDecoder(
             context.contentResolver.openFileDescriptor(uri, "r")
         } catch (_: FileNotFoundException) {
             // A provider can offer an asset slice or encoded stream in place of a standalone file.
-            return@withContext true
+            return@withContext 1
         }
-    } ?: return@withContext false
+    } ?: return@withContext null
     descriptor.use { fd ->
-        if (fd.statSize < 0L) return@use true
+        if (fd.statSize < 0L) return@use 1
         val decoder = BitmapRegionDecoder.newInstance(fd.fileDescriptor, false)
         try {
             if (requireHdr && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 val bounds = BitmapRect(0, 0, min(decoder.width, 512), min(decoder.height, 512))
-                val tile = decoder.decodeRegion(bounds, BitmapFactory.Options()) ?: return@use false
+                val tile = decoder.decodeRegion(bounds, BitmapFactory.Options()) ?: return@use null
                 try {
-                    tile.hasGainmap()
+                    val gainmap = tile.gainmap?.gainmapContents ?: return@use null
+                    // One gainmap texel may cover several base-image texels.
+                    maxOf(
+                        (tile.width - 1) / gainmap.width + 1,
+                        (tile.height - 1) / gainmap.height + 1,
+                    )
                 } finally {
                     tile.recycle()
                 }
             } else {
-                true
+                1
             }
         } finally {
             decoder.recycle()

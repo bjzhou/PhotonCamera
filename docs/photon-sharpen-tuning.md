@@ -1,150 +1,55 @@
 # Photon 锐化参数表
 
-本地入口：`PhotonCoreImagingTuning.sharpen`。默认表定义在
-`processor/PhotonSharpenTuning.kt`，通过 `raw/MgcSharpenCurveBuilder.kt` 构造五点曲线，
-传入 GLES 引导重建和锐化内核。无需引导重建时使用独立锐化内核。
-
-默认曲线基于 MGC 通用表。第一频段的 `lowContrastInput` 在所有 SNR 节点均为 `0.008`，
-让曲线从更低的局部对比度开始过渡到主要增强段。
-RAISR/Polysharp 和降噪参数不属于这张锐化表。
+锐化使用 `PhotonCoreImagingTuning.active.sharpen`。Photon 与 AGC 清晰明亮主镜头在
+[PhotonCoreImagingTuning.kt](../app/src/main/java/com/hinnka/mycamera/processor/PhotonCoreImagingTuning.kt)
+分别维护锐化响应，使用相同的参考帧线性 SNR 节点 **4 / 8 / 16 / 32 / 48 / 64** 和内核绝对对比度坐标。
+RAWmax 锐化的参考 SNR 采用参考帧的标准 Camera2 噪声模型，缺失时回退 Pixel 8 Pro 档案。
 
 用户输出倍率在 `RawOutputPass` 中执行：原生融合 → 原生降噪 → 低频颜色处理 →
 GuidedUpsample（含锐化）恢复原生网格 → Lanczos-3 放大并裁切／旋转。
-整数低频倍率 <=1 时使用独立 Sharpen，>1 时用 GuidedUpsample；SNR 是否存在不再选择分支。
+整数低频倍率 <=1 时使用独立 Sharpen，>1 时用 GuidedUpsample。SNR 是否存在不再选择分支。
 末端 1× 输出直接取像素，不经双线性过滤。融合和降噪保持原生网格。
 
 低频倍率按 V25 `CreateProcessRawParams` 的原始指令恢复：以实际最终输出尺寸/裁切尺寸
 的较大比值作为 scale，将 (0.9,1.1) 归一为 1，再计算
 `level = ceil(log2f(4/scale)) > 1 ? 2 : 1`，倍率为 `1 << level`。
-因此原生宽 4000、1× 输出时颜色分支宽约 1000；2× 输出时约 2000。
+因此原生宽 4000、1× 输出时颜色分支宽约 1000。2× 输出时约 2000。
 `MgcFinishResolution.kt` 独立管理该策略。Guide、Filmic box 和 tile 相位使用同一个倍率。
 完整地址证据和原二进制对照见 [GuidedUpsample 复核](research/mgc-guided-upsample-integration.md)。
 
-缺失 SNR 时沿用原版 EstimateSnr 的公式；没有可测 mean 和 MGC unapplied gain 时，
+缺失 SNR 时沿用原版 EstimateSnr 的公式。没有可测 mean 和 MGC unapplied gain 时，
 使用原版规定的 mean=0.18。非正方差返回 SNR=0，并选择曲线首节点，仍完成引导重建。
 
-LinearRaw DNG 保存原生分辨率；相册 `customProperties.rawDisplayOutputScale` 保存显示倍率，
+LinearRaw DNG 保存原生分辨率。相册 `customProperties.rawDisplayOutputScale` 保存显示倍率，
 拍摄、重新编辑和 HDR 渲染均读取它。旧 DNG 缺少该字段时默认 1×，避免重复放大。
 RAW 黑边裁切始终以原生像素计。分块按整张输出图的网格采样，Lanczos 支持区额外保留
-3 个原生像素；HDR 采用相同的放大后 SDR 色彩和同坐标的平滑增益。
+3 个原生像素。HDR 采用相同的放大后 SDR 色彩和同坐标的平滑增益。
 
-## AGC 固定配方（未接入运行期）
+## 共用对比度坐标
 
-入口：`PhotonQualitySharpenTuning.FIXED`。「HDR+ 画质调优」移除后运行期不再选择它，仅作参考配方保留。
-来源：`AGC9.6v5_LMv1.1_多大底机型.agc` 的 p0「清晰🏡明亮」、镜头槽0。
-选取一个明确槽位供所有传感器统一使用，不平均各镜头数值，不根据面积改变参数。
+`photonSharpenContrastKnots` 记录相邻亮度差绝对值的横坐标。三个频段取未抽取金字塔中的亮度差。
+每个 SNR 节点的 `band0ContrastDelta`、`band1ContrastDelta` 和 `band2ContrastDelta` 按共用坐标存储**输出对比度相对输入的增量**。
+增量为零时保持本频段对比度，正值增强，负值抑制。同一横坐标的数值可直接比较。
 
-| 固定项 | 数值 |
-| --- | --- |
-| SNR 节点 | `2 / 8 / 16` |
-| 频段 amount | `.34375 / .34375 / 0` |
-| mainContrastInput / highContrastInput | `.02 / (.02+.01)` |
-| tailSpan | `1.375` |
-| lowContrastGain | `1.375`，仅 SNR16 的 band1 为 `.1125` |
+重算时在原曲线上先作 SNR 插值，同时插值横纵坐标，然后在六个新节点采样。共同横坐标包含这批采样曲线的所有折点。
+AGC 的前两频段 0.34375 倍增量和第三频段零增量已折进数据。共同横坐标包含 AGC Sabre 的 0.02 和 0.03，
+也包含既有 Photon 曲线的 1 和 2。SNR 节点间对固定横坐标的增量作线性插值。低于 SNR 4 和高于 SNR 64 的值取最近节点。
 
-| SNR | lowContrastInput（band0/1/2） | mainContrastGain（band0/1/2，应用 amount 前） |
-| --- | --- | --- |
-| 2 | `.006 / .002 / .002` | `2.8125 / 2.025 / 1.35` |
-| 8 | `.001 / .0005 / .0005` | `3.15 / 2.3625 / 1.575` |
-| 16 | `.0002 / .0001 / .0002` | `11.25 / .05625 / 1.0125` |
+Photon 的细频段对比度门限、强边缘增益上限以及中粗频段响应根据本地 20 帧素材调校。参考 SNR 4 和 8 时，分别采用全响应的 25% 和 50%。
 
-每条曲线的高对比度点按已核实的原生公式转换：
-`y3=(mainContrastGain*.02-.02+x3)+x3*.375`，`highContrastGain=y3/x3`。
-这里包含 raw A/B=1.125、depth1=0、depth2=1.375、sharp_mini=10、sabre_sharp=.05、
-sharp_big=.9 的曲线作用；Sabre selector=0 最终钳为1，选第一套表。
-第三频段 amount=0 后成为恒等响应，不是抹除这个频段的图像信号。
+| 输入对比度 | SNR | 频段 | Photon 增量 | AGC 增量 |
+| ---: | ---: | --- | ---: | ---: |
+| 0.01 | 4 | band0 | 0.002787 | 0.005143 |
+| 0.01 | 8 | band0 | 0.005573 | 0.007069 |
+| 0.01 | 16 | band0 | 0.011147 | 0.035234 |
+| 0.02 | 16 | band0 | 0.006347 | 0.070469 |
+| 0.02 | 16 | band1 | 0.004203 | −0.006488 |
 
-原生语义基于已有 AGC V7 库核实。Sabre 的第二横坐标和过渡宽度实际为 `.02/.01`
-（0x6ad348/0x6ad34c），不能把此前通用曲线的 `1/1` 套用过来。
-这是一组固定的曲线参考配方，不代表同时复现 AGC 的 RAISR/Polysharp 或整条成像链。
+## 曲线应用
 
-## 频段与数值域
+`MgcSharpenCurveBuilder` 在 SNR 节点间插值三个频段的对比度增量，再乘用户滑杆。
+独立锐化与 GuidedUpsample 使用同一内核，根据绝对对比度在固定横坐标间插值增量。
+超过最后一个横坐标时继续使用该处的增量，输出曲线的尾段斜率为 1。
 
-- `band0/1/2` 对应原版 Halide 曲线的三个 frequency 索引。它们不是 RGB 通道，也不是五层降噪的层号。
-  保留原生索引，避免在尚未标定空间响应前把它们命名为某个固定像素半径。
-- 曲线横轴是内核响应曲线的局部对比度坐标；不是场景明暗、曝光、ISO、噪声标准差或像素半径。
-  `low/main/highContrast` 指同一频段内对比度幅度由小到大，不指低/中/高空间频率。
-- 增益是该控制点的输出/输入，单位为倍。`1` 表示该点不改变对比度，`>1` 增强，`0..1` 抑制。
-  除第一段外，控制点增益不是相邻两点间的斜率，更不是整张图的最终锐化倍数。
-
-## 每项参数
-
-| 参数 | 含义与调节效果 | 默认值 / 约束 |
-| --- | --- | --- |
-| `nodes[].snr` | 使用参考帧线性 SNR 选择曲线；节点间按 SNR 线性插值，范围外保持端点 | `5/10/20/40/80`；有限正数、严格递增，非 dB，非融合后 SNR |
-| `amount.band0/1/2` | 各频段曲线相对恒等线的幅度：`y'=x+amount×(y-x)` | 全部 `1`；`0` 为恒等曲线，`>1` 放大已有增强或抑制；有限非负 |
-| `lowContrastInput` | 第一控制点的横坐标，确定起始恒定增益段的结束位置 | 见下表；`0 < low < main` |
-| `lowContrastGain` | 零到第一点之间的对比度增益；提高它会增强很弱的局部对比，也可能增强噪声 | 见下表；有限非负 |
-| `mainContrastInput` | 第二控制点的横坐标，放置主要增强区域的位置 | `1`；`low < main < high` |
-| `mainContrastGain` | 第二控制点的输出/输入比，独立于 low/high 两点的增益 | 见下表；有限非负 |
-| `highContrastInput` | 第三控制点的横坐标，确定主增强向高对比度响应过渡的结束位置 | `2`；`high > main` |
-| `highContrastGain` | 第三控制点的输出/输入比；`1` 在此回到恒等线，增大则保留更多强对比度增强 | `1`；有限非负 |
-| `tailSpan` | 从第三点到末点的横坐标距离，纵坐标增加相同距离，尾段斜率固定为 1 | `1`；有限正数，不能因浮点舍入与前点重合 |
-
-增大输入坐标是移动曲线分段位置，不是增大卷积半径。改变一个控制点会影响与它相邻的线段。
-`highContrastGain=1` 配合默认尾段使强对比度部分回到恒等线，可限制这一段的增强；
-它不保证最终图像完全没有光晕。
-
-`amount>1` 是相对恒等线的外推。若某点原本在抑制对比度，过度外推可能生成负输出；
-构造器会明确拒绝非有限值、非法节点顺序和负输出，不悄悄钳位或替换默认值。
-降幅过大的曲线也可能产生明显视觉变化；检查的是输入契约，不是审美质量。
-
-## 当前默认节点
-
-下表每个三元组顺序均为 `band0 / band1 / band2`；每一格都是绝对值。
-
-| 参考帧 SNR | lowContrastInput | lowContrastGain | mainContrastGain |
-| --- | --- | --- | --- |
-| 5 | `.008 / .03 / .02` | `1 / 1 / 1` | `1.6 / 1.8 / 1.2` |
-| 10 | `.008 / .03 / .02` | `1.25 / 1.1 / 1` | `2.5 / 2.2 / 1.3` |
-| 20 | `.008 / .03 / .02` | `1.6 / 1.3 / 1` | `3.2 / 2.6 / 1.4` |
-| 40 | `.008 / .02 / .02` | `2.6 / 1.05 / 1` | `5.2 / 2.1 / 1.4` |
-| 80 | `.008 / .02 / .02` | `2.35 / 1.05 / 1` | `4.7 / 2.1 / 1.4` |
-
-所有节点的 `mainContrastInput=1`、`highContrastInput=2`、`highContrastGain=1`、`tailSpan=1`。
-节点可增删，但必须保持 SNR 递增；只有一个节点时，对所有 SNR 使用该曲线。
-
-## 曲线公式与生效顺序
-
-每个频段、每个 SNR 节点先构造：
-
-```text
-P0 = (0, 0)
-P1 = (lowContrastInput,  lowContrastInput  × lowContrastGain)
-P2 = (mainContrastInput, mainContrastInput × mainContrastGain)
-P3 = (highContrastInput, highContrastInput × highContrastGain)
-P4 = (P3.x + tailSpan,   P3.y + tailSpan)
-```
-
-先在相邻 SNR 节点的五点坐标之间插值，再对 y 应用 `y′ = x + (y − x) × amount × 滑杆值`。
-禁止把 amount 乘到 SNR 插值系数上；这样会错误地改变噪声适配，且在端点失去作用。
-也不直接插值增益：当两个节点的 x 不同时，“先插值增益再乘 x”不是相同曲线。
-
-滑杆范围为 0 到 2，默认 1。0 使曲线成为恒等响应，1 应用设定的三频段曲线，2 将曲线相对恒等线的偏移加倍。
-内核单独接收 `haloSuppression`，用于 5×5 邻域的过冲限幅。Photon 沿用既有的合成元数据值，缺省为 1。
-已经准备低分辨率输入时，锐化强度为 0 仍执行 GuidedUpsample 重建。独立锐化路径在强度为 0 时直接复制输入。
-
-## 本地调节示例
-
-在 `PhotonCoreImagingTuning` 中修改入口即可改变拍摄与重处理默认值：
-
-```kotlin
-val sharpen = PhotonSharpenTuning.DEFAULT.copy(
-    amount = PhotonSharpenBands(band0 = .7f, band1 = .7f, band2 = 0f),
-)
-```
-
-这会保留每个 SNR 下前两组曲线相对恒等线偏移的 70%，第三组曲线变成恒等线。
-只调 SNR20 的第一频段弱对比增益，可以对该节点的 `band0.copy(lowContrastGain = ...)`
-做替换；它会影响相邻的 SNR10–40 插值区间，其余频段保持不变。
-
-对比参数效果时固定 RAW、其他参数、输出尺寸及外层强度。曲线节点和插值统一由
-`MgcSharpenCurveBuilder.build` 计算，直接锐化与引导重建共用这份结果。
-
-## 与 AGC 参数的关系及边界
-
-- `sharpness_a/b` 对应这里的频段 amount 作用：A 控前两组，B 控第三组；不是 SNR 插值倍率。
-- 原来混杂在 `sharp_depth_1/2` 中的影响改为显式控制点、增益及 tailSpan，不保留一项同时修改多处无关常数的接口。
-- AGC Sabre 表需要独立填写其实际节点和曲线。不能把 `sharp_mini=10` 直接称作全局增强10倍。
-- `sharp_legibility` 属于降噪参数构造，RAISR/Polysharp 属于另外阶段，均不在本表中。
-- 当前 GLES 内核在 Photon 编码 RGBA16F 上运行浮点锐化。V25 的原版内核使用定点运算。
+滑杆范围为 0 到 2，默认 1。0 让三个频段成为恒等响应。已经准备低分辨率输入时，锐化强度为 0 仍执行 GuidedUpsample。
+内核的 5×5 邻域过冲限幅沿用现有的 `haloSuppression` 参数。对比同一 RAW 时，输出尺寸、显示映射和滑杆应取相同值。

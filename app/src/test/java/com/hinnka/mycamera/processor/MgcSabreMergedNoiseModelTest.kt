@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class MgcSabreMergedNoiseModelTest {
+    private val appNoiseTuning = PhotonCoreImagingTuning.currentApp.noiseModel
     @Test
     fun identicalFramesFollowClassicSnrCurveAndInverseFrameCount() {
         val frame = MgcSabreMergedNoiseModel.Frame(
@@ -14,7 +15,7 @@ class MgcSabreMergedNoiseModelTest {
         for ((snr, correction) in listOf(0f to 0.8f, 0.5f to 0.8f,
             2.25f to 0.9f, 4f to 1f, 7f to 0.85f, 10f to 0.7f, 30f to 0.7f)) {
             for (count in listOf(1, 2, 3, 8)) {
-                val output = MgcSabreMergedNoiseModel.merge(List(count) { frame }, snr, 1f)
+                val output = MgcSabreMergedNoiseModel.merge(List(count) { frame }, snr, appNoiseTuning)
                 assertArrayEquals(FloatArray(3) { frame.read[it] * correction / count },
                     output.read, 1e-9f)
                 assertArrayEquals(FloatArray(3) { frame.shot[it] * correction / count },
@@ -37,7 +38,7 @@ class MgcSabreMergedNoiseModelTest {
                 floatArrayOf(0.008f, 0.024f, 0.032f),
                 floatArrayOf(0.06f, 0.08f, 0.16f),
             ),
-        ), 4f, 1f)
+        ), 4f, appNoiseTuning)
         assertArrayEquals(floatArrayOf(0.00225f, 0.0065f, 0.009f), output.read, 1e-9f)
         assertArrayEquals(floatArrayOf(0.0175f, 0.025f, 0.05f), output.shot, 1e-8f)
         assertEquals(0.2f / kotlin.math.sqrt(0.0115f),
@@ -53,9 +54,9 @@ class MgcSabreMergedNoiseModelTest {
         )
         for (count in listOf(1, 3, 8)) {
             val frames = List(count) { frame }
-            val classic = MgcSabreMergedNoiseModel.merge(frames, 20f, 1f)
+            val classic = MgcSabreMergedNoiseModel.merge(frames, 20f, appNoiseTuning)
             val configured = MgcSabreMergedNoiseModel.merge(
-                frames, 20f, PhotonDenoiseTuning(noiseSpectrumSeed = 0.5f).noiseSpectrumSeed,
+                frames, 20f, appNoiseTuning.copy(defaultSpectrumSeed = 0.5f),
             )
             assertArrayEquals(classic.read, configured.read, 0f)
             assertArrayEquals(classic.shot, configured.shot, 0f)
