@@ -60,8 +60,9 @@ internal class RawAdaptivePreviewGl(context: Context) {
         }
         if (timestampNs == renderedTimestampNs && renderedFrame === frame) return renderedTexture
 
-        val baselineGain = DngBaselineExposure.exactGain(frame.rendererBaselineExposureEv)
+        val rendererBaselineGain = DngBaselineExposure.exactGain(frame.rendererBaselineExposureEv)
         val output = if (mode.usesQualcommAdrc) {
+            val sourceBaselineGain = DngBaselineExposure.exactGain(metadata.baselineExposure)
             val exposureTexture = adrcExposure.prepare(
                 frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
             )
@@ -70,17 +71,20 @@ internal class RawAdaptivePreviewGl(context: Context) {
                 DngQualcommAdrcPgtm.facesInSamplingArea(metadata.faceRects, it)
             } ?: metadata.faceRects
             if (!adrcStats.prepare(
-                    frame.textureId, width, height, baselineGain, frame.profileToLinearSrgb, exposureTexture, faceRects,
-                ) || !adrcTmc.prepare(adrcStats.statisticsBuffer, exposureTexture, baselineGain, metadata)
+                    frame.textureId, width, height, rendererBaselineGain,
+                    frame.profileToLinearSrgb, exposureTexture, faceRects,
+                ) || !adrcTmc.prepare(
+                    adrcStats.statisticsBuffer, exposureTexture, rendererBaselineGain, sourceBaselineGain, metadata,
+                )
             ) return 0
             adrcLtm.render(
-                frame.textureId, width, height, adrcStats.profileTexture, adrcTmc.curveTexture, baselineGain,
+                frame.textureId, width, height, adrcStats.profileTexture, adrcTmc.curveTexture, rendererBaselineGain,
             )
         } else {
             val solution = hdrNet.prepare(
                 context, frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
             ) ?: return 0
-            hdrNet.render(solution, frame.textureId, width, height, baselineGain)
+            hdrNet.render(solution, frame.textureId, width, height, rendererBaselineGain)
         }
         if (output == 0) return 0
         renderedTimestampNs = timestampNs

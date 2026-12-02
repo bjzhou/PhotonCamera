@@ -257,7 +257,8 @@ internal class DngPhotonProfileGainTableAlgorithm {
         samplingArea: PhotonPgtmSamplingArea,
         colorMatrix: FloatArray,
     ): Output? {
-        val baselineGain = DngBaselineExposure.exactGain(input.rendererBaselineExposureEv)
+        val rendererBaselineGain = DngBaselineExposure.exactGain(input.rendererBaselineExposureEv)
+        val sourceBaselineGain = DngBaselineExposure.exactGain(input.metadata.baselineExposure)
         val exposure = qualcommExposure ?: RawHdrNetExposureGl(input.context, includePortrait = false)
             .also { qualcommExposure = it }
         val exposureTexture = exposure.prepare(
@@ -273,32 +274,38 @@ internal class DngPhotonProfileGainTableAlgorithm {
         if (exposureTexture == 0) return null
         val faces = DngQualcommAdrcPgtm.facesInSamplingArea(input.metadata.faceRects, samplingArea)
         if (!qualcommStats.prepareCapture(
-                captureInputTexture, baselineGain, PROFILE_TO_LINEAR_SRGB, exposureTexture, faces,
-            ) || !qualcommTmc.prepare(qualcommStats.statisticsBuffer, exposureTexture, baselineGain, input.metadata)
+                captureInputTexture, rendererBaselineGain,
+                PROFILE_TO_LINEAR_SRGB, exposureTexture, faces,
+            ) || !qualcommTmc.prepare(
+                qualcommStats.statisticsBuffer, exposureTexture, rendererBaselineGain, sourceBaselineGain,
+                input.metadata,
+            )
         ) return null
         val guideTexture = qualcommLtm.prepareGuide(
-            qualcommStats.profileTexture, qualcommTmc.curveTexture, baselineGain,
+            qualcommStats.profileTexture, qualcommTmc.curveTexture, rendererBaselineGain,
         )
         if (guideTexture == 0) return null
 
         // Only the four-float metering header is needed for the DNG grid geometry.
         GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
         val meter = readFloatStorageBuffer(qualcommStats.statisticsBuffer, 4, "Qualcomm ADRC metering") ?: return null
-        val maxLinearIntensity = meter[3] / baselineGain
+        val maxLinearIntensity = meter[3] / rendererBaselineGain
+        val sourceToShortGain = meter[2]
         val maxTextureSize = IntArray(1)
         GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTextureSize, 0)
-        val layout = DngQualcommAdrcPgtm.layout(maxLinearIntensity, meter[2], maxTextureSize[0]) ?: return null
+        val layout = DngQualcommAdrcPgtm.layout(maxLinearIntensity, sourceToShortGain, maxTextureSize[0]) ?: return null
         val baked = qualcommExport.bake(
-            qualcommTmc.curveTexture, guideTexture, baselineGain, layout.pointCount, layout.rangeScale,
+            qualcommTmc.curveTexture, guideTexture, rendererBaselineGain, layout.pointCount, layout.rangeScale,
         ) ?: return null
         var installed = false
         try {
-            val map = DngQualcommAdrcPgtm.map(layout, baselineGain, samplingArea, baked.gains) ?: return null
+            val map = DngQualcommAdrcPgtm.map(layout, rendererBaselineGain, samplingArea, baked.gains) ?: return null
             val diag = DngQualcommAdrcPgtm.diagnostics(baked.diagnostics) ?: return null
             recordQualcommReplay(input, stage3Bounds, colorMatrix, maxLinearIntensity, diag, map)
             PLog.i(
                 TAG,
                 "QUALCOMM_ADRC_PGTM shortGain=${diag.shortGain} longGain=${diag.longGain} " +
+                    "sourceBaselineGain=$sourceBaselineGain rendererBaselineGain=$rendererBaselineGain " +
                     "drcGain=${diag.drcGain} drcGainDark=${diag.drcGainDark} " +
                     "ltmPct=${diag.ltmPercentage} yRatioMax=${diag.yRatioMax} " +
                     "drEv=${diag.sceneDynamicRangeEv} logAvg=${diag.weightedLogAvgLuma} " +

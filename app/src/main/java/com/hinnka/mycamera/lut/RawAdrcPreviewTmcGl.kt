@@ -17,8 +17,17 @@ internal class RawAdrcPreviewTmcGl {
     var curveTexture = 0
         private set
 
-    fun prepare(statisticsBuffer: Int, exposureTexture: Int, baselineGain: Float, metadata: RawMetadata): Boolean {
-        if (statisticsBuffer == 0 || exposureTexture == 0 || !baselineGain.isFinite() || baselineGain <= 0f) {
+    fun prepare(
+        statisticsBuffer: Int,
+        exposureTexture: Int,
+        rendererBaselineGain: Float,
+        sourceBaselineGain: Float,
+        metadata: RawMetadata,
+    ): Boolean {
+        if (statisticsBuffer == 0 || exposureTexture == 0 ||
+            !rendererBaselineGain.isFinite() || rendererBaselineGain <= 0f ||
+            !sourceBaselineGain.isFinite() || sourceBaselineGain <= 0f
+        ) {
             return false
         }
 
@@ -28,7 +37,7 @@ internal class RawAdrcPreviewTmcGl {
             (metadata.iso / 100.0) * apertureScale * apertureScale).toFloat()
         if (!exposureMs.isFinite() || exposureMs <= 0f || !initialize()) return false
         GLES31.glUseProgram(program)
-        GLES31.glUniform2f(exposureUniform, exposureMs, baselineGain)
+        GLES31.glUniform3f(exposureUniform, exposureMs, rendererBaselineGain, sourceBaselineGain)
         GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, exposureTexture)
         GLES31.glBindSampler(0, 0)
@@ -120,7 +129,7 @@ internal class RawAdrcPreviewTmcGl {
             };
             layout(rgba32f, binding = 0) writeonly uniform highp image2D uCurves;
             uniform highp sampler2D uModelExposure;
-            uniform vec2 uExposure;
+            uniform vec3 uExposure; // sensor TET, renderer baseline, source baseline
             uniform ivec4 uCodeTables[33];
             const int GTM_OFFSET = 0;
             const int GAMMA16_OFFSET = 65;
@@ -192,7 +201,7 @@ internal class RawAdrcPreviewTmcGl {
 
             ToneControls toneControls(vec3 exposure) {
                 float gain = clamp(exposure.y, 1.0, MAX_ADRC_GAIN);
-                float targetExposureMs = uExposure.x * exposure.z;
+                float targetExposureMs = uExposure.x * (exposure.z / uExposure.z);
                 float targetLux = 260.57 + 23.45 * log2(max(targetExposureMs, 0.01) / 22.22);
                 float lowLight = smoothstep(360.0, 420.0, targetLux);
 

@@ -3510,8 +3510,12 @@ class RawDemosaicProcessor {
                 val canMeterExposure = actualMetadata.iso > 0 && actualMetadata.shutterSpeed > 0L &&
                     actualMetadata.aperture.isFinite() && actualMetadata.aperture > 0f &&
                     actualMetadata.exposureCompensation.isFinite()
+                // Explicit refresh re-meters sources whose saved gain may predate
+                // source-baseline calibration. Ordinary rendering can reuse the saved profile.
+                val refreshSourceExposure = forceRegeneratePhotonPgtm && canMeterExposure &&
+                    DngBaselineExposure.sanitize(actualMetadata.baselineExposure) != 0f
                 val exposureOverride = when {
-                    persistedSourceToShortGain != null && persistedHdrRatio != null ->
+                    persistedSourceToShortGain != null && persistedHdrRatio != null && !refreshSourceExposure ->
                         persistedSourceToShortGain to persistedHdrRatio
                     // Old recipes can contain a ratio alone. Preserve their default short gain
                     // when the source DNG also lacks the physical exposure needed for metering.

@@ -19,9 +19,13 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
     private var meterUniforms = IntArray(0)
     private var brightnessExposureUniform = -1
     private var finalExposureUniform = -1
+    private var finalSourceBaselineGainUniform = -1
     private var compensationUniform = -1
 
-    /** Returns a 1x1 RGBA32F texture with short gain, long/short ratio, long gain and portrait gain (0 if absent). */
+    /**
+     * Returns short gain, long/short ratio, long gain and portrait gain in a 1x1 RGBA32F texture.
+     * Metering uses the source baseline; output gains are relative to the original linear RAW.
+     */
     fun prepare(
         profileTexture: Int,
         width: Int,
@@ -61,6 +65,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         ) ?: return 0
         val exposureCoordinate = (1.2 * currentTet.toDouble() / 1000.0).toFloat()
         if (!exposureCoordinate.isFinite() || exposureCoordinate <= 0f) return 0
+        val sourceBaselineGain = DngBaselineExposure.exactGain(metadata.baselineExposure)
 
         GLES31.glMemoryBarrier(
             GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT,
@@ -75,6 +80,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             meterUniforms[2], 1, false, RawToneMappingGl.transposeMatrix3x3(profileToLinearSrgb), 0,
         )
         GLES31.glUniform4i(meterUniforms[3], boxedSourceWidth, boxedSourceHeight, width, height)
+        GLES31.glUniform1f(meterUniforms[4], sourceBaselineGain)
         GLES31.glBindImageTexture(0, meterTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, partialBrightness)
         GLES31.glDispatchCompute(8, 8, 1)
@@ -99,6 +105,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         GLES31.glUniform4f(
             finalExposureUniform, currentTet, shotRange.minTetMs, shotRange.maxTetMs, shotRange.requestMinTetMs,
         )
+        GLES31.glUniform1f(finalSourceBaselineGainUniform, sourceBaselineGain)
         GLES31.glUniform2f(
             compensationUniform, metadata.exposureCompensation,
             RawSceneExposureMath.normalizeConfiguredMaxHdrRatio(maxHdrRatio),
@@ -142,11 +149,14 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         brightnessProgram = RawGlesProgram.compileCompute(BRIGHTNESS_SHADER, "Fast Moments scene brightness")
         finalProgram = RawGlesProgram.compileCompute(finalShader(model.headCount), "Fast Moments exposure finalizer")
         if (meterProgram != 0 && brightnessProgram != 0 && finalProgram != 0) {
-            meterUniforms = arrayOf("uProfile", "uBounds", "uProfileToSrgb", "uBoxGeometry").map {
+            meterUniforms = arrayOf(
+                "uProfile", "uBounds", "uProfileToSrgb", "uBoxGeometry", "uMeteringBaselineGain",
+            ).map {
                 GLES31.glGetUniformLocation(meterProgram, it)
             }.toIntArray()
             brightnessExposureUniform = GLES31.glGetUniformLocation(brightnessProgram, "uNormalizedExposure")
             finalExposureUniform = GLES31.glGetUniformLocation(finalProgram, "uExposure")
+            finalSourceBaselineGainUniform = GLES31.glGetUniformLocation(finalProgram, "uSourceBaselineGain")
             compensationUniform = GLES31.glGetUniformLocation(finalProgram, "uCompensationAndRatio")
             val textures = IntArray(2)
             GLES31.glGenTextures(textures.size, textures, 0)
@@ -225,6 +235,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             uniform ivec4 uBounds;
             uniform mat3 uProfileToSrgb;
             uniform ivec4 uBoxGeometry;
+            uniform float uMeteringBaselineGain;
             layout(rgba32f, binding=0) writeonly uniform highp image2D uMeter;
             layout(std430, binding=0) writeonly buffer BrightnessTiles { float brightnessTiles[64]; };
             shared float sums[64];
@@ -253,7 +264,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                         count += area;
                     }
                 }
-                vec3 rgb = clamp(uProfileToSrgb * (sum / float(count)), 0.0, 1.0);
+                vec3 rgb = clamp((uProfileToSrgb * (sum / float(count))) * uMeteringBaselineGain, 0.0, 1.0);
                 rgb = floor(rgb * 32767.0 + 0.5) / 32768.0;
                 imageStore(uMeter, cell, vec4(rgb, 1.0));
                 int lane = int(gl_LocalInvocationIndex);
@@ -302,6 +313,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             layout(rgba32f, binding=0) writeonly uniform highp image2D uResult;
             uniform vec4 uExposure;
             uniform vec2 uCompensationAndRatio;
+            uniform float uSourceBaselineGain;
 
             void main() {
                 float current = uExposure.x;
@@ -332,8 +344,10 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 portraitGain = portraitTet / current;
             #endif
                 shortTet = min(min(shortTet, preserved), shortLimit);
-                imageStore(uResult, ivec2(0), vec4(shortTet / current, longTet / shortTet,
-                    longTet / current, portraitGain));
+                // Keep sensor TET constraints in metering space and convert the solution back to RAW.
+                imageStore(uResult, ivec2(0), vec4(shortTet / current * uSourceBaselineGain,
+                    longTet / shortTet, longTet / current * uSourceBaselineGain,
+                    portraitGain * uSourceBaselineGain));
             }
         """.trimIndent()
     }

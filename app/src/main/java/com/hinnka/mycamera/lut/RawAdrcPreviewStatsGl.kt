@@ -34,8 +34,9 @@ internal class RawAdrcPreviewStatsGl {
         private set
 
     /**
-     * std430: (RAW geometric luma, RAW mean luma, short gain, baseline-adjusted PGTM peak),
-     * (p05, p50, p95, p99.2) in the baseline-adjusted PGTM domain, then short-exposure CamX BHist counts.
+     * std430: (geometric luma, mean luma, RAW-to-short gain, PGTM peak),
+     * (p05, p50, p95, p99.2), then short-exposure CamX BHist counts.
+     * Luma, peak and percentiles include the renderer baseline.
      */
     var statisticsBuffer = 0
         private set
@@ -44,37 +45,40 @@ internal class RawAdrcPreviewStatsGl {
         sourceTexture: Int,
         width: Int,
         height: Int,
-        baselineGain: Float,
+        rendererBaselineGain: Float,
         profileToLinearSrgb: FloatArray,
         exposureTexture: Int,
         faceRects: List<RectF> = emptyList(),
     ): Boolean = prepare(
-        sourceTexture, width, height, baselineGain, profileToLinearSrgb, exposureTexture, faceRects, boxedSource = false,
+        sourceTexture, width, height, rendererBaselineGain, profileToLinearSrgb,
+        exposureTexture, faceRects, boxedSource = false,
     )
 
     /** A capture applies crop, warp and color correction while box-reducing, storing the peak in alpha. */
     fun prepareCapture(
         sourceTexture: Int,
-        baselineGain: Float,
+        rendererBaselineGain: Float,
         profileToLinearSrgb: FloatArray,
         exposureTexture: Int,
         faceRects: List<RectF> = emptyList(),
     ): Boolean = prepare(
-        sourceTexture, WIDTH, HEIGHT, baselineGain, profileToLinearSrgb, exposureTexture, faceRects, boxedSource = true,
+        sourceTexture, WIDTH, HEIGHT, rendererBaselineGain, profileToLinearSrgb,
+        exposureTexture, faceRects, boxedSource = true,
     )
 
     private fun prepare(
         sourceTexture: Int,
         width: Int,
         height: Int,
-        baselineGain: Float,
+        rendererBaselineGain: Float,
         profileToLinearSrgb: FloatArray,
         exposureTexture: Int,
         faceRects: List<RectF>,
         boxedSource: Boolean,
     ): Boolean {
-        if (sourceTexture == 0 || exposureTexture == 0 || width <= 0 || height <= 0 || baselineGain <= 0f ||
-            !baselineGain.isFinite() || profileToLinearSrgb.size != 9 || !initialize()
+        if (sourceTexture == 0 || exposureTexture == 0 || width <= 0 || height <= 0 ||
+            !rendererBaselineGain.isFinite() || rendererBaselineGain <= 0f ||
+            profileToLinearSrgb.size != 9 || !initialize()
         ) return false
         val uniforms = checkNotNull(collectUniforms)
 
@@ -95,7 +99,7 @@ internal class RawAdrcPreviewStatsGl {
         GLES31.glBindSampler(1, 0)
         GLES31.glUniform1i(uniforms.exposure, 1)
         GLES31.glUniform2i(uniforms.sourceSize, width, height)
-        GLES31.glUniform1f(uniforms.baselineGain, baselineGain)
+        GLES31.glUniform1f(uniforms.baselineGain, rendererBaselineGain)
         GLES31.glUniform3fv(uniforms.linearSrgbGreen, 1, profileToLinearSrgb, 3)
         GLES31.glUniform1i(uniforms.boxedSource, if (boxedSource) 1 else 0)
         var faceCount = 0
@@ -348,7 +352,7 @@ internal class RawAdrcPreviewStatsGl {
                 vec3 profileRgb = max(profileMean, vec3(0.0));
                 imageStore(uProfile, cell, vec4(profileRgb, 1.0));
 
-                float luma = dot(profileRgb, vec3(0.2126, 0.7152, 0.0722));
+                float luma = dot(profileRgb, vec3(0.2126, 0.7152, 0.0722)) * uBaselineGain;
                 float intensity = pgtmIntensity(profileRgb) * uBaselineGain;
                 vec2 uv = (vec2(cell) + 0.5) / vec2(profileSize);
                 vec2 center = uv - 0.5;
