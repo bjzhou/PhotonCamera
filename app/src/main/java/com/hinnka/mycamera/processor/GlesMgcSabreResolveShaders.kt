@@ -3,40 +3,17 @@ package com.hinnka.mycamera.processor
 import com.hinnka.mycamera.processor.GlesMgcGreenDemosaicShaders.PLANE_PADDING
 import com.hinnka.mycamera.processor.GlesMgcGreenDemosaicShaders.chromaOps
 import com.hinnka.mycamera.processor.GlesMgcGreenDemosaicShaders.header
-import com.hinnka.mycamera.processor.GlesMgcGreenDemosaicShaders.integerOps
-import com.hinnka.mycamera.processor.GlesMgcRawChromaReconstructionShaders.reconstruct
+import com.hinnka.mycamera.processor.GlesMgcGreenDemosaicShaders.sabreOps
 
-/**
- * GLES implementation of MGC 9.6.080 V24 `gcam::ResolveSabreHalide`
- * (libgcastartup.so entry 0x34A55D4, worker 0x349B1B8). The algorithm notes live in
- * tools/mgc_sabre_resolve.
- *
- * The AOT works in a virtual RGGB frame V(u, v) = input(clamp(u + bx), clamp(v + by)), where
- * (bx, by) is the red site of the sensor CFA; output(x, y) is the result at V(x, y). Its Funcs are
- * split into four passes so no pixel recomputes a neighbour's intermediate:
- *
- * 1. `converted_to_int`: remosaic the dehomogenized RGBA16F colour into an int16 CFA.
- * 2. `g_gb`: Gr/Gb balance at G sites; R/B sites keep their converted value.
- * 3. `g_b$1`: adaptive green at R/B sites; G sites keep their balanced value.
- *
- * Passes 2 and 3 are the green reconstruction this AOT shares with V25's
- * `gcam::DemosaicGreenRaw16Halide`; they live in [GlesMgcGreenDemosaicShaders].
- * 4. `demosaic` + `output`: chroma interpolation, coverage blend, final gains and lens shading,
- *    written as the normalized RGBA16UI camera RGB the chroma stage consumes.
- *
- * Passes 1-3 write int16 planes padded by [PLANE_PADDING] on each side, covering the virtual
- * coordinates their consumers touch (radius 4 for pass 1 down to radius 1 for pass 3). The
- * integer demosaic is the algorithm itself, so its operations keep the NEON lane semantics of
- * the AOT: 16-bit wraparound, SHADD/SRHADD rounding, SABD magnitudes, SQADD/SQSUB saturation and
- * SSHL by a signed byte. The float stages around it run in native binary32.
- */
+/** Classic Sabre Resolve with a common white point for CFA color reconstruction. */
 internal object GlesMgcSabreResolveShaders {
-    /** Pass 1, `converted_to_int`: int16(clamp(roundEven(c * S), -32768, 32767)). */
+    /** Apply shading before integer interpolation so all CFA sites share calculation white. */
     val convertToInt = """
         ${header.prependIndent("        ").trimStart()}
         uniform highp sampler2D uAccumulated;
         uniform ivec2 uImageSize;
         uniform ivec2 uRedSite;
+        uniform highp sampler2D uLensShading;
         uniform float uQuantizationScale;
         layout(location = 0) out highp ivec4 oConverted;
 
@@ -46,24 +23,20 @@ internal object GlesMgcSabreResolveShaders {
             vec4 color = texelFetch(uAccumulated, source, 0);
             int cfaColor = (virtualSite.x & 1) + (virtualSite.y & 1);
             float sampleValue = cfaColor == 0 ? color.r : (cfaColor == 1 ? color.g : color.b);
-            float scaled = sampleValue * uQuantizationScale;
-            oConverted = ivec4(int(clamp(roundEven(scaled), -32768.0, 32767.0)), 0, 0, 0);
+            int channel = cfaColor == 1 ? 1 + (source.y & 1) : (cfaColor == 0 ? 0 : 3);
+            vec2 uv = (vec2(source) + 0.5) / vec2(uImageSize);
+            float shaded = sampleValue * texture(uLensShading, uv)[channel];
+            float scaled = clamp(shaded, 0.0, 1.0) * uQuantizationScale;
+            oConverted = ivec4(int(roundEven(scaled)), 0, 0, 0);
         }
     """.trimIndent()
 
-    /**
-     * Pass 4, `demosaic` + `output`. The coverage weight blends the accumulated colour toward the
-     * demosaic; the result times the final gains and the lens shading is the black-free camera RGB,
-     * stored as RGBA16UI on [0, 65535].
-     */
+    /** Coverage blends luminance while the interpolated CFA supplies chromaticity. */
     val resolveOutput = """
         ${header.prependIndent("        ").trimStart()}
         uniform highp sampler2D uAccumulated;
-        uniform highp isampler2D uBalanced;
+        uniform highp isampler2D uConverted;
         uniform highp isampler2D uGreen;
-        #ifndef MGC_NATIVE_COLOR_ONLY
-        uniform highp sampler2D uSourceChroma;
-        #endif
         uniform ivec2 uImageSize;
         uniform ivec2 uPlaneSize;
         uniform ivec2 uRedSite;
@@ -75,17 +48,12 @@ internal object GlesMgcSabreResolveShaders {
         uniform highp sampler2D uLensShading;
         layout(location = 0) out highp uvec4 oResolved;
 
-        ${integerOps.prependIndent("        ").trimStart()}
+        ${sabreOps.prependIndent("        ").trimStart()}
 
-        // Converted value; only read at R/B sites, where pass 2 kept it.
-        int converted(int u, int v) { return planeAt(uBalanced, uPlaneSize, u, v); }
+        int converted(int u, int v) { return planeAt(uConverted, uPlaneSize, u, v); }
         int green(int u, int v) { return planeAt(uGreen, uPlaneSize, u, v); }
 
         ${chromaOps.prependIndent("        ").trimStart()}
-
-        #ifndef MGC_NATIVE_COLOR_ONLY
-        ${reconstruct.prependIndent("        ").trimStart()}
-        #endif
 
         void main() {
             ivec2 site = ivec2(gl_FragCoord.xy);
@@ -101,14 +69,22 @@ internal object GlesMgcSabreResolveShaders {
             ivec2 source = clamp(site + uRedSite, ivec2(0), uImageSize - ivec2(1));
             vec4 color = texelFetch(uAccumulated, source, 0);
             float weight = clamp(uBlendBias + color.a * uBlendScale, 0.0, 1.0);
-            vec2 uv = (vec2(site) + 0.5) / vec2(uImageSize);
+            vec2 uv = (vec2(source) + 0.5) / vec2(uImageSize);
             vec4 shading = texture(uLensShading, uv);
-            vec3 gains = uFinalGains * vec3(shading.r, 0.5 * (shading.g + shading.b), shading.a);
-            vec3 reconstruction = mix(color.rgb, demosaiced, weight);
-            #ifndef MGC_NATIVE_COLOR_ONLY
-            reconstruction = reconstructSourceChroma(reconstruction, texture(uSourceChroma, uv));
-            #endif
-            vec3 resolved = clamp(reconstruction * gains, 0.0, 1.0);
+            vec3 accumulated = max(color.rgb, vec3(0.0)) *
+                vec3(shading.r, 0.5 * (shading.g + shading.b), shading.a);
+            const vec3 luma = ${GlesMgcRawChromaReconstructionShaders.lumaWeights};
+            demosaiced = clamp(demosaiced, 0.0, 1.0);
+            float nativeY = dot(demosaiced, luma);
+            float y = mix(dot(accumulated, luma), nativeY, weight);
+            vec3 camera = demosaiced * uFinalGains;
+            if (nativeY > 0.0) {
+                float peak = max(camera.r, max(camera.g, camera.b));
+                camera *= min(y / nativeY, 1.0 / peak);
+            } else {
+                camera = accumulated * uFinalGains * (1.0 - weight);
+            }
+            vec3 resolved = clamp(camera, 0.0, 1.0);
             oResolved = uvec4(uvec3(round(resolved * 65535.0)), 65535u);
         }
     """.trimIndent()

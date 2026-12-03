@@ -1421,8 +1421,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16ui, binding = 0) readonly uniform uimage2D uInputTexture0;
 layout(rgba16i, binding = 1) readonly uniform iimage2D uInputTexture1;
 layout(rgba16f, binding = 2) readonly uniform image2D uInputTexture2;
-layout(rgba16f, binding = 3) readonly uniform image2D uInputTexture3;
-layout(rgba16ui, binding = 4) writeonly uniform uimage2D uOutputTexture;
+layout(binding = 0) uniform highp sampler2D uMedianTexture;
+layout(rgba16ui, binding = 3) writeonly uniform uimage2D uOutputTexture;
 
 layout(std140, binding = 5) uniform DemosaicPass1Params_UBO {
     int ubo_uParams_l;
@@ -1434,8 +1434,6 @@ layout(std140, binding = 5) uniform DemosaicPass1Params_UBO {
     int ubo_uParams_pad0;
     int ubo_uParams_pad1;
 };
-
-#define texelFetch(tex, coord, lod) imageLoad(tex, coord)
 
 void shiftInts(out vec4 out_vec4, out float out_val, vec4 a, vec4 b, int offset) {
     if (offset == 0) {
@@ -1461,24 +1459,24 @@ void gradientSingleStep(out vec4 edgGrad0, out vec4 edgGrad1, ivec2 imgPos) {
     vec4 edg_2_v4, edg_1_v4, edg0_v4, edg1_v4, edg2_v4;
     float edg_2_f, edg_1_f, edg0_f, edg1_f, edg2_f;
 
-    vec4 a = vec4(texelFetch(uInputTexture1, ivec2(x, y-2), 0));
-    vec4 b = vec4(texelFetch(uInputTexture1, ivec2(x+1, y-2), 0));
+    vec4 a = vec4(imageLoad(uInputTexture1, ivec2(x, y-2)));
+    vec4 b = vec4(imageLoad(uInputTexture1, ivec2(x+1, y-2)));
     shiftInts(edg_2_v4, edg_2_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture1, ivec2(x, y-1), 0));
-    b = vec4(texelFetch(uInputTexture1, ivec2(x+1, y-1), 0));
+    a = vec4(imageLoad(uInputTexture1, ivec2(x, y-1)));
+    b = vec4(imageLoad(uInputTexture1, ivec2(x+1, y-1)));
     shiftInts(edg_1_v4, edg_1_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture1, ivec2(x, y), 0));
-    b = vec4(texelFetch(uInputTexture1, ivec2(x+1, y), 0));
+    a = vec4(imageLoad(uInputTexture1, ivec2(x, y)));
+    b = vec4(imageLoad(uInputTexture1, ivec2(x+1, y)));
     shiftInts(edg0_v4, edg0_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture1, ivec2(x, y+1), 0));
-    b = vec4(texelFetch(uInputTexture1, ivec2(x+1, y+1), 0));
+    a = vec4(imageLoad(uInputTexture1, ivec2(x, y+1)));
+    b = vec4(imageLoad(uInputTexture1, ivec2(x+1, y+1)));
     shiftInts(edg1_v4, edg1_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture1, ivec2(x, y+2), 0));
-    b = vec4(texelFetch(uInputTexture1, ivec2(x+1, y+2), 0));
+    a = vec4(imageLoad(uInputTexture1, ivec2(x, y+2)));
+    b = vec4(imageLoad(uInputTexture1, ivec2(x+1, y+2)));
     shiftInts(edg2_v4, edg2_f, a, b, offset);
 
     float hGrad = abs(edg0_v4.y - edg0_v4.z) + abs(edg0_v4.z - edg0_v4.w) +
@@ -1511,24 +1509,24 @@ void gradientVNG_RB(out vec4 bayGrad0, out vec4 bayGrad1, ivec2 imgPos) {
     vec4 bayer_2_v4, bayer_1_v4, bayer0_v4, bayer1_v4, bayer2_v4;
     float bayer_2_f, bayer_1_f, bayer0_f, bayer1_f, bayer2_f;
 
-    vec4 a = vec4(texelFetch(uInputTexture0, ivec2(x, y-2), 0));
-    vec4 b = vec4(texelFetch(uInputTexture0, ivec2(x+1, y-2), 0));
+    vec4 a = vec4(imageLoad(uInputTexture0, ivec2(x, y-2)));
+    vec4 b = vec4(imageLoad(uInputTexture0, ivec2(x+1, y-2)));
     shiftInts(bayer_2_v4, bayer_2_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture0, ivec2(x, y-1), 0));
-    b = vec4(texelFetch(uInputTexture0, ivec2(x+1, y-1), 0));
+    a = vec4(imageLoad(uInputTexture0, ivec2(x, y-1)));
+    b = vec4(imageLoad(uInputTexture0, ivec2(x+1, y-1)));
     shiftInts(bayer_1_v4, bayer_1_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture0, ivec2(x, y), 0));
-    b = vec4(texelFetch(uInputTexture0, ivec2(x+1, y), 0));
+    a = vec4(imageLoad(uInputTexture0, ivec2(x, y)));
+    b = vec4(imageLoad(uInputTexture0, ivec2(x+1, y)));
     shiftInts(bayer0_v4, bayer0_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture0, ivec2(x, y+1), 0));
-    b = vec4(texelFetch(uInputTexture0, ivec2(x+1, y+1), 0));
+    a = vec4(imageLoad(uInputTexture0, ivec2(x, y+1)));
+    b = vec4(imageLoad(uInputTexture0, ivec2(x+1, y+1)));
     shiftInts(bayer1_v4, bayer1_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture0, ivec2(x, y+2), 0));
-    b = vec4(texelFetch(uInputTexture0, ivec2(x+1, y+2), 0));
+    a = vec4(imageLoad(uInputTexture0, ivec2(x, y+2)));
+    b = vec4(imageLoad(uInputTexture0, ivec2(x+1, y+2)));
     shiftInts(bayer2_v4, bayer2_f, a, b, offset);
 
     float vGrad = abs(bayer_1_v4.z - bayer1_v4.z) + (abs(bayer_1_v4.y - bayer1_v4.y) + abs(bayer_1_v4.w - bayer1_v4.w))*0.5;
@@ -1590,31 +1588,31 @@ uvec4 greenAtRedBlue(ivec2 pos, int offsetBayer, int rbIndex) {
     vec4 bayer_1_v4, bayer0_v4, bayer1_v4;
     float bayer_1_f, bayer0_f, bayer1_f;
 
-    vec4 a = vec4(texelFetch(uInputTexture0, ivec2(x, y-1), 0));
-    vec4 b = vec4(texelFetch(uInputTexture0, ivec2(x+1, y-1), 0));
+    vec4 a = vec4(imageLoad(uInputTexture0, ivec2(x, y-1)));
+    vec4 b = vec4(imageLoad(uInputTexture0, ivec2(x+1, y-1)));
     shiftInts(bayer_1_v4, bayer_1_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture0, ivec2(x, y), 0));
-    b = vec4(texelFetch(uInputTexture0, ivec2(x+1, y), 0));
+    a = vec4(imageLoad(uInputTexture0, ivec2(x, y)));
+    b = vec4(imageLoad(uInputTexture0, ivec2(x+1, y)));
     shiftInts(bayer0_v4, bayer0_f, a, b, offset);
 
-    a = vec4(texelFetch(uInputTexture0, ivec2(x, y+1), 0));
-    b = vec4(texelFetch(uInputTexture0, ivec2(x+1, y+1), 0));
+    a = vec4(imageLoad(uInputTexture0, ivec2(x, y+1)));
+    b = vec4(imageLoad(uInputTexture0, ivec2(x+1, y+1)));
     shiftInts(bayer1_v4, bayer1_f, a, b, offset);
 
     vec4 medianY_2_v4, medianY_1_v4, medianY0_v4, medianY1_v4, medianY2_v4;
     float medianY_2_f, medianY_1_f, medianY0_f, medianY1_f, medianY2_f;
 
-    a = texelFetch(uInputTexture3, ivec2(x, (y-2)/2), 0);
-    b = texelFetch(uInputTexture3, ivec2(x+1, (y-2)/2), 0);
+    a = texelFetch(uMedianTexture, ivec2(x, (y-2)/2), 0);
+    b = texelFetch(uMedianTexture, ivec2(x+1, (y-2)/2), 0);
     shiftInts(medianY_2_v4, medianY_2_f, a, b, offset);
 
-    a = texelFetch(uInputTexture3, ivec2(x, y/2), 0);
-    b = texelFetch(uInputTexture3, ivec2(x+1, y/2), 0);
+    a = texelFetch(uMedianTexture, ivec2(x, y/2), 0);
+    b = texelFetch(uMedianTexture, ivec2(x+1, y/2), 0);
     shiftInts(medianY0_v4, medianY0_f, a, b, offset);
 
-    a = texelFetch(uInputTexture3, ivec2(x, (y+2)/2), 0);
-    b = texelFetch(uInputTexture3, ivec2(x+1, (y+2)/2), 0);
+    a = texelFetch(uMedianTexture, ivec2(x, (y+2)/2), 0);
+    b = texelFetch(uMedianTexture, ivec2(x+1, (y+2)/2), 0);
     shiftInts(medianY2_v4, medianY2_f, a, b, offset);
 
     if (offsetBayer == 1) {
@@ -1632,10 +1630,10 @@ uvec4 greenAtRedBlue(ivec2 pos, int offsetBayer, int rbIndex) {
     float target = bayer0_v4.z;
     float greenTest[8];
 
-    greenTest[0] = texelFetch(uInputTexture2, ivec2(pos.x, (pos.y - 1) / 2), 0).g * target;
-    greenTest[1] = texelFetch(uInputTexture2, ivec2(pos.x + 1, pos.y / 2), 0).r * target;
-    greenTest[2] = texelFetch(uInputTexture2, ivec2(pos.x, (pos.y + 1) / 2), 0).g * target;
-    greenTest[3] = texelFetch(uInputTexture2, ivec2(pos.x - 1, pos.y / 2), 0).r * target;
+    greenTest[0] = imageLoad(uInputTexture2, ivec2(pos.x, (pos.y - 1) / 2)).g * target;
+    greenTest[1] = imageLoad(uInputTexture2, ivec2(pos.x + 1, pos.y / 2)).r * target;
+    greenTest[2] = imageLoad(uInputTexture2, ivec2(pos.x, (pos.y + 1) / 2)).g * target;
+    greenTest[3] = imageLoad(uInputTexture2, ivec2(pos.x - 1, pos.y / 2)).r * target;
     {
         float scaleA = medianY2_f;
         float scaleB = medianY_2_v4.x;
@@ -1788,12 +1786,12 @@ void main() {
     } else if (bayerIndex == 1) {
         int bayX = gid.x / 4;
         int bayChannel = gid.x & 3;
-        uvec4 bayPixel = texelFetch(uInputTexture0, ivec2(bayX, gid.y), 0);
+        uvec4 bayPixel = imageLoad(uInputTexture0, ivec2(bayX, gid.y));
         result = uvec4(0u, bayPixel[bayChannel], 0u, 0u);
     } else if (bayerIndex == 2) {
         int bayX = gid.x / 4;
         int bayChannel = gid.x & 3;
-        uvec4 bayPixel = texelFetch(uInputTexture0, ivec2(bayX, gid.y), 0);
+        uvec4 bayPixel = imageLoad(uInputTexture0, ivec2(bayX, gid.y));
         result = uvec4(0u, bayPixel[bayChannel], 0u, 0u);
     } else {
         result = greenAtRedBlue(gid, 1, 2);
@@ -2845,6 +2843,7 @@ internal class VgnDemosaicAlgorithm {
         uboBinding: Int? = null,
         ubo: ByteBuffer? = null,
         vararg images: VgnImageBinding,
+        sampledTexture: Pair<String, Int>? = null,
     ) {
         val passWindow = checkNotNull(activeVgnPassWindow) {
             "VGN pass window is unavailable for $label"
@@ -2862,12 +2861,20 @@ internal class VgnDemosaicAlgorithm {
         }
         passWindow.beginPass(
             label,
-            reads = (imageReads + uboResource).filter { it != 0L }.toLongArray(),
+            reads = (imageReads + uboResource +
+                GlesGpuScheduler.textureResource(sampledTexture?.second ?: 0))
+                .filter { it != 0L }.toLongArray(),
             writes = (imageWrites + uboResource).filter { it != 0L }.toLongArray(),
         )
         val program = programs[programIndex]
         check(program != 0) { "VGN program unavailable: $label" }
         GLES31.glUseProgram(program)
+        if (sampledTexture != null) {
+            val (sampler, texture) = sampledTexture
+            GLES31.glActiveTexture(GLES31.GL_TEXTURE0 + RAW_TEXTURE_UNIT)
+            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, texture)
+            GLES31.glUniform1i(GLES31.glGetUniformLocation(program, sampler), RAW_TEXTURE_UNIT)
+        }
         for (image in images) {
             GLES31.glBindImageTexture(
                 image.unit,
@@ -2894,6 +2901,7 @@ internal class VgnDemosaicAlgorithm {
         GlesGpuScheduler.memoryBarrier()
         RawGlesProgram.logErrors("VGN $label")
         unbindVgnImages()
+        if (sampledTexture != null) GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
         if (uboBinding != null) {
             GLES31.glBindBufferBase(GLES31.GL_UNIFORM_BUFFER, uboBinding, 0)
         }
@@ -2928,7 +2936,7 @@ internal class VgnDemosaicAlgorithm {
     }
 
     private fun unbindVgnImages() {
-        for (unit in 0..5) {
+        for (unit in 0..3) {
             GLES31.glBindImageTexture(
                 unit,
                 0,
@@ -3262,8 +3270,8 @@ internal class VgnDemosaicAlgorithm {
                 VgnImageBinding(0, packedBayer, GLES31.GL_READ_ONLY, GLES30.GL_RGBA16UI),
                 VgnImageBinding(1, edgeTexture, GLES31.GL_READ_ONLY, GLES30.GL_RGBA16I),
                 VgnImageBinding(2, scaleTexture, GLES31.GL_READ_ONLY, GLES30.GL_RGBA16F),
-                VgnImageBinding(3, medianTexture, GLES31.GL_READ_ONLY, GLES30.GL_RGBA16F),
-                VgnImageBinding(4, full0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16UI),
+                VgnImageBinding(3, full0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16UI),
+                sampledTexture = "uMedianTexture" to medianTexture,
             )
 
             dispatchVgnPass(

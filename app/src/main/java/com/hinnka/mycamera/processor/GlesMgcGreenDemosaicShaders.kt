@@ -3,8 +3,7 @@ package com.hinnka.mycamera.processor
 /**
  * Green reconstruction shared by two MGC Halide AOTs that contain the same `g_gb` / `g_b` Funcs:
  *
- * - MGC 9.6.080 V24 `gcam::ResolveSabreHalide`, whose input is the quantized Sabre colour
- *   ([GlesMgcSabreResolveShaders]);
+ * - MGC 9.6.080 V24 `gcam::ResolveSabreHalide`, whose input is the quantized Sabre colour;
  * - MGC 9.7.047 V25 `gcam::DemosaicGreenRaw16Halide` (libgcastartup.so wrapper 0x38AEE1C,
  *   worker 0x38AA69C), which MergeRgbRaw16F16 calls per burst frame through
  *   DemosaicGreenRawBurst. Its input is the RAW16 frame converted by [convertRaw16].
@@ -15,7 +14,7 @@ package com.hinnka.mycamera.processor
  * condition, so the green passes evaluate out-of-range sites from those padded samples exactly as
  * the AOT does. The algorithm notes live in tools/mgc_sabre_resolve and tools/mgc_demosaic_green.
  *
- * The integer demosaic keeps the NEON lane semantics of the AOTs: 16-bit wraparound, SHADD/SRHADD
+ * Spatial keeps the NEON lane semantics of the AOTs: 16-bit wraparound, SHADD/SRHADD
  * rounding, SABD magnitudes, SQADD/SQSUB saturation and SSHL by a signed byte.
  */
 internal object GlesMgcGreenDemosaicShaders {
@@ -30,11 +29,28 @@ internal object GlesMgcGreenDemosaicShaders {
         precision highp usampler2D;
     """.trimIndent()
 
-    val integerOps = """
+    private val planeOps = """
         const int PLANE_PADDING = $PLANE_PADDING;
 
         int s16(int v) { return (v << 16) >> 16; }
         int u16(int v) { return v & 0xffff; }
+        int shadd(int a, int b) { return (a + b) >> 1; }
+        int srhadd(int a, int b) { return (a + b + 1) >> 1; }
+        int sabd(int a, int b) { return abs(a - b); }
+        int urhadd(int a, int b) { return (a + b + 1) >> 1; }
+
+        int planeAt(isampler2D plane, ivec2 planeSize, int u, int v) {
+            ivec2 p = clamp(
+                ivec2(u + PLANE_PADDING, v + PLANE_PADDING),
+                ivec2(0),
+                planeSize - ivec2(1)
+            );
+            return texelFetch(plane, p, 0).r;
+        }
+    """.trimIndent()
+
+    val integerOps = """
+        ${planeOps.prependIndent("        ").trimStart()}
         // findMSB never receives 0: Adreno lowers `x == 0u ? 32 : 31 - findMSB(x)` to a
         // count-leading-zeros whose zero result is 0, folding the guard away (see
         // docs/gles-driver-compatibility.md). x | 1 keeps the leading one of every non-zero x,
@@ -49,10 +65,6 @@ internal object GlesMgcGreenDemosaicShaders {
             if (s <= -16) return x < 0 ? -1 : 0;
             return x >> (-s);
         }
-        int shadd(int a, int b) { return (a + b) >> 1; }
-        int srhadd(int a, int b) { return (a + b + 1) >> 1; }
-        int sabd(int a, int b) { return abs(a - b); }
-        int urhadd(int a, int b) { return (a + b + 1) >> 1; }
         int sqadd(int a, int b) { return clamp(a + b, -32768, 32767); }
         int sqsub(int a, int b) { return clamp(a - b, -32768, 32767); }
 
@@ -109,14 +121,6 @@ internal object GlesMgcGreenDemosaicShaders {
             );
         }
 
-        int planeAt(isampler2D plane, ivec2 planeSize, int u, int v) {
-            ivec2 p = clamp(
-                ivec2(u + PLANE_PADDING, v + PLANE_PADDING),
-                ivec2(0),
-                planeSize - ivec2(1)
-            );
-            return texelFetch(plane, p, 0).r;
-        }
     """.trimIndent()
 
     /**
@@ -269,15 +273,46 @@ internal object GlesMgcGreenDemosaicShaders {
      * Pass 3, `g_b$1`: green at R/B sites from directional (G + C) / 2 estimates, inverse-gradient
      * candidate blends, log-domain ratio correction and inverse-squared direction costs.
      */
-    val greenAtColor = """
+    val greenAtColor = greenAtColorShader(integerOps)
+
+    // Sabre uses the same directional stencil on an already merged CFA. Evaluate the
+    // inverse costs continuously so small gradient changes do not switch shift buckets.
+    val sabreOps = """
+        ${planeOps.prependIndent("        ").trimStart()}
+
+        float secondWeight(vec2 costs) {
+            float total = costs.x + costs.y;
+            return total > 0.0 ? costs.x / total : 0.5;
+        }
+
+        int ig2(int costX, int costY, int x, int y) {
+            vec2 costs = vec2(costX, costY);
+            return int(round(mix(float(x), float(y), secondWeight(costs * costs))));
+        }
+
+        int ratioCorrectPair(ivec2 costs, ivec2 samples, int centerGuide, ivec2 guides) {
+            float weight = secondWeight(vec2(costs));
+            float sampleValue = mix(float(samples.x), float(samples.y), weight);
+            float guide = mix(float(guides.x), float(guides.y), weight);
+            // Bound the color-to-guide slope at unity. Equal signals then track the
+            // center exactly, even on a steep edge. One code is the quantization floor.
+            float slope = sampleValue / max(1.0, max(sampleValue, guide));
+            float estimate = sampleValue + slope * (float(centerGuide) - guide);
+            return int(round(clamp(estimate, 0.0, 32767.0)));
+        }
+    """.trimIndent()
+
+    val sabreGreenAtColor = greenAtColorShader(sabreOps)
+
+    private fun greenAtColorShader(ops: String) = """
         ${header.prependIndent("        ").trimStart()}
         uniform highp isampler2D uBalanced;
         uniform ivec2 uPlaneSize;
         layout(location = 0) out highp ivec4 oGreen;
 
-        ${integerOps.prependIndent("        ").trimStart()}
+        ${ops.prependIndent("        ").trimStart()}
 
-        // R/B sites hold the converted value, G sites the balanced green.
+        // R/B sites hold the converted value, G sites the input green.
         int at(int u, int v) { return planeAt(uBalanced, uPlaneSize, u, v); }
 
         void main() {

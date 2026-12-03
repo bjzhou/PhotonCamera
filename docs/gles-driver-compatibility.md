@@ -213,6 +213,12 @@ draw：之后 sampler 已被赋到真实 unit，稳态帧干净，因此容易�
 
 ## SSBO 与 image format
 
+### Compute image uniform 数量
+
+ANGLE SwiftShader 的 GLES 3.1 context 仅提供 4 个 compute image uniform。VGN `PASS_1`
+使用 5 个时链接失败。将只读的 `RGBA16F` 中值纹理改由 `highp sampler2D` 进行整点 `texelFetch`，
+其余 4 张纹理保留 image 访问。图像写入到该 sampler 的交接仍需包含 `GL_TEXTURE_FETCH_BARRIER_BIT`。
+
 ### 线性浮点纹理的 sampler 精度
 
 **规范约束，尚未在反馈的 SHARP SHG03 上复现验证**：

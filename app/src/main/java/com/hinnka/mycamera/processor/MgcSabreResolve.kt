@@ -12,18 +12,12 @@ internal object MgcSabreResolve {
     private val stockTuning = PhotonSabreResolveTuning()
 
     data class Parameters(
-        /**
-         * Fraction of the Gr/Gb difference kept by ResolveSabre's `g_gb` stage: 0 replaces each
-         * green with its diagonal-green blur, 1 keeps it unchanged.
-         */
-        val greenImbalanceRetention: Float,
         val demosaicExposureRatio: Float,
         val demosaicBlendScale: Float,
         val demosaicBlendBias: Float,
     )
 
     fun build(
-        referenceSnr: Float,
         frameCount: Int,
         desiredExposureProduct: Double?,
         actualExposureProduct: Double,
@@ -33,7 +27,6 @@ internal object MgcSabreResolve {
         val coverage = resolveCoverage(frameCount, tuning.coverageByStackFrameCount)
         val range = coverage.fullAccumulatedRgbFrameCoverage - coverage.fullDemosaicFrameCoverage
         return Parameters(
-            greenImbalanceRetention = greenImbalanceRetention(referenceSnr, tuning),
             demosaicExposureRatio = demosaicExposureRatio(
                 desiredExposureProduct = desiredExposureProduct,
                 actualExposureProduct = actualExposureProduct,
@@ -68,6 +61,7 @@ internal object MgcSabreResolve {
         return nodes.last()
     }
 
+    // Original V24 tuning retained for reference comparisons.
     internal fun greenImbalanceRetention(
         referenceSnr: Float,
         tuning: PhotonSabreResolveTuning = stockTuning,
