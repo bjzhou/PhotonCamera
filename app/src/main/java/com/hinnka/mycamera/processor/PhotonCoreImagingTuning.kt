@@ -38,7 +38,7 @@ object PhotonCoreImagingTuning {
         photonDetailProfile(
             coherenceScale = 3f,
             correlationSpectrumScale = 0.5f,
-            lumaStrengthScale = 0.15625f,
+            lumaStrengthScale = 0.16f,
             fineChromaStrengthScale = 2f,
             coarseChromaStrengthScale = 0.75f,
             sharpenMainGainScale = 0.875f,
@@ -50,7 +50,7 @@ object PhotonCoreImagingTuning {
         photonDetailProfile(
             coherenceScale = 3f,
             correlationSpectrumScale = 1.125f,
-            lumaStrengthScale = 0.203125f,
+            lumaStrengthScale = 0.21f,
             fineChromaStrengthScale = 8f,
             coarseChromaStrengthScale = 3f,
             sharpenMainGainScale = 1.125f,
@@ -62,7 +62,7 @@ object PhotonCoreImagingTuning {
         photonDetailProfile(
             coherenceScale = 0.05f,
             correlationSpectrumScale = 1f,
-            lumaStrengthScale = 0.203125f,
+            lumaStrengthScale = 0.26f,
             fineChromaStrengthScale = 3f,
             coarseChromaStrengthScale = 1f,
             sharpenMainGainScale = 1.375f,
