@@ -17,10 +17,6 @@
     ],
     "vendor_capture_settings": {
       "isz:2:2:oplus_agingtest_mode_select_22": { "oplus_agingtest_mode_select": 22 }
-    },
-    "raw_noise_profile_ids_by_lens": {
-      "2": "builtin_noise_x9_ultra",
-      "4": "builtin_noise_x9_ultra_3x"
     }
   }
 }
