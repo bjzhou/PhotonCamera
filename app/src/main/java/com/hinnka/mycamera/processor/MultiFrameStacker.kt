@@ -287,7 +287,6 @@ object MultiFrameStacker {
         whiteBalanceGains: FloatArray = floatArrayOf(1f, 1f, 1f, 1f),
         cameraWhite: FloatArray,
         noiseProfileSelection: RawNoiseProfileSelection,
-        sharpenReferenceNoiseProfile: RawNoiseProfileSelection.Camera2,
         lensShading: FloatArray? = null,
         lensShadingWidth: Int = 0,
         lensShadingHeight: Int = 0,
@@ -297,6 +296,7 @@ object MultiFrameStacker {
         exportGpuLinearRgbSource: Boolean = false,
         gpuLinearRgbStorage: GpuLinearRgbStorage = GpuLinearRgbStorage.RGBA16UI,
         enableHdrFusion: Boolean = true,
+        imagingTuning: PhotonImagingProfile = PhotonCoreImagingTuning.defaultProfile,
     ): RawStackResult? {
         if (frames.isEmpty()) return null
         val images = frames.map { it.image }
@@ -337,7 +337,7 @@ object MultiFrameStacker {
             whiteBalanceGains = whiteBalanceGains,
             cameraWhite = cameraWhite,
             noiseProfileSelection = noiseProfileSelection,
-            sharpenReferenceNoiseProfile = sharpenReferenceNoiseProfile,
+            imagingTuning = imagingTuning,
             lensShading = stackLensShading,
             lensShadingWidth = if (stackLensShading != null) lensShadingWidth else 0,
             lensShadingHeight = if (stackLensShading != null) lensShadingHeight else 0,

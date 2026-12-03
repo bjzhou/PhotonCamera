@@ -3,9 +3,10 @@ package com.hinnka.mycamera.raw
 import kotlin.math.roundToInt
 
 import android.content.Context
-import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
 import com.hinnka.mycamera.processor.DenoiseStrength
+import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
 import com.hinnka.mycamera.processor.PhotonLumaDenoiseLevels
+import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.processor.PhotonStackDenoiseNoiseSource
 import com.hinnka.mycamera.processor.RawNoiseModel
 import com.hinnka.mycamera.processor.photonDetailSnrNodes
@@ -102,26 +103,34 @@ internal object MgcFullResolutionDenoise {
         val tuning: Tuning,
     )
 
+    private data class StackTuningPoints(
+        val sabreLuma: List<TuningPoint>,
+        val spatialLuma: List<TuningPoint>,
+        val chroma: List<TuningPoint>,
+    )
+
     @Volatile
     private var initialized = false
     @Volatile
     private var initializationFailed = false
     private var lumaTuningPoints: List<TuningPoint> = emptyList()
     private var chromaTuningPoints: List<TuningPoint> = emptyList()
-    private val sabreStackLumaPoints by lazy {
-        stackLumaPoints(PhotonCoreImagingTuning.active.denoise.rawMax.sabreLuma)
-    }
-    private val spatialStackLumaPoints by lazy {
-        stackLumaPoints(PhotonCoreImagingTuning.active.denoise.rawMax.spatialLuma)
-    }
-    private val stackChromaPoints by lazy {
-        PhotonCoreImagingTuning.active.denoise.rawMax.chroma.mapIndexed { index, values ->
-            TuningPoint(
-                photonDetailSnrNodes[index],
-                Tuning(values.strength.toFloatArray(), FloatArray(5), values.outlierThreshold.toFloatArray()),
-            )
+    private val stackTuningPoints = PhotonSensorSizeGroup.entries
+        .associateWith { group ->
+            lazy {
+                val tuning = PhotonCoreImagingTuning.forSensorSizeGroup(group).denoise.rawMax
+                StackTuningPoints(
+                    sabreLuma = stackLumaPoints(tuning.sabreLuma),
+                    spatialLuma = stackLumaPoints(tuning.spatialLuma),
+                    chroma = tuning.chroma.mapIndexed { index, values ->
+                        TuningPoint(
+                            photonDetailSnrNodes[index],
+                            Tuning(values.strength.toFloatArray(), FloatArray(5), values.outlierThreshold.toFloatArray()),
+                        )
+                    },
+                )
+            }
         }
-    }
 
     @Synchronized
     fun ensureInitialized(context: Context): Boolean {
@@ -192,8 +201,15 @@ internal object MgcFullResolutionDenoise {
         val mergedCorrelation = if (useSpatialModel || useSabreModel) {
             metadata.mgcDenoiseCorrelation
         } else null
-        val coreTuning = PhotonCoreImagingTuning.active
+        val sensorSizeGroup = metadata.photonSensorSizeGroup.takeUnless { pass == Pass.USER_ADJUSTMENT }
+            ?: PhotonCoreImagingTuning.defaultSensorSizeGroup
+        val coreTuning = PhotonCoreImagingTuning.forSensorSizeGroup(sensorSizeGroup)
         val denoiseTuning = coreTuning.denoise
+        val frequencyResponse = if (pass == Pass.USER_ADJUSTMENT) {
+            PhotonCoreImagingTuning.singleImageDenoiseFrequencyResponse
+        } else {
+            denoiseTuning.frequencyResponse
+        }
         val defaultCorrelation = if (!useSpatialModel && !useSabreModel) {
             FloatArray(128) { coreTuning.noiseModel.defaultSpectrumSeed }
         } else null
@@ -244,11 +260,12 @@ internal object MgcFullResolutionDenoise {
         val filterNoiseObservation = stackObservation.takeIf {
             coreTuning.noiseModel.stackDenoiseNoiseSource == PhotonStackDenoiseNoiseSource.OBSERVED
         }
+        val stackPoints = stackTuningPoints.getValue(sensorSizeGroup)
         val lumaConfig = if (lumaEnabled) {
             val lumaTuning = when (pass) {
-                Pass.SABRE_DEFAULT -> interpolateTuning(effectiveSnr, sabreStackLumaPoints)
+                Pass.SABRE_DEFAULT -> interpolateTuning(effectiveSnr, stackPoints.value.sabreLuma)
                     .withStrengthScale(finiteLumaScale)
-                Pass.SPATIAL_DEFAULT -> interpolateTuning(effectiveSnr, spatialStackLumaPoints)
+                Pass.SPATIAL_DEFAULT -> interpolateTuning(effectiveSnr, stackPoints.value.spatialLuma)
                     .withStrengthScale(finiteLumaScale)
                 Pass.USER_ADJUSTMENT -> assetLumaTuning(effectiveSnr, finiteLumaScale)
             }
@@ -270,7 +287,7 @@ internal object MgcFullResolutionDenoise {
             val chromaTuning = if (pass == Pass.USER_ADJUSTMENT) {
                 assetChromaTuning(effectiveSnr, finiteChromaScale)
             } else {
-                interpolateTuning(effectiveSnr, stackChromaPoints).withStrengthScale(finiteChromaScale)
+                interpolateTuning(effectiveSnr, stackPoints.value.chroma).withStrengthScale(finiteChromaScale)
             }
             val lowFrequencyLog2 = MgcFinishResolution.resolve(
                 cropWidth = fullWidth,
@@ -301,8 +318,8 @@ internal object MgcFullResolutionDenoise {
 
         return GpuDenoiseConfig(
             whiteBalance = rgbWhiteBalance,
-            responseOffset = denoiseTuning.frequencyResponse.responseOffset,
-            responseCosineOffset = denoiseTuning.frequencyResponse.cosineOffset,
+            responseOffset = frequencyResponse.responseOffset,
+            responseCosineOffset = frequencyResponse.cosineOffset,
             measureMoireEnabled = measureMoireEnabled,
             spatialStrengthQ8 = spatialStrengthMap?.q8,
             spatialStrengthWidth = spatialStrengthMap?.width ?: 0,
@@ -342,7 +359,8 @@ internal object MgcFullResolutionDenoise {
         check(spatialStrengthQ8 == null || spatialStrengthQ8.size == strengthWidth * strengthHeight) {
             "Bitmap strength map does not cover ${fullWidth}x$fullHeight"
         }
-        val coreTuning = PhotonCoreImagingTuning.active
+        val denoiseTuning = PhotonCoreImagingTuning.defaultProfile.denoise
+        val frequencyResponse = PhotonCoreImagingTuning.singleImageDenoiseFrequencyResponse
         val whiteBalance = floatArrayOf(1f, 1f, 1f)
         val lumaConfig = if (lumaScale > 0f) {
             val lumaTuning = assetLumaTuning(tuningSnr, lumaScale)
@@ -372,13 +390,13 @@ internal object MgcFullResolutionDenoise {
                 strength = chromaTuning.strength,
                 outlierThreshold = chromaTuning.outlierDistance,
                 lowFrequencyLog2 = lowFrequencyLog2,
-                chromaMedianFilterType = coreTuning.denoise.chromaMedianFilterType,
+                chromaMedianFilterType = denoiseTuning.chromaMedianFilterType,
             )
         } else null
         return GpuDenoiseConfig(
             whiteBalance = whiteBalance,
-            responseOffset = coreTuning.denoise.frequencyResponse.responseOffset,
-            responseCosineOffset = coreTuning.denoise.frequencyResponse.cosineOffset,
+            responseOffset = frequencyResponse.responseOffset,
+            responseCosineOffset = frequencyResponse.cosineOffset,
             measureMoireEnabled = false,
             spatialStrengthQ8 = spatialStrengthQ8,
             spatialStrengthWidth = if (spatialStrengthQ8 != null) strengthWidth else 0,
@@ -727,13 +745,13 @@ internal object MgcFullResolutionDenoise {
     }
 
     private fun assetLumaTuning(tuningSnr: Float, scale: Float): Tuning {
-        val coreTuning = PhotonCoreImagingTuning.active
+        val denoiseTuning = PhotonCoreImagingTuning.defaultProfile.denoise
         return applyCoreDenoiseScales(
             tuning = interpolateTuning(tuningSnr, lumaTuningPoints),
             globalStrengthScale = scale,
-            strengthLevelScales = coreTuning.denoise.lumaStrengthScale.toFloatArray(),
-            revertLevelScales = coreTuning.denoise.lumaReconstructionBlendScale.toFloatArray(),
-            outlierLevelScales = coreTuning.denoise.lumaOutlierDistanceScale.toFloatArray(),
+            strengthLevelScales = denoiseTuning.lumaStrengthScale.toFloatArray(),
+            revertLevelScales = denoiseTuning.lumaReconstructionBlendScale.toFloatArray(),
+            outlierLevelScales = denoiseTuning.lumaOutlierDistanceScale.toFloatArray(),
         )
     }
 
@@ -741,7 +759,7 @@ internal object MgcFullResolutionDenoise {
         applyCoreDenoiseScales(
             tuning = interpolateTuning(tuningSnr, chromaTuningPoints),
             globalStrengthScale = scale,
-            strengthLevelScales = PhotonCoreImagingTuning.active.denoise.chromaStrengthScale.toFloatArray(),
+            strengthLevelScales = PhotonCoreImagingTuning.defaultProfile.denoise.chromaStrengthScale.toFloatArray(),
             revertLevelScales = FloatArray(5) { 1f },
             outlierLevelScales = FloatArray(5) { 1f },
         )

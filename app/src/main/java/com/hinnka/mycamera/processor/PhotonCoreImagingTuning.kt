@@ -4,30 +4,110 @@ import com.hinnka.mycamera.raw.RawNoiseProfileManager
 
 internal val photonDetailSnrNodes = listOf(4f, 8f, 16f, 32f, 48f, 64f)
 
+enum class PhotonSensorSizeGroup {
+    SMALL, MEDIUM, LARGE;
+
+    companion object {
+        // Rounded geometric midpoints between the 24.5, 62.94 and 128 mm² reference sensors.
+        private const val MEDIUM_MIN_AREA_MM2 = 40f
+        private const val LARGE_MIN_AREA_MM2 = 90f
+
+        internal fun fromPhysicalSize(widthMm: Float?, heightMm: Float?): PhotonSensorSizeGroup? {
+            if (widthMm == null || heightMm == null || widthMm <= 0f || heightMm <= 0f) return null
+            val area = widthMm * heightMm
+            if (!area.isFinite() || area <= 0f) return null
+            return when {
+                area >= LARGE_MIN_AREA_MM2 -> LARGE
+                area >= MEDIUM_MIN_AREA_MM2 -> MEDIUM
+                else -> SMALL
+            }
+        }
+    }
+}
+
 /** Source of truth for the RAW fusion, reconstruction, denoise and sharpening presets. */
 object PhotonCoreImagingTuning {
-    val currentApp = PhotonImagingProfile(
+    const val DEFAULT_CAPTURE_NOISE_PROFILE_ID = RawNoiseProfileManager.LGV50_PROFILE_ID
+    internal val defaultSensorSizeGroup = PhotonSensorSizeGroup.MEDIUM
+    internal val defaultProfile: PhotonImagingProfile
+        get() = forSensorSizeGroup(defaultSensorSizeGroup)
+    internal val singleImageDenoiseFrequencyResponse = PhotonDenoiseFrequencyResponse()
+
+    // main (slot 0), ultrawide (slot 1), telephoto (slots 2 and 3).
+    private val largeSensor by lazy {
+        photonDetailProfile(
+            coherenceScale = 3f,
+            correlationSpectrumScale = 0.5f,
+            lumaStrengthScale = 0.15625f,
+            fineChromaStrengthScale = 2f,
+            coarseChromaStrengthScale = 0.75f,
+            sharpenMainGainScale = 0.875f,
+            sharpenContrastAmount = 0.453125f,
+            middleBandHighSnrMainGain = 0.15f,
+        )
+    }
+    private val mediumSensor by lazy {
+        photonDetailProfile(
+            coherenceScale = 3f,
+            correlationSpectrumScale = 1.125f,
+            lumaStrengthScale = 0.203125f,
+            fineChromaStrengthScale = 8f,
+            coarseChromaStrengthScale = 3f,
+            sharpenMainGainScale = 1.125f,
+            sharpenContrastAmount = 0.40625f,
+            middleBandHighSnrMainGain = 0.25f,
+        )
+    }
+    private val smallSensor by lazy {
+        photonDetailProfile(
+            coherenceScale = 0.05f,
+            correlationSpectrumScale = 1f,
+            lumaStrengthScale = 0.203125f,
+            fineChromaStrengthScale = 3f,
+            coarseChromaStrengthScale = 1f,
+            sharpenMainGainScale = 1.375f,
+            sharpenContrastAmount = 0.453125f,
+            middleBandHighSnrMainGain = 0.20f,
+        )
+    }
+
+    internal fun forSensorSizeGroup(group: PhotonSensorSizeGroup?): PhotonImagingProfile = when (group ?: defaultSensorSizeGroup) {
+        PhotonSensorSizeGroup.LARGE -> largeSensor
+        PhotonSensorSizeGroup.MEDIUM -> mediumSensor
+        PhotonSensorSizeGroup.SMALL -> smallSensor
+    }
+
+    private fun photonDetailProfile(
+        coherenceScale: Float,
+        correlationSpectrumScale: Float,
+        lumaStrengthScale: Float,
+        fineChromaStrengthScale: Float,
+        coarseChromaStrengthScale: Float,
+        sharpenMainGainScale: Float,
+        sharpenContrastAmount: Float,
+        middleBandHighSnrMainGain: Float,
+    ): PhotonImagingProfile = PhotonImagingProfile(
         sabreKernel = PhotonSabreKernelTuning(
-            weakTextureBroadeningThreshold = -1f,
-            coherenceScaleByEffectiveSnr = listOf(16f to 0.05f),
+            weakTextureBroadeningThreshold = -31f,
+            // The source patches the value of a single-node curve, so its SNR has no effect.
+            coherenceScaleByEffectiveSnr = listOf(16f to coherenceScale),
         ),
         sabreResolve = PhotonSabreResolveTuning(),
         noiseModel = PhotonNoiseModelTuning(
             stackDenoiseNoiseSource = PhotonStackDenoiseNoiseSource.PROPAGATED,
-            sabreCorrelationSpectrumScale = 1f,
+            sabreCorrelationSpectrumScale = correlationSpectrumScale,
+            sabreMergedVarianceLowerNodeWeight = 2f,
         ),
         denoise = PhotonDenoiseTuning(
-            rawMax = photonRawMaxDenoise(),
+            rawMax = photonRawMaxDenoise(lumaStrengthScale, fineChromaStrengthScale, coarseChromaStrengthScale),
             lumaStrengthScale = PhotonPyramidScales.uniform(0.3125f),
             lumaReconstructionBlendScale = PhotonPyramidScales.uniform(0.125f),
             lumaOutlierDistanceScale = PhotonPyramidScales.uniform(0.8125f),
             chromaStrengthScale = PhotonPyramidScales.uniform(0.125f),
-            frequencyResponse = PhotonDenoiseFrequencyResponse(responseOffset = 6.5f),
+            frequencyResponse = PhotonDenoiseFrequencyResponse(responseOffset = 0f),
         ),
-        sharpen = photonSharpenTuning(),
+        sharpen = photonSharpenTuning(sharpenMainGainScale, sharpenContrastAmount, middleBandHighSnrMainGain),
     )
-
-    val active = currentApp
 }
 
 data class PhotonImagingProfile(
@@ -41,8 +121,6 @@ data class PhotonImagingProfile(
 enum class PhotonStackDenoiseNoiseSource { OBSERVED, PROPAGATED }
 
 data class PhotonNoiseModelTuning(
-    /** Null lets the capture use the noise profile selected in camera settings. */
-    val fixedCaptureNoiseProfileId: String? = null,
     val stackDenoiseNoiseSource: PhotonStackDenoiseNoiseSource = PhotonStackDenoiseNoiseSource.OBSERVED,
     val missingReferenceSignal: Float = 0.18f,
     /** Seed for an unmeasured 128-bin noise spectrum. */
@@ -51,8 +129,11 @@ data class PhotonNoiseModelTuning(
     val sabreCorrelationSpectrumScale: Float = 1f,
     val sabreMergedVarianceScaleByReferenceSnr: List<Pair<Float, Float>> =
         listOf(0.5f to 0.8f, 4f to 1f, 10f to 0.7f),
+    /** Lower-node weight before subtracting the interpolation fraction in Sabre variance scaling. */
+    val sabreMergedVarianceLowerNodeWeight: Float = 1f,
 ) {
     init {
+        require(sabreMergedVarianceLowerNodeWeight.isFinite() && sabreMergedVarianceLowerNodeWeight >= 1f)
         require(sabreMergedVarianceScaleByReferenceSnr.isNotEmpty())
         require(sabreMergedVarianceScaleByReferenceSnr.all { (snr, scale) ->
             snr.isFinite() && snr >= 0f && scale.isFinite() && scale > 0f
@@ -94,97 +175,62 @@ data class PhotonChromaDenoiseLevels(
     val outlierThreshold: PhotonPyramidScales,
 )
 
-private fun photonRawMaxDenoise() = PhotonRawMaxDenoiseTuning(
-    sabreLuma = listOf(
-        PhotonLumaDenoiseLevels( // SNR 4
-            strength = PhotonPyramidScales(0.25f, 0.6875f, 0.15625f, 0.515625f, 0.21875f),
-            reconstructionBlend = PhotonPyramidScales(0.3125f, 0.3125f, 0.3125f, 0.3125f, 0.3125f),
-            outlierDistance = PhotonPyramidScales(0.5151604f, 0.18844785f, 0.19883858f, 0.19362228f, 0.28216326f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 8
-            strength = PhotonPyramidScales(0.24375f, 0.68125004f, 0.15f, 0.4625f, 0.1875f),
-            reconstructionBlend = PhotonPyramidScales(0.3125f, 0.3125f, 0.3125f, 0.3125f, 0.3125f),
-            outlierDistance = PhotonPyramidScales(0.49399844f, 0.2109969f, 0.21139964f, 0.23744334f, 0.32031026f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 16
-            strength = PhotonPyramidScales(0.22708333f, 0.6645833f, 0.13333334f, 0.32083333f, 0.10416666f),
-            reconstructionBlend = PhotonPyramidScales(0.3125f, 0.3125f, 0.3125f, 0.3125f, 0.3125f),
-            outlierDistance = PhotonPyramidScales(0.43756643f, 0.2711277f, 0.24489574f, 0.35429952f, 0.42203552f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 32
-            strength = PhotonPyramidScales(0.246875f, 0.33749998f, 0.10625f, 0.18568751f, 0.04375f),
-            reconstructionBlend = PhotonPyramidScales(0.3125f, 0.3125f, 0.3125f, 0.3125f, 0.3125f),
-            outlierDistance = PhotonPyramidScales(0.4771388f, 0.42619732f, 0.33501172f, 0.34204027f, 0.22706357f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 48
-            strength = PhotonPyramidScales(0.303f, 0.125f, 0.09375f, 0.14281249f, 0.03125f),
-            reconstructionBlend = PhotonPyramidScales(0.3125f, 0.3125f, 0.3125f, 0.3125f, 0.3125f),
-            outlierDistance = PhotonPyramidScales(0.52233106f, 0.50953346f, 0.38392365f, 0.2949154f, 0.063173875f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 64
-            strength = PhotonPyramidScales(0.303f, 0.125f, 0.09375f, 0.14281249f, 0.03125f),
-            reconstructionBlend = PhotonPyramidScales(0.3125f, 0.3125f, 0.3125f, 0.3125f, 0.3125f),
-            outlierDistance = PhotonPyramidScales(0.52233106f, 0.50953346f, 0.38392365f, 0.2949154f, 0.063173875f),
-        ),
-    ),
-    spatialLuma = listOf(
-        PhotonLumaDenoiseLevels( // SNR 4
-            strength = PhotonPyramidScales(0.46875f, 0.41250002f, 0.221875f, 0.1875f, 0.25f),
-            reconstructionBlend = PhotonPyramidScales(0.0125f, 0.0125f, 0.00625f, 0.00625f, 0f),
-            outlierDistance = PhotonPyramidScales(0.5151604f, 0.18844785f, 0.19883858f, 0.19362228f, 0.28216326f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 8
-            strength = PhotonPyramidScales(0.4325f, 0.38156253f, 0.22f, 0.18f, 0.23500001f),
-            reconstructionBlend = PhotonPyramidScales(0.012500001f, 0.012500001f, 0.0075000003f, 0.0068750004f, 0f),
-            outlierDistance = PhotonPyramidScales(0.49399844f, 0.2109969f, 0.21139964f, 0.23744334f, 0.32031026f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 16
-            strength = PhotonPyramidScales(0.33583337f, 0.2990625f, 0.21499999f, 0.16f, 0.19500001f),
-            reconstructionBlend = PhotonPyramidScales(0.0125f, 0.0125f, 0.010833334f, 0.008541667f, 0f),
-            outlierDistance = PhotonPyramidScales(0.43756643f, 0.2711277f, 0.24489574f, 0.35429952f, 0.42203552f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 32
-            strength = PhotonPyramidScales(0.38762504f, 0.27f, 0.1525f, 0.13499999f, 0.1225f),
-            reconstructionBlend = PhotonPyramidScales(0.01625f, 0.0125f, 0.0125f, 0.01125f, 0f),
-            outlierDistance = PhotonPyramidScales(0.4771388f, 0.42619732f, 0.33501172f, 0.34204027f, 0.22706357f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 48
-            strength = PhotonPyramidScales(0.454375f, 0.278125f, 0.112500004f, 0.125f, 0.0875f),
-            reconstructionBlend = PhotonPyramidScales(0.01875f, 0.0125f, 0.0125f, 0.0125f, 0f),
-            outlierDistance = PhotonPyramidScales(0.52233106f, 0.50953346f, 0.38392365f, 0.2949154f, 0.063173875f),
-        ),
-        PhotonLumaDenoiseLevels( // SNR 64
-            strength = PhotonPyramidScales(0.454375f, 0.278125f, 0.112500004f, 0.125f, 0.0875f),
-            reconstructionBlend = PhotonPyramidScales(0.01875f, 0.0125f, 0.0125f, 0.0125f, 0f),
-            outlierDistance = PhotonPyramidScales(0.52233106f, 0.50953346f, 0.38392365f, 0.2949154f, 0.063173875f),
-        ),
-    ),
-    chroma = listOf(
-        PhotonChromaDenoiseLevels( // SNR 4
-            strength = PhotonPyramidScales(0.625f, 0.625f, 0.625f, 0.21875f, 0.3125f),
-            outlierThreshold = PhotonPyramidScales(0f, 5f, 5f, 4f, 4f),
-        ),
-        PhotonChromaDenoiseLevels( // SNR 8
-            strength = PhotonPyramidScales(0.625f, 0.625f, 0.55f, 0.125f, 0.2125f),
-            outlierThreshold = PhotonPyramidScales(0f, 5f, 5f, 4f, 4f),
-        ),
-        PhotonChromaDenoiseLevels( // SNR 16
-            strength = PhotonPyramidScales(0.625f, 0.55f, 0.5f, 0.11f, 0.15f),
-            outlierThreshold = PhotonPyramidScales(0f, 5f, 5f, 4f, 4f),
-        ),
-        PhotonChromaDenoiseLevels( // SNR 32
-            strength = PhotonPyramidScales(0.625f, 0.5f, 0.5f, 0.1f, 0.125f),
-            outlierThreshold = PhotonPyramidScales(0f, 5f, 5f, 4f, 4f),
-        ),
-        PhotonChromaDenoiseLevels( // SNR 48
-            strength = PhotonPyramidScales(0.625f, 0.5f, 0.5f, 0.1f, 0.125f),
-            outlierThreshold = PhotonPyramidScales(0f, 5f, 5f, 4f, 4f),
-        ),
-        PhotonChromaDenoiseLevels( // SNR 64
-            strength = PhotonPyramidScales(0.625f, 0.5f, 0.5f, 0.1f, 0.125f),
-            outlierThreshold = PhotonPyramidScales(0f, 5f, 5f, 4f, 4f),
-        ),
-    ),
+private fun photonRawMaxDenoise(
+    lumaStrengthScale: Float,
+    fineChromaStrengthScale: Float,
+    coarseChromaStrengthScale: Float,
+): PhotonRawMaxDenoiseTuning {
+    // Sabre luma at SNR 5 / 20 / 40, resampled onto photonDetailSnrNodes.
+    val lowSabreStrength = PhotonPyramidScales.uniform(0.05f)
+    val sabreStrength = listOf(
+        lowSabreStrength,
+        PhotonPyramidScales(0.54f, 0.44f, 0.46f, 0.78f, 0.61f),
+        PhotonPyramidScales(1.8466667f, 1.48f, 1.5533333f, 2.7266667f, 2.1033332f),
+        PhotonPyramidScales(1.03f, 0.83f, 0.87f, 1.51f, 1.17f),
+        lowSabreStrength,
+        lowSabreStrength,
+    )
+    // Default spatial luma resampled onto the same six nodes.
+    val highSpatialStrength = PhotonPyramidScales(1.454f, 0.89f, 0.36f, 0.4f, 0.28f)
+    val spatialStrength = listOf(
+        PhotonPyramidScales(1.5f, 1.32f, 0.71f, 0.6f, 0.8f),
+        PhotonPyramidScales(1.384f, 1.221f, 0.704f, 0.576f, 0.752f),
+        PhotonPyramidScales(1.0746667f, 0.957f, 0.688f, 0.512f, 0.624f),
+        PhotonPyramidScales(1.2404f, 0.864f, 0.488f, 0.432f, 0.392f),
+        highSpatialStrength,
+        highSpatialStrength,
+    )
+    val highChromaStrength = PhotonPyramidScales(5f, 2f, 2f, 0f, 0f)
+    val chromaStrength = listOf(
+        PhotonPyramidScales(5f, 5f, 5f, 1.75f, 2.5f),
+        PhotonPyramidScales(5f, 3.2f, 3.2f, 0.7f, 1.1f),
+        PhotonPyramidScales(5f, 2f, 2f, 0.2f, 0.2f),
+        highChromaStrength,
+        highChromaStrength,
+        highChromaStrength,
+    )
+    val zeroLumaReconstructionBlend = PhotonPyramidScales.uniform(0f)
+    val zeroLumaOutlierDistance = PhotonPyramidScales.uniform(0f)
+    val chromaOutlierThreshold = PhotonPyramidScales(0f, 5f, 5f, 4f, 4f)
+    fun lumaLevels(strength: PhotonPyramidScales) = PhotonLumaDenoiseLevels(
+        strength = strength.scale(lumaStrengthScale, lumaStrengthScale),
+        reconstructionBlend = zeroLumaReconstructionBlend,
+        outlierDistance = zeroLumaOutlierDistance,
+    )
+    return PhotonRawMaxDenoiseTuning(
+        sabreLuma = sabreStrength.map(::lumaLevels),
+        spatialLuma = spatialStrength.map(::lumaLevels),
+        chroma = chromaStrength.map { strength ->
+            PhotonChromaDenoiseLevels(
+                strength = strength.scale(fineChromaStrengthScale, coarseChromaStrengthScale),
+                outlierThreshold = chromaOutlierThreshold,
+            )
+        },
+    )
+}
+
+private fun PhotonPyramidScales.scale(fine: Float, coarse: Float) = PhotonPyramidScales(
+    level1 * fine, level2 * fine, level3 * fine, level4 * fine, level5 * coarse,
 )
 
 /** Fixed five-level pyramid multiplier with structural equality. */
@@ -358,7 +404,7 @@ private fun requireSabreSnrCurve(points: List<Pair<Float, Float>>) {
 }
 
 /**
- * Shared absolute input contrast knots for both sharpening profiles and all three bands.
+ * Shared absolute input contrast knots for every sharpening profile and all three bands.
  * This is the union of the resampled source breakpoints. The GPU extrapolates with slope 1
  * beyond the last response point.
  */
@@ -404,56 +450,74 @@ data class PhotonSharpenSnrNode(
         else -> error("Invalid sharpening frequency index: $band")
     }
 }
-private fun photonSharpenTuning(): PhotonSharpenTuning {
+
+private fun photonSharpenTuning(
+    mainGainScale: Float,
+    contrastAmount: Float,
+    middleBandHighSnrMainGain: Float,
+): PhotonSharpenTuning {
+    val fineBand = PhotonSharpenBand(
+        PhotonSharpenPoint(0.006f, 2.5f),
+        PhotonSharpenPoint(0.001f, 2.8f),
+        PhotonSharpenPoint(0f, 4f),
+    )
+    val middleBand = PhotonSharpenBand(
+        PhotonSharpenPoint(0.002f, 1.8f),
+        PhotonSharpenPoint(0.0005f, 2.1f),
+        PhotonSharpenPoint(0.0001f, middleBandHighSnrMainGain),
+    )
     val zeroDelta = List(photonSharpenContrastKnots.size) { 0f }
-    val highSnr = PhotonSharpenSnrNode(
-        snr = 16f,
-        band0ContrastDelta = listOf(
-            0f, 0.00035234375f, 0.0007046875f, 0.0017617188f, 0.0035234375f, 0.0052851564f, 0.015268218f,
-            0.0281875f, 0.03100625f, 0.035234373f, 0.04932813f, 0.070468746f, 0.07201563f, 0.07433594f,
-            0.07433594f, 0.07433594f, 0.07433594f, 0.07433594f,
-        ),
-        band1ContrastDelta = listOf(
-            0f, -0.000030507812f, -0.000062958934f, -0.00016031231f, -0.00032256794f, -0.00048482354f, -0.0014042708f,
-            -0.0025941466f, -0.0028537554f, -0.0032431688f, -0.004541214f, -0.006488281f, -0.004941406f, -0.002621094f,
-            -0.002621094f, -0.002621094f, -0.002621094f, -0.002621094f,
-        ),
-        band2ContrastDelta = zeroDelta,
-    )
-    return PhotonSharpenTuning(
-        nodes = listOf(
-            PhotonSharpenSnrNode(
-                snr = 4f,
-                band0ContrastDelta = listOf(
-                    0f, 0.00001289062f, 0.00002578124f, 0.00006445312f, 0.00012890623f, 0.00019335929f, 0.00055859314f,
-                    0.003525266f, 0.0041725393f, 0.00514345f, 0.00837982f, 0.013234373f, 0.014781248f, 0.017101558f,
-                    0.017101558f, 0.017101558f, 0.017101558f, 0.017101558f,
-                ),
-                band1ContrastDelta = listOf(
-                    0f, 0.00001289062f, 0.00002578124f, 0.00006445312f, 0.00012890623f, 0.00019335936f, 0.0013614494f,
-                    0.0028730987f, 0.0032029126f, 0.0036976333f, 0.0053467047f, 0.00782031f, 0.009367186f, 0.011687499f,
-                    0.011687499f, 0.011687499f, 0.011687499f, 0.011687499f,
-                ),
-                band2ContrastDelta = zeroDelta,
-            ),
-            PhotonSharpenSnrNode(
-                snr = 8f,
-                band0ContrastDelta = listOf(
-                    0f, 0.000012890626f, 0.000025781252f, 0.00006445314f, 0.00012890628f, 0.0005144942f, 0.0026994897f,
-                    0.0055271373f, 0.0061440784f, 0.007069489f, 0.010154193f, 0.014781248f, 0.016328124f, 0.018648433f,
-                    0.018648433f, 0.018648433f, 0.018648433f, 0.018648433f,
-                ),
-                band1ContrastDelta = listOf(
-                    0f, 0.000012890626f, 0.000025781252f, 0.00006445314f, 0.0003029848f, 0.00054151635f, 0.0018931939f,
-                    0.0036424284f, 0.0040240786f, 0.004596554f, 0.006504807f, 0.0093671875f, 0.010914061f, 0.013234373f,
-                    0.013234373f, 0.013234373f, 0.013234373f, 0.013234373f,
-                ),
-                band2ContrastDelta = zeroDelta,
-            ),
-            highSnr,
-            highSnr.copy(snr = 32f),
-            highSnr.copy(snr = 48f),
-            highSnr.copy(snr = 64f),
-        ),
-    )
+    return PhotonSharpenTuning(photonDetailSnrNodes.map { snr ->
+        PhotonSharpenSnrNode(
+            snr = snr,
+            band0ContrastDelta = fineBand.contrastDeltas(snr, mainGainScale, contrastAmount),
+            band1ContrastDelta = middleBand.contrastDeltas(snr, mainGainScale, contrastAmount),
+            band2ContrastDelta = zeroDelta,
+        )
+    })
+}
+
+private data class PhotonSharpenPoint(val lowInput: Float, val mainGain: Float)
+
+private class PhotonSharpenBand(
+    private val atSnr2: PhotonSharpenPoint,
+    private val atSnr8: PhotonSharpenPoint,
+    private val atSnr16: PhotonSharpenPoint,
+) {
+    fun contrastDeltas(snr: Float, mainGainScale: Float, contrastAmount: Float): List<Float> {
+        val lowContrastGainLimit = 5f
+        // The first Sabre bank uses these fixed main/high contrast inputs.
+        val mainInput = 0.02f
+        val highInput = 0.03f
+        val lower = if (snr <= 8f) atSnr2 else atSnr8
+        val upper = if (snr <= 8f) atSnr8 else atSnr16
+        val fraction = if (snr <= 8f) (snr - 2f) / 6f else ((snr - 8f) / 8f).coerceAtMost(1f)
+        val lowerMainGain = lower.mainGain * mainGainScale
+        val upperMainGain = upper.mainGain * mainGainScale
+        val lowInput = interpolate(lower.lowInput, upper.lowInput, fraction)
+        val lowOutput = interpolate(
+            lower.lowInput * (2f * lowerMainGain).coerceAtMost(lowContrastGainLimit),
+            upper.lowInput * (2f * upperMainGain).coerceAtMost(lowContrastGainLimit),
+            fraction,
+        )
+        val mainOutput = interpolate(lowerMainGain * mainInput, upperMainGain * mainInput, fraction)
+        val highOutput = mainOutput - mainInput + highInput * lowContrastGainLimit
+        return photonSharpenContrastKnots.map { input ->
+            val delta = when {
+                input <= 0f -> 0f
+                input < lowInput -> lowOutput * (input / lowInput) - input
+                input < mainInput -> interpolate(
+                    lowOutput, mainOutput, (input - lowInput) / (mainInput - lowInput),
+                ) - input
+                input < highInput -> interpolate(
+                    mainOutput, highOutput, (input - mainInput) / (highInput - mainInput),
+                ) - input
+                else -> highOutput - highInput
+            }
+            contrastAmount * delta
+        }
+    }
+
+    private fun interpolate(low: Float, high: Float, fraction: Float): Float =
+        low * (1f - fraction) + high * fraction
 }

@@ -136,6 +136,7 @@ data class MultipleExposureFrame(
 private data class PendingRawStackFrame(
     val frame: RawStackFrame,
     val captureInfo: CaptureInfo,
+    val characteristics: CameraCharacteristics?,
     val captureResult: CaptureResult?,
 )
 
@@ -3203,7 +3204,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } else if (photo.state.isMultiFrameEnabled) {
             val burstPlanningStartedAtMs = SystemClock.elapsedRealtime()
             val chronologicalFrames = photo.frames.map {
-                PendingRawStackFrame(rawStackFrame(it.image, it.captureResult, it.frameMetadata), it.captureInfo, it.captureResult)
+                PendingRawStackFrame(
+                    frame = rawStackFrame(it.image, it.captureResult, it.frameMetadata),
+                    captureInfo = it.captureInfo,
+                    characteristics = it.characteristics,
+                    captureResult = it.captureResult,
+                )
             }.sortedBy { it.frame.sensorTimestampNs }
             val rawMaxMode = if (captureInfo.isUltraHighResolutionRaw) MgcRawMaxMode.SABRE else photo.state.hdrPlusMergeMode
             val rawMaxHdrFusionEnabled = photo.state.isHdrPlusBracketExposureEnabled
@@ -3264,13 +3270,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val firstNormalFrame = orderedNormalFrames.firstOrNull()
             val referenceCaptureInfo = rawZslAnchor?.captureInfo ?: firstNormalFrame?.captureInfo
                 ?: captureInfo
-            val referenceCaptureResult = rawZslAnchor?.captureResult ?: firstNormalFrame?.captureResult
-                ?: captureResult
+            val referenceMetadataFrame = rawZslAnchor?.takeIf { it.captureResult != null }
+                ?: firstNormalFrame?.takeIf { it.captureResult != null }
             processStacking(
                 frames = framesToProcess,
                 captureInfo = referenceCaptureInfo,
-                characteristics = characteristics,
-                captureResult = referenceCaptureResult,
+                characteristics = if (isRawStack) {
+                    referenceMetadataFrame?.characteristics ?: characteristics
+                } else {
+                    characteristics
+                },
+                captureResult = referenceMetadataFrame?.captureResult ?: captureResult,
                 rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,
                 rawMaxMode = rawMaxMode,
                 settings = settings,
@@ -5831,6 +5841,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     rawMaxSpatialOutputMode = rawSpatialOutputMode,
                     rawMaxMergeMethod = rawMaxMergeMethod,
                     useDynamicWhiteLevel = captureInfo.useDynamicRawWhiteLevel,
+                    rawNoiseProfileId = settings.preferences.rawNoiseProfileIdForLens(currentCameraId),
                 )
             }
             if (isRawStack && GalleryManager.getPhotoFile(context, photoId).length() == 0L) {

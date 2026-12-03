@@ -51,16 +51,12 @@ internal object MgcSabreMergedNoiseModel {
     internal fun snrCorrection(referenceSnr: Float, noiseTuning: PhotonNoiseModelTuning): Float {
         require(referenceSnr.isFinite() && referenceSnr >= 0f)
         val nodes = noiseTuning.sabreMergedVarianceScaleByReferenceSnr
-        if (referenceSnr <= nodes.first().first) return nodes.first().second
+        if (referenceSnr < nodes.first().first) return nodes.first().second
         val upper = nodes.indexOfFirst { it.first > referenceSnr }
         if (upper < 0) return nodes.last().second
         val (x0, y0) = nodes[upper - 1]
         val (x1, y1) = nodes[upper]
-        return interpolate(referenceSnr, x0, x1, y0, y1)
-    }
-
-    private fun interpolate(x: Float, x0: Float, x1: Float, y0: Float, y1: Float): Float {
-        val fraction = (x - x0) / (x1 - x0)
-        return y1 * fraction + y0 * (1f - fraction)
+        val fraction = (referenceSnr - x0) / (x1 - x0)
+        return y1 * fraction + y0 * (noiseTuning.sabreMergedVarianceLowerNodeWeight - fraction)
     }
 }

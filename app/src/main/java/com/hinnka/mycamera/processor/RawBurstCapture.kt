@@ -38,6 +38,7 @@ private data class RawBurstManifest(
     val enableHdrFusion: Boolean,
     val mergeMethod: MgcMergeMethod,
     val outputMode: MgcSpatialOutputMode,
+    val photonSensorSizeGroup: PhotonSensorSizeGroup?,
     val frames: List<RawBurstFrameManifest>,
 ) {
     companion object {
@@ -130,6 +131,7 @@ internal object RawBurstCapture {
         enableHdrFusion: Boolean,
         mergeMethod: MgcMergeMethod,
         outputMode: MgcSpatialOutputMode,
+        photonSensorSizeGroup: PhotonSensorSizeGroup? = null,
     ) {
         if (!RawStackRuntimeDebug.enabled || SystemPropertiesUtil.get(PROPERTY) != "true") return
         try {
@@ -171,6 +173,7 @@ internal object RawBurstCapture {
                     enableHdrFusion = enableHdrFusion,
                     mergeMethod = mergeMethod,
                     outputMode = outputMode,
+                    photonSensorSizeGroup = photonSensorSizeGroup,
                     frames = manifestFrames,
                 )
                 archive.putNextEntry(ZipEntry("manifest.json"))

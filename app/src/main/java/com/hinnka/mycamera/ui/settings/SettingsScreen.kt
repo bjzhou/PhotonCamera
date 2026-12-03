@@ -445,9 +445,7 @@ fun SettingsScreen(
     val rawDigitalZoomResamplingEnabled by preferenceValue { it.rawDigitalZoomResamplingEnabled }
     val rawColorCalibrationMode by preferenceValue { it.rawColorCalibrationMode }
     val availableDcps = viewModel.availableDcps
-    val availableRawNoiseProfiles = viewModel.availableRawNoiseProfiles.filterNot {
-        it.id == RawNoiseProfileManager.ADAPTIVE_PROFILE_ID
-    }
+    val availableRawNoiseProfiles = viewModel.availableRawNoiseProfiles
     val availableLuts = viewModel.availableLutList
     val availableFrames = viewModel.availableFrameList
     val previewThumbnail = viewModel.previewThumbnail

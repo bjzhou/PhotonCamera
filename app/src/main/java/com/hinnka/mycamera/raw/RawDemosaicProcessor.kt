@@ -20,7 +20,6 @@ import android.os.Build
 import android.util.Size
 import androidx.core.graphics.createBitmap
 import com.hinnka.mycamera.camera.AspectRatio
-import com.hinnka.mycamera.camera.CameraState
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.data.ContentRepository
 import com.hinnka.mycamera.hdr.RawGainmapMath
@@ -39,7 +38,6 @@ import com.hinnka.mycamera.processor.GpuStackCompletionTimeline
 import com.hinnka.mycamera.processor.MgcSpatialMergeTuning
 import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
 import com.hinnka.mycamera.processor.PhotonStackDenoiseNoiseSource
-import com.hinnka.mycamera.processor.RawNoiseModel
 import com.hinnka.mycamera.processor.RawStackResult
 import com.hinnka.mycamera.processor.RawStackRuntimeDebug
 import com.hinnka.mycamera.utils.DngCaptureDiagnostics
@@ -246,6 +244,7 @@ class RawDemosaicProcessor {
             profileGainTableMap = baseMetadata?.profileGainTableMap,
             sceneHasFace = baseMetadata?.sceneHasFace ?: false,
             faceRects = baseMetadata?.faceRects ?: emptyList(),
+            photonSensorSizeGroup = baseMetadata?.photonSensorSizeGroup,
         )
     }
 
@@ -1290,8 +1289,9 @@ class RawDemosaicProcessor {
                 }.onFailure { error ->
                     PLog.w(TAG, "MGC $mode could not measure merged noise", error)
                 }.getOrNull()
+                val profile = PhotonCoreImagingTuning.forSensorSizeGroup(defaultDenoiseMetadata.photonSensorSizeGroup)
                 val usesObservedNoise =
-                    PhotonCoreImagingTuning.active.noiseModel.stackDenoiseNoiseSource ==
+                    profile.noiseModel.stackDenoiseNoiseSource ==
                         PhotonStackDenoiseNoiseSource.OBSERVED && observedStackNoise != null
                 noiseModel = if (usesObservedNoise) "observed" else "metadata"
                 val fallbackTuningSnr = MgcSpatialMergeTuning.mergedSnr(
@@ -2634,9 +2634,19 @@ class RawDemosaicProcessor {
             whiteXy
         } else actualMetadata?.whitePointXy
         val engineColorTemperature = engineWhitePointXy?.let(DngSdkColorSpec::colorTemperatureForXy)
+        if (mgcTuningSnr != null) {
+            actualMetadata = actualMetadata?.let { source ->
+                source.copy(
+                    mgcSharpenTuningSnr = mgcTuningSnr.sharpen ?: source.mgcSharpenTuningSnr,
+                    mgcDenoiseTuningSnr = mgcTuningSnr.denoise ?: source.mgcDenoiseTuningSnr,
+                    photonSensorSizeGroup = mgcTuningSnr.photonSensorSizeGroup ?: source.photonSensorSizeGroup,
+                )
+            }
+            PLog.i(TAG, "MGC capture tuning restored $mgcTuningSnr")
+        }
         if (dngFile != null) onMetadata?.invoke(requireNotNull(actualMetadata))
 
-        // A merged capture (it carries the merge's tuning SNRs) stores the merge output noise
+        // A merged capture (marked by its group or tuning SNRs) stores the merge output noise
         // model in its DNG, already reduced by sum(w^2)/sum(w)^2 and built from the profile
         // selected at capture. A single-frame profile would overstate its variance by about
         // the effective frame count, so the selection applies to single-frame sources only.
@@ -2644,15 +2654,8 @@ class RawDemosaicProcessor {
             actualMetadata = actualMetadata?.withNoiseProfileSelection(
                 ContentRepository.getInstance(context.applicationContext)
                     .rawNoiseProfileManager
-                    .resolveSelection(rawNoiseProfileId, actualMetadata),
+                    .resolveSelection(rawNoiseProfileId),
             )
-        }
-        if (mgcTuningSnr != null) {
-            actualMetadata = actualMetadata?.copy(
-                mgcSharpenTuningSnr = mgcTuningSnr.sharpen ?: actualMetadata.mgcSharpenTuningSnr,
-                mgcDenoiseTuningSnr = mgcTuningSnr.denoise ?: actualMetadata.mgcDenoiseTuningSnr,
-            )
-            PLog.i(TAG, "MGC tuning SNR restored $mgcTuningSnr")
         }
         // A source left without a usable noise model (no NoiseProfile and no evaluable selected
         // profile) takes the app's calibrated fallback profile at its own ISO.
@@ -7516,7 +7519,8 @@ class RawDemosaicProcessor {
         ) }
         // V25 EstimateSnr (0x5EDD674): absent mean and unapplied gain use 0.18.
         // Photon does not carry MGC's unapplied gain; do not substitute display EV.
-        val signal = measuredSignal ?: 0.18f
+        val noiseTuning = PhotonCoreImagingTuning.forSensorSizeGroup(photonSensorSizeGroup).noiseModel
+        val signal = measuredSignal ?: noiseTuning.missingReferenceSignal
         val signalElapsedMs = (System.nanoTime() - signalStartNs) / 1_000_000L
         // The same model MGC denoise consumes.
         val noiseModel = MgcFullResolutionDenoise.resolveCanonicalBayerNoise(this)
@@ -7628,6 +7632,7 @@ class RawDemosaicProcessor {
             snr = snr,
             curveStrength = curveStrength,
             haloSuppression = haloSuppression,
+            tuning = PhotonCoreImagingTuning.forSensorSizeGroup(metadata.photonSensorSizeGroup).sharpen,
         )
     }
 

@@ -10,6 +10,7 @@ import android.util.Log
 import android.util.Rational
 import com.hinnka.mycamera.camera.readMetadataOrNull
 import com.hinnka.mycamera.processor.CalibratedRawNoiseProfile
+import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.processor.RawNoiseModel
 import com.hinnka.mycamera.processor.RawNoiseProfileSelection
 import com.hinnka.mycamera.utils.PLog
@@ -170,7 +171,7 @@ data class RawMetadata(
     /** CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE upper bound in nanoseconds. */
     val maxExposureTimeNs: Long = 0L,
     val aperture: Float = FALLBACK_APERTURE_F_NUMBER,
-    /** CameraCharacteristics sensor geometry used only for adaptive noise-model estimation. */
+    /** Physical sensor dimensions from CameraCharacteristics, in millimeters. */
     val sensorPhysicalWidthMm: Float = 0f,
     val sensorPhysicalHeightMm: Float = 0f,
     val sensorPixelArrayWidth: Int = 0,
@@ -201,6 +202,8 @@ data class RawMetadata(
     val faceRects: List<android.graphics.RectF> = emptyList(),
     /** DNG ColorimetricReference is not scene-referred. */
     val dngOutputReferred: Boolean = false,
+    /** RAWmax detail profile selected for the sensor that supplied this capture. */
+    val photonSensorSizeGroup: PhotonSensorSizeGroup? = null,
 ) {
     fun withNoiseProfileSelection(selection: RawNoiseProfileSelection): RawMetadata {
         val profile = when (selection) {

@@ -435,7 +435,7 @@ internal class DemosaicNoisePropagationCalibrator(
     ): DemosaicNoiseTransfer? {
         val rgbNoise = MgcFullResolutionDenoise.resolveUserAdjustmentCameraRgbNoise(metadata)
             ?: return null
-        val spectrumSeed = PhotonCoreImagingTuning.active.noiseModel.defaultSpectrumSeed
+        val spectrumSeed = PhotonCoreImagingTuning.defaultProfile.noiseModel.defaultSpectrumSeed
         val propagationMetadata = metadata.copy(
             frameCount = 1,
             mgcDenoiseReadNoise = rgbNoise.read,

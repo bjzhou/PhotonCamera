@@ -20,6 +20,7 @@ import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.CaptureInfo
 import com.hinnka.mycamera.camera.HdrBracketConfig
 import com.hinnka.mycamera.camera.MultiFrameConfig
+import com.hinnka.mycamera.camera.associatedMetadataCameraId
 import com.hinnka.mycamera.data.ContentRepository
 import com.hinnka.mycamera.data.CustomImportManager
 import com.hinnka.mycamera.gallery.db.GalleryMediaStore
@@ -44,6 +45,7 @@ import com.hinnka.mycamera.processor.MgcSpatialOutputMode
 import com.hinnka.mycamera.processor.MgcMergeMethod
 import com.hinnka.mycamera.processor.MultiFrameStacker
 import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
+import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.processor.RawBurstCapture
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.processor.RawStackBufferLayout
@@ -3895,6 +3897,7 @@ object GalleryManager {
         rawMaxSpatialOutputMode: MgcSpatialOutputMode = MgcSpatialOutputMode.BAYER,
         rawMaxMergeMethod: MgcMergeMethod = MgcMergeMethod.SPATIAL_BAYER,
         useDynamicWhiteLevel: Boolean = false,
+        rawNoiseProfileId: String,
     ) = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
         val diagnostics = DngCaptureDiagnostics.currentContext()
         rawDngWriteSlots.acquire()
@@ -3926,6 +3929,7 @@ object GalleryManager {
             val firstImageWidth = images[0].width
             val firstImageHeight = images[0].height
             DngCaptureDiagnostics.put("capture.cameraId", metadata.cameraId)
+            DngCaptureDiagnostics.put("capture.rawMetadataCameraId", characteristics.associatedMetadataCameraId())
             DngCaptureDiagnostics.put("capture.sourceSize", "${firstImageWidth}x$firstImageHeight")
             val configuredCfa = RawCfaCorrection.patternFromMode(metadata.rawCfaCorrectionMode)
 
@@ -3950,14 +3954,23 @@ object GalleryManager {
             ).let(physicalRawCrop::rebase).copy(
                 exposureCompensation = captureExposureCompensationEv,
             )
-            val imagingPreset = PhotonCoreImagingTuning.active
-            val fixedNoiseProfileId = imagingPreset.noiseModel.fixedCaptureNoiseProfileId
+            val measuredSensorSizeGroup = PhotonSensorSizeGroup.fromPhysicalSize(
+                widthMm = captureRawMetadata.sensorPhysicalWidthMm,
+                heightMm = captureRawMetadata.sensorPhysicalHeightMm,
+            )
+            val photonSensorSizeGroup = measuredSensorSizeGroup ?: PhotonSensorSizeGroup.LARGE
+            val imagingPreset = PhotonCoreImagingTuning.forSensorSizeGroup(photonSensorSizeGroup)
+            DngCaptureDiagnostics.put("capture.photonSensorSizeGroup", photonSensorSizeGroup.name)
+            DngCaptureDiagnostics.put("capture.photonSensorSizeGroupFallback", measuredSensorSizeGroup == null)
+            DngCaptureDiagnostics.put("capture.sensorPhysicalWidthMm", captureRawMetadata.sensorPhysicalWidthMm)
+            DngCaptureDiagnostics.put("capture.sensorPhysicalHeightMm", captureRawMetadata.sensorPhysicalHeightMm)
             val noiseProfileManager = ContentRepository.getInstance(context).rawNoiseProfileManager
             val noiseProfileSelection = noiseProfileManager.resolveSelection(
-                requestedId = fixedNoiseProfileId ?: resolveRawNoiseProfileId(context, metadata),
-                metadata = captureRawMetadata,
+                requestedId = rawNoiseProfileId,
             )
-            val rawMetadata = captureRawMetadata.withNoiseProfileSelection(noiseProfileSelection)
+            val rawMetadata = captureRawMetadata.withNoiseProfileSelection(noiseProfileSelection).copy(
+                photonSensorSizeGroup = photonSensorSizeGroup,
+            )
             val captureRawDefaultCrop = physicalRawCrop.outputBounds
             val captureBlackBorderCrop =
                 RawDefaultCropOverride.resolveRawBlackBorderDefaultCrop(
@@ -4088,6 +4101,7 @@ object GalleryManager {
                 enableHdrFusion = rawMaxHdrFusionEnabled,
                 mergeMethod = rawMaxMergeMethod,
                 outputMode = rawMaxSpatialOutputMode,
+                photonSensorSizeGroup = photonSensorSizeGroup,
             )
             val rawStackResult = processor.runStackingOnGlContext {
                 MultiFrameStacker.processBurstRaw(
@@ -4099,7 +4113,7 @@ object GalleryManager {
                     whiteBalanceGains = rawMetadata.whiteBalanceGains,
                     cameraWhite = rawMetadata.cameraWhite,
                     noiseProfileSelection = noiseProfileSelection,
-                    sharpenReferenceNoiseProfile = noiseProfileManager.systemCamera2Selection,
+                    imagingTuning = imagingPreset,
                     lensShading = rawMetadata.lensShadingMap,
                     lensShadingWidth = rawMetadata.lensShadingMapWidth,
                     lensShadingHeight = rawMetadata.lensShadingMapHeight,
@@ -4294,7 +4308,7 @@ object GalleryManager {
             val jpegRenderSettings = resolveRawJpegRenderSettings(
                 context,
                 stackedMetadata,
-                capturedNoiseProfileId = noiseProfileSelection.id.takeIf { fixedNoiseProfileId != null },
+                capturedNoiseProfileId = noiseProfileSelection.id,
             )
             val rawSharpening = updatedMetadata.sharpening
                 ?: RawSharpeningDefaults.normalize(sharpeningValue)
@@ -4377,6 +4391,7 @@ object GalleryManager {
                         ),
                         sharpen = finalStackResult.mgcSharpenTuningSnr,
                         denoise = finalStackResult.mgcDenoiseTuningSnr,
+                        photonSensorSizeGroup = photonSensorSizeGroup,
                     ),
                 )
                 val profileElapsedMs = System.currentTimeMillis() - profileStartMs
@@ -5149,6 +5164,7 @@ object GalleryManager {
         rawMaxSpatialOutputMode: MgcSpatialOutputMode = MgcSpatialOutputMode.BAYER,
         rawMaxMergeMethod: MgcMergeMethod = MgcMergeMethod.SPATIAL_BAYER,
         useDynamicWhiteLevel: Boolean = false,
+        rawNoiseProfileId: String,
     ) = withContext(Dispatchers.IO) {
         when (val format = images[0].format) {
             ImageFormat.YUV_420_888, ImageFormat.YCBCR_P010, ImageFormat.NV21 -> {
@@ -5197,6 +5213,7 @@ object GalleryManager {
                     rawMaxSpatialOutputMode = rawMaxSpatialOutputMode,
                     rawMaxMergeMethod = rawMaxMergeMethod,
                     useDynamicWhiteLevel = useDynamicWhiteLevel,
+                    rawNoiseProfileId = rawNoiseProfileId,
                 )
             }
 

@@ -64,7 +64,7 @@ internal class GlesMgcRawSpatialStacker(
     whiteLevel: Int,
     whiteBalanceGains: FloatArray,
     private val noiseProfileSelection: RawNoiseProfileSelection,
-    private val sharpenReferenceNoiseProfile: RawNoiseProfileSelection.Camera2,
+    private val imagingTuning: PhotonImagingProfile,
     private val lensShading: FloatArray?,
     private val lensShadingWidth: Int,
     private val lensShadingHeight: Int,
@@ -304,7 +304,6 @@ internal class GlesMgcRawSpatialStacker(
         val referenceGreenShotNoiseFactor: Float,
         val referenceGreenReadVariance: Float,
         val referenceSnr: Float,
-        val sharpenReferenceSnr: Float,
         val baseSpatialScale: Float,
     )
 
@@ -1948,7 +1947,6 @@ internal class GlesMgcRawSpatialStacker(
                 "MGC Spatial ${outputMode.name} merge complete frames=$mergedFrames " +
                     "output=${outputWidth}x$outputHeight " +
                     "referenceSnr=${bayerKernelTuning.referenceSnr} " +
-                    "sharpenReferenceSnr=${bayerKernelTuning.sharpenReferenceSnr} " +
                     "finishRawDenoiseSnr=$finishRawDenoiseSnr " +
                     "finishRawDenoiseSnrSource=${if (propagatedOutputSnr != null) {
                         "spatial-output-noise-model"
@@ -2007,7 +2005,7 @@ internal class GlesMgcRawSpatialStacker(
                     ::mapSpatialStrengthToOutputCoordinates,
                 ),
                 mgcDenoiseTuningSnr = finishRawDenoiseSnr,
-                mgcSharpenTuningSnr = bayerKernelTuning.sharpenReferenceSnr,
+                mgcSharpenTuningSnr = bayerKernelTuning.referenceSnr,
                 mgcSharpenAttenuationScale = finishRawSharpenAttenuationScale,
                 mgcSpatialReferenceOnlyDiagnostic = referenceOnly,
             )
@@ -2164,7 +2162,6 @@ internal class GlesMgcRawSpatialStacker(
                 image = images.first(),
                 frameCount = frames.size,
             )
-            val imagingTuning = PhotonCoreImagingTuning.active
             val sabreKernelTuning = imagingTuning.sabreKernel
             val sabreResolveTuning = imagingTuning.sabreResolve
             val sabreKernelParameters = MgcSabreKernel.build(
@@ -2495,7 +2492,6 @@ internal class GlesMgcRawSpatialStacker(
                 "MGC Sabre complete frames=${frames.size} native=${width}x$height " +
                     "output=${outputWidth}x$outputHeight " +
                     "referenceSnr=${kernelTuning.referenceSnr} " +
-                    "sharpenReferenceSnr=${kernelTuning.sharpenReferenceSnr} " +
                     "finishRawDenoiseSnr=$finishRawDenoiseSnr " +
                     "result=${if (exportedTexture != 0) gpuLinearRgbStorage.name + "_GPU" else "RGB16_CPU"} " +
                     "total=${elapsedMs(processStartNs)}ms",
@@ -2526,7 +2522,7 @@ internal class GlesMgcRawSpatialStacker(
                 mgcDenoiseShotNoise = mergedNoiseModel.shot,
                 mgcDenoiseCorrelation = mergedNoiseModel.correlation,
                 mgcDenoiseTuningSnr = finishRawDenoiseSnr,
-                mgcSharpenTuningSnr = kernelTuning.sharpenReferenceSnr,
+                mgcSharpenTuningSnr = kernelTuning.referenceSnr,
                 mgcSharpenAttenuationScale = sabreResolveParameters.demosaicExposureRatio,
             )
             returned = true
@@ -2617,7 +2613,12 @@ internal class GlesMgcRawSpatialStacker(
             val read = RawNoiseModel.bayerNoiseModelToRgb(referenceCalibration.read)
             val shot = RawNoiseModel.bayerNoiseModelToRgb(referenceCalibration.shot)
             val snr = referenceSignal / sqrt(max(read[1] + shot[1] * referenceSignal, 1.0e-10f))
-            val sharpenSnr = sharpenReferenceSnr(reference, referenceSignal)
+            val sharpenVariance = noiseVarianceAtSignal(
+                signal = referenceSignal,
+                shotNoise = referenceCalibration.shot,
+                readNoise = referenceCalibration.read,
+            )
+            val sharpenSnr = referenceSnrForVariance(referenceSignal, sharpenVariance)
             val admitted = buildList {
                 for (frame in frames.drop(1)) {
                     val gain = (referenceExposure / frame.exposureProduct).toFloat()
@@ -2752,7 +2753,7 @@ internal class GlesMgcRawSpatialStacker(
                 mergedFrameCount = mergedFrameCount,
                 mgcDenoiseReadNoise = read,
                 mgcDenoiseShotNoise = shot,
-                mgcDenoiseCorrelation = FloatArray(128) { PhotonCoreImagingTuning.active.noiseModel.defaultSpectrumSeed },
+                mgcDenoiseCorrelation = FloatArray(128) { imagingTuning.noiseModel.defaultSpectrumSeed },
                 mgcDenoiseTuningSnr = snr,
                 mgcSharpenTuningSnr = sharpenSnr,
             )
@@ -4146,7 +4147,7 @@ internal class GlesMgcRawSpatialStacker(
         // every merge; a zero signal would select the strongest denoise node.
         val referenceSignal = resolveFusionReferenceSignal(
             measuredSignal = measuredReferenceSignal,
-            fallbackSignal = PhotonCoreImagingTuning.active.noiseModel.missingReferenceSignal,
+            fallbackSignal = imagingTuning.noiseModel.missingReferenceSignal,
         )
         val noiseModel = noiseModelForFrame(frame)
         val shotNoise = noiseModel.normalizedShotNoiseForShader(cfaPattern)
@@ -4167,20 +4168,8 @@ internal class GlesMgcRawSpatialStacker(
             referenceGreenShotNoiseFactor = shotNoise.getOrElse(1) { 0f },
             referenceGreenReadVariance = readNoise.getOrElse(1) { 0f },
             referenceSnr = referenceSnr,
-            sharpenReferenceSnr = sharpenReferenceSnr(frame, referenceSignal),
             baseSpatialScale = baseSpatialScale,
         )
-    }
-
-    /** The shared sharpening curve indexes the reference frame with the Camera2 noise model. */
-    private fun sharpenReferenceSnr(frame: RawStackFrame, referenceSignal: Float): Float {
-        val model = resolveNoiseModelForFrame(frame, sharpenReferenceNoiseProfile).model
-        val variance = noiseVarianceAtSignal(
-            signal = referenceSignal,
-            shotNoise = model.normalizedShotNoiseForShader(cfaPattern),
-            readNoise = model.normalizedReadNoiseForShader(cfaPattern),
-        )
-        return referenceSnrForVariance(referenceSignal, variance)
     }
 
     private fun referenceSnrForVariance(signal: Float, variance: Float): Float {
@@ -4268,12 +4257,9 @@ internal class GlesMgcRawSpatialStacker(
         }
     }
 
-    private fun resolveNoiseModelForFrame(
-        frame: RawStackFrame,
-        selection: RawNoiseProfileSelection = noiseProfileSelection,
-    ): ResolvedRawNoiseModel =
+    private fun resolveNoiseModelForFrame(frame: RawStackFrame): ResolvedRawNoiseModel =
         RawNoiseModelResolver.resolve(
-            selection = selection,
+            selection = noiseProfileSelection,
             sensitivity = frame.sensitivityIso,
             minimumSensitivityIso = frame.minimumSensitivityIso,
             maximumAnalogSensitivityIso = frame.maximumAnalogSensitivityIso,

@@ -95,7 +95,7 @@ internal class BuiltInDeviceConfigurationMigration(
                     }
                     requireProfiles("raw_noise_profile_id", "raw_noise_profile_ids_by_lens") {
                         RawNoiseProfileManager(appContext).getAvailableProfiles()
-                            .filter { it.isBuiltIn && it.id != RawNoiseProfileManager.ADAPTIVE_PROFILE_ID }
+                            .filter { it.isBuiltIn }
                             .map { it.id }.toSet()
                     }
                 },

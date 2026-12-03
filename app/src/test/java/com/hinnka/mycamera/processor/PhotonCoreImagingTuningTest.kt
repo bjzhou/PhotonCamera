@@ -8,7 +8,7 @@ class PhotonCoreImagingTuningTest {
     @Test
     fun domainControlsKeepIndependentFixedLayouts() {
         val tuning = PhotonDenoiseTuning(
-            rawMax = PhotonCoreImagingTuning.currentApp.denoise.rawMax,
+            rawMax = PhotonCoreImagingTuning.defaultProfile.denoise.rawMax,
             lumaStrengthScale = PhotonPyramidScales(1f, 2f, 3f, 4f, 5f),
             lumaReconstructionBlendScale = PhotonPyramidScales(6f, 7f, 8f, 9f, 10f),
             lumaOutlierDistanceScale = PhotonPyramidScales(2f, 3f, 4f, 5f, 6f),
@@ -34,7 +34,7 @@ class PhotonCoreImagingTuningTest {
             sabreCorrelationSpectrumScale = Float.NaN,
         ).normalized()
         val denoise = PhotonDenoiseTuning(
-            rawMax = PhotonCoreImagingTuning.currentApp.denoise.rawMax,
+            rawMax = PhotonCoreImagingTuning.defaultProfile.denoise.rawMax,
             lumaStrengthScale = PhotonPyramidScales(-1f, 100f, 1f, 1f, 1f),
         ).normalized()
 
