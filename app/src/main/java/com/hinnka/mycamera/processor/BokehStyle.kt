@@ -2,11 +2,10 @@ package com.hinnka.mycamera.processor
 
 enum class BokehStyle(
     val persistedName: String,
-    val shaderValue: Int,
 ) {
-    DEFAULT("DEFAULT", 0),
-    NATURAL("BUBBLE", 1),
-    BUBBLE("SOAP_BUBBLE", 2);
+    DEFAULT("DEFAULT"),
+    NATURAL("BUBBLE"),
+    BUBBLE("SOAP_BUBBLE");
 
     companion object {
         fun fromPersistedName(value: String?): BokehStyle =

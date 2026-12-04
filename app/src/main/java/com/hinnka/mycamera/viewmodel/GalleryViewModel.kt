@@ -590,21 +590,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun updateBokehPhoto() {
         bokehJob?.cancel()
+        val photoData = getCurrentPhoto()?.let { it.relatedPhoto ?: it }
         val aperture = editComputationalAperture.value
-        _isBokehProcessing.value = aperture != null && aperture > 0
+        val style = editBokehStyle.value
+        val focusPointX = editFocusPointX.value
+        val focusPointY = editFocusPointY.value
+        _isBokehProcessing.value = photoData != null && aperture != null && aperture > 0
+        if (photoData == null) return
         // LAZY 启动保证 bokehJob 已赋值，被新任务取消的旧任务不会清掉新任务的处理中状态
         val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 run {
                     val context = getApplication<Application>()
-                    val photoData = getCurrentPhoto() ?: return@run
                     if (aperture == null || aperture <= 0) {
                         GalleryManager.getBokehFile(context, photoData.id).takeIf { it.exists() }?.delete()
                         GalleryManager.deleteDetailHdrFile(context, photoData.id)
                         return@run
                     }
-                    val focusPointX = editFocusPointX.value
-                    val focusPointY = editFocusPointY.value
                     val metadata = GalleryManager.loadMetadata(context, photoData.id) ?: photoData.metadata ?: MediaMetadata()
                     val bitmap = if (metadata.hasAiDenoisedBase) {
                         GalleryManager.loadBitmap(context, Uri.fromFile(GalleryManager.getAiDenoiseFile(context, photoData.id)))
@@ -620,7 +622,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         focusPointX,
                         focusPointY,
                         aperture,
-                        editBokehStyle.value,
+                        style,
                     )
                     if (!isActive) return@run
                     GalleryManager.saveBokehPhoto(context, photoData.id, bokeh)

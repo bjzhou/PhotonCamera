@@ -3,6 +3,7 @@ package com.hinnka.mycamera.processor
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.hinnka.mycamera.ml.RelativeDepthMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -15,15 +16,18 @@ class OglBokehProcessorShaderTest {
     fun productionBokehShadersCompileAndLinkOnDevice() {
         val processor = OglBokehProcessor()
         try {
-            assertEquals(1922 to 2560, invokePrivate(processor, "resolveBokehRenderSize", 4098, 5458))
             invokePrivate(processor, "initEGL", 32, 32)
-            invokePrivate(processor, "initGL")
+            invokePrivate(processor, "initGL", 10, false)
 
-            assertTrue(readPrivateInt(processor, "compactHighlightProgramId") != 0)
-            assertTrue(readPrivateInt(processor, "bokehProgramId") != 0)
-            assertTrue(readPrivateInt(processor, "bokehCompositeProgramId") != 0)
-            assertTrue(readPrivateInt(processor, "jbuUpsampleProgramId") != 0)
-            assertTrue(readPrivateInt(processor, "depthSharpenProgramId") != 0)
+            assertTrue(readPrivateInt(processor, "guidedPrefilterProgramId") != 0)
+            assertTrue(readPrivateInt(processor, "guidedApplyProgramId") != 0)
+            assertTrue(readPrivateInt(processor, "focalSamplesProgramId") != 0)
+            assertTrue(readPrivateInt(processor, "depthMedianMetaProgramId") != 0)
+            assertTrue(readPrivateInt(processor, "depthMedianSlidingProgramId") != 0)
+            assertTrue(readPrivateInt(processor, "depthMedianTileProgramId") != 0)
+            assertTrue(readPrivateInt(processor, "bandCoverageProgramId") != 0)
+            assertTrue(readPrivateInt(processor, "scatterProgramId") != 0)
+            assertTrue(readPrivateInt(processor, "storeProgramId") != 0)
         } finally {
             invokePrivate(processor, "releaseGL")
         }
@@ -34,9 +38,7 @@ class OglBokehProcessorShaderTest {
         val input = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.rgb(96, 128, 160))
         }
-        val depth = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(Color.rgb(128, 128, 128))
-        }
+        val depth = RelativeDepthMap(16, 16, FloatArray(16 * 16) { 0.5f })
         val result = try {
             OglBokehProcessor().applyBokeh(
                 originalImage = input,
@@ -47,7 +49,6 @@ class OglBokehProcessorShaderTest {
             )
         } finally {
             input.recycle()
-            depth.recycle()
         }
 
         assertNotNull(result)
@@ -68,21 +69,16 @@ class OglBokehProcessorShaderTest {
             for (y in lightY - 2..lightY + 2) {
                 for (x in lightX - 2..lightX + 2) {
                     if ((x - lightX) * (x - lightX) + (y - lightY) * (y - lightY) <= 4) {
-                        setPixel(x, y, Color.rgb(210, 225, 160))
+                        setPixel(x, y, Color.WHITE)
                     }
                 }
             }
         }
-        val depth = Bitmap.createBitmap(128, 96, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(Color.rgb(32, 32, 32))
-            for (y in 42..54) {
-                for (x in 58..70) {
-                    setPixel(x, y, Color.rgb(224, 224, 224))
-                }
-            }
-        }
+        val depth = RelativeDepthMap(128, 96, FloatArray(128 * 96) { index ->
+            if (index / 128 in 42..54 && index % 128 in 58..70) 0.9f else 0.1f
+        })
 
-        val inputBrightBounds = brightBounds(input, background, 24)
+        val inputBrightBounds = brightBounds(input, background, 12)
         val result = try {
             OglBokehProcessor().applyBokeh(
                 originalImage = input,
@@ -90,15 +86,16 @@ class OglBokehProcessorShaderTest {
                 focusX = 0.5f,
                 focusY = 0.5f,
                 aperture = 1.2f,
+                bokehStyle = BokehStyle.NATURAL,
             )
         } finally {
-            depth.recycle()
+            input.recycle()
         }
 
         assertNotNull(result)
         val output = checkNotNull(result)
         try {
-            val outputBrightBounds = brightBounds(output, background, 24)
+            val outputBrightBounds = brightBounds(output, background, 12)
             assertTrue(
                 "point-light footprint must expand beyond the source",
                 outputBrightBounds.count >= inputBrightBounds.count * 2,
@@ -117,7 +114,6 @@ class OglBokehProcessorShaderTest {
                 aspect in 0.72f..1.38f,
             )
         } finally {
-            input.recycle()
             output.recycle()
         }
     }
@@ -129,10 +125,16 @@ class OglBokehProcessorShaderTest {
         val background = Color.rgb(28, 50, 24)
         val lightX = 120
         val lightY = 90
-        val occluderX = 125
-        val occluderY = 90
+        val foregroundEdge = 124
+        val foreground = Color.rgb(16, 22, 35)
+        val occluderX = foregroundEdge + 2
         val input = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
             eraseColor(background)
+            for (y in 0 until height) {
+                for (x in foregroundEdge until width) {
+                    setPixel(x, y, foreground)
+                }
+            }
             for (y in lightY - 2..lightY + 2) {
                 for (x in lightX - 2..lightX + 2) {
                     if ((x - lightX) * (x - lightX) + (y - lightY) * (y - lightY) <= 4) {
@@ -141,21 +143,12 @@ class OglBokehProcessorShaderTest {
                 }
             }
         }
-        val depth = Bitmap.createBitmap(96, 72, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(Color.rgb(28, 28, 28))
-            for (y in 31..41) {
-                for (x in 43..53) {
-                    setPixel(x, y, Color.rgb(224, 224, 224))
-                }
-            }
-            val depthOccluderX = occluderX * width.coerceAtMost(96) / width
-            val depthOccluderY = occluderY * height.coerceAtMost(72) / height
-            for (y in depthOccluderY - 1..depthOccluderY + 1) {
-                for (x in depthOccluderX - 1..depthOccluderX + 1) {
-                    setPixel(x, y, Color.rgb(224, 224, 224))
-                }
-            }
-        }
+        val depthWidth = 96
+        val depthHeight = 72
+        val depth = RelativeDepthMap(depthWidth, depthHeight, FloatArray(depthWidth * depthHeight) { index ->
+            val x = index % depthWidth
+            if (x * width >= foregroundEdge * depthWidth) 0.9f else 0.1f
+        })
 
         val result = try {
             OglBokehProcessor().applyBokeh(
@@ -164,10 +157,10 @@ class OglBokehProcessorShaderTest {
                 focusX = 0.5f,
                 focusY = 0.5f,
                 aperture = 1.2f,
+                bokehStyle = BokehStyle.NATURAL,
             )
         } finally {
             input.recycle()
-            depth.recycle()
         }
 
         assertNotNull(result)
@@ -175,7 +168,7 @@ class OglBokehProcessorShaderTest {
         try {
             assertTrue(
                 "near foreground must occlude the background light disc",
-                luma(output.getPixel(occluderX, occluderY)) <= luma(background) + 12,
+                luma(output.getPixel(occluderX, lightY)) <= luma(foreground) + 12,
             )
         } finally {
             output.recycle()

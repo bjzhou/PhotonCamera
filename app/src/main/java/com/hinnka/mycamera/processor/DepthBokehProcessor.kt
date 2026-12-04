@@ -7,7 +7,7 @@ import com.hinnka.mycamera.ml.DepthModelManager
 import com.hinnka.mycamera.ml.RelativeDepthMap
 import com.hinnka.mycamera.ml.RelativeDepthMapFile
 import com.hinnka.mycamera.ml.SharedDepthEstimator
-import com.hinnka.mycamera.ml.SharedSubjectMaskEstimator
+import com.hinnka.mycamera.ml.SharedPortraitMatteEstimator
 import com.hinnka.mycamera.utils.PLog
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,12 +28,14 @@ class DepthBokehProcessor(context: Context) {
 
     /**
      * Applies optical-grade computational bokeh to the high-res image.
-     * 
+     *
      * @param originalImage The high resolution RGB image (e.g. 12MP).
-     * @param focusPoint The normalized coordinates (0.0 - 1.0) where the user focused.
-     * @param aperture The simulated aperture value (e.g., 1.4 for heavy blur, 16.0 for none).
+     * @param focusX The horizontal focus coordinate, normalized to the image.
+     * @param focusY The vertical focus coordinate, normalized to the image. Focus is selected
+     * from the detected portrait or the depth map when either coordinate is missing.
+     * @param aperture The simulated f-number. Lower values increase blur.
      * @param bokehStyle The optical point-spread profile used for defocused highlights.
-     * @return A new Bitmap with the bokeh applied.
+     * @return The rendered bitmap, or the input if bokeh is disabled or unavailable.
      */
     suspend fun applyHighQualityBokeh(
         context: Context,
@@ -44,7 +46,7 @@ class DepthBokehProcessor(context: Context) {
         aperture: Float,
         bokehStyle: BokehStyle = BokehStyle.DEFAULT,
     ): Bitmap = mutex.withLock {
-        if (aperture > 16.0f || aperture <= 0f) {
+        if (!aperture.isFinite() || aperture > 16.0f || aperture <= 0f) {
             return originalImage
         }
 
@@ -75,41 +77,23 @@ class DepthBokehProcessor(context: Context) {
             }
         }
 
-        var result: Bitmap? = null
-        if (depthMap != null) {
-            val subjectMask = SharedSubjectMaskEstimator.estimateMask(appContext, originalImage, depthMap)
-            if (subjectMask == null) {
-                PLog.e(TAG, "U2NetP subject mask unavailable; bokeh was not applied")
-                return@withLock originalImage
-            }
-            val resolvedFocusX = focusX ?: 0.5f
-            val resolvedFocusY = focusY ?: 0.5f
-            val focusMask = subjectMask.sample(resolvedFocusX, resolvedFocusY)
-            val preparedDepth = DepthBokehDepthPreprocessor.prepare(
-                depthMap,
-                resolvedFocusX,
-                resolvedFocusY,
-                subjectMask,
-            )
-            PLog.d(
-                TAG,
-                "Prepared bokeh depth: inverted=${preparedDepth.inverted} focusDepth=${preparedDepth.focusDepth} focusMask=$focusMask normalScore=${preparedDepth.normalScore} invertedScore=${preparedDepth.invertedScore}"
-            )
-            val bokehResult = processor.applyBokeh(
-                originalImage,
-                preparedDepth.depthMap,
-                subjectMask,
-                preparedDepth.focusDepth,
-                resolvedFocusX,
-                resolvedFocusY,
-                aperture,
-                bokehStyle,
-                focusOnSubject = focusMask >= 0.5f,
-            )
-            result = bokehResult
+        val baseDepth = depthMap ?: return@withLock originalImage
+        val detection = DepthBokehSubject.detectWithPrior(baseDepth)
+        val matte = SharedPortraitMatteEstimator.estimateMask(appContext, originalImage, detection.coarsePrior)
+        val portrait = matte?.let {
+            val fallbackDisparity = (detection.range.minDisparity + detection.range.maxDisparity) * 0.5f
+            PortraitBokehDepth.fromMatte(baseDepth, it, fallbackDisparity)
         }
-
-        return result ?: originalImage
+        processor.applyBokeh(
+            originalImage,
+            baseDepth,
+            focusX,
+            focusY,
+            aperture,
+            bokehStyle,
+            automaticSubject = detection.range,
+            portrait = portrait,
+        ) ?: originalImage
     }
 
     fun close() = Unit

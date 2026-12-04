@@ -1,134 +1,38 @@
-# U2NetP 主体 mask 与分层深度细化
+# Lightroom Lens Blur 单层深度渲染
 
-## 论文与实现边界
+计算光圈使用 Depth Anything 3（DA3）提供深度，使用随应用打包的 portrait matte 识别人像覆盖区域。后处理沿用 Lightroom Lens Blur 的单通道深度渲染路径，GPU 以原图尺寸完成深度细化和合成，部分半径区间在半分辨率散射。 [DepthBokehProcessor.kt](../app/src/main/java/com/hinnka/mycamera/processor/DepthBokehProcessor.kt) · [OglBokehProcessor.kt](../app/src/main/java/com/hinnka/mycamera/processor/OglBokehProcessor.kt)
 
-参考 Kim et al., [Layered Depth Refinement with Mask Guidance (CVPR 2022)](https://sooyekim.github.io/MaskDepth/)
-的分层思想：分别细化 mask `M` 与反向 mask `1-M` 的深度，再按覆盖率合成。
-论文使用外部高质量 mask 和训练好的深度补全网络。本实现以
-[U2NetP](https://huggingface.co/edgetools/u2netp) 从 RGB 估计显著性 mask，再结合相对视差和焦点深度，
-通过 GLES 的局部颜色模型与同层归一化卷积实现边界细化，不复现论文的深度补全网络。
+## 处理链
 
-U2NetP 输出显著性，不输出人物类别或实例编号。同一张 mask 可能包含多个显著对象。
-焦点位于 mask 内时保护分割主体；焦点移至 mask 外时，层 mask 改为深度驱动的焦平面 mask
-（`DepthLayerMasks.focalLayerMask`，见 [Lens Blur 证据 §9.6](lrmobile-lens-blur-evidence.md)）：以焦段 [r1, r2] 为种子、
-±0.05 为可生长区间做 8 邻域 flood，覆盖率在可生长区内线性降到 0。之后走与主体完全相同的分层、细化与保护契约，
-A 表示焦平面覆盖率。相似颜色、分割本身漏掉的细结构和深度严重错误仍可能影响结果。
+1. **深度与焦段。** 人像蒙版优先使用基于脸部定位的原版粗分割引导。DA3 提供原始深度及通用主体引导。根据精修蒙版内高覆盖像素的 DA3 加权中位数估计人像深度。焦点采样和 CoC 使用 `mix(DA3 深度, 人像深度, alpha)`，半分辨率散射域从原图的对应 2×2 像素平均 alpha。自动选焦优先使用人像深度，其次使用 DA3 的连通主体或近景焦段。手动点选使用原图 2×2 矩形内有效深度的 p1 和 p99。DA3 基础深度经过 RGB 导向滤波和不连续性加权中值。 [DepthBokehSubject.kt](../app/src/main/java/com/hinnka/mycamera/processor/DepthBokehSubject.kt) · [PortraitBokehDepth.kt](../app/src/main/java/com/hinnka/mycamera/processor/PortraitBokehDepth.kt) · [LensBlurFocalRange.kt](../app/src/main/java/com/hinnka/mycamera/processor/LensBlurFocalRange.kt)
+2. **弥散圆与锐利覆盖率。** 每个散射域生成有符号 CoC，焦前为负，焦后为正。焦后扩散沿用 Lightroom 的高斯卷积。人像渲染额外按 MGC 的 `0.10/0.25` 像素半径反查梯形焦段，结合原始 matte 生成连续锐利覆盖率。人像处于焦外时，其锐利覆盖率随焦段变化。高光引导继续使用 L*、5×5 LoG、7×7 圆盘膨胀和 tanh 加权。 [LensBlurPsfBank.kt](../app/src/main/java/com/hinnka/mycamera/processor/LensBlurPsfBank.kt) · [BokehShaders.kt](../app/src/main/java/com/hinnka/mycamera/processor/BokehShaders.kt)
+3. **PSF 散射与合成。** 最大虚化半径为原图长边的 2%，上限 300 像素。长边大于 2016 像素时，部分半径进入半分辨率散射域。虚化源按锐利覆盖率的补量预乘，半分辨率取色在降采样前应用该权重。焦前光斑、按覆盖率预乘的锐利原图和焦后光斑依次写入场景累加器，最后归一化颜色。 [LensBlurPsfBank.kt](../app/src/main/java/com/hinnka/mycamera/processor/LensBlurPsfBank.kt) · [OglBokehProcessor.kt](../app/src/main/java/com/hinnka/mycamera/processor/OglBokehProcessor.kt)
+4. **光圈与风格。** f/1.2 对应 Lightroom Blur Amount 100，其他可用光圈按 `min(1.2 / fNumber, 1) × 100` 换算。旋焦、自然和泡泡共用 DA3 深度及上述散射和合成。旋焦在图像中心使用圆形瞳孔，离轴后逐渐沿切向拉伸并沿径向压缩，最强形变为 0.55 倍径向尺度和 1.8 倍切向尺度。离轴距离以图像短边归一化，使横图和竖图采用同一尺度。自然和泡泡分别采用 Lightroom 的 Circle 和 Bubble 参数，泡泡使用 80% 的球面像差。 [LensBlurParams.kt](../app/src/main/java/com/hinnka/mycamera/processor/LensBlurParams.kt) · [BokehShaders.kt](../app/src/main/java/com/hinnka/mycamera/processor/BokehShaders.kt) · [BokehStyle.kt](../app/src/main/java/com/hinnka/mycamera/processor/BokehStyle.kt)
 
-## TFLite 推理
+## 模型契约
 
-模型打包在 `app/src/main/assets/u2netp/u2netp.tflite`，无需额外下载或 ONNX Runtime。
-`SharedSubjectMaskEstimator` 在专用单线程和 Mutex 内懒加载、推理与释放，使用现有 TFLite
-CPU/XNNPACK、4 个线程。资产不压缩，以 `assets.openFd` 映射加载，并严格验证张量类型与形状。
+| 模型或路径 | 处理的数据 |
+| --- | --- |
+| Lightroom 焦点蒙版精修 | 接收 RGB 和任意焦平面的 trimap。Trimap 的 0.5 表示待精修的未知区域，输出 alpha 供分层深度链使用。 |
+| Portrait matte | 接收 `[1,1024,768,3]` 的 FP32 sRGB 和 `[1,1024,768,1]` 的粗 alpha，使用 `Identity_1` 的 `[1,1024,768,1]` 精修输出。已摆正的静态照片等比缩放到输入左上角，未使用的 RGB 和引导区域填 0，推理后从同一矩形取回有效蒙版。 [SharedPortraitMatteEstimator.kt](../app/src/main/java/com/hinnka/mycamera/ml/SharedPortraitMatteEstimator.kt) · [portrait_matte.tflite](../app/src/main/assets/portrait_matte/portrait_matte.tflite) |
 
-- 输入：从原图选定的整数裁切框一次 Canvas 绘制到 sRGB ARGB_8888 的 320×320 小图，包含 HDR 到显示色域的转换；
-  不保持纵横比、不加边框。RGB 除以小图中所有通道的最大字节值，全黑时分母为 1，再执行 ImageNet
-  mean/std 归一化，写入 FP32 NHWC `[1,320,320,3]`。
-- 输出：单路 fused sigmoid，FP32 `[1,320,320,1]`。校验有限值、范围和动态范围后，
-  min/max 归一化为 `SubjectMask`，携带裁切框在原图中的 UV 范围，不经过 8-bit mask 中间图。
-- 推理失败或输出不可用时记录错误并保留原图，不退回到由深度猜出的主体 mask。
-  协程取消会传播，临时 Bitmap 和 native direct buffers 在 `finally` 释放。
+应用使用现有 BlazeFace 的人脸位置构造 Vakunov 引导。Vakunov 接收 `256×256` 四通道张量，包括 RGB 和脸部热图，并向精修模型提供软蒙版。无法取得语义引导时使用 DA3 粗蒙版。图像有效区域内存在 `alpha ≥ 0.5` 作为整图检出条件。检出后按原版把精修 alpha 量化为 8 位，并用线性插值映射到原图。 [PortraitSegmentationEstimator.kt](../app/src/main/java/com/hinnka/mycamera/ml/PortraitSegmentationEstimator.kt)
 
-转换脚本为 `scripts/convert_u2netp_to_tflite.py`。它只接受指定 SHA-256 的源图，保持原始权重和
-FP32 精度，将 NCHW 改为 NHWC、折叠静态形状计算、保留第一路 fused 输出；图中只有 TFLite
-内置算子，无 Select TF Ops。来源、许可、校验值和数值验证记录随资产保存在 `u2netp/`。
+Portrait matte 优先尝试 LiteRT FP32 GPU，GPU 加载、编译或推理失败时用 CPU/XNNPACK 完成同一轮。首轮检出后优先扩大整主体裁切，近景构图中则可在已检出主体的头部做局部精修。二次推理在裁切区域内重新取得语义引导，缺少局部语义引导时使用整图精修蒙版。验收覆盖主体一致性及人工裁切边界。合格的局部蒙版以原生分辨率采样，并在人工裁切边缘与全图蒙版平滑合并。代表主体深度按全图蒙版估计。 [GPU 模型](../app/src/main/java/com/hinnka/mycamera/ml/PortraitMatteGpuModel.kt) · [裁切规划](../app/src/main/java/com/hinnka/mycamera/ml/PortraitMatteRefinement.kt)
 
-## 深度引导的自适应裁切
+MGC v25 的原生证据对应 `libgcastartup.so`。`0x29CE0EC` 和 `0x461B250` 处理静态照片输入的等比缩放与填充。`0x29CBE04` 将模型输出按 `255` 缩放为 `CV_8U`，`0x29CC17C` 使用三角核线性重采样。`0x45E1CD4` 把视差与焦段中点按 matte 混合。`0x45DA510` 将原始 matte 和视差焦段覆盖率取较大值，`0x45D525C` 将锐利原图预乘后合成在失焦前景与背景之间。
 
-`DepthSubjectCropPlanner` 只决定 RGB 的输入范围，深度分类结果不会作为最终 mask。
-范围完全由原始深度和原图尺寸决定，不依赖点击焦点，也不先使用依赖 mask 的深度极性预处理。
-这样重新对焦不会选择另一块背景去重新定义主体，导入相反极性的深度也可以使用同一条处理链。
+## 参考证据与实现边界
 
-- 256 桶直方图的 Otsu 分组需有至少 0.12 的均值分离，且类间方差解释至少 85% 的总方差。
-  图像边缘带至少 90% 属于同一组时，才把另一组作为候选物体区域；平坦深度、透视渐变和不明确的背景使用全图。
-- 候选面积需占 0.5%–45%。使用八邻域连通域移除不足 0.025%（至少 4 个深度像素）的孤立小块，
-  所有剩余物体共同确定外接框，不能只保留最大的主体。
-- 在原图像素坐标中，每侧保留至少物体外接框长边 25% 或原图短边 3% 的背景余量，另加一个深度像素足迹。
-  扩成至少 320 像素的正方形；靠近图像边缘时平移范围。只有两轴最小采样倍率至少 1.25、
-  裁切面积小于全图 65% 时才采用裁切，避免低分辨率放大和收益不足的处理。
-- U2NetP 输出若在内部裁切边缘的 4 像素带中出现覆盖率至少 0.5，表示候选范围可能截断了主体，
-  放弃局部结果，重新对完整原图推理。原图自身的边缘不属于截断证据。不补洞、不延伸或拼接预测出的主体。
-  通常执行一次推理，候选被此检查拒绝时执行两次；日志分别记录裁切原因、范围、倍率、规划与推理耗时。
+下列地址对应提供的 `com.adobe.lrmobile/arm64-v8a/libLrAndroid.so`，可用 `llvm-nm --dynamic --demangle` 和 `llvm-objdump` 复核。
 
-这些条件用于保守地判断裁切是否适用，并不保证每种场景的分割精度都会提高。
-多层复杂场景和未被深度分离出的细结构仍需要用真实照片验证。
+| 阶段 | 原生符号或地址 |
+| --- | --- |
+| 单层与分层深度 | `CachedCreateWarpedRefinedBaseDepthMap`（`0x2c84614`）、`CachedCreateWarpedRefinedLayeredDepthMap`（`0x2c87f0c`）、`ComputeBaseFocalMatte` 内的 trimap 和 matting 调用（`0x2f48dec`、`0x2f49030`） |
+| 导向滤波、焦段与中值 | `masking_ai::fast_guided_filter`（`0x36ab91c`）、`GetAreaDepthRangeFromNegative`（`0x2c89ea4`）、`cr_stage_refine_depth::Process_32`（`0x2c81c84`） |
+| 单通道 CoC 与散射域 | `ComputeDefocusValuesForDepthParams`（`0x2c82c8c`）、单通道 CoC 与扩散（`0x2f35938`）、`AppendStage_LensBlur`（`0x2f39c48`） |
+| 高光引导 | `CachedCreateBaseHighlightGuide`（`0x2f52244`）、`cr_stage_luminance::Process_32`（`0x2f54cc8`）、`cr_stage_highlight_guide::Process_32`（`0x2f515e8`） |
+| PSF 与合成 | `ComputePsf`（`0x2f56fb8`）、`cr_stage_lens_blur::Splat`（`0x2f33cf0`）、`AlphaBlendRev`（`0x2f36f38`）、`AlphaNormalizeScene`（`0x2f37ae8`） |
+| Lightroom 移动端 Cat eye 参考 | `ApplyBokehPreset`（`0x2f26804`）的预设 5 使用 CatEyeAmount 80、CatEyeScale 100。`RefLensBlurScatterCateyeWeightedChunkyRGBA32`（`0x334a7a8`）使用偏移圆盘裁切。PhotonCamera 的旋焦走上文的切向瞳孔形变。 |
 
-## 数据与处理链
-
-输入保持 `RelativeDepthMap` 的 `[0, 1]` 视差约定，数值越大越近。全链使用原图归一化坐标。
-工作分辨率继续限制在长边 2560，mask 不依赖光圈或照片输出分辨率。
-深度正反方向以可靠分割内部的深度中位数作为固定参考，并对非主体区域评分；不再随点击焦点翻转。
-缺少可靠分割内部时保持输入视差方向，实际点击仅决定焦点深度。
-
-0. **深度预处理。** 模型网格 3×3 中值；工作分辨率彩色 fast guided filter（compute + fp32 SSBO，
-   半分辨率求矩与系数，r = max(工作短边/512, 5)、s = 2、eps = 1e-4），输出 R=视差的 RGBA16F 存储纹理，
-   作为下文所有“深度”的来源，使整幅深度边缘对齐图像边缘，而不仅是 mask 轮廓。
-   CPU 在层 mask 网格计算内部权重（R=主体内部、G=背景内部），见 §9.3 的腐蚀与羽化。
-1. **分层上采样。** 在 U2NetP mask 的 4×4 邻域中，RGB 与空间权重共同决定软覆盖率。
-   320×320 纹理只覆盖 `SubjectMask.region`；不先缩回全图 320×320。
-   `uMaskBounds` 将局部 texel 中心映射到原图 UV，RGB 引导的采样足迹也按裁切比例缩小。
-   裁切外使用虚拟零 mask 网格，继续采样真实深度和 RGB；禁止把 ROI 外全部写成固定深度或重复边缘 mask。
-   按原图 UV 独立采样深度纹理，不把 mask texel 索引用到尺寸不同的深度图上。
-   可靠主体样本和非主体样本分别归一化深度，
-   非主体的焦前、焦后样本分别累计后选择支持较强的一侧，避免相互平均出虚假的焦平面。
-2. **RGB 轮廓细化。** 在源 mask 采样足迹对应的 5×5 邻域内，用可靠 mask 内外样本建立
-   两个颜色模型。细化步长使用局部 mask 在原图中的 texel 尺寸，并至少覆盖一个工作像素。
-   颜色分离度、层内方差和重建残差决定颜色投影对软 mask 的影响。
-   仅在两层均有可靠支持的轮廓带内，以同层样本细化深度；非主体样本不得跨越焦平面传播。
-   不执行膨胀、闭运算或整图深度模糊。
-3. **参与虚化的颜色准备。** 焦点在主体内时，在线性 RGB 中预乘 `1-M`，再执行工作分辨率归约与 mipmap 生成。
-   归约使用原图 level 0 的四个子采样点。每个子采样点先用 `texelFetch` 读取四个原图 texel，
-   在各 texel 中心采样 mask、转线性并预乘，再双线性插值 RGB 与覆盖率。
-   不能先对 RGB 做双线性过滤后才乘 mask；即使 mask 完全正确，这种顺序也会把相邻主体颜色带入背景。
-4. **虚化采样。** PSF 使用非主体层的深度计算完整光斑半径，采样预乘颜色并按覆盖率归一化。
-   主体 mask 不用于缩小边缘光斑。遮挡排序与遮挡强度使用目标像素实际所属层的深度。
-5. **合成与高光。** 主体覆盖率控制原图细节保留；焦前失焦物仍可遮挡主体。
-   PSF 中间纹理始终使用线性 RGBA16F，RGB 为按有效支持预乘的背景颜色，A 为有效支持，
-   不沿用原图 Alpha 或 SDR 输出格式。完整主体内部且没有焦前遮挡时输出零；没有有效样本时也输出零，
-   不把原图主体颜色回填到背景纹理。完整尺寸合成先对采样结果做 `RGB/A` 归一化，
-   再转回原图的传递函数并沿用原有虚化／高光混合；无支持时保留原图。
-   这样工作纹理的双线性放大不会再次把主体颜色拉到背景边缘，也不会把无效的零当成黑色背景。
-   背景高光单独按 `1-M` 裁切。GPU 紧凑高光和 CPU 解析高光均读取同一 mask，
-   CPU 额外检查完整光斑支持域，避免绕过主体保护。
-
-## 纹理契约
-
-| 纹理 | 格式与通道 | 使用方式 |
-| --- | --- | --- |
-| 模型 mask | R16F：R=U2NetP 软 mask，320×320 | `uMaskBounds.xy` 为原图 UV 起点，`.zw` 为范围；全图为 `(0,0,1,1)` |
-| guided 深度 | RGBA16F 存储纹理：R=视差 | write-only image 写入，linear 采样；JBU 消费后释放 |
-| 层内部权重 | RG16F：R=主体内部，G=背景内部，层 mask 网格 | 与层 mask 共用 `uMaskBounds`；裁切外取 (0, 1) |
-| 分层深度 | RGBA16F：R=`M*G+(1-M)*B`，G=主体视差，B=非主体视差，A=`M` | 上采样与细化使用独立 framebuffer 目标，中值写入新的存储纹理，禁止原位读写 |
-| 非主体颜色 | RGBA16F：RGB=`linearRGB*(1-M)`，A=`1-M` | 预乘后生成 mipmap，PSF 累计颜色与覆盖率 |
-| PSF 背景结果 | RGBA16F：RGB=`linearBackground*support`，A=`support` | 完整 PSF 有支持时 A=1、无支持时 A=0；清晰背景的快速路径保留输入覆盖率。放大后先 `RGB/A` 再转换输出色域 |
-| CPU 分类副本 | RGBA8：R=非主体视差，G=`M`，B=0，A=1 | 仅默认风格回读，不能回流到渲染 |
-
-`sampleBokehLayers` 对覆盖率做双线性采样，对视差取所属 texel。
-直接对 B 做双线性插值，会在焦前和焦后的交界生成假的清晰线；R 仅表达合成视差，不能用于 CoC。
-CPU 高光中心的视差同样按所属 texel 读取，mask 则保留连续覆盖率。
-CPU 焦点采样与深度预处理调用 `SubjectMask.sample`，同样先从原图 UV 转到局部 mask；内部裁切边缘
-采用零覆盖率延拓，原图边缘采用 clamp。下游 CPU 高光仍读取已经映射到全图工作分辨率的渲染副本。
-主体样本不会被硬写成焦点深度；主体清晰保护是 mask 的合成语义。
-JBU 在层内部以内部权重混回 guided 深度，并令主体层 `G = max(G, guided disparity)`。
-细化之后，不连续性加权中值（compute，8×8 + 共享内存 tile，最大半径 10）分别处理 G、B，
-R 按 `mix(B, G, A)` 重组，A 不变，写入新的存储纹理。此后所有 PSF、颜色预乘、高光和合成 pass 都使用同一保护契约。
-
-中间上采样纹理在细化消费后立即释放。新增 pass 沿用 GLES 3.0 framebuffer 路径，
-每次 draw 显式设置所有 sampler；关键 pass 检查 GL error，初始化日志包含 GPU、驱动和纹理尺寸上限。
-
-## 验证
-
-- `compileDefaultDebugKotlin`。
-- `DepthBokehDepthPreprocessorTest` 验证从主体移到背景时焦点深度改变而场景极性不变。
-- `DepthSubjectCropPlannerTest` 覆盖深度反转、横竖构图、图像边缘、多主体、噪声、平坦/渐变深度和低分辨率输入。
-- `SubjectMaskTest` 覆盖偏移和非等比例 UV 范围、局部细节、内部零边界与原图 clamp 边界、截断判断。
-- ONNX/TFLite 数值验证：黑、白、噪声、渐变与两张已有示例照片共 6 组输入，raw saliency 最大绝对误差
-  `5.585e-5`，归一化 mask 最大平均绝对误差 `1.878e-5`。具体记录见资产目录的 `u2netp.json`。
-- `:app:testDefaultDebugUnitTest --tests com.hinnka.mycamera.lut.BokehShadersTest`：
-  包含新增 shader、现有风格变体的 NDK GLSL 校验；SDK 路径支持从模块目录读取根目录的 `local.properties`。
-- 本机 SwiftShader ES 3.0 已验证生产 shader 的编译、链接、RGBA16F 分配、draw、mipmap 与回读，
-  覆盖全主体、全背景、孔洞、HDR、焦前/焦后交界、mask 水平错位、背景重新对焦，
-  以及深度恒定但 mask 有孔洞的场景；mask 与深度使用不同尺寸。
-- 裁切链额外验证居中/偏移/贴原图边缘的局部 mask，裁切外深度有效、重新对焦撤销保护，
-  以及局部细孔没有因为回贴到整图低分辨率网格而消失。
-
-仍需在目标手机上观察真实头发、孔洞、相似颜色边界与处理耗时。不得通过实机 Android Test 执行验证。
+这套实现以应用交给渲染器的 Bitmap 为颜色输入。Lightroom 原生链可在线性 ProPhoto 或相机色域处理像素，并从自己的深度模型或嵌入深度取得数据。DA3 深度、Bitmap 色域与传递函数、GPU 半精度纹理及定点散射累加均会影响输出。手动对焦使用原图坐标系的点选矩形，对应 Camera Raw 的原尺寸点选方式。Lightroom Mobile 的取样矩形随视口和金字塔层级变化。逐像素一致性与目标手机画质仍待验证。

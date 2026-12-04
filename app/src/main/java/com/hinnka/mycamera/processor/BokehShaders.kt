@@ -1,39 +1,71 @@
 package com.hinnka.mycamera.processor
 
 /**
- * Shaders of the Lens Blur renderer ([OglBokehProcessor]); the algorithm and
- * its evidence are in docs/lrmobile-lens-blur-evidence.md. Every source starts
- * with `#version` at its first byte (Mali requirement); fragment passes are
- * GLSL ES 3.00 to pair with the 3.00 fullscreen vertex shader, compute passes
- * are 3.10.
+ * Lens Blur fragment shaders pair with the GLSL ES 3.00 fullscreen vertex
+ * shader. Compute shaders use GLSL ES 3.10. The version must come first.
  */
 internal object BokehShaders {
-    // Coverage stays bilinear; depth belongs to a surface. Interpolating the
-    // complement disparity across opposite sides of focus creates a false
-    // in-focus line. Fetch its owning texel without blending those surfaces.
-    internal val BOKEH_LAYER_SAMPLING = """
-        vec4 sampleBokehLayers(vec2 uv) {
-            vec4 layers = texture(uDepthTexture, uv);
-            ivec2 size = textureSize(uDepthTexture, 0);
-            ivec2 pixel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
-            layers.gb = texelFetch(uDepthTexture, pixel, 0).gb;
-            return layers;
-        }
-    """.trimIndent().prependIndent("        ")
+    /** 3x3 Gaussian RGB guide and a 3x3 median of the resampled scalar depth. */
+    val GUIDED_PREFILTER_COMPUTE_SHADER = """#version 310 es
+        precision highp float;
+        precision highp int;
+        precision highp sampler2D;
+        layout(local_size_x = 8, local_size_y = 8) in;
 
-    /** Bounded, perceptually spaced RGB of every depth guide (guided filter, JBU, colour models). */
-    private val GUIDE_SPACE = """
+        layout(rgba8, binding = 0) writeonly uniform highp image2D uGuideImage;
+        uniform sampler2D uInputTexture;
+        uniform sampler2D uDepthTexture;
+        uniform ivec2 uSize;
+        uniform float uSourceLod;
         uniform int uLinearInput;
 
-        vec3 guideSpace(vec3 color) {
-            vec3 linear = uLinearInput != 0 ? max(color, vec3(0.0))
-                : pow(clamp(color, 0.0, 1.0), vec3(2.2));
-            return sqrt(linear / (1.0 + dot(linear, vec3(0.2126, 0.7152, 0.0722))));
+        ivec2 reflectBorder(ivec2 p, ivec2 size) {
+            return max(ivec2(0), min(abs(p), 2 * (size - 1) - p));
+        }
+
+        void main() {
+            ivec2 size = uSize;
+            ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+            if (any(greaterThanEqual(pixel, size))) return;
+            const float SIDE = 0.1353352832;
+            const float TOTAL = (1.0 + 2.0 * SIDE) * (1.0 + 2.0 * SIDE);
+            vec3 guide = vec3(0.0);
+            float depths[9];
+            for (int y = -1; y <= 1; y++) {
+                for (int x = -1; x <= 1; x++) {
+                    ivec2 p = pixel + ivec2(x, y);
+                    vec2 guideUv = (vec2(reflectBorder(p, size)) + 0.5) / vec2(size);
+                    vec3 rgb = textureLod(uInputTexture, guideUv, uSourceLod).rgb;
+                    if (uLinearInput != 0) rgb = pow(clamp(rgb, 0.0, 1.0), vec3(1.0 / 2.2));
+                    guide += (x == 0 ? 1.0 : SIDE) * (y == 0 ? 1.0 : SIDE) * rgb;
+                    ivec2 depthPixel = clamp(p, ivec2(0), size - 1);
+                    vec2 uv = (vec2(depthPixel) + 0.5) / vec2(size);
+                    depths[(y + 1) * 3 + x + 1] = textureLod(uDepthTexture, uv, 0.0).r;
+                }
+            }
+            for (int i = 1; i < 9; i++) {
+                float value = depths[i];
+                int j = i - 1;
+                while (j >= 0 && depths[j] > value) {
+                    depths[j + 1] = depths[j];
+                    j--;
+                }
+                depths[j + 1] = value;
+            }
+            imageStore(uGuideImage, pixel, vec4(guide / TOTAL, depths[4]));
+        }
+    """.trimIndent()
+
+    /** Largest depth median radius; bounds the compiled tile's shared memory. */
+    const val DEPTH_MEDIAN_MAX_RADIUS = 10
+
+    private val REFLECT_101 = """
+        int reflect101(int coordinate, int extent) {
+            int period = 2 * max(extent - 1, 1);
+            int wrapped = abs(coordinate) % period;
+            return min(wrapped, period - wrapped) * min(extent - 1, 1);
         }
     """.trimIndent().prependIndent("        ")
-
-    /** Largest layer median radius; bounds the compiled tile's shared memory. */
-    const val LAYER_MEDIAN_MAX_RADIUS = 10
 
     /**
      * `masking_ai::fast_guided_filter` (He & Sun 2015, colour guide, subsampling 2):
@@ -47,13 +79,13 @@ internal object BokehShaders {
         layout(local_size_x = 8, local_size_y = 8) in;
 
         layout(std430, binding = 0) writeonly buffer Moments { float moments[]; };
-        uniform sampler2D uInputTexture;
-        uniform sampler2D uDepthTexture;
+        uniform sampler2D uGuideTexture;
         uniform ivec2 uSize;
-        uniform float uGuideLod;
-        uniform int uRadius;
+        uniform int uFullRows;
+        uniform int uFirstRow;
+        uniform int uKernelSize;
 
-        $GUIDE_SPACE
+        $REFLECT_101
 
         void main() {
             ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -64,12 +96,14 @@ internal object BokehShaders {
             vec3 guideDepth = vec3(0.0);
             vec3 diagonal = vec3(0.0);  // rr, gg, bb
             vec3 crossTerm = vec3(0.0); // rg, rb, gb
-            for (int dx = -uRadius; dx <= uRadius; dx++) {
-                int x = pixel.x + dx;
-                if (x < 0 || x >= uSize.x) continue;
-                vec2 uv = (vec2(float(x), float(pixel.y)) + 0.5) / vec2(uSize);
-                vec3 i = guideSpace(textureLod(uInputTexture, uv, uGuideLod).rgb);
-                float p = textureLod(uDepthTexture, uv, 0.0).r;
+            ivec2 fullSize = textureSize(uGuideTexture, 0);
+            ivec2 halfSize = ivec2(uSize.x, uFullRows);
+            for (int k = 0; k < uKernelSize; k++) {
+                int x = reflect101(pixel.x + k - uKernelSize / 2, uSize.x);
+                ivec2 source = ivec2(x, pixel.y + uFirstRow) * fullSize / halfSize;
+                vec4 sampleValue = texelFetch(uGuideTexture, source, 0);
+                vec3 i = sampleValue.rgb;
+                float p = sampleValue.a;
                 count += 1.0;
                 guide += i;
                 depth += p;
@@ -108,17 +142,18 @@ internal object BokehShaders {
         layout(std430, binding = 0) readonly buffer Moments { float moments[]; };
         layout(std430, binding = 1) writeonly buffer Coefficients { vec4 coefficients[]; };
         uniform ivec2 uSize;
-        uniform int uRadius;
+        uniform int uKernelSize;
         uniform float uEpsilon;
+
+        $REFLECT_101
 
         void main() {
             ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
             if (pixel.x >= uSize.x || pixel.y >= uSize.y) return;
             float sums[14];
             for (int k = 0; k < 14; k++) sums[k] = 0.0;
-            for (int dy = -uRadius; dy <= uRadius; dy++) {
-                int y = pixel.y + dy;
-                if (y < 0 || y >= uSize.y) continue;
+            for (int k = 0; k < uKernelSize; k++) {
+                int y = reflect101(pixel.y + k - uKernelSize / 2, uSize.y);
                 int base = (y * uSize.x + pixel.x) * 14;
                 for (int k = 0; k < 14; k++) {
                     float value = moments[base + k];
@@ -143,7 +178,7 @@ internal object BokehShaders {
         }
     """.trimIndent()
 
-    /** One direction of the box mean of the guided-filter coefficients, normalized by the in-image count. */
+    /** One direction of the reflected box mean of the guided-filter coefficients. */
     val GUIDED_MEAN_COMPUTE_SHADER = """#version 310 es
         precision highp float;
         precision highp int;
@@ -152,29 +187,28 @@ internal object BokehShaders {
         layout(std430, binding = 0) readonly buffer Source { vec4 source[]; };
         layout(std430, binding = 1) writeonly buffer Target { vec4 target[]; };
         uniform ivec2 uSize;
-        uniform int uRadius;
+        uniform int uKernelSize;
         uniform ivec2 uDirection;
+
+        $REFLECT_101
 
         void main() {
             ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
             if (pixel.x >= uSize.x || pixel.y >= uSize.y) return;
             vec4 sum = vec4(0.0);
-            float count = 0.0;
-            for (int i = -uRadius; i <= uRadius; i++) {
-                ivec2 p = pixel + uDirection * i;
-                if (p.x < 0 || p.y < 0 || p.x >= uSize.x || p.y >= uSize.y) continue;
+            for (int k = 0; k < uKernelSize; k++) {
+                ivec2 tap = pixel + uDirection * (k - uKernelSize / 2);
+                ivec2 p = ivec2(reflect101(tap.x, uSize.x), reflect101(tap.y, uSize.y));
                 vec4 value = source[p.y * uSize.x + p.x];
                 sum += value;
-                count += 1.0;
             }
-            target[pixel.y * uSize.x + pixel.x] = sum / count;
+            target[pixel.y * uSize.x + pixel.x] = sum / float(uKernelSize);
         }
     """.trimIndent()
 
     /**
-     * Working-resolution output q = mean(a) . I + mean(b) of the guided filter.
-     * I is the guide after `cv::GaussianBlur(3x3, sigma 0.5)`; the coefficients
-     * are bilinearly upsampled from the half-resolution grid.
+     * Full-resolution q = mean(a) . I + mean(b), with the coefficients
+     * bilinearly upsampled from the half-resolution grid.
      */
     val GUIDED_APPLY_COMPUTE_SHADER = """#version 310 es
         precision highp float;
@@ -183,37 +217,26 @@ internal object BokehShaders {
         layout(local_size_x = 8, local_size_y = 8) in;
 
         layout(std430, binding = 0) readonly buffer Coefficients { vec4 coefficients[]; };
-        layout(rgba16f, binding = 0) writeonly uniform highp image2D uDepthImage;
-        uniform sampler2D uInputTexture;
-        uniform ivec2 uSize;
+        layout(rgba8, binding = 0) writeonly uniform highp image2D uDepthImage;
+        uniform sampler2D uGuideTexture;
         uniform ivec2 uHalfSize;
-        uniform float uGuideLod;
-
-        $GUIDE_SPACE
+        uniform int uFirstRow;
+        uniform int uOutputRow;
+        uniform int uOutputRows;
 
         vec4 fetchCoefficients(ivec2 p) {
             ivec2 c = clamp(p, ivec2(0), uHalfSize - 1);
-            vec4 value = coefficients[c.y * uHalfSize.x + c.x];
+            vec4 value = coefficients[(c.y - uFirstRow) * uHalfSize.x + c.x];
             return value;
         }
 
         void main() {
+            ivec2 size = textureSize(uGuideTexture, 0);
             ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-            if (pixel.x >= uSize.x || pixel.y >= uSize.y) return;
-            vec2 texel = 1.0 / vec2(uSize);
-            vec2 uv = (vec2(pixel) + 0.5) * texel;
-            const float SIDE = 0.1353352832; // exp(-1 / (2 * 0.5^2))
-            vec3 guide = vec3(0.0);
-            float weightSum = 0.0;
-            for (int y = -1; y <= 1; y++) {
-                for (int x = -1; x <= 1; x++) {
-                    float w = (x == 0 ? 1.0 : SIDE) * (y == 0 ? 1.0 : SIDE);
-                    vec2 sampleUv = clamp(uv + vec2(float(x), float(y)) * texel, vec2(0.0), vec2(1.0));
-                    guide += w * guideSpace(textureLod(uInputTexture, sampleUv, uGuideLod).rgb);
-                    weightSum += w;
-                }
-            }
-            guide /= weightSum;
+            if (pixel.x >= size.x || pixel.y >= uOutputRows) return;
+            pixel.y += uOutputRow;
+            vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+            vec3 guide = texelFetch(uGuideTexture, pixel, 0).rgb;
             vec2 position = uv * vec2(uHalfSize) - 0.5;
             ivec2 base = ivec2(floor(position));
             vec2 f = position - vec2(base);
@@ -221,382 +244,200 @@ internal object BokehShaders {
             vec4 bottom = mix(fetchCoefficients(base + ivec2(0, 1)), fetchCoefficients(base + ivec2(1, 1)), f.x);
             vec4 coefficient = mix(top, bottom, f.y);
             float depth = clamp(dot(coefficient.rgb, guide) + coefficient.a, 0.0, 1.0);
-            imageStore(uDepthImage, pixel, vec4(depth, 0.0, 0.0, 1.0));
+            imageStore(uDepthImage, pixel, vec4(round(depth * 255.0) / 255.0, 0.0, 0.0, 1.0));
         }
     """.trimIndent()
 
-    // JBU uses p0 + [-1, 2]. Its last window touching the mask on either side
-    // reaches three texels outside the crop, where coverage is zero.
-    const val JBU_GRID_APRON = 3
-
-    /** Samples depth and the colour guide once per mask-grid node for JBU. */
-    val JBU_MASK_GRID_COMPUTE_SHADER = """#version 310 es
-        precision highp float;
-        precision highp int;
-        precision highp sampler2D;
-        layout(local_size_x = ${GlesComputeWorkGroup.IMAGE_TILE_SIZE}, local_size_y = ${GlesComputeWorkGroup.IMAGE_TILE_SIZE}) in;
-
-        layout(rgba32f, binding = 0) writeonly uniform highp image2D uMaskGrid;
-        uniform sampler2D uLowResDepth;
-        uniform sampler2D uHighResGuide;
-        uniform ivec2 uGridSize;
-        uniform vec2 uMaskTexelSize;
-        uniform vec4 uMaskBounds;
-
-        $GUIDE_SPACE
-
-        void main() {
-            ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-            if (any(greaterThanEqual(pixel, uGridSize))) return;
-            ivec2 sampleIndex = pixel - $JBU_GRID_APRON;
-            vec2 imageMaskTexel = uMaskTexelSize * uMaskBounds.zw;
-            vec2 sampleCoord = uMaskBounds.xy + (vec2(sampleIndex) + 0.5) * imageMaskTexel;
-            if (any(lessThan(sampleCoord, vec2(0.0))) || any(greaterThan(sampleCoord, vec2(1.0)))) {
-                // Guided depth is in [0, 1]. Negative depth marks a tap beyond the image.
-                imageStore(uMaskGrid, pixel, vec4(0.0, 0.0, 0.0, -1.0));
-                return;
+    private val RESAMPLE_BASE_DEPTH = """
+        float depthCubic(float x, float b) {
+            float c = (1.0 - b) * 0.5;
+            if (x < 1.0) {
+                return (((12.0 - 9.0 * b - 6.0 * c) * x + (-18.0 + 12.0 * b + 6.0 * c))
+                    * x * x + 6.0 - 2.0 * b) / 6.0;
             }
-            float depth = textureLod(uLowResDepth, sampleCoord, 0.0).r;
-            vec3 color = guideSpace(textureGrad(
-                uHighResGuide, sampleCoord,
-                vec2(imageMaskTexel.x, 0.0), vec2(0.0, imageMaskTexel.y)
-            ).rgb);
-            imageStore(uMaskGrid, pixel, vec4(color, depth));
+            if (x < 2.0) {
+                return (((-b - 6.0 * c) * x + 6.0 * b + 30.0 * c) * x * x
+                    + (-12.0 * b - 48.0 * c) * x + 8.0 * b + 24.0 * c) / 6.0;
+            }
+            return 0.0;
         }
-    """.trimIndent()
 
-    /**
-     * U2NetP 显著性 mask（或焦点不在主体时的深度焦平面 mask）经 RGB 引导上采样，
-     * 并分别重建 M / 1-M 的深度。借鉴 Kim et al., CVPR 2022 的分层契约；深度细化使用同层归一化卷积。
-     * RGBA16F 契约：R=合成视差，G=主体视差，B=非主体视差，A=主体覆盖率。
-     * 非主体的焦前/焦后样本分开归一化，避免平均后凭空生成焦平面。
-     * 层内部保留 guided filter 后的基础深度（`depth_estimation_planar` 的腐蚀 + 羽化合成），
-     * 主体层不比基础深度更远（`cv::max` of the disparity）。
-     */
-    val JBU_UPSAMPLE_FRAGMENT_SHADER = """#version 300 es
-        precision highp float;
-        precision highp int;
-        precision highp sampler2D;
-        in vec2 vTexCoord;
-        out vec4 fragColor;
-
-        uniform sampler2D uLowResDepth;
-        uniform sampler2D uSubjectMask;
-        uniform sampler2D uLayerInterior; // R = subject interior, G = background interior, mask grid
-        uniform sampler2D uHighResGuide;
-        uniform sampler2D uMaskGrid; // RGB = transformed guide, A = guided disparity, with apron
-        uniform vec2 uMaskTexelSize;
-        uniform vec4 uMaskBounds; // original-image origin.xy and extent.zw
-        uniform float uFocusDepth;
-
-        const float SIGMA_S = 1.05;
-        const float SIGMA_R = 0.22;
-
-        $GUIDE_SPACE
-
-        void main() {
-            vec3 guideColor = guideSpace(texture(uHighResGuide, vTexCoord).rgb);
-            float baseDepth = texture(uLowResDepth, vTexCoord).r;
-            ivec2 lowResSize = textureSize(uSubjectMask, 0);
-            vec2 imageMaskTexel = uMaskTexelSize * uMaskBounds.zw;
-            vec2 pos = (vTexCoord - uMaskBounds.xy) / imageMaskTexel - 0.5;
-            ivec2 p0 = ivec2(floor(pos));
-            if (any(lessThan(p0, ivec2(-2))) || any(greaterThan(p0, lowResSize))) {
-                // The window misses the crop. Coverage is zero, the subject
-                // has no samples and the background interior keeps baseDepth.
-                fragColor = vec4(vec3(baseDepth), 0.0);
-                return;
-            }
-            vec2 f = fract(pos);
-            
-            float totalWeight = 0.0;
-            float totalMask = 0.0;
-            vec3 layerDepth = vec3(0.0);
-            vec3 layerWeight = vec3(0.0);
-
-            for (int y = -1; y <= 2; y++) {
-                for (int x = -1; x <= 2; x++) {
-                    ivec2 sampleIndex = p0 + ivec2(x, y);
-                    vec4 sampleValue = texelFetch(uMaskGrid, sampleIndex + $JBU_GRID_APRON, 0);
-                    float d = sampleValue.a;
-                    if (d < 0.0) continue;
-
-                    vec2 delta = vec2(float(x), float(y)) - f;
-                    float wS = exp(
-                        -dot(delta, delta) / (2.0 * SIGMA_S * SIGMA_S)
-                    );
-                    float dC = distance(guideColor, sampleValue.rgb);
-                    // A positive range kernel keeps normalized convolution defined
-                    // even for HDR highlights far from the local guide colors.
-                    float wC = 1.0 / (1.0 + dC * dC / (SIGMA_R * SIGMA_R));
-                    wC *= wC;
-
-                    float w = wS * wC;
-                    float m = 0.0;
-                    if (all(greaterThanEqual(sampleIndex, ivec2(0))) &&
-                        all(lessThan(sampleIndex, lowResSize))) {
-                        m = texelFetch(uSubjectMask, sampleIndex, 0).r;
-                    }
-                    float subjectWeight = m * m * m * m;
-                    float otherWeight = (1.0 - m) * (1.0 - m);
-                    otherWeight *= otherWeight;
-                    vec3 membership = vec3(subjectWeight,
-                        d < uFocusDepth ? otherWeight : 0.0,
-                        d >= uFocusDepth ? otherWeight : 0.0);
-                    layerDepth += d * w * membership;
-                    layerWeight += w * membership;
-                    totalMask += m * w;
-                    totalWeight += w;
+        // The base-depth cache is resampled in 8-bit form before the median pass.
+        float sampleBaseDepth(sampler2D source, ivec2 pixel, ivec2 size) {
+            ivec2 sourceSize = textureSize(source, 0);
+            if (all(equal(sourceSize, size))) return texelFetch(source, pixel, 0).r;
+            vec2 ratio = vec2(sourceSize) / vec2(size);
+            vec2 center = (vec2(pixel) + 0.5) * ratio - 0.5;
+            vec2 support = max(ratio, vec2(1.0));
+            vec2 b = 0.5 * clamp((1.0 / ratio - 2.0) / 6.0, 0.0, 1.0);
+            ivec2 first = ivec2(ceil(center - 2.0 * support));
+            ivec2 last = ivec2(floor(center + 2.0 * support));
+            float value = 0.0;
+            float weight = 0.0;
+            for (int y = first.y; y <= last.y; y++) {
+                float wy = depthCubic(abs(float(y) - center.y) / support.y, b.y);
+                for (int x = first.x; x <= last.x; x++) {
+                    float w = wy * depthCubic(abs(float(x) - center.x) / support.x, b.x);
+                    ivec2 tap = clamp(ivec2(x, y), ivec2(0), sourceSize - 1);
+                    value += w * texelFetch(source, tap, 0).r;
+                    weight += w;
                 }
             }
-
-            float mask = totalMask / totalWeight;
-            float subjectDepth = layerWeight.x > 0.0
-                ? layerDepth.x / layerWeight.x : baseDepth;
-            bool nearLayer = layerWeight.z > layerWeight.y;
-            float otherWeight = nearLayer ? layerWeight.z : layerWeight.y;
-            float otherDepth = otherWeight > 0.0
-                ? (nearLayer ? layerDepth.z : layerDepth.y) / otherWeight : baseDepth;
-
-            vec2 interiorUv = (vTexCoord - uMaskBounds.xy) / uMaskBounds.zw;
-            vec2 interior = all(greaterThanEqual(interiorUv, vec2(0.0))) &&
-                all(lessThanEqual(interiorUv, vec2(1.0)))
-                ? texture(uLayerInterior, interiorUv).rg : vec2(0.0, 1.0);
-            subjectDepth = max(mix(subjectDepth, baseDepth, interior.r), baseDepth);
-            otherDepth = mix(otherDepth, baseDepth, interior.g);
-            fragColor = vec4(mix(otherDepth, subjectDepth, mask), subjectDepth, otherDepth, mask);
+            return round(clamp(value / weight, 0.0, 1.0) * 255.0) / 255.0;
         }
-    """.trimIndent()
+    """.trimIndent().prependIndent("        ")
 
-    /** RGB 局部双颜色模型细化软 mask；仅在轮廓带内以同层可靠样本补全深度。 */
-    val DEPTH_REFINE_FRAGMENT_SHADER = """#version 300 es
+    private val PORTRAIT_DEPTH = """
+        uniform sampler2D uPortraitMatte;
+        uniform sampler2D uPortraitDetail;
+        uniform int uHasPortrait;
+        uniform int uHasPortraitDetail;
+        uniform vec4 uPortraitDetailBounds;
+        uniform float uPortraitDepth;
+
+        float portraitAlpha(vec2 uv) {
+            if (uHasPortrait == 0) return 0.0;
+            float full = textureLod(uPortraitMatte, uv, 0.0).r;
+            if (uHasPortraitDetail == 0) return full;
+            vec2 low = uPortraitDetailBounds.xy;
+            vec2 high = uPortraitDetailBounds.zw;
+            if (any(lessThan(uv, low)) || any(greaterThan(uv, high))) return full;
+            vec2 local = (uv - low) / (high - low);
+            vec2 size = vec2(textureSize(uPortraitDetail, 0));
+            const float EDGE_TEXELS = 8.0;
+            // Blend only at artificial crop edges. An image boundary has no seam.
+            vec2 leftTop = mix(smoothstep(vec2(0.0), vec2(EDGE_TEXELS), local * size),
+                vec2(1.0), equal(low, vec2(0.0)));
+            vec2 rightBottom = mix(smoothstep(vec2(0.0), vec2(EDGE_TEXELS), (1.0 - local) * size),
+                vec2(1.0), equal(high, vec2(1.0)));
+            vec2 weight = min(leftTop, rightBottom);
+            return mix(full, textureLod(uPortraitDetail, local, 0.0).r, min(weight.x, weight.y));
+        }
+    """.trimIndent().prependIndent("        ")
+
+    /** Read the selected point's depth rectangle, including portrait depth. */
+    val FOCAL_SAMPLES_COMPUTE_SHADER = """#version 310 es
         precision highp float;
         precision highp int;
         precision highp sampler2D;
-        in vec2 vTexCoord;
-        out vec4 fragColor;
+        layout(local_size_x = 4) in;
 
+        layout(std430, binding = 0) writeonly buffer Samples { float samples[]; };
         uniform sampler2D uDepthTexture;
-        uniform sampler2D uHighResGuide;
-        uniform vec2 uRefineStep;
-        uniform float uFocusDepth;
+        uniform ivec4 uBounds;
+        uniform ivec2 uImageSize;
 
-        $BOKEH_LAYER_SAMPLING
-        $GUIDE_SPACE
-
-        vec2 modelWeights(vec2 uv, int squaredOffset) {
-            // The layered input has only level 0 and uses linear filtering.
-            float coverage = textureLod(uDepthTexture, uv, 0.0).a;
-            float spatialWeight = exp(-float(squaredOffset) * 0.38);
-            // Uncertain boundary pixels must not define either color model.
-            return vec2(smoothstep(0.65, 0.95, coverage),
-                1.0 - smoothstep(0.05, 0.35, coverage)) * spatialWeight;
-        }
+        $RESAMPLE_BASE_DEPTH
+        $PORTRAIT_DEPTH
 
         void main() {
-            vec4 center = sampleBokehLayers(vTexCoord);
-            vec3 color = guideSpace(texture(uHighResGuide, vTexCoord).rgb);
-            vec2 modelWeight = vec2(0.0);
-            for (int y = -2; y <= 2; y++) {
-                for (int x = -2; x <= 2; x++) {
-                    vec2 uv = clamp(vTexCoord + vec2(float(x), float(y)) * uRefineStep, 0.0, 1.0);
-                    modelWeight += modelWeights(uv, x * x + y * y);
-                }
-            }
-            // The clamped U and V offsets are independent. Evaluate derivatives for all
-            // fragments before the support test, including across the image border.
-            vec4 gradients[5];
-            for (int i = -2; i <= 2; i++) {
-                vec2 uv = clamp(vTexCoord + float(i) * uRefineStep, 0.0, 1.0);
-                gradients[i + 2] = vec4(dFdx(uv), dFdy(uv));
-            }
-            if (!(min(modelWeight.x, modelWeight.y) > 0.01)) {
-                fragColor = vec4(mix(center.b, center.g, center.a), center.gb, center.a);
-                return;
-            }
-
-            ivec2 size = textureSize(uDepthTexture, 0);
-            vec2 depthSum = vec2(0.0);
-            vec2 depthWeight = vec2(0.0);
-            vec3 subjectColor = vec3(0.0);
-            vec3 otherColor = vec3(0.0);
-            vec2 colorSquared = vec2(0.0);
-            for (int y = -2; y <= 2; y++) {
-                for (int x = -2; x <= 2; x++) {
-                    vec2 uv = clamp(vTexCoord + vec2(float(x), float(y)) * uRefineStep, 0.0, 1.0);
-                    vec2 dx = vec2(gradients[x + 2].x, gradients[y + 2].y);
-                    vec2 dy = vec2(gradients[x + 2].z, gradients[y + 2].w);
-                    ivec2 pixel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
-                    vec2 layerDepth = texelFetch(uDepthTexture, pixel, 0).gb;
-                    vec3 guide = guideSpace(textureGrad(uHighResGuide, uv, dx, dy).rgb);
-                    vec2 reliable = modelWeights(uv, x * x + y * y);
-                    subjectColor += guide * reliable.x;
-                    otherColor += guide * reliable.y;
-                    colorSquared += dot(guide, guide) * reliable;
-                    vec2 delta = layerDepth - center.gb;
-                    vec2 weights = reliable / (vec2(1.0) + delta * delta / (0.06 * 0.06));
-                    if ((layerDepth.y - uFocusDepth) * (center.b - uFocusDepth) < 0.0) {
-                        weights.y = 0.0;
-                    }
-                    depthSum += layerDepth * weights;
-                    depthWeight += weights;
-                }
-            }
-            float mask = center.a;
-            vec2 depths = center.gb;
-            subjectColor /= modelWeight.x;
-            otherColor /= modelWeight.y;
-            vec2 variance = max(colorSquared / modelWeight
-                - vec2(dot(subjectColor, subjectColor), dot(otherColor, otherColor)), 0.0);
-            vec3 axis = subjectColor - otherColor;
-            float separation = dot(axis, axis);
-            float matte = clamp(dot(color - otherColor, axis) / max(separation, 0.0001), 0.0, 1.0);
-            vec3 residual = color - mix(otherColor, subjectColor, matte);
-            float confidence = separation / (separation + variance.x + variance.y + 0.005);
-            confidence *= 1.0 / (1.0 + dot(residual, residual) / 0.01);
-            mask = mix(mask, matte, confidence);
-            if (depthWeight.x > 0.0) depths.x = depthSum.x / depthWeight.x;
-            if (depthWeight.y > 0.0) depths.y = depthSum.y / depthWeight.y;
-            fragColor = vec4(mix(depths.y, depths.x, mask), depths, mask);
+            int index = int(gl_LocalInvocationID.x);
+            ivec2 p = min(uBounds.xy + ivec2(index & 1, index >> 1), uBounds.zw);
+            vec2 uv = (vec2(p) + 0.5) / vec2(uImageSize);
+            float measured = sampleBaseDepth(uDepthTexture, p, uImageSize);
+            samples[index] = mix(measured, uPortraitDepth, portraitAlpha(uv));
         }
     """.trimIndent()
 
-    /**
-     * `cr_stage_refine_depth` (`RefWeightedMedianFilter`) on the subject (G)
-     * and non-subject (B) layers. A sample votes with weight 1 when all eight
-     * neighbours of its layer lie within 0.01, otherwise 1e-5, times the range
-     * Gaussian exp(-dBin^2 / 2 sigma^2) of 256 bins around the centre. The
-     * weighted median bin is the first bin whose cumulative vote exceeds half
-     * the total; its value is the weighted mean of the samples inside that bin,
-     * so float layers do not terrace to 8 bits. R is recomposed from the
-     * filtered layers; A is unchanged.
-     *
-     * The filter runs in three passes:
-     * 1. [LAYER_MEDIAN_META_COMPUTE_SHADER] stores each pixel's bins, flatness
-     *    votes and fp16 layers once, plus the bin range of every 8-row column
-     *    chunk.
-     * 2. [layerMedianSlidingComputeShader] gives each invocation one column
-     *    segment of [LAYER_MEDIAN_SEGMENT_ROWS] rows. When every window of the
-     *    segment spans fewer than [LAYER_MEDIAN_SLIDING_BINS] bins, a sliding
-     *    integer histogram of that span (vote counts and fixed-point depth sums
-     *    per bin) replaces the per-pixel window scans. The range weight only
-     *    depends on the bin, so it is applied when the histogram is queried and
-     *    cancels inside the median bin. Segments spanning more bins append
-     *    their 8x8 tiles to an indirect dispatch.
-     * 3. [layerMedianTileComputeShader] filters those tiles with the per-pixel
-     *    radix search over the shared-memory window.
-     */
-    val LAYER_MEDIAN_META_COMPUTE_SHADER = """#version 310 es
+    /** Packs scalar-depth bins, values, and discontinuity flags for the weighted median. */
+    val DEPTH_MEDIAN_META_COMPUTE_SHADER = """#version 310 es
         precision highp float;
         precision highp int;
         precision highp sampler2D;
         precision highp uimage2D;
         layout(local_size_x = 8, local_size_y = 8) in;
 
-        // x: G bin | B bin << 8, y: G flat | B flat << 1, z / w: G / B as fp16 bits.
-        layout(rgba16ui, binding = 0) writeonly uniform highp uimage2D uMetaImage;
-        // Per column and 8-row chunk: G min | G max << 8 | B min << 16 | B max << 24.
+        layout(r32ui, binding = 0) writeonly uniform highp uimage2D uMetaImage;
         layout(r32ui, binding = 1) writeonly uniform highp uimage2D uChunkImage;
         uniform sampler2D uDepthTexture;
+        uniform ivec2 uSize;
         uniform float uFlatThreshold;
         uniform int uGroupRowOffset;
 
-        shared uint lowG[8];
-        shared uint highG[8];
-        shared uint lowB[8];
-        shared uint highB[8];
+        $RESAMPLE_BASE_DEPTH
+
+        shared uint lowBin[8];
+        shared uint highBin[8];
         // One-pixel halo around the 8x8 group, shared by all 3x3 flatness tests.
         const int tileSize = 10;
-        shared vec2 tileDepth[tileSize * tileSize];
+        shared float tileDepth[tileSize * tileSize];
 
         int depthBin(float value) {
-            return int(clamp(value, 0.0, 1.0) * 255.0);
+            return int(round(clamp(value, 0.0, 1.0) * 255.0));
         }
 
         void main() {
-            ivec2 size = textureSize(uDepthTexture, 0);
+            ivec2 size = uSize;
             ivec2 local = ivec2(gl_LocalInvocationID.xy);
             ivec2 group = ivec2(gl_WorkGroupID.xy) + ivec2(0, uGroupRowOffset);
             ivec2 origin = group * 8;
             ivec2 pixel = origin + local;
             for (int i = int(gl_LocalInvocationIndex); i < tileSize * tileSize; i += 64) {
                 ivec2 tap = clamp(origin + ivec2(i % tileSize, i / tileSize) - 1, ivec2(0), size - 1);
-                tileDepth[i] = texelFetch(uDepthTexture, tap, 0).gb;
+                tileDepth[i] = sampleBaseDepth(uDepthTexture, tap, size);
             }
             if (local.y == 0) {
-                lowG[local.x] = 255u;
-                highG[local.x] = 0u;
-                lowB[local.x] = 255u;
-                highB[local.x] = 0u;
+                lowBin[local.x] = 255u;
+                highBin[local.x] = 0u;
             }
             barrier();
             if (pixel.x < size.x && pixel.y < size.y) {
                 int center = (local.y + 1) * tileSize + local.x + 1;
-                vec2 layers = tileDepth[center];
-                bvec2 isFlat = bvec2(true);
+                float depth = tileDepth[center];
+                bool isFlat = true;
                 for (int y = -1; y <= 1; y++) {
                     for (int x = -1; x <= 1; x++) {
-                        vec2 neighbour = tileDepth[center + y * tileSize + x];
-                        isFlat = bvec2(isFlat.x && abs(neighbour.x - layers.x) <= uFlatThreshold,
-                            isFlat.y && abs(neighbour.y - layers.y) <= uFlatThreshold);
+                        isFlat = isFlat && abs(tileDepth[center + y * tileSize + x] - depth) <= uFlatThreshold;
                     }
                 }
-                uint binG = uint(depthBin(layers.x));
-                uint binB = uint(depthBin(layers.y));
-                imageStore(uMetaImage, pixel, uvec4(
-                    binG | (binB << 8),
-                    (isFlat.x ? 1u : 0u) | (isFlat.y ? 2u : 0u),
-                    packHalf2x16(vec2(layers.x, 0.0)),
-                    packHalf2x16(vec2(layers.y, 0.0))));
-                atomicMin(lowG[local.x], binG);
-                atomicMax(highG[local.x], binG);
-                atomicMin(lowB[local.x], binB);
-                atomicMax(highB[local.x], binB);
+                uint bin = uint(depthBin(depth));
+                uint depthBits = packHalf2x16(vec2(depth, 0.0));
+                imageStore(uMetaImage, pixel, uvec4(bin | (isFlat ? 256u : 0u) | (depthBits << 16)));
+                atomicMin(lowBin[local.x], bin);
+                atomicMax(highBin[local.x], bin);
             }
             barrier();
             if (local.y == 0 && pixel.x < size.x && group.y * 8 < size.y) {
-                imageStore(uChunkImage, ivec2(pixel.x, group.y), uvec4(
-                    lowG[local.x] | (highG[local.x] << 8) | (lowB[local.x] << 16) | (highB[local.x] << 24)));
+                imageStore(uChunkImage, ivec2(pixel.x, group.y), uvec4(lowBin[local.x] | (highBin[local.x] << 8)));
             }
         }
     """.trimIndent()
 
-    const val LAYER_MEDIAN_SEGMENT_ROWS = 32
-    const val LAYER_MEDIAN_SLIDING_BINS = 16
-    private const val LAYER_MEDIAN_SLIDING_GROUP_SEGMENTS = 4
-    const val LAYER_MEDIAN_SLIDING_GROUP_ROWS = LAYER_MEDIAN_SLIDING_GROUP_SEGMENTS * LAYER_MEDIAN_SEGMENT_ROWS
+    const val DEPTH_MEDIAN_SEGMENT_ROWS = 32
+    const val DEPTH_MEDIAN_SLIDING_BINS = 16
+    private const val DEPTH_MEDIAN_SLIDING_GROUP_SEGMENTS = 4
+    const val DEPTH_MEDIAN_SLIDING_GROUP_ROWS = DEPTH_MEDIAN_SLIDING_GROUP_SEGMENTS * DEPTH_MEDIAN_SEGMENT_ROWS
     /** Rows of one sliding dispatch, across two work groups in Y. */
-    const val LAYER_MEDIAN_BAND_ROWS = 8 * LAYER_MEDIAN_SEGMENT_ROWS
+    const val DEPTH_MEDIAN_BAND_ROWS = 8 * DEPTH_MEDIAN_SEGMENT_ROWS
 
     /**
-     * Sliding-histogram pass. An 8-column by 4-segment group updates both
-     * layers from each fetched sample. Three 16-bin integer histograms per
-     * layer and invocation use 12 KiB (lane-minor).
+     * Sliding histograms for regions whose depth spans fewer than 16 bins.
+     * Wider regions use the per-pixel radix pass.
      */
-    fun layerMedianSlidingComputeShader(radius: Int): String {
-        require(radius in 1..LAYER_MEDIAN_MAX_RADIUS) { "Layer median radius $radius out of range" }
+    fun depthMedianSlidingComputeShader(radius: Int): String {
+        require(radius in 1..DEPTH_MEDIAN_MAX_RADIUS) { "Depth median radius $radius out of range" }
         return """#version 310 es
         precision highp float;
         precision highp int;
         precision highp sampler2D;
         precision highp uimage2D;
-        layout(local_size_x = 8, local_size_y = $LAYER_MEDIAN_SLIDING_GROUP_SEGMENTS) in;
+        layout(local_size_x = 8, local_size_y = $DEPTH_MEDIAN_SLIDING_GROUP_SEGMENTS) in;
 
         const int RADIUS = $radius;
-        const int SEGMENT = $LAYER_MEDIAN_SEGMENT_ROWS;
-        const int SEGMENTS_PER_GROUP = $LAYER_MEDIAN_SLIDING_GROUP_SEGMENTS;
-        const int SEGMENTS_PER_BAND = ${LAYER_MEDIAN_BAND_ROWS / LAYER_MEDIAN_SEGMENT_ROWS};
-        const int BINS = $LAYER_MEDIAN_SLIDING_BINS;
+        const int SEGMENT = $DEPTH_MEDIAN_SEGMENT_ROWS;
+        const int SEGMENTS_PER_GROUP = $DEPTH_MEDIAN_SLIDING_GROUP_SEGMENTS;
+        const int SEGMENTS_PER_BAND = ${DEPTH_MEDIAN_BAND_ROWS / DEPTH_MEDIAN_SEGMENT_ROWS};
+        const int BINS = $DEPTH_MEDIAN_SLIDING_BINS;
         const int LANES = 8 * SEGMENTS_PER_GROUP;
-        const int LAYER_SLOTS = BINS * LANES;
+        const int HISTOGRAM_SLOTS = BINS * LANES;
         // Fixed-point depth: (2R+1)^2 samples of |depth| <= 4 stay inside int32.
         const float DEPTH_SCALE = 1048576.0;
         // Flat votes count in the low half, edge votes in the high half.
         const int EDGE_COUNT = 65536;
 
-        layout(rgba16ui, binding = 1) readonly uniform highp uimage2D uMetaImage;
+        layout(r32ui, binding = 1) readonly uniform highp uimage2D uMetaImage;
         layout(r32ui, binding = 2) readonly uniform highp uimage2D uChunkImage;
-        layout(rgba16f, binding = 0) writeonly uniform highp image2D uLayerImage;
+        layout(rgba16f, binding = 0) writeonly uniform highp image2D uRefinedDepth;
         layout(std430, binding = 0) buffer TileList {
             uint groupCountX;
             uint groupCountY;
@@ -604,14 +445,13 @@ internal object BokehShaders {
             uint reserved;
             uint tiles[];
         };
-        uniform sampler2D uDepthTexture;
         uniform float uRangeSigmaBins;
         uniform float uEdgeWeight;
         uniform int uGroupRowOffset;
 
-        shared int histCount[2 * LAYER_SLOTS];
-        shared int histFlatDepth[2 * LAYER_SLOTS];
-        shared int histEdgeDepth[2 * LAYER_SLOTS];
+        shared int histCount[HISTOGRAM_SLOTS];
+        shared int histFlatDepth[HISTOGRAM_SLOTS];
+        shared int histEdgeDepth[HISTOGRAM_SLOTS];
         shared float rangeWeight[BINS];
         shared uint segmentFailed[SEGMENTS_PER_GROUP];
 
@@ -630,14 +470,12 @@ internal object BokehShaders {
             }
         }
 
-        void addRow(int column, int row, ivec2 low, int direction) {
+        void addRow(int column, int row, int low, int direction) {
             int y = clamp(row, 0, size.y - 1);
             for (int dx = -RADIUS; dx <= RADIUS; dx++) {
-                uvec4 meta = imageLoad(uMetaImage, ivec2(clamp(column + dx, 0, size.x - 1), y));
-                int subjectSlot = (int(meta.x & 255u) - low.x) * LANES + lane;
-                int otherSlot = (int(meta.x >> 8) - low.y) * LANES + lane + LAYER_SLOTS;
-                addSample(subjectSlot, meta.z, (meta.y & 1u) != 0u, direction);
-                addSample(otherSlot, meta.w, (meta.y & 2u) != 0u, direction);
+                uint meta = imageLoad(uMetaImage, ivec2(clamp(column + dx, 0, size.x - 1), y)).r;
+                int slot = (int(meta & 255u) - low) * LANES + lane;
+                addSample(slot, meta >> 16, (meta & 256u) != 0u, direction);
             }
         }
 
@@ -646,15 +484,15 @@ internal object BokehShaders {
             return float(count & 65535) + uEdgeWeight * float(count >> 16);
         }
 
-        float median(int base, int low, int binCount, int centerBin) {
+        float median(int low, int binCount, int centerBin) {
             float total = 0.0;
             for (int i = 0; i < binCount; i++) {
-                total += vote(base + i * LANES) * rangeWeight[abs(low + i - centerBin)];
+                total += vote(lane + i * LANES) * rangeWeight[abs(low + i - centerBin)];
             }
             float halfTotal = 0.5 * total;
             float below = 0.0;
             for (int i = 0; i < binCount; i++) {
-                int slot = base + i * LANES;
+                int slot = lane + i * LANES;
                 float binVote = vote(slot);
                 below += binVote * rangeWeight[abs(low + i - centerBin)];
                 if (below > halfTotal) {
@@ -663,7 +501,7 @@ internal object BokehShaders {
                 }
             }
             // No bin reaching half the vote leaves the last bin, as the radix search does.
-            int lastSlot = base + (255 - low) * LANES;
+            int lastSlot = lane + (255 - low) * LANES;
             if (255 - low < binCount && vote(lastSlot) > 0.0) {
                 return (float(histFlatDepth[lastSlot]) + uEdgeWeight * float(histEdgeDepth[lastSlot])) /
                     (DEPTH_SCALE * vote(lastSlot));
@@ -687,26 +525,26 @@ internal object BokehShaders {
                 + int(gl_WorkGroupID.y) * SEGMENTS_PER_GROUP + segment) * SEGMENT;
             bool inBounds = column < size.x && firstRow < size.y;
             int endRow = min(firstRow + SEGMENT, size.y);
-            ivec2 low = ivec2(0);
-            ivec2 binCount = ivec2(0);
+            int low = 0;
+            int binCount = 0;
             if (inBounds) {
                 int firstChunk = max(firstRow - RADIUS, 0) / 8;
                 int lastChunk = min(endRow - 1 + RADIUS, size.y - 1) / 8;
-                uvec2 minBin = uvec2(255u);
-                uvec2 maxBin = uvec2(0u);
+                uint minBin = 255u;
+                uint maxBin = 0u;
                 for (int dx = -RADIUS; dx <= RADIUS; dx++) {
                     int x = clamp(column + dx, 0, size.x - 1);
                     for (int chunk = firstChunk; chunk <= lastChunk; chunk++) {
                         uint range = imageLoad(uChunkImage, ivec2(x, chunk)).r;
-                        minBin = min(minBin, uvec2(range & 255u, (range >> 16) & 255u));
-                        maxBin = max(maxBin, uvec2((range >> 8) & 255u, range >> 24));
+                        minBin = min(minBin, range & 255u);
+                        maxBin = max(maxBin, range >> 8);
                     }
                 }
-                if (maxBin.x - minBin.x >= uint(BINS) || maxBin.y - minBin.y >= uint(BINS)) {
+                if (maxBin - minBin >= uint(BINS)) {
                     atomicOr(segmentFailed[segment], 1u);
                 }
-                low = ivec2(minBin);
-                binCount = ivec2(maxBin - minBin) + 1;
+                low = int(minBin);
+                binCount = int(maxBin - minBin) + 1;
             }
             barrier();
 
@@ -722,26 +560,19 @@ internal object BokehShaders {
             }
             if (!inBounds) return;
 
-            for (int layer = 0; layer < 2; layer++) {
-                // The covered chunks bound every histogram entry in this segment.
-                for (int i = 0; i < binCount[layer]; i++) {
-                    int slot = i * LANES + lane + layer * LAYER_SLOTS;
-                    histCount[slot] = 0;
-                    histFlatDepth[slot] = 0;
-                    histEdgeDepth[slot] = 0;
-                }
+            for (int i = 0; i < binCount; i++) {
+                int slot = i * LANES + lane;
+                histCount[slot] = 0;
+                histFlatDepth[slot] = 0;
+                histEdgeDepth[slot] = 0;
             }
             for (int row = firstRow - RADIUS; row <= firstRow + RADIUS; row++) {
                 addRow(column, row, low, 1);
             }
             for (int row = firstRow; row < endRow; row++) {
                 ivec2 pixel = ivec2(column, row);
-                uint centerBins = imageLoad(uMetaImage, pixel).x;
-                float subjectDepth = median(lane, low.x, binCount.x, int(centerBins & 255u));
-                float otherDepth = median(lane + LAYER_SLOTS, low.y, binCount.y, int(centerBins >> 8));
-                float coverage = texelFetch(uDepthTexture, pixel, 0).a;
-                imageStore(uLayerImage, pixel,
-                    vec4(mix(otherDepth, subjectDepth, coverage), subjectDepth, otherDepth, coverage));
+                int centerBin = int(imageLoad(uMetaImage, pixel).r & 255u);
+                imageStore(uRefinedDepth, pixel, vec4(median(low, binCount, centerBin), 0.0, 0.0, 1.0));
                 if (row + 1 < endRow) {
                     addRow(column, row - RADIUS, low, -1);
                     addRow(column, row + RADIUS + 1, low, 1);
@@ -754,13 +585,13 @@ internal object BokehShaders {
     /**
      * Per-pixel weighted median of the tiles listed by the sliding pass, one
      * 8x8 work group per listed tile. The window radius is compiled in, sizing
-     * the shared tile to the window; the two window passes per layer only
+     * the shared tile to the window; the two window passes only
      * read shared memory. The radix counters are per invocation, lane-minor in
      * shared memory; shared memory stays within the GLES 3.1 minimum of 16 KiB
-     * at [LAYER_MEDIAN_MAX_RADIUS].
+     * at [DEPTH_MEDIAN_MAX_RADIUS].
      */
-    fun layerMedianTileComputeShader(radius: Int): String {
-        require(radius in 1..LAYER_MEDIAN_MAX_RADIUS) { "Layer median radius $radius out of range" }
+    fun depthMedianTileComputeShader(radius: Int): String {
+        require(radius in 1..DEPTH_MEDIAN_MAX_RADIUS) { "Depth median radius $radius out of range" }
         return """#version 310 es
         precision highp float;
         precision highp int;
@@ -772,16 +603,14 @@ internal object BokehShaders {
         const int TILE = 8 + 2 * RADIUS;
         const int LANES = 64;
         const int RADIX = 16;
-        // Pack G/B half depths into one word. Metadata holds bins and flatness (8 + 8 + 1 + 1 bits).
-        shared uint tileDepth[TILE * TILE];
         shared uint tileMeta[TILE * TILE];
         shared float rangeWeight[256];
         // Radix counters of each invocation at [digit * LANES + lane].
         shared float radixWeight[RADIX * LANES];
         shared float fineValue[RADIX * LANES];
 
-        layout(rgba16ui, binding = 1) readonly uniform highp uimage2D uMetaImage;
-        layout(rgba16f, binding = 0) writeonly uniform highp image2D uLayerImage;
+        layout(r32ui, binding = 1) readonly uniform highp uimage2D uMetaImage;
+        layout(rgba16f, binding = 0) writeonly uniform highp image2D uRefinedDepth;
         layout(std430, binding = 0) readonly buffer TileList {
             uint groupCountX;
             uint groupCountY;
@@ -789,25 +618,15 @@ internal object BokehShaders {
             uint reserved;
             uint tiles[];
         };
-        uniform sampler2D uDepthTexture;
         uniform float uRangeSigmaBins;
         uniform float uEdgeWeight;
 
-        int depthBin(float value) {
-            return int(clamp(value, 0.0, 1.0) * 255.0);
-        }
-
-        int sampleBin(uint meta, int layer) {
-            return int((meta >> uint(8 * layer)) & 255u);
-        }
-
-        float sampleWeight(uint meta, int layer, int bin, int centerBin) {
-            float vote = ((meta >> uint(16 + layer)) & 1u) != 0u ? 1.0 : uEdgeWeight;
+        float sampleWeight(uint meta, int bin, int centerBin) {
+            float vote = (meta & 256u) != 0u ? 1.0 : uEdgeWeight;
             return vote * rangeWeight[abs(bin - centerBin)];
         }
 
-        float weightedMedian(int layer, ivec2 local, int lane, float center) {
-            int centerBin = depthBin(center);
+        float weightedMedian(ivec2 local, int lane, int centerBin) {
 
             // Coarse digit: bins >> 4.
             for (int d = 0; d < RADIX; d++) radixWeight[d * LANES + lane] = 0.0;
@@ -815,8 +634,8 @@ internal object BokehShaders {
                 int row = (local.y + y) * TILE + local.x;
                 for (int x = -RADIUS; x <= RADIUS; x++) {
                     uint meta = tileMeta[row + x];
-                    int b = sampleBin(meta, layer);
-                    radixWeight[(b >> 4) * LANES + lane] += sampleWeight(meta, layer, b, centerBin);
+                    int b = int(meta & 255u);
+                    radixWeight[(b >> 4) * LANES + lane] += sampleWeight(meta, b, centerBin);
                 }
             }
             float total = 0.0;
@@ -841,11 +660,11 @@ internal object BokehShaders {
                 int row = (local.y + y) * TILE + local.x;
                 for (int x = -RADIUS; x <= RADIUS; x++) {
                     uint meta = tileMeta[row + x];
-                    int b = sampleBin(meta, layer);
+                    int b = int(meta & 255u);
                     if ((b >> 4) == coarse) {
                         int slot = (b & 15) * LANES + lane;
-                        float w = sampleWeight(meta, layer, b, centerBin);
-                        float depth = unpackHalf2x16(tileDepth[row + x])[layer];
+                        float w = sampleWeight(meta, b, centerBin);
+                        float depth = unpackHalf2x16(meta >> 16).x;
                         radixWeight[slot] += w;
                         fineValue[slot] += w * depth;
                     }
@@ -870,9 +689,7 @@ internal object BokehShaders {
             int lane = int(gl_LocalInvocationIndex);
             for (int i = lane; i < TILE * TILE; i += LANES) {
                 ivec2 pixel = clamp(origin + ivec2(i % TILE, i / TILE), ivec2(0), size - 1);
-                uvec4 meta = imageLoad(uMetaImage, pixel);
-                tileDepth[i] = meta.z | (meta.w << 16);
-                tileMeta[i] = meta.x | (meta.y << 16);
+                tileMeta[i] = imageLoad(uMetaImage, pixel).r;
             }
             for (int i = lane; i < 256; i += LANES) {
                 rangeWeight[i] = exp(-float(i * i) / (2.0 * uRangeSigmaBins * uRangeSigmaBins));
@@ -882,10 +699,8 @@ internal object BokehShaders {
             ivec2 pixel = tileOrigin + ivec2(gl_LocalInvocationID.xy);
             if (pixel.x >= size.x || pixel.y >= size.y) return;
             ivec2 local = ivec2(gl_LocalInvocationID.xy) + RADIUS;
-            vec4 center = texelFetch(uDepthTexture, pixel, 0);
-            float subjectDepth = weightedMedian(0, local, lane, center.g);
-            float otherDepth = weightedMedian(1, local, lane, center.b);
-            imageStore(uLayerImage, pixel, vec4(mix(otherDepth, subjectDepth, center.a), subjectDepth, otherDepth, center.a));
+            int centerBin = int(tileMeta[local.y * TILE + local.x] & 255u);
+            imageStore(uRefinedDepth, pixel, vec4(weightedMedian(local, lane, centerBin), 0.0, 0.0, 1.0));
         }
     """.trimIndent()
     }
@@ -897,8 +712,11 @@ internal object BokehShaders {
      */
     const val DELTA_FIXED_SCALE = 16777216.0f
 
-    /** Source radiance limit that keeps the fixed-point gradient sums inside int32. */
-    const val MAX_SCATTER_RADIANCE = 16.0f
+    /** Largest tangential semiaxis of the swirl PSF, in units of the CoC radius. */
+    const val SWIRL_MAX_TANGENTIAL_SCALE = 1.8f
+
+    /** Radiance represented by the default fixed-point scale before alpha normalization. */
+    const val SCATTER_FIXED_POINT_RADIANCE = 16.0f
 
     private val LINEAR_FUNCTIONS = """
         uniform int uLinearInput;
@@ -909,7 +727,12 @@ internal object BokehShaders {
         }
 
         float luminance(vec3 linear) {
-            return dot(linear, vec3(0.2126, 0.7152, 0.0722));
+            return dot(linear, vec3(0.2225045, 0.7168786, 0.0606169));
+        }
+
+        float lstar(float y) {
+            float value = y > 0.00885645167904 ? 116.0 * pow(y, 1.0 / 3.0) - 16.0 : 903.296296296 * y;
+            return value * 0.01;
         }
     """.trimIndent().prependIndent("        ")
 
@@ -931,44 +754,9 @@ internal object BokehShaders {
         }
 
         // Signed, normalized circle of confusion: radius = |coc| * maxRadius.
-        float lensCoc(float disparity) {
-            float depth = 1.0 - clamp(disparity, 0.0, 1.0);
+        float lensCoc(float depth) {
             float value = uBlurAmount * lensDefocus(depth);
             return depth >= uFocalRange.y ? clamp(value, 0.0, 1.0) : clamp(value, -1.0, 0.0);
-        }
-    """.trimIndent().prependIndent("        ")
-
-    /**
-     * Radial transmission of the previous gather's aperture (`apertureWeight`),
-     * by style: 1 = swirl (soft feathered disc with a restrained shoulder),
-     * 2 = soap-bubble background (center-weighted). rho is the warped pupil
-     * radius relative to the CoC; the transmission is zero beyond the extent.
-     */
-    private val APERTURE_TRANSMISSION = """
-        float apertureExtent(int style) {
-            return style == 1 ? 1.0 : 1.05;
-        }
-
-        float apertureTransmission(int style, float rho) {
-            if (style == 1) {
-                float support = 1.0 - smoothstep(0.64, 1.0, rho);
-                float radialTransmission = mix(
-                    0.62,
-                    0.42,
-                    smoothstep(0.0, 0.82, rho)
-                );
-                float shoulder = smoothstep(0.48, 0.72, rho)
-                    * (1.0 - smoothstep(0.76, 1.0, rho));
-                return support * (radialTransmission + shoulder * 0.075);
-            }
-            float softEdge = 1.0 - smoothstep(0.70, 1.05, rho);
-            float radialEnergy = exp(-rho * rho * 1.55);
-            float centerWeightedTransmission = mix(
-                0.16,
-                1.0,
-                radialEnergy
-            );
-            return softEdge * centerWeightedTransmission;
         }
     """.trimIndent().prependIndent("        ")
 
@@ -984,39 +772,68 @@ internal object BokehShaders {
     """.trimIndent().prependIndent("        ")
 
     /**
-     * Per-domain CoC of both depth layers. Lens Blur's layered mode scatters
-     * each surface with its matte as weight instead of a mixed depth, so a
-     * matte-edge pixel is in focus with weight a and background with 1 - a.
-     * Out: R = subject CoC, G = non-subject CoC, B = subject coverage a,
-     * A = far-side spread source min(max(coc, 0), cap) of the pixel.
+     * Signed scalar CoC in R, sharp coverage in G and the far spread source in A.
      */
     val COC_FRAGMENT_SHADER = """#version 300 es
         precision highp float;
+        precision highp int;
         precision highp sampler2D;
         in vec2 vTexCoord;
         out vec4 fragColor;
 
         uniform sampler2D uDepthTexture;
         uniform float uSpreadCap; // 10 px / maxRadius
+        uniform float uMaxRadius;
+        uniform ivec2 uOriginalSize;
+        uniform int uHalfDomain;
 
-        $BOKEH_LAYER_SAMPLING
         $LENS_COC_FUNCTIONS
+        $PORTRAIT_DEPTH
+
+        float domainPortraitAlpha() {
+            if (uHalfDomain == 0) return portraitAlpha(vTexCoord);
+            ivec2 base = ivec2(gl_FragCoord.xy) * 2;
+            float alpha = 0.0;
+            for (int y = 0; y < 2; y++) {
+                for (int x = 0; x < 2; x++) {
+                    ivec2 p = min(base + ivec2(x, y), uOriginalSize - 1);
+                    alpha += portraitAlpha((vec2(p) + 0.5) / vec2(uOriginalSize));
+                }
+            }
+            return alpha * 0.25;
+        }
+
+        float focusCoverage(float depth) {
+            // MGC's sharp mask uses the depth coordinates of signed radii 0.10 and 0.25 px.
+            vec2 depthPerPixel = vec2(uFocalRange.y - uFocalRange.x, uFocalRange.w - uFocalRange.z)
+                / (uMaxRadius * uBlurAmount);
+            vec2 inFocus = vec2(uFocalRange.y, uFocalRange.z) + vec2(-0.1, 0.1) * depthPerPixel;
+            vec2 transition = max(0.15 * depthPerPixel, vec2(3.0 / 255.0)) + 1.0 / 255.0;
+            vec2 outside = vec2(inFocus.x - depth, depth - inFocus.y) / transition;
+            return 1.0 - clamp(max(outside.x, outside.y), 0.0, 1.0);
+        }
 
         void main() {
-            vec4 layers = sampleBokehLayers(vTexCoord);
-            float subjectCoc = lensCoc(layers.g);
-            float otherCoc = lensCoc(layers.b);
-            float coverage = clamp(layers.a, 0.0, 1.0);
-            float spread = coverage * min(max(subjectCoc, 0.0), uSpreadCap)
-                + (1.0 - coverage) * min(max(otherCoc, 0.0), uSpreadCap);
-            fragColor = vec4(subjectCoc, otherCoc, coverage, spread);
+            float measured = texture(uDepthTexture, vTexCoord).r;
+            float depth = measured;
+            float sharp = 0.0;
+            if (uHasPortrait != 0) {
+                float alpha = domainPortraitAlpha();
+                depth = mix(measured, uPortraitDepth, alpha);
+                float portraitFocus = focusCoverage(uPortraitDepth);
+                // The measured layer has less visible coverage where the portrait is defocused.
+                float measuredSharp = focusCoverage(measured) * mix(1.0, portraitFocus, alpha);
+                sharp = max(measuredSharp, alpha * portraitFocus);
+            }
+            float coc = lensCoc(depth);
+            fragColor = vec4(coc, sharp, 0.0, clamp(coc, 0.0, uSpreadCap));
         }
     """.trimIndent()
 
     /**
      * Separable `GaussianBlur` of the far-side spread (half width ceil(r),
      * sigma = (2r + 1) / 3). The vertical pass applies coc = max(coc, spread)
-     * to the far side of both layers.
+     * to the far side of the CoC while passing sharp coverage through.
      */
     val COC_SPREAD_FRAGMENT_SHADER = """#version 300 es
         precision highp float;
@@ -1046,18 +863,15 @@ internal object BokehShaders {
             }
             float spread = sum / weightSum;
             if (uFinalize != 0) {
-                vec2 coc = vec2(
-                    center.r >= 0.0 ? max(center.r, spread) : center.r,
-                    center.g >= 0.0 ? max(center.g, spread) : center.g
-                );
-                fragColor = vec4(coc, center.b, spread);
+                float coc = center.r >= 0.0 ? max(center.r, spread) : center.r;
+                fragColor = vec4(coc, center.g, 0.0, spread);
             } else {
                 fragColor = vec4(center.rgb, spread);
             }
         }
     """.trimIndent()
 
-    /** Highlight guide source: clipped scene-linear luminance at the guide resolution. */
+    /** Highlight guide source: L* of the clamped linear luminance at the guide resolution. */
     val GUIDE_LUMINANCE_FRAGMENT_SHADER = """#version 300 es
         precision highp float;
         precision highp sampler2D;
@@ -1070,8 +884,8 @@ internal object BokehShaders {
         $LINEAR_FUNCTIONS
 
         void main() {
-            vec3 linear = clamp(toLinear(textureLod(uInputTexture, vTexCoord, uSourceLod).rgb), 0.0, 1.0);
-            fragColor = vec4(luminance(linear), 0.0, 0.0, 1.0);
+            vec3 linear = toLinear(textureLod(uInputTexture, vTexCoord, uSourceLod).rgb);
+            fragColor = vec4(lstar(clamp(luminance(linear), 0.0, 1.0)), 0.0, 0.0, 1.0);
         }
     """.trimIndent()
 
@@ -1145,7 +959,7 @@ internal object BokehShaders {
         }
     """.trimIndent()
 
-    /** Maximum of a non-negative R channel via the monotonic float bit pattern. */
+    /** Maximum of the selected channels via the monotonic float bit pattern. */
     val MAX_COMPUTE_SHADER = """#version 310 es
         precision highp float;
         precision highp int;
@@ -1154,12 +968,23 @@ internal object BokehShaders {
 
         layout(std430, binding = 0) buffer Result { uint maxBits; };
         uniform sampler2D uTexture;
+        uniform int uRgbMax;
+        shared uint groupMax[64];
 
         void main() {
             ivec2 size = textureSize(uTexture, 0);
             ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-            if (pixel.x >= size.x || pixel.y >= size.y) return;
-            atomicMax(maxBits, floatBitsToUint(max(texelFetch(uTexture, pixel, 0).r, 0.0)));
+            uint lane = gl_LocalInvocationIndex;
+            vec3 color = vec3(0.0);
+            if (all(lessThan(pixel, size))) color = texelFetch(uTexture, pixel, 0).rgb;
+            float peak = uRgbMax != 0 ? max(color.r, max(color.g, color.b)) : color.r;
+            groupMax[lane] = floatBitsToUint(max(peak, 0.0));
+            barrier();
+            for (uint step = 32u; step > 0u; step >>= 1u) {
+                if (lane < step) groupMax[lane] = max(groupMax[lane], groupMax[lane + step]);
+                barrier();
+            }
+            if (lane == 0u) atomicMax(maxBits, groupMax[0]);
         }
     """.trimIndent()
 
@@ -1184,7 +1009,7 @@ internal object BokehShaders {
         shared uint laneMasks[LANES];
         shared uint columnMasks[COLUMNS];
 
-        uint layerBands(float coc) {
+        uint radiusBands(float coc) {
             float radius = min(abs(coc) * uMaxRadius, ${LensBlurLayout.MAX_RADIUS_BIN}.0);
             // floor(r) <= last and ceil(r) >= first, expressed as strict comparisons.
             uvec3 first = uvec3(greaterThan(vec3(radius), vec3(uFirstBin) - 1.0));
@@ -1202,9 +1027,7 @@ internal object BokehShaders {
             uint mask = 0u;
             if (y < size.y) {
                 for (int x = lane % COLUMNS; x < size.x && mask != ALL_BANDS; x += COLUMNS) {
-                    vec4 cocs = texelFetch(uCocTexture, ivec2(x, y), 0);
-                    if (cocs.b > 0.0) mask |= layerBands(cocs.r);
-                    if (cocs.b < 1.0) mask |= layerBands(cocs.g);
+                    mask |= radiusBands(texelFetch(uCocTexture, ivec2(x, y), 0).r);
                 }
             }
             laneMasks[lane] = mask;
@@ -1225,17 +1048,10 @@ internal object BokehShaders {
 
     /**
      * `cr_stage_lens_blur::Splat` for one band, one domain and one strip:
-     * both depth layers of every source scatter their PSF gradient field
-     * `(dy, dx, delta)` scaled by matte x band x domain weight and
-     * highlight-boosted radiance into int32 fixed
-     * point accumulators (R, G, B, W per pixel). Cat-eye vignetting clips
-     * each entry to the displaced disc like the Cateye scatter kernel.
-     *
-     * uStyle 1 (swirl) and 2 (soap bubble) replace the bank by the previous
-     * renderer's aperture ([BokehStyleShaders]): its radial transmission under
-     * the field-dependent pupil warp of the source, as nested ellipses. Style 2
-     * also replaces the non-subject source by its background in proportion to
-     * its bubble-source membership, the energy the soap bubbles re-emit.
+     * scatter each source's PSF gradient field (dy, dx, delta), scaled by
+     * band and domain weights and highlight-boosted radiance into int32 fixed
+     * point accumulators (R, G, B, W per pixel). Swirl rasterizes off-axis
+     * ellipses into the same gradient field as the cached aperture masks.
      */
     val SCATTER_COMPUTE_SHADER = """#version 310 es
         precision highp float;
@@ -1249,172 +1065,98 @@ internal object BokehShaders {
         uniform sampler2D uCocTexture;
         uniform sampler2D uInputTexture;
         uniform sampler2D uGuideTexture;
+        uniform sampler2D uFullCocTexture;
         uniform ivec2 uDomainSize;
         uniform int uSourceRow;
         uniform ivec2 uStripRows;
         uniform int uNearField;
+        uniform int uHasPortrait;
         uniform vec4 uBandTent;
         uniform vec4 uDomainTent;
         uniform float uMaxRadius;
         uniform float uDomainScale;
-        uniform float uRadiusScale;
         uniform float uColorLod;
         uniform float uGuideScale;
         uniform float uHighlightsBoost;
         uniform float uBoostRadius;
-        uniform float uCatEyeAmount;
-        uniform float uCatEyeScale;
-        uniform int uStyle;
-        uniform vec3 uPupilWarp; // radial scale, tangential scale, shear at full field
-        uniform sampler2D uBubbleSourceTexture;
-        uniform sampler2D uLayerColorTexture;
-        uniform float uSourceLod;
-        uniform float uBubbleBackgroundLod;
-
+        uniform int uTangentialSwirl;
+        uniform float uColorFixedScale;
         $LINEAR_FUNCTIONS
         $TENT_FUNCTION
-        $APERTURE_TRANSMISSION
 
-        const int MAX_PUPIL_RINGS = 16;
-        // Ring spacing in domain pixels; finer steps are below the anti-aliased run.
-        const float PUPIL_RING_SPACING = 1.5;
-        // Below this domain radius the warped pupil is a point; the bank renders it.
-        const float MIN_PUPIL_RADIUS = 1.0;
-
-        float lstar(float y) {
-            float l = y > 0.00885645167904 ? 116.0 * pow(y, 1.0 / 3.0) - 16.0 : 903.296296296 * y;
-            return l * 0.01;
-        }
-
-        int roundAway(float value) {
-            return int(sign(value) * floor(abs(value) + 0.5));
-        }
-
-        void addDelta(int rowBase, int column, vec4 value) {
+        void addDelta(int rowBase, int column, ivec4 q) {
             if (column >= uDomainSize.x) return;
             int base = (rowBase + max(column, 0)) * 4;
-            ivec4 q = ivec4(round(value * $DELTA_FIXED_SCALE));
-            // Adding zero is a no-op; dark sources and faint ring edges skip the atomics.
             if (q.r != 0) atomicAdd(deltas[base], q.r);
             if (q.g != 0) atomicAdd(deltas[base + 1], q.g);
             if (q.b != 0) atomicAdd(deltas[base + 2], q.b);
             if (q.a != 0) atomicAdd(deltas[base + 3], q.a);
         }
 
-        // Exact coverage of [start, end] (pixel centers at integers) along one row.
-        void emitRun(int rowBase, int x, float start, float end, vec4 value) {
-            float a = float(x) + start + 0.5;
-            float b = float(x) + end + 0.5;
-            int ia = int(floor(a));
-            int ib = int(floor(b));
-            float fa = a - float(ia);
-            float fb = b - float(ib);
-            if (ia == ib) {
-                addDelta(rowBase, ia, value * (b - a));
-                addDelta(rowBase, ia + 1, -value * (b - a));
-            } else {
-                addDelta(rowBase, ia, value * (1.0 - fa));
-                addDelta(rowBase, ia + 1, value * fa);
-                addDelta(rowBase, ib, -value * (1.0 - fb));
-                addDelta(rowBase, ib + 1, -value * fb);
-            }
-        }
-
-        // Pixel offset of pupil coordinates (tangential, radial) of a source at
-        // uv. Inverse of `biotarAperturePosition` of the previous gather:
-        // p = (t / ts, (r + shear * t) / rs).
-        mat2 pupilWarp(vec2 uv) {
-            float aspect = float(uDomainSize.x) / float(uDomainSize.y);
-            vec2 field = (uv * 2.0 - 1.0) * vec2(aspect, 1.0);
-            float fieldRadius = length(field);
-            vec2 radial = fieldRadius > 0.0001 ? field / fieldRadius : vec2(0.0, 1.0);
-            vec2 tangential = vec2(-radial.y, radial.x);
-            float fieldStrength = smoothstep(0.12, 1.15, fieldRadius);
-            float radialScale = mix(1.0, uPupilWarp.x, fieldStrength);
-            float tangentialScale = mix(1.0, uPupilWarp.y, fieldStrength);
-            float shear = uPupilWarp.z * fieldStrength;
-            return mat2(tangentialScale * (tangential - radial * shear), radial * radialScale);
-        }
-
-        // The aperture transmission as nested ellipses rho <= rho_k under the
-        // pupil map, normalized by their discrete row coverage so the weight
-        // sums to one like a bank PSF.
-        void scatterPupil(int x, int y, float domainRadius, vec3 color, float weight) {
-            vec2 uv = (vec2(x, y) + 0.5) / vec2(uDomainSize);
-            mat2 pupil = pupilWarp(uv) * domainRadius;
-            float extent = apertureExtent(uStyle);
-            float semiAxis = max(length(pupil[0]), length(pupil[1]));
-            int ringCount = clamp(int(ceil(semiAxis * extent / PUPIL_RING_SPACING)), 2, MAX_PUPIL_RINGS);
-            float ringStep = extent / float(ringCount);
-            float radii[MAX_PUPIL_RINGS];
-            float heights[MAX_PUPIL_RINGS];
-            float next = 0.0;
-            for (int k = ringCount - 1; k >= 0; k--) {
-                float level = 0.5 * (
-                    apertureTransmission(uStyle, (float(k) + 0.25) * ringStep)
-                    + apertureTransmission(uStyle, (float(k) + 0.75) * ringStep));
-                radii[k] = float(k + 1) * ringStep;
-                heights[k] = level - next;
-                next = level;
-            }
-
-            mat2 inverseMap = inverse(pupil);
-            float a = dot(inverseMap[0], inverseMap[0]);
-            float ab = dot(inverseMap[0], inverseMap[1]);
-            float d = dot(inverseMap[1], inverseMap[1]);
-            int rowExtent = int(ceil(extent * length(vec2(pupil[0].y, pupil[1].y))));
-            float total = 0.0;
-            for (int dy = -rowExtent; dy <= rowExtent; dy++) {
-                float fy = float(dy);
-                for (int k = 0; k < ringCount; k++) {
-                    float discriminant = fy * fy * (ab * ab - a * d) + a * radii[k] * radii[k];
-                    if (discriminant > 0.0) total += heights[k] * (2.0 * sqrt(discriminant) / a);
-                }
-            }
-            if (total <= 1e-8) return;
-            vec4 target = vec4(color, 1.0) * (weight / total);
-
-            int rowFirst = max(-rowExtent, uStripRows.x - y);
-            int rowLast = min(rowExtent, uStripRows.y - 1 - y);
-            for (int dy = rowFirst; dy <= rowLast; dy++) {
-                int rowBase = (y + dy - uStripRows.x) * uDomainSize.x;
-                float fy = float(dy);
-                float b = fy * ab;
-                for (int k = 0; k < ringCount; k++) {
-                    float discriminant = fy * fy * (ab * ab - a * d) + a * radii[k] * radii[k];
-                    if (discriminant <= 0.0) continue;
-                    float root = sqrt(discriminant);
-                    emitRun(rowBase, x, (-b - root) / a, (-b + root) / a, target * heights[k]);
-                }
-            }
-        }
-
-        // `removeBubbleSource` of the previous gather: the soap bubbles re-emit
-        // this energy, so the scatter keeps only the neighborhood background.
-        vec3 removeBubbleSource(vec3 linear, vec2 uv) {
-            float membership = textureLod(uBubbleSourceTexture, uv, uSourceLod).a;
-            if (membership <= 0.0) return linear;
-            vec4 background = textureLod(uLayerColorTexture, uv, max(uBubbleBackgroundLod, uSourceLod));
-            if (background.a < 0.001) return linear;
-            return mix(linear, background.rgb / background.a, clamp(membership, 0.0, 1.0));
-        }
-
-        float scatterWeight(float coc, float layerWeight, float radius) {
+        float scatterWeight(float coc, float radius) {
             if ((coc < 0.0) != (uNearField != 0)) return 0.0;
-            return layerWeight * lensTent(uBandTent, radius) * lensTent(uDomainTent, radius);
+            return lensTent(uBandTent, radius) * lensTent(uDomainTent, radius);
         }
 
-        void scatterLayer(int x, int y, float radius, float weight, vec3 baseColor, float guide) {
-            float domainRadius = radius * uDomainScale;
-            float low = 0.4 + 0.45 * (1.0 - uHighlightsBoost);
-            float boostRamp = clamp((radius - 0.5 * uBoostRadius) / (0.5 * uBoostRadius), 0.0, 1.0);
-            vec3 color = baseColor * (1.0 + 5.0 * uHighlightsBoost * smoothstep(low, 1.0, guide) * boostRamp);
-            color = min(color, vec3($MAX_SCATTER_RADIANCE));
-            if (uStyle != 0 && domainRadius >= MIN_PUPIL_RADIUS) {
-                scatterPupil(x, y, domainRadius, color, weight);
+        // Integrate horizontal pixel coverage of one ellipse chord using its two edges.
+        void scatterChord(int rowBase, int x, vec2 bounds, vec4 signal) {
+            vec2 edges = bounds + 0.5;
+            ivec2 pixels = ivec2(floor(edges));
+            ivec2 columns = pixels + x;
+            if (pixels.x == pixels.y) {
+                ivec4 delta = ivec4(round(signal * (bounds.y - bounds.x)));
+                addDelta(rowBase, columns.x, delta);
+                addDelta(rowBase, columns.x + 1, -delta);
                 return;
             }
 
+            vec2 leadingCoverage = 1.0 - (edges - vec2(pixels));
+            ivec4 full = ivec4(round(signal));
+            ivec4 left = ivec4(round(signal * leadingCoverage.x));
+            ivec4 right = ivec4(round(signal * leadingCoverage.y));
+            // Split the same integer height at each end so the row closes exactly.
+            addDelta(rowBase, columns.x, left);
+            addDelta(rowBase, columns.x + 1, full - left);
+            addDelta(rowBase, columns.y, -right);
+            addDelta(rowBase, columns.y + 1, right - full);
+        }
+
+        float unitHalfChord(float row, float inverseHeightSquared) {
+            return sqrt(max(1.0 - row * row * inverseHeightSquared, 0.0));
+        }
+
+        void scatterSwirl(int x, int y, vec2 radial, float radius, float fieldStrength, vec4 signal) {
+            float radialRadius = radius * mix(1.0, 0.55, fieldStrength);
+            float tangentialRadius = radius * mix(1.0, $SWIRL_MAX_TANGENTIAL_SCALE, fieldStrength);
+            vec2 height = vec2(radialRadius * radial.y, tangentialRadius * radial.x);
+            float heightSquared = dot(height, height);
+            float inverseHeightSquared = 1.0 / heightSquared;
+            int extent = int(floor(sqrt(heightSquared)));
+            int rowFirst = max(-extent, uStripRows.x - y);
+            int rowLast = min(extent, uStripRows.y - 1 - y);
+            if (rowFirst > rowLast) return;
+
+            // For a rotated ellipse, the chord is centered at (xy / yy) * row.
+            float slope = radial.x * radial.y * (radialRadius * radialRadius - tangentialRadius * tangentialRadius)
+                * inverseHeightSquared;
+            float halfWidth = radialRadius * tangentialRadius * sqrt(inverseHeightSquared);
+            float unitHeightSum = 1.0;
+            for (int dy = 1; dy <= extent; dy++) {
+                unitHeightSum += 2.0 * unitHalfChord(float(dy), inverseHeightSquared);
+            }
+            // Normalize using every row so strip boundaries cannot change source energy.
+            signal /= 2.0 * halfWidth * unitHeightSum;
+
+            for (int dy = rowFirst; dy <= rowLast; dy++) {
+                float offset = float(dy);
+                float center = slope * offset;
+                float halfChord = halfWidth * unitHalfChord(offset, inverseHeightSquared);
+                int rowBase = (y + dy - uStripRows.x) * uDomainSize.x;
+                scatterChord(rowBase, x, center + vec2(-halfChord, halfChord), signal);
+            }
+        }
+
+        void scatterBank(int x, int y, float domainRadius, float weight, vec4 signal) {
             int psfCount = psf[0];
             int maxIntegerRadius = psf[1];
             int integerRadius = int(floor(domainRadius));
@@ -1430,21 +1172,7 @@ internal object BokehShaders {
             int entryBase = psf[header + 2];
             int rowFirst = max(-halfSize, uStripRows.x - y);
             int rowLast = min(halfSize, uStripRows.y - 1 - y);
-            float catEye = uCatEyeAmount * clamp((radius / uRadiusScale - 4.0) * 0.25, 0.0, 1.0);
-            vec2 clipCenter = vec2(0.0);
-            float clipRadiusSquared = 0.0;
-            if (catEye > 0.0) {
-                vec2 field = clamp(vec2(x, y) / vec2(uDomainSize), 0.0, 1.0) * 2.0 - 1.0;
-                float fieldSquared = dot(field, field);
-                float clipRadius = domainRadius * uCatEyeScale;
-                float displacement = clipRadius * catEye * min(fieldSquared, 1.0);
-                clipCenter = field * (displacement / (fieldSquared + 1e-12));
-                clipRadiusSquared = clipRadius * clipRadius;
-                rowFirst = max(rowFirst, roundAway(clipCenter.y - clipRadius));
-                rowLast = min(rowLast, roundAway(clipCenter.y + clipRadius));
-            }
 
-            float fixedWeight = weight * $DELTA_FIXED_SCALE;
             for (int dy = rowFirst; dy <= rowLast; dy++) {
                 int start = psf[rowTable + dy + halfSize];
                 int end = psf[rowTable + dy + halfSize + 1];
@@ -1453,53 +1181,72 @@ internal object BokehShaders {
                     int packedOffset = psf[entryBase + 2 * e];
                     float delta = intBitsToFloat(psf[entryBase + 2 * e + 1]);
                     int dx = (packedOffset << 16) >> 16;
-                    if (catEye > 0.0) {
-                        float ry = float(dy) - clipCenter.y;
-                        float rx = float(dx) - clipCenter.x;
-                        if (ry * ry + rx * rx > clipRadiusSquared) {
-                            float chord = sqrt(max(clipRadiusSquared - ry * ry, 0.0));
-                            dx = roundAway(rx >= 0.0 ? clipCenter.x + chord : clipCenter.x - chord);
-                        }
-                    }
-                    int column = x + dx;
-                    if (column >= uDomainSize.x) continue;
-                    int base = (rowBase + max(column, 0)) * 4;
-                    float q = delta * fixedWeight;
-                    ivec4 quantized = ivec4(round(vec4(q * color, q)));
-                    if (quantized.r != 0) atomicAdd(deltas[base], quantized.r);
-                    if (quantized.g != 0) atomicAdd(deltas[base + 1], quantized.g);
-                    if (quantized.b != 0) atomicAdd(deltas[base + 2], quantized.b);
-                    if (quantized.a != 0) atomicAdd(deltas[base + 3], quantized.a);
+                    addDelta(rowBase, x + dx, ivec4(round((delta * weight) * signal)));
                 }
             }
+        }
+
+        vec4 portraitBlurSource(ivec2 pixel) {
+            ivec2 imageSize = textureSize(uInputTexture, 0);
+            ivec2 base = pixel * 2;
+            vec4 source = vec4(0.0);
+            float count = 0.0;
+            for (int dy = 0; dy < 2; dy++) {
+                for (int dx = 0; dx < 2; dx++) {
+                    ivec2 p = base + ivec2(dx, dy);
+                    if (any(greaterThanEqual(p, imageSize))) continue;
+                    float coverage = 1.0 - texelFetch(uFullCocTexture, p, 0).g;
+                    vec3 linear = toLinear(texelFetch(uInputTexture, p, 0).rgb);
+                    source += vec4(linear * coverage, coverage);
+                    count += 1.0;
+                }
+            }
+            return source / count;
         }
 
         void main() {
             int x = int(gl_GlobalInvocationID.x);
             int y = uSourceRow + int(gl_GlobalInvocationID.y);
             if (x >= uDomainSize.x || y >= uDomainSize.y) return;
-            vec4 cocs = texelFetch(uCocTexture, ivec2(x, y), 0);
-            vec2 radii = abs(cocs.rg) * uMaxRadius;
-            float subjectWeight = scatterWeight(cocs.r, cocs.b, radii.x);
-            float otherWeight = scatterWeight(cocs.g, 1.0 - cocs.b, radii.y);
-            // Opposite fields and inactive tents contribute no deltas.
-            if (subjectWeight <= 0.0 && otherWeight <= 0.0) return;
+            vec2 focus = texelFetch(uCocTexture, ivec2(x, y), 0).rg;
+            float coc = focus.r;
+            float radius = abs(coc) * uMaxRadius;
+            float weight = scatterWeight(coc, radius);
+            if (weight <= 0.0) return;
 
             vec2 uv = (vec2(x, y) + 0.5) / vec2(uDomainSize);
-            vec3 color = toLinear(textureLod(uInputTexture, uv, uColorLod).rgb);
+            vec3 color;
+            if (uHasPortrait != 0 && uDomainScale < 1.0) {
+                // Mask each original pixel before the half-resolution color reduction.
+                vec4 source = portraitBlurSource(ivec2(x, y));
+                if (source.a <= 0.0) return;
+                weight *= source.a;
+                color = source.rgb / source.a;
+            } else {
+                weight *= 1.0 - focus.g;
+                if (weight <= 0.0) return;
+                color = toLinear(textureLod(uInputTexture, uv, uColorLod).rgb);
+            }
             float guideLimit = textureLod(uGuideTexture, uv, 0.0).r * uGuideScale;
             float guide = min(lstar(clamp(luminance(color), 0.0, 1.0)), guideLimit);
-            // Layered depth: each surface is scattered with its matte as weight.
-            if (subjectWeight > 0.0) scatterLayer(x, y, radii.x, subjectWeight, color, guide);
-            if (otherWeight <= 0.0) return;
-            if (uStyle == 2) {
-                vec3 background = removeBubbleSource(color, uv);
-                if (background != color) {
-                    guide = min(lstar(clamp(luminance(background), 0.0, 1.0)), guideLimit);
-                    color = background;
+            float low = 0.4 + 0.45 * (1.0 - uHighlightsBoost);
+            float boostRamp = clamp((radius - 0.5 * uBoostRadius) / (0.5 * uBoostRadius), 0.0, 1.0);
+            color *= 1.0 + 5.0 * uHighlightsBoost * smoothstep(low, 1.0, guide) * boostRamp;
+            vec4 signal = vec4(color * uColorFixedScale, $DELTA_FIXED_SCALE);
+            float domainRadius = radius * uDomainScale;
+            if (uTangentialSwirl != 0 && domainRadius > 1.0) {
+                vec2 imageSize = vec2(textureSize(uInputTexture, 0));
+                vec2 field = (2.0 * uv - 1.0) * (imageSize / min(imageSize.x, imageSize.y));
+                float fieldRadius = length(field);
+                float strength = smoothstep(0.12, 1.15, fieldRadius);
+                // Match the circular bank near the axis and through the first effective blur pixel.
+                float swirlWeight = smoothstep(0.0, 0.10, strength) * smoothstep(1.0, 2.0, domainRadius);
+                if (swirlWeight > 0.0) {
+                    scatterSwirl(x, y, field / fieldRadius, domainRadius, strength, weight * swirlWeight * signal);
+                    weight *= 1.0 - swirlWeight;
                 }
             }
-            scatterLayer(x, y, radii.y, otherWeight, color, guide);
+            if (weight > 0.0) scatterBank(x, y, domainRadius, weight, signal);
         }
     """.trimIndent()
 
@@ -1529,6 +1276,7 @@ internal object BokehShaders {
         uniform int uWidth;
         uniform int uRows;
         uniform int uAccumulate;
+        uniform float uColorFixedScale;
 
         shared ivec3 colorScan[LANES];
         shared ivec2 weightScan[LANES];
@@ -1589,7 +1337,7 @@ internal object BokehShaders {
                 deltas[base + 1] = 0;
                 deltas[base + 2] = 0;
                 deltas[base + 3] = 0;
-                vec4 sum = vec4(vec3(colorSum), float(weightSum)) / $DELTA_FIXED_SCALE;
+                vec4 sum = vec4(vec3(colorSum) / uColorFixedScale, float(weightSum) / $DELTA_FIXED_SCALE);
                 if (uAccumulate != 0) {
                     vec4 current = target[index];
                     target[index] = current + sum;
@@ -1641,8 +1389,8 @@ internal object BokehShaders {
 
     /**
      * `AlphaBlendRev`: front-to-back over of one band, alpha = min(1, W * gain),
-     * colour normalized by max(W * gain, 1) and, for display-referred output,
-     * by its largest channel. The band accumulator is cleared.
+     * colour normalized by max(W * gain, 1) and by its largest channel if
+     * it exceeds one. The band accumulator is cleared.
      */
     val ALPHA_BLEND_COMPUTE_SHADER = """#version 310 es
         precision highp float;
@@ -1655,7 +1403,6 @@ internal object BokehShaders {
         uniform int uWidth;
         uniform int uRows;
         uniform float uGain;
-        uniform int uLinearInput;
 
         void main() {
             int x = int(gl_GlobalInvocationID.x);
@@ -1666,7 +1413,7 @@ internal object BokehShaders {
             band[index] = vec4(0.0);
             float alpha = layer.w * uGain;
             vec3 color = layer.rgb * uGain / max(alpha, 1.0);
-            if (uLinearInput == 0) color /= max(1.0, max(color.r, max(color.g, color.b)));
+            color /= max(1.0, max(color.r, max(color.g, color.b)));
             vec4 current = scene[index];
             current.rgb += color * (1.0 - current.a);
             current.a += min(alpha, 1.0) * (1.0 - current.a);
@@ -1674,17 +1421,49 @@ internal object BokehShaders {
         }
     """.trimIndent()
 
-    /** Writes the strip's near / far composites to their images and clears them for the next strip. */
-    val STORE_COMPUTE_SHADER = """#version 310 es
+    /** Place the premultiplied sharp original between blurred foreground and background. */
+    val SHARP_BLEND_COMPUTE_SHADER = """#version 310 es
         precision highp float;
         precision highp int;
+        precision highp sampler2D;
         layout(local_size_x = 8, local_size_y = 8) in;
 
-        layout(std430, binding = 0) buffer Near { vec4 nearScene[]; };
-        layout(std430, binding = 1) buffer Far { vec4 farScene[]; };
-        layout(rgba16f, binding = 0) writeonly uniform highp image2D uNearImage;
-        layout(rgba16f, binding = 1) writeonly uniform highp image2D uFarImage;
+        layout(std430, binding = 0) buffer Scene { vec4 scene[]; };
+        uniform sampler2D uOriginalTexture;
+        uniform sampler2D uCocTexture;
+        uniform int uWidth;
+        uniform int uStripRow;
+        uniform int uRows;
 
+        $LINEAR_FUNCTIONS
+
+        void main() {
+            ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+            if (p.x >= uWidth || p.y >= uRows) return;
+            int index = p.y * uWidth + p.x;
+            p.y += uStripRow;
+            float sharp = texelFetch(uCocTexture, p, 0).g;
+            vec4 current = scene[index];
+            float opacity = (1.0 - current.a) * sharp;
+            vec3 color = toLinear(texelFetch(uOriginalTexture, p, 0).rgb);
+            scene[index] = current + vec4(color * opacity, opacity);
+        }
+    """.trimIndent()
+
+    /** AlphaNormalizeScene writes final output and clears the strip accumulator. */
+    fun storeComputeShader(halfFloatOutput: Boolean): String {
+        val format = if (halfFloatOutput) "rgba16f" else "rgba8"
+        return """#version 310 es
+        precision highp float;
+        precision highp int;
+        precision highp sampler2D;
+        layout(local_size_x = 8, local_size_y = 8) in;
+
+        layout(std430, binding = 0) buffer Scene { vec4 scene[]; };
+        layout($format, binding = 0) writeonly uniform highp image2D uOutputImage;
+
+        uniform sampler2D uOriginalTexture;
+        uniform int uLinearInput;
         uniform int uWidth;
         uniform int uStripRow;
         uniform int uRows;
@@ -1694,14 +1473,17 @@ internal object BokehShaders {
             int row = int(gl_GlobalInvocationID.y);
             if (x >= uWidth || row >= uRows) return;
             int index = row * uWidth + x;
-            vec4 nearValue = nearScene[index];
-            vec4 farValue = farScene[index];
-            imageStore(uNearImage, ivec2(x, uStripRow + row), nearValue);
-            imageStore(uFarImage, ivec2(x, uStripRow + row), farValue);
-            nearScene[index] = vec4(0.0);
-            farScene[index] = vec4(0.0);
+            vec4 value = scene[index];
+            vec3 linear = value.rgb / (value.a + 0.000001);
+            vec3 encoded = uLinearInput != 0 ? linear
+                : pow(clamp(linear, 0.0, 1.0), vec3(1.0 / 2.2));
+            ivec2 pixel = ivec2(x, uStripRow + row);
+            float alpha = texelFetch(uOriginalTexture, pixel, 0).a;
+            imageStore(uOutputImage, pixel, vec4(encoded, alpha));
+            scene[index] = vec4(0.0);
         }
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     /** Clears an SSBO of 32-bit words. */
     val CLEAR_COMPUTE_SHADER = """#version 310 es
@@ -1717,59 +1499,4 @@ internal object BokehShaders {
         }
     """.trimIndent()
 
-    /**
-     * Full-resolution output. `AlphaNormalizeScene` of near-over-far; the
-     * in-focus fraction of the far field takes the original pixels, which the
-     * working resolution cannot carry.
-     */
-    val COMPOSITE_FRAGMENT_SHADER = """#version 300 es
-        precision highp float;
-        precision highp sampler2D;
-        in vec2 vTexCoord;
-        out vec4 fragColor;
-
-        uniform sampler2D uOriginalTexture;
-        uniform sampler2D uCocTexture;
-        uniform sampler2D uNearTexture;
-        uniform sampler2D uFarTexture;
-        uniform float uMaxRadiusFull;
-        uniform float uWorkingPixel;
-        // Swirl highlight / soap-bubble layer of the previous renderer.
-        uniform sampler2D uHighlightTexture;
-        uniform int uHighlights;
-
-        $LINEAR_FUNCTIONS
-
-        void main() {
-            vec4 original = texture(uOriginalTexture, vTexCoord);
-            vec3 originalLinear = toLinear(original.rgb);
-            vec4 nearScene = texture(uNearTexture, vTexCoord);
-            vec4 farScene = texture(uFarTexture, vTexCoord);
-            float sharp = 0.0;
-            if (uWorkingPixel > 1.0) {
-                vec4 cocs = texture(uCocTexture, vTexCoord);
-                vec2 radius = abs(cocs.rg) * uMaxRadiusFull;
-                vec2 layerSharp = vec2(1.0) - smoothstep(vec2(0.5 * uWorkingPixel), vec2(1.5 * uWorkingPixel), radius);
-                sharp = mix(layerSharp.y, layerSharp.x, cocs.b);
-            }
-            vec3 farColor = farScene.a > 0.0 ? farScene.rgb / farScene.a : vec3(0.0);
-            vec3 focal = mix(farColor, originalLinear, sharp);
-            float coverage = nearScene.a + (1.0 - nearScene.a) * farScene.a;
-            vec3 linear = (nearScene.rgb + (1.0 - nearScene.a) * farScene.a * focal) / (coverage + 0.000001);
-            vec3 encoded = uLinearInput != 0 ? linear
-                : pow(clamp(linear, 0.0, 1.0), vec3(1.0 / 2.2));
-            if (uHighlights != 0) {
-                // The previous composite: the layer, cut by subject coverage,
-                // enters with the defocus mix of the non-subject surface;
-                // HDR adds radiance, SDR screens the bounded opacity.
-                vec4 cocs = texture(uCocTexture, vTexCoord);
-                float subject = clamp(cocs.b, 0.0, 1.0);
-                float defocusMix = (1.0 - subject) * smoothstep(0.2, 1.2, abs(cocs.g) * uMaxRadiusFull);
-                vec3 highlight = texture(uHighlightTexture, vTexCoord).rgb * ((1.0 - subject) * defocusMix);
-                encoded = uLinearInput != 0 ? encoded + highlight
-                    : encoded + (vec3(1.0) - encoded) * clamp(highlight, 0.0, 1.0);
-            }
-            fragColor = vec4(encoded, original.a);
-        }
-    """.trimIndent()
 }

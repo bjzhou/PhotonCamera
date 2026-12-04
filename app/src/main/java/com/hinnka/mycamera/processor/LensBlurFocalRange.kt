@@ -1,7 +1,7 @@
 package com.hinnka.mycamera.processor
 
-import com.hinnka.mycamera.ml.RelativeDepthMap
-import com.hinnka.mycamera.ml.SubjectMask
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -9,8 +9,7 @@ import kotlin.math.roundToInt
 /**
  * Lens Blur focal range: the ramped `cr_1d_range` [r0, r1, r2, r3] over
  * normalized depth where smaller values are nearer. [r1, r2] is in focus,
- * the defocus ramps linearly to full blur at r0 / r3
- * (docs/lrmobile-lens-blur-evidence.md §2–§3).
+ * the defocus ramps linearly to full blur at r0 / r3.
  */
 internal data class LensBlurFocalRange(
     val lowerNone: Float,
@@ -26,59 +25,44 @@ internal data class LensBlurFocalRange(
         private const val HISTOGRAM_BINS = 256
         private const val LOW_PERCENTILE = 0.01f
         private const val HIGH_PERCENTILE = 0.99f
-        private const val SUBJECT_COVERAGE = 0.8f
-        private const val FOCUS_AREA_RADIUS = 0.045f
-
-        /** `FocusOnSubject`: the subject's depth range with a 0.8 ramp on each side. */
-        fun forSubject(depth: RelativeDepthMap, subjectMask: SubjectMask): LensBlurFocalRange? {
-            val histogram = FloatArray(HISTOGRAM_BINS)
-            var total = 0f
-            for (y in 0 until depth.height) {
-                val v = (y + 0.5f) / depth.height
-                for (x in 0 until depth.width) {
-                    if (subjectMask.sample((x + 0.5f) / depth.width, v) < SUBJECT_COVERAGE) continue
-                    histogram[bin(lensDepth(depth.values[y * depth.width + x]))] += 1f
-                    total += 1f
-                }
-            }
-            if (total <= 0f) return null
-            val (lo, hi) = percentileRange(histogram, total)
-            return LensBlurFocalRange(lo - RAMP_SIZE, lo, hi, hi + RAMP_SIZE).rounded()
-        }
 
         /**
-         * Point focus: `GetAreaDepthRangeFromNegative` (p1 / p99 of the area)
-         * followed by `cr_1d_range::SetFromSample(lo, hi, 0.2, 0.5, 0.8, 0.1)`.
+         * `GetAreaDepthRangeFromNegative` takes p1 / p99 of the base depth inside
+         * the picker rectangle. The input samples are normalized DA3 disparities.
          */
-        fun forPoint(depth: RelativeDepthMap, focusX: Float, focusY: Float): LensBlurFocalRange {
-            val radius = max((min(depth.width, depth.height) * FOCUS_AREA_RADIUS).roundToInt(), 1)
-            val centerX = (focusX.coerceIn(0f, 1f) * (depth.width - 1)).roundToInt()
-            val centerY = (focusY.coerceIn(0f, 1f) * (depth.height - 1)).roundToInt()
-            val histogram = FloatArray(HISTOGRAM_BINS)
-            var total = 0f
-            for (y in max(centerY - radius, 0)..min(centerY + radius, depth.height - 1)) {
-                for (x in max(centerX - radius, 0)..min(centerX + radius, depth.width - 1)) {
-                    histogram[bin(lensDepth(depth.values[y * depth.width + x]))] += 1f
-                    total += 1f
-                }
+        fun forPointSamples(samples: FloatArray): LensBlurFocalRange {
+            require(samples.isNotEmpty()) { "The focus rectangle must contain at least one sample" }
+            val histogram = IntArray(HISTOGRAM_BINS)
+            for (disparity in samples) {
+                histogram[depthCode(disparity)]++
             }
-            val (lo, hi) = if (total > 0f) percentileRange(histogram, total) else 0f to 0f
+            val (lo, hi) = percentileRange(histogram, samples.size)
             return fromSample(lo, hi)
+        }
+
+        /** Covers the surface's 8-bit render depths, quantized outward to whole percentages. */
+        fun forSubject(minDisparity: Float, maxDisparity: Float): LensBlurFocalRange {
+            val nearPercent = depthCode(maxDisparity) * 100.0 / (HISTOGRAM_BINS - 1)
+            val farPercent = depthCode(minDisparity) * 100.0 / (HISTOGRAM_BINS - 1)
+            val lo = (floor(nearPercent) / 100.0).toFloat()
+            val hi = (ceil(farPercent) / 100.0).toFloat()
+            return LensBlurFocalRange(lo - RAMP_SIZE, lo, hi, hi + RAMP_SIZE)
         }
 
         /** The renderer's relative disparity is nearer-is-larger; Lens Blur depth is nearer-is-smaller. */
         fun lensDepth(disparity: Float): Float = 1f - disparity.coerceIn(0f, 1f)
 
-        private fun bin(depth: Float): Int = (depth.coerceIn(0f, 1f) * (HISTOGRAM_BINS - 1)).roundToInt()
+        /** The lens blur base depth texture stores one unsigned normalized byte per pixel. */
+        fun depthCode(disparity: Float): Int = (lensDepth(disparity) * (HISTOGRAM_BINS - 1)).roundToInt()
 
-        private fun percentileRange(histogram: FloatArray, total: Float): Pair<Float, Float> {
+        private fun percentileRange(histogram: IntArray, total: Int): Pair<Float, Float> {
             var cumulative = 0f
             var lo = 0f
             var hi = 0f
             var foundLo = false
             var foundHi = false
             for (index in histogram.indices) {
-                cumulative += histogram[index] / total
+                cumulative += histogram[index].toFloat() / total
                 if (!foundLo && cumulative > LOW_PERCENTILE) {
                     foundLo = true
                     lo = index / (HISTOGRAM_BINS - 1f)
@@ -119,6 +103,7 @@ internal data class LensBlurFocalRange(
         var r2 = upperFull
         var r3 = upperNone
         val width = r2 - r1
+        if (width in minSize..maxSize) return this
         if (width < minSize) {
             val grow = (minSize - width) * 0.5f
             r0 -= grow
@@ -160,5 +145,9 @@ internal data class LensBlurFocalRange(
         roundPercent(upperNone),
     )
 
-    private fun roundPercent(value: Float): Float = (value * 100f).roundToInt() / 100f
+    private fun roundPercent(value: Float): Float {
+        val percentage = value.toDouble() * 100.0
+        val offset = if (percentage > 0.0) 0.5 else -0.5
+        return ((percentage + offset).toInt() * 0.01).toFloat()
+    }
 }

@@ -10,12 +10,13 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Lens Blur PSF cache of one splat domain (docs/lrmobile-lens-blur-evidence.md §7):
- * two-level aperture masks (rim 1.0, interior from spherical aberration),
+ * Lens Blur PSF cache of one splat domain. The two-level aperture masks
+ * (rim 1.0, interior from spherical aberration) are
  * posterized, normalized to unit sum and stored as row gradient fields `(dy, dx, Δ)` that the scatter
  * shader adds and the integrate shader prefix-sums along each row.
  *
@@ -408,17 +409,13 @@ internal data class LensBlurSplatDomain(
     val scale: Float get() = 1f / (1 shl level)
 }
 
-/**
- * Radius geometry of Lens Blur in working pixels (§3–§5). Constants that
- * Camera Raw states in pipeline pixels are interpreted as full-resolution
- * pixels and multiplied by [radiusScale], matching a render of the original.
- */
+/** Lens Blur radius and splat-domain geometry in pipeline pixels. */
 internal class LensBlurLayout(
     originalLongEdge: Int,
     val radiusScale: Float,
     params: LensBlurParams,
 ) {
-    /** Blur radius at BlurAmount 1 (times the aperture's radius gain), in working pixels. */
+    /** Blur radius at BlurAmount 1, in working pixels. */
     val maxRadius: Float
     val maxRadiusFull: Float
     val domains: List<LensBlurSplatDomain>
@@ -426,46 +423,44 @@ internal class LensBlurLayout(
 
     init {
         maxRadiusFull = min(
-            Math.round(LensBlurParams.MAX_BLUR_RADIUS_FRACTION * params.radiusGain * originalLongEdge),
+            Math.round(LensBlurParams.MAX_BLUR_RADIUS_FRACTION * originalLongEdge),
             LensBlurParams.MAX_BLUR_RADIUS_LIMIT,
         ).toFloat()
         maxRadius = maxRadiusFull * radiusScale
 
-        // Splat domains in working pixels: level l scatters radii up to
-        // SPLAT_DOMAIN_RADIUS * 2^l at 2^-l resolution, so the radius in domain
-        // pixels, and with it the scatter cost per source, stays bounded
-        // independently of the photo's resolution. The last level is open.
+        // Camera Raw uses one full-resolution domain for small renders. Larger
+        // renders cross-fade into a half-resolution domain as the radius grows.
         data class Descriptor(val level: Int, val minRadius: Float, val maxRadius: Float)
-        val descriptors = List(SPLAT_LEVELS) { level ->
-            Descriptor(
-                level = level,
-                minRadius = if (level == 0) 0f else SPLAT_DOMAIN_RADIUS * (1 shl (level - 1)) - SPLAT_DOMAIN_OVERLAP,
-                maxRadius = if (level == SPLAT_LEVELS - 1) -1f else SPLAT_DOMAIN_RADIUS * (1 shl level),
+        val renderedLongEdge = (originalLongEdge * radiusScale).roundToInt()
+        val effective = min(params.blurAmount * maxRadius + 1f, maxRadius)
+        val descriptors = if (renderedLongEdge > SPLAT_TRANSITION_START) {
+            val scale = ((SPLAT_TRANSITION_END - renderedLongEdge).toFloat() /
+                (SPLAT_TRANSITION_END - SPLAT_TRANSITION_START)).coerceIn(0f, 1f)
+            val boundary = SPLAT_MINIMUM_BOUNDARY + (maxRadius - SPLAT_MINIMUM_BOUNDARY) * scale
+            listOf(
+                Descriptor(0, 0f, min(boundary, effective)),
+                Descriptor(1, boundary - SPLAT_DOMAIN_OVERLAP, effective),
             )
+        } else {
+            listOf(Descriptor(0, 0f, effective))
         }
-        val effective = min(params.blurAmount * maxRadiusFull + 1f, maxRadiusFull) * radiusScale
-        val active = descriptors.filter { effective >= it.minRadius }.map { descriptor ->
-            val clamped = if (descriptor.maxRadius == -1f || effective < descriptor.maxRadius) {
-                effective
-            } else {
-                descriptor.maxRadius
-            }
-            Descriptor(descriptor.level, descriptor.minRadius, clamped)
-        }
-        var spread = active.first().maxRadius
-        for (descriptor in active.drop(1)) {
-            if (descriptor.level != 0) spread = min(spread, descriptor.minRadius)
-        }
+        val active = descriptors.filter { it.maxRadius >= it.minRadius }
+        val spreadLimit = min(ceil(maxRadius), MAX_SPREAD_FILTER_RADIUS) *
+            min(renderedLongEdge.toFloat() / SPLAT_TRANSITION_END, 1f)
+        val spread = min(spreadLimit, min(active.first().maxRadius, active.getOrNull(1)?.minRadius ?: effective))
         domains = active.mapIndexed { index, descriptor ->
-            val rise = if (index == 0) descriptor.minRadius else active[index - 1].maxRadius
-            val fall = if (index == active.lastIndex) descriptor.maxRadius else active[index + 1].minRadius
-            val minFull = descriptor.minRadius / radiusScale
+            val rise = active.getOrNull(index - 1)?.maxRadius ?: descriptor.minRadius
+            val fall = active.getOrNull(index + 1)?.minRadius ?: descriptor.maxRadius
             LensBlurSplatDomain(
                 level = descriptor.level,
                 minRadius = descriptor.minRadius,
                 maxRadius = descriptor.maxRadius,
                 tent = LensBlurTent(descriptor.minRadius, rise, fall, descriptor.maxRadius),
-                cocSpreadRadius = if (minFull <= 10f) spread / (1 shl descriptor.level) else 0f,
+                cocSpreadRadius = if (descriptor.minRadius <= MAX_SPREAD_DOMAIN_START) {
+                    spread / (1 shl descriptor.level)
+                } else {
+                    0f
+                },
             )
         }
         val s = radiusScale
@@ -481,11 +476,12 @@ internal class LensBlurLayout(
         const val BAND_COUNT = 3
         const val MAX_RADIUS_BIN = 300
 
-        /** Largest scatter radius of a bounded splat domain, in that domain's pixels. */
-        private const val SPLAT_DOMAIN_RADIUS = 16f
-        /** Working-pixel radius range over which adjacent domains cross-fade. */
+        private const val SPLAT_TRANSITION_START = 2016
+        private const val SPLAT_TRANSITION_END = 4032
+        private const val SPLAT_MINIMUM_BOUNDARY = 8f
         private const val SPLAT_DOMAIN_OVERLAP = 2f
-        private const val SPLAT_LEVELS = 3
+        private const val MAX_SPREAD_FILTER_RADIUS = 4f
+        private const val MAX_SPREAD_DOMAIN_START = 10f
     }
 
     /** `Process_32` uses (floor(a), ceil(d)] for band selection, including bin zero when a floors to zero. */

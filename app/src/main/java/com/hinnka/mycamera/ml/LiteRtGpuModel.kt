@@ -88,7 +88,7 @@ internal class LiteRtGpuModel private constructor(
          * [precision] is part of the compiled program, so callers must use a cache name
          * that is distinct per precision.
          */
-        private fun gpuOptions(
+        internal fun gpuOptions(
             cache: MlDelegateCache?,
             precision: CompiledModel.GpuOptions.Precision,
         ): CompiledModel.Options {
