@@ -205,9 +205,15 @@ internal object DepthBokehSubject {
                 val area = collect(start, label, split)
                 val areaFraction = area.toDouble() / values.size
                 if (area < minimumArea || areaFraction > MAX_SUBJECT_FRACTION) continue
-                val score = scoreComponent(label, area, areaFraction)
+                val componentScore = scoreComponent(label, area)
+                if (componentScore <= bestScore) continue
+                val candidate = connectedSelection(FloatArray(area) { values[queue[it]] })
+                // A wide component can join separate surfaces. The pixels outside the
+                // usable focus range should not make that component a stronger candidate.
+                val score = if (candidate.focus == candidate.subject) componentScore else
+                    minOf(componentScore, scoreComponent(label, area, candidate.focus))
                 if (score > bestScore) {
-                    selection = connectedSelection(FloatArray(area) { values[queue[it]] })
+                    selection = candidate
                     if (prior != null) {
                         prior.fill(0f)
                         for (index in 0 until area) prior[queue[index]] = 1f
@@ -239,12 +245,15 @@ internal object DepthBokehSubject {
             return size
         }
 
-        private fun scoreComponent(label: Int, area: Int, areaFraction: Double): Float {
+        private fun scoreComponent(label: Int, area: Int, focus: Range? = null): Float {
+            var supportedArea = 0
             var imageEdges = 0
             var boundaryEdges = 0
             var strongEdges = 0
             for (i in 0 until area) {
                 val pixel = queue[i]
+                if (!isCandidatePixel(pixel, label, focus)) continue
+                supportedArea++
                 val x = pixel % width
                 val y = pixel / width
                 for (edge in EDGE_X.indices) {
@@ -257,25 +266,31 @@ internal object DepthBokehSubject {
                         continue
                     }
                     val neighbor = ny * width + nx
-                    if (labels[neighbor] == label) continue
+                    if (isCandidatePixel(neighbor, label, focus)) continue
                     boundaryEdges++
                     // Only transitions to farther surfaces support a foreground subject.
                     if (values[neighbor] >= values[pixel]) continue
                     val inside = pixelAt(x - dx * (boundaryReach - 1), y - dy * (boundaryReach - 1))
                     val outside = pixelAt(x + dx * boundaryReach, y + dy * boundaryReach)
-                    val near = if (labels[inside] == label) values[inside] else values[pixel]
-                    val far = if (labels[outside] != label) values[outside] else values[neighbor]
+                    val near = if (isCandidatePixel(inside, label, focus)) values[inside] else values[pixel]
+                    val far = if (!isCandidatePixel(outside, label, focus)) values[outside] else values[neighbor]
                     if (near - far >= MIN_BOUNDARY_STEP) strongEdges++
                 }
             }
-            if (boundaryEdges == 0 || strongEdges < maxOf(4f, 0.35f * sqrt(area.toFloat()))) return 0f
+            if (supportedArea < minimumArea || boundaryEdges == 0 ||
+                strongEdges < maxOf(4f, 0.35f * sqrt(supportedArea.toFloat()))
+            ) return 0f
             val boundarySupport = strongEdges.toFloat() / boundaryEdges
             val borderFraction = imageEdges.toFloat() / (imageEdges + boundaryEdges)
             if (boundarySupport < MIN_STRONG_BOUNDARY_FRACTION ||
-                areaFraction < SMALL_SUBJECT_FRACTION && borderFraction > SMALL_SUBJECT_BORDER_FRACTION
+                supportedArea.toDouble() / values.size < SMALL_SUBJECT_FRACTION &&
+                borderFraction > SMALL_SUBJECT_BORDER_FRACTION
             ) return 0f
-            return area * boundarySupport * (1f - 0.35f * borderFraction)
+            return supportedArea * boundarySupport * (1f - 0.35f * borderFraction)
         }
+
+        private fun isCandidatePixel(pixel: Int, label: Int, focus: Range?): Boolean =
+            labels[pixel] == label && (focus == null || values[pixel] in focus.minDisparity..focus.maxDisparity)
 
         private fun pixelAt(x: Int, y: Int): Int =
             y.coerceIn(0, height - 1) * width + x.coerceIn(0, width - 1)

@@ -642,7 +642,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         focusPointY = focusPointY,
                     ).keepLegacyBokehCache(metadata)
                     val cacheHit = GalleryManager.getCachedBokehFile(
-                        context, photoData.id, requested, includeEdit = true, requireCurrentModel = true,
+                        context, photoData.id, requested, includeEdit = true, requireCurrentRender = true,
                     ) != null
                     PLog.d(TAG, "Bokeh edit cache lookup: model=$depthModel photo=${photoData.id} hit=$cacheHit " +
                         "dispatch=${lookupStartedAt - requestedAt}ms lookup=${SystemClock.elapsedRealtime() - lookupStartedAt}ms")
@@ -717,7 +717,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         bokehChanged: Boolean,
     ) {
         val missingBokeh = (metadata.computationalAperture ?: 0f) > 0f &&
-            GalleryManager.getCachedBokehFile(context, photoId, metadata, requireCurrentModel = true) == null
+            GalleryManager.getCachedBokehFile(context, photoId, metadata, requireCurrentRender = true) == null
         if (bokehChanged || missingBokeh) refreshBokehRendition(context, photoId, metadata)
     }
 

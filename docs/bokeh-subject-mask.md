@@ -20,7 +20,7 @@
 
 应用使用 BlazeFace 检出的人脸位置构造 Vakunov 引导。Vakunov 接收 `256×256` 四通道张量，包括 RGB 和脸部热图，并向精修模型提供软蒙版。有脸部定位时，语义引导失败后使用深度图生成的粗蒙版。图像有效区域内存在 `alpha ≥ 0.5` 作为蒙版检出条件。通过验收的精修 alpha 量化为 8 位，并用线性插值映射到原图。 [PortraitSegmentationEstimator.kt](../app/src/main/java/com/hinnka/mycamera/ml/PortraitSegmentationEstimator.kt)
 
-未检出人脸时，应用跳过 Vakunov 和 portrait matte，直接用所选深度模型的结果确定焦段并渲染虚化。连通前景跨越较宽深度时，自动对焦从最多 0.5 宽的视差窗口中选择样本最多的一段，再对焦段端点量化。 [SharedPortraitMatteEstimator.kt](../app/src/main/java/com/hinnka/mycamera/ml/SharedPortraitMatteEstimator.kt) · [DepthBokehSubject.kt](../app/src/main/java/com/hinnka/mycamera/processor/DepthBokehSubject.kt)
+未检出人脸时，应用跳过 Vakunov 和 portrait matte，直接用所选深度模型的结果确定焦段并渲染虚化。连通前景跨越较宽深度时，自动对焦从最多 0.5 宽的视差窗口中选择样本最多的一段。候选评分按该焦段内的面积和深度边界重新计算，再对最终焦段端点量化。 [SharedPortraitMatteEstimator.kt](../app/src/main/java/com/hinnka/mycamera/ml/SharedPortraitMatteEstimator.kt) · [DepthBokehSubject.kt](../app/src/main/java/com/hinnka/mycamera/processor/DepthBokehSubject.kt)
 
 Portrait matte 优先尝试 LiteRT FP32 GPU，GPU 加载、编译或推理失败时用 CPU/XNNPACK 完成同一轮。首轮检出后优先扩大整主体裁切，近景构图中则可在已检出主体的头部做局部精修。二次推理在裁切区域内重新取得语义引导，缺少局部语义引导时使用整图精修蒙版。验收覆盖主体一致性及人工裁切边界。合格的局部蒙版以原生分辨率采样，并在人工裁切边缘与全图蒙版平滑合并。代表主体深度按全图蒙版估计。 [GPU 模型](../app/src/main/java/com/hinnka/mycamera/ml/PortraitMatteGpuModel.kt) · [裁切规划](../app/src/main/java/com/hinnka/mycamera/ml/PortraitMatteRefinement.kt)
 

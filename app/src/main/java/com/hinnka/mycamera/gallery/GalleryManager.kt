@@ -804,10 +804,14 @@ object GalleryManager {
             "${focusPointX?.toBits()}|${focusPointY?.toBits()}|$hasAiDenoisedBase"
     }
 
-    private fun bokehRenderKey(metadata: MediaMetadata): String {
-        val key = bokehSettingsKey(metadata)
+    private val MediaMetadata.usesAutomaticBokehFocus: Boolean
+        get() = focusPointX?.isFinite() != true || focusPointY?.isFinite() != true
+
+    private fun bokehRenderKey(metadata: MediaMetadata, includeFocusVersion: Boolean = true): String = buildString {
+        append(bokehSettingsKey(metadata))
         val model = metadata.bokehDepthModel
-        return if (model == DepthModel.APPLE_DEPTH_PRO_2) "$key|${model.modelId}" else key
+        if (model == DepthModel.APPLE_DEPTH_PRO_2) append('|').append(model.modelId)
+        if (includeFocusVersion && metadata.usesAutomaticBokehFocus) append("|auto-v2")
     }
 
     private fun readBokehRenderKey(file: File): String? = try {
@@ -821,7 +825,7 @@ object GalleryManager {
         photoId: String,
         metadata: MediaMetadata,
         includeEdit: Boolean = false,
-        requireCurrentModel: Boolean = false,
+        requireCurrentRender: Boolean = false,
     ): File? {
         if ((metadata.computationalAperture ?: 0f) <= 0f) return null
         val key = bokehRenderKey(metadata)
@@ -837,12 +841,18 @@ object GalleryManager {
         val committed = getBokehFile(context, photoId, metadata.bokehDepthModel)
         if (!committed.isFile || committed.lastModified() < sourceModifiedAt) return null
         val committedKey = readBokehRenderKey(committed)
+        if (committedKey == key) return committed
         // Rows written before model selection can still use their original DA3 rendition.
-        val legacyDa3 = committedKey == null && metadata.computationalDepthModel == null
-        // Saved renditions from the previous Depth Pro 2 export remain readable.
-        val legacyDepthPro2 = !requireCurrentModel && metadata.bokehDepthModel == DepthModel.APPLE_DEPTH_PRO_2 &&
+        val legacyDa3 = committedKey == null && metadata.computationalDepthModel == null &&
+            (!requireCurrentRender || !metadata.usesAutomaticBokehFocus)
+        if (legacyDa3) return committed
+        if (requireCurrentRender) return null
+        // Keep committed JPEGs readable after model and automatic focus updates.
+        val legacyDepthPro2 = metadata.bokehDepthModel == DepthModel.APPLE_DEPTH_PRO_2 &&
             committedKey == bokehSettingsKey(metadata)
-        return committed.takeIf { committedKey == key || legacyDa3 || legacyDepthPro2 }
+        val legacyFocus = metadata.usesAutomaticBokehFocus &&
+            committedKey == bokehRenderKey(metadata, includeFocusVersion = false)
+        return committed.takeIf { legacyDepthPro2 || legacyFocus }
     }
 
     internal fun denoiseSourceName(file: File): String = when (file.name) {
