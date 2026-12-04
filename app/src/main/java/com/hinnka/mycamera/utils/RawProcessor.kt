@@ -153,6 +153,7 @@ object RawProcessor {
             frameCount = 1,
             mgcSharpenTuningSnr = baseMetadata.mgcSharpenTuningSnr,
             mgcSharpenAttenuationScale = baseMetadata.mgcSharpenAttenuationScale,
+            photonImagingTuning = baseMetadata.photonImagingTuning,
             rotation = rotation,
             profileGainTableMap = profilePreparation.profileGainTableMap,
         )

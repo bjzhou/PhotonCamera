@@ -22,6 +22,7 @@ import androidx.core.graphics.createBitmap
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.data.ContentRepository
+import com.hinnka.mycamera.data.RawTuningImagingCodec
 import com.hinnka.mycamera.hdr.RawGainmapMath
 import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
 import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
@@ -35,8 +36,6 @@ import com.hinnka.mycamera.processor.GpuBayerSource
 import com.hinnka.mycamera.processor.GpuLinearRgbSource
 import com.hinnka.mycamera.processor.GpuLinearRgbStorage
 import com.hinnka.mycamera.processor.GpuStackCompletionTimeline
-import com.hinnka.mycamera.processor.MgcSpatialMergeTuning
-import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
 import com.hinnka.mycamera.processor.PhotonStackDenoiseNoiseSource
 import com.hinnka.mycamera.processor.RawStackResult
 import com.hinnka.mycamera.processor.RawStackRuntimeDebug
@@ -245,6 +244,7 @@ class RawDemosaicProcessor {
             sceneHasFace = baseMetadata?.sceneHasFace ?: false,
             faceRects = baseMetadata?.faceRects ?: emptyList(),
             photonSensorSizeGroup = baseMetadata?.photonSensorSizeGroup,
+            photonImagingTuning = baseMetadata?.photonImagingTuning,
         )
     }
 
@@ -981,11 +981,6 @@ class RawDemosaicProcessor {
             )
             return@withContext null
         }
-        if (applyDefaultDenoise && !MgcFullResolutionDenoise.ensureInitialized(context)) {
-            PLog.e(TAG, "MGC $mode denoise tuning is unavailable")
-            return@withContext null
-        }
-
         DngCaptureDiagnostics.recordCurrentGl()
 
         val hasLensShading = hasValidLensShadingMap(metadata)
@@ -1289,15 +1284,11 @@ class RawDemosaicProcessor {
                 }.onFailure { error ->
                     PLog.w(TAG, "MGC $mode could not measure merged noise", error)
                 }.getOrNull()
-                val profile = PhotonCoreImagingTuning.forSensorSizeGroup(defaultDenoiseMetadata.photonSensorSizeGroup)
+                val profile = defaultDenoiseMetadata.resolvedPhotonImagingTuning
                 val usesObservedNoise =
                     profile.noiseModel.stackDenoiseNoiseSource ==
                         PhotonStackDenoiseNoiseSource.OBSERVED && observedStackNoise != null
                 noiseModel = if (usesObservedNoise) "observed" else "metadata"
-                val fallbackTuningSnr = MgcSpatialMergeTuning.mergedSnr(
-                    referenceSnr = metadata.mgcSharpenTuningSnr ?: 0f,
-                    frameCount = metadata.frameCount,
-                )
                 val denoiseConfig = timing.measure("noiseConfig") {
                     checkNotNull(
                         MgcFullResolutionDenoise.prepareRawGpuDenoiseConfig(
@@ -1308,7 +1299,7 @@ class RawDemosaicProcessor {
                             sourceIsBayer = isBayerInput,
                             preparedYuvNoiseModel = preparedTransfer,
                             applyLensShadingToDenoiseStrength = applyLscStrength,
-                            tuningSnr = fallbackTuningSnr,
+                            tuningSnr = propagatedSnr,
                             pass = defaultDenoisePass,
                             lumaStrengthScale = resolvedLumaStrength,
                             chromaStrengthScale = resolvedChromaStrength,
@@ -1318,7 +1309,11 @@ class RawDemosaicProcessor {
                 }
                 DngCaptureDiagnostics.put("denoise.measureMoire", denoiseConfig.measureMoireEnabled)
                 DngCaptureDiagnostics.put("denoise.propagatedSnr", propagatedSnr)
-                DngCaptureDiagnostics.put("denoise.tuningSnr", observedStackNoise?.snr ?: fallbackTuningSnr)
+                DngCaptureDiagnostics.put("denoise.tuningSnr", observedStackNoise?.snr ?: propagatedSnr)
+                DngCaptureDiagnostics.put(
+                    "denoise.filterNoiseVarianceScale",
+                    profile.denoise.rawMax.filterNoiseVarianceScale,
+                )
                 if (observedStackNoise != null) {
                     DngCaptureDiagnostics.put("denoise.observedSnr", observedStackNoise.snr)
                     DngCaptureDiagnostics.put("denoise.observedTiles", observedStackNoise.tileCount)
@@ -2640,9 +2635,21 @@ class RawDemosaicProcessor {
                     mgcSharpenTuningSnr = mgcTuningSnr.sharpen ?: source.mgcSharpenTuningSnr,
                     mgcDenoiseTuningSnr = mgcTuningSnr.denoise ?: source.mgcDenoiseTuningSnr,
                     photonSensorSizeGroup = mgcTuningSnr.photonSensorSizeGroup ?: source.photonSensorSizeGroup,
+                    mgcSharpenAttenuationScale =
+                        source.mgcSharpenAttenuationScale ?: mgcTuningSnr.sharpenAttenuationScale,
+                    photonImagingTuning = source.photonImagingTuning
+                        ?: mgcTuningSnr.imagingTuningJson?.let { json ->
+                            runCatching { RawTuningImagingCodec.parse(json) }
+                                .onFailure { error -> PLog.w(TAG, "Invalid saved RAW imaging tuning", error) }
+                                .getOrNull()
+                        },
                 )
             }
-            PLog.i(TAG, "MGC capture tuning restored $mgcTuningSnr")
+            PLog.i(
+                TAG,
+                "MGC capture tuning restored sharpenSnr=${mgcTuningSnr.sharpen} " +
+                    "denoiseSnr=${mgcTuningSnr.denoise} imagingSnapshot=${actualMetadata?.photonImagingTuning != null}",
+            )
         }
         if (dngFile != null) onMetadata?.invoke(requireNotNull(actualMetadata))
 
@@ -2650,7 +2657,7 @@ class RawDemosaicProcessor {
         // model in its DNG, already reduced by sum(w^2)/sum(w)^2 and built from the profile
         // selected at capture. A single-frame profile would overstate its variance by about
         // the effective frame count, so the selection applies to single-frame sources only.
-        if (mgcTuningSnr == null) {
+        if (mgcTuningSnr?.isMergedCapture != true) {
             actualMetadata = actualMetadata?.withNoiseProfileSelection(
                 ContentRepository.getInstance(context.applicationContext)
                     .rawNoiseProfileManager
@@ -5249,10 +5256,6 @@ class RawDemosaicProcessor {
             )
             return sourceTextureId
         }
-        check(MgcFullResolutionDenoise.ensureInitialized(context)) {
-            "MGC denoise tuning is unavailable"
-        }
-
         val useLscStrength = hasValidLensShadingMap(metadata)
         val denoiseStartNs = System.nanoTime()
         val denoiseConfig = checkNotNull(
@@ -7519,8 +7522,11 @@ class RawDemosaicProcessor {
         ) }
         // V25 EstimateSnr (0x5EDD674): absent mean and unapplied gain use 0.18.
         // Photon does not carry MGC's unapplied gain; do not substitute display EV.
-        val noiseTuning = PhotonCoreImagingTuning.forSensorSizeGroup(photonSensorSizeGroup).noiseModel
-        val signal = measuredSignal ?: noiseTuning.missingReferenceSignal
+        val signal = measuredSignal ?: if (needsSingleFrameDenoiseSnr) {
+            SingleImageDenoiseTuning.MISSING_REFERENCE_SIGNAL
+        } else {
+            resolvedPhotonImagingTuning.noiseModel.missingReferenceSignal
+        }
         val signalElapsedMs = (System.nanoTime() - signalStartNs) / 1_000_000L
         // The same model MGC denoise consumes.
         val noiseModel = MgcFullResolutionDenoise.resolveCanonicalBayerNoise(this)
@@ -7632,7 +7638,7 @@ class RawDemosaicProcessor {
             snr = snr,
             curveStrength = curveStrength,
             haloSuppression = haloSuppression,
-            tuning = PhotonCoreImagingTuning.forSensorSizeGroup(metadata.photonSensorSizeGroup).sharpen,
+            tuning = metadata.resolvedPhotonImagingTuning.sharpen,
         )
     }
 

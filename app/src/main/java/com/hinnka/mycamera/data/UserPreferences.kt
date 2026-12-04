@@ -237,19 +237,38 @@ class UserPreferences internal constructor(
         p[K.RAW_BASELINE_LUT_CONFIGURED_KEY] ?: p.contains(K.RAW_BASELINE_LUT_ID_KEY)
     }) { p, v -> p[K.RAW_BASELINE_LUT_CONFIGURED_KEY] = v }
     var rawDcpIdsByLens: Map<String, String?> by stored({ p -> parseNullableStringMap(p[K.RAW_DCP_IDS_BY_LENS_KEY]) }) { p, v ->
-        p.put(K.RAW_DCP_IDS_BY_LENS_KEY, CameraPreset.normalizeRawDcpIdsByLens(v).takeIf { it.isNotEmpty() }?.let(::serializeNullableStringMap))
+        val remapped = v.remapIszLensKeys(iszLensIdAliases.legacyIszIdRemaps())
+        p.put(K.RAW_DCP_IDS_BY_LENS_KEY, CameraPreset.normalizeRawDcpIdsByLens(remapped).takeIf { it.isNotEmpty() }
+            ?.let(::serializeNullableStringMap))
     }
-    var rawNoiseProfileId: String by stored({ p ->
-        p[K.RAW_NOISE_PROFILE_ID_KEY]?.takeIf { it.isNotBlank() } ?: RawNoiseProfileManager.DEFAULT_PROFILE_ID
-    }) { p, v -> p[K.RAW_NOISE_PROFILE_ID_KEY] = v.takeIf { it.isNotBlank() } ?: RawNoiseProfileManager.DEFAULT_PROFILE_ID }
-    var rawNoiseProfileIdsByLens: Map<String, String> by stored({ p ->
-        normalizeNoiseProfileIdsByLens(parseNullableStringMap(p[K.RAW_NOISE_PROFILE_IDS_BY_LENS_KEY]))
+    internal var rawTuningConfiguration: RawTuningConfiguration by stored({ p ->
+        p[K.RAW_TUNING_CONFIGURATION]?.let(RawTuningConfiguration::parseStored)
+            ?: migrateLegacyRawTuning(p)
     }) { p, v ->
-        p.put(
-            K.RAW_NOISE_PROFILE_IDS_BY_LENS_KEY,
-            normalizeNoiseProfileIdsByLens(v).toSortedMap().takeIf { it.isNotEmpty() }?.let(::serializeNullableStringMap),
-        )
+        p[K.RAW_TUNING_CONFIGURATION] = v.remapLensIds(iszLensIdAliases.legacyIszIdRemaps()).toJson()
     }
+
+    var rawNoiseProfileId: String
+        get() = rawTuningConfiguration.settingsForLens(null).rawNoiseProfileId
+        set(value) {
+            rawTuningConfiguration = rawTuningConfiguration.edit(null) {
+                it.copy(rawNoiseProfileId = value.rawTuningIdentifierOrNull() ?: RawNoiseProfileManager.DEFAULT_PROFILE_ID)
+            }
+        }
+
+    var rawNoiseProfileIdsByLens: Map<String, String>
+        get() = rawTuningConfiguration.lenses.mapNotNull { (cameraId, settings) ->
+            settings.rawNoiseProfileId?.let { cameraId to it }
+        }.toMap()
+        set(value) {
+            val configuration = rawTuningConfiguration
+            val ids = normalizeNoiseProfileIdsByLens(value)
+            rawTuningConfiguration = (configuration.lenses.keys + ids.keys).fold(configuration) { current, cameraId ->
+                val profileId = ids[cameraId]
+                if (current.lenses[cameraId]?.rawNoiseProfileId == profileId) current
+                else current.edit(cameraId) { it.copy(rawNoiseProfileId = profileId) }
+            }
+        }
     val rawHncsProfileId: String? get() = HncsProfileManager.DEFAULT_PROFILE_ID
     val rawHncsRenderIntent: HncsRenderIntent get() = HncsRenderIntent.Standard
     var rawHncsFilmCurveMode: HncsFilmCurveMode by stored({ p ->
@@ -323,33 +342,24 @@ class UserPreferences internal constructor(
     var rawCfaCorrectionModes: Map<String, String> by stored({ p -> parseMapString(p[K.RAW_CFA_CORRECTION_MODES_KEY]) }) { p, v ->
         p[K.RAW_CFA_CORRECTION_MODES_KEY] = serializeMapString(v)
     }
-    var rawMaxSharpening: Float by stored({ p ->
-        RawSharpeningDefaults.normalize(p[K.RAW_MAX_SHARPENING_KEY] ?: RawSharpeningDefaults.DEFAULT_STRENGTH)
-    }) { p, v -> p[K.RAW_MAX_SHARPENING_KEY] = RawSharpeningDefaults.normalize(v) }
-    var rawMaxNoiseReduction: Float by stored({ p ->
-        RawDenoiseDefaults.normalize(p[K.RAW_MAX_NOISE_REDUCTION_KEY] ?: RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH)
-    }) { p, v -> p[K.RAW_MAX_NOISE_REDUCTION_KEY] = RawDenoiseDefaults.normalize(v) }
-    var rawMaxChromaNoiseReduction: Float by stored({ p ->
-        RawDenoiseDefaults.normalize(p[K.RAW_MAX_CHROMA_NOISE_REDUCTION_KEY] ?: RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH)
-    }) { p, v -> p[K.RAW_MAX_CHROMA_NOISE_REDUCTION_KEY] = RawDenoiseDefaults.normalize(v) }
-    var ultraHighResolutionSharpening: Float by KeyField(
-        K.ULTRA_HIGH_RESOLUTION_SHARPENING,
-        RawSharpeningDefaults.DEFAULT_STRENGTH,
-        RawSharpeningDefaults::normalize,
-        RawSharpeningDefaults::normalize,
-    )
-    var ultraHighResolutionNoiseReduction: Float by KeyField(
-        K.ULTRA_HIGH_RESOLUTION_NOISE_REDUCTION,
-        RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH,
-        RawDenoiseDefaults::normalize,
-        RawDenoiseDefaults::normalize,
-    )
-    var ultraHighResolutionChromaNoiseReduction: Float by KeyField(
-        K.ULTRA_HIGH_RESOLUTION_CHROMA_NOISE_REDUCTION,
-        RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH,
-        RawDenoiseDefaults::normalize,
-        RawDenoiseDefaults::normalize,
-    )
+    var rawMaxSharpening: Float by commonRawTuning(RawTuningSettings::rawMaxSharpening) { value ->
+        copy(rawMaxSharpening = RawSharpeningDefaults.normalize(value))
+    }
+    var rawMaxNoiseReduction: Float by commonRawTuning(RawTuningSettings::rawMaxNoiseReduction) { value ->
+        copy(rawMaxNoiseReduction = RawDenoiseDefaults.normalize(value))
+    }
+    var rawMaxChromaNoiseReduction: Float by commonRawTuning(RawTuningSettings::rawMaxChromaNoiseReduction) { value ->
+        copy(rawMaxChromaNoiseReduction = RawDenoiseDefaults.normalize(value))
+    }
+    var ultraHighResolutionSharpening: Float by commonRawTuning(RawTuningSettings::ultraHighResolutionSharpening) { value ->
+        copy(ultraHighResolutionSharpening = RawSharpeningDefaults.normalize(value))
+    }
+    var ultraHighResolutionNoiseReduction: Float by commonRawTuning(RawTuningSettings::ultraHighResolutionNoiseReduction) { value ->
+        copy(ultraHighResolutionNoiseReduction = RawDenoiseDefaults.normalize(value))
+    }
+    var ultraHighResolutionChromaNoiseReduction: Float by commonRawTuning(RawTuningSettings::ultraHighResolutionChromaNoiseReduction) { value ->
+        copy(ultraHighResolutionChromaNoiseReduction = RawDenoiseDefaults.normalize(value))
+    }
     var gridStyle: GridStyle by stored({ p -> GridStyle.fromPersistedName(p[K.GRID_STYLE]) }) { p, v -> p[K.GRID_STYLE] = v.name }
     /** Activity 窗口屏幕亮度，null 表示使用系统默认。 */
     var windowScreenBrightness: Float? by stored({ p -> p[K.WINDOW_SCREEN_BRIGHTNESS]?.coerceIn(0f, 1f) }) { p, v ->
@@ -452,32 +462,26 @@ class UserPreferences internal constructor(
         p[K.HDR_PLUS_MERGE_MODE] = v.name
         if (!v.supportsBracketExposure) p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] = false
     }
-    /** 写入时按当前合成模式约束，并按新状态重新归一化帧数。 */
+    /** 包围曝光限制应用于当前镜头的有效帧数。 */
     var hdrPlusBracketExposureEnabled: Boolean by stored({ p ->
         hdrPlusMergeMode.supportsBracketExposure &&
             (p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] ?: MultiFrameConfig.DEFAULT_HDR_PLUS_BRACKET_EXPOSURE)
     }) { p, v ->
-        val enabled = v && hdrPlusMergeMode.supportsBracketExposure
-        p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] = enabled
-        p[K.HDR_PLUS_FRAME_COUNT] = MultiFrameConfig.normalizeHdrPlusFrameCount(
-            p[K.HDR_PLUS_FRAME_COUNT] ?: MultiFrameConfig.DEFAULT_HDR_PLUS_FRAME_COUNT,
-            bracketExposureEnabled = enabled,
+        p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] = v && hdrPlusMergeMode.supportsBracketExposure
+    }
+    var hdrPlusFrameCount: Int by stored({ _ ->
+        MultiFrameConfig.normalizeHdrPlusFrameCount(
+            rawTuningConfiguration.settingsForLens(null).hdrPlusFrameCount,
+            bracketExposureEnabled = hdrPlusBracketExposureEnabled,
         )
+    }) { _, v ->
+        rawTuningConfiguration = rawTuningConfiguration.edit(null) {
+            it.copy(hdrPlusFrameCount = MultiFrameConfig.normalizeHdrPlusFrameCount(v))
+        }
     }
-    var hdrPlusFrameCount: Int by stored({ p ->
-        p[K.HDR_PLUS_FRAME_COUNT]?.let {
-            MultiFrameConfig.normalizeHdrPlusFrameCount(it, bracketExposureEnabled = hdrPlusBracketExposureEnabled)
-        } ?: MultiFrameConfig.DEFAULT_HDR_PLUS_FRAME_COUNT
-    }) { p, v ->
-        p[K.HDR_PLUS_FRAME_COUNT] =
-            MultiFrameConfig.normalizeHdrPlusFrameCount(v, bracketExposureEnabled = hdrPlusBracketExposureEnabled)
+    var ultraHighResolutionFrameCount: Int by commonRawTuning(RawTuningSettings::ultraHighResolutionFrameCount) { value ->
+        copy(ultraHighResolutionFrameCount = MultiFrameConfig.normalizeUltraHighResolutionFrameCount(value))
     }
-    var ultraHighResolutionFrameCount: Int by KeyField(
-        K.ULTRA_HIGH_RESOLUTION_FRAME_COUNT,
-        MultiFrameConfig.DEFAULT_ULTRA_HIGH_RESOLUTION_FRAME_COUNT,
-        MultiFrameConfig::normalizeUltraHighResolutionFrameCount,
-        MultiFrameConfig::normalizeUltraHighResolutionFrameCount,
-    )
     var hdrPlusLongFrameExposureEv: Float by stored({ p ->
         MultiFrameConfig.normalizeLongFrameExposureEv(
             p[K.HDR_PLUS_LONG_FRAME_EXPOSURE_EV] ?: MultiFrameConfig.LONG_FRAME_EXPOSURE_EV.toFloat(),
@@ -641,8 +645,17 @@ class UserPreferences internal constructor(
     }
     /** 用户新增的 ISZ 虚拟镜头。 */
     var iszLensConfigs: List<IszLensConfig> by stored({ p -> IszLensConfig.deserializeList(p[K.ISZ_LENS_CONFIGS]) }) { p, v ->
-        val sanitized = v.filter { it.baseCameraId.isNotBlank() && it.iszZoomRatio >= 1f }.distinctBy { it.virtualCameraId }
+        val sanitized = v.filter { it.baseCameraId.isNotBlank() && it.iszZoomRatio.isFinite() && it.iszZoomRatio >= 1f }
+            .distinctBy { it.legacyCameraId }
         p.put(K.ISZ_LENS_CONFIGS, sanitized.takeIf { it.isNotEmpty() }?.let(IszLensConfig::serializeList))
+    }
+    /** Keeps compact IDs reserved after deletion and resolves IDs in older settings and photos. */
+    internal var iszLensIdAliases: Map<String, String> by stored({ p ->
+        parseNullableStringMap(p[K.ISZ_LENS_ID_ALIASES]).mapNotNull { (legacyId, id) ->
+            id?.let { legacyId to it }
+        }.toMap()
+    }) { p, v ->
+        p.put(K.ISZ_LENS_ID_ALIASES, v.takeIf { it.isNotEmpty() }?.let(::serializeNullableStringMap))
     }
     /** 用户选择的主摄 ID。 */
     var preferredMainCameraId: String? by stored({ p -> p[K.PREFERRED_MAIN_CAMERA_ID]?.takeIf { it.isNotBlank() } }) { p, v ->
@@ -673,8 +686,12 @@ class UserPreferences internal constructor(
     var nrLevel by int("nr_level", NoiseReductionLevel.DEFAULT, normalize = NoiseReductionLevel::normalize)
     var videoNrLevel by int("video_nr_level", NoiseReductionLevel.DEFAULT, normalize = NoiseReductionLevel::normalize)
 
-    var customPresets: List<CameraPreset> by stored({ CameraPreset.listFromJson(customPresetsJson) }) { _, v ->
-        customPresetsJson = CameraPreset.listToJson(v)
+    var customPresets: List<CameraPreset> by stored({
+        val aliases = iszLensIdAliases.legacyIszIdRemaps()
+        CameraPreset.listFromJson(customPresetsJson).map { it.remapIszPresetLensKeys(aliases) }
+    }) { _, v ->
+        val aliases = iszLensIdAliases.legacyIszIdRemaps()
+        customPresetsJson = CameraPreset.listToJson(v.map { it.remapIszPresetLensKeys(aliases) })
     }
 
     internal var presetOrder by json(PRESET_ORDER_KEY, ::readPresetOrder, ::writePresetOrder)
@@ -703,18 +720,19 @@ class UserPreferences internal constructor(
         rawCfaCorrectionModes = rawCfaCorrectionModes - cameraId
     }
 
-    fun rawDcpIdForLens(lensId: String?): String? = resolveRawDcpIdForLens(rawDcpId, rawDcpIdsByLens, lensId)
+    fun rawDcpIdForLens(lensId: String?): String? =
+        resolveRawDcpIdForLens(rawDcpId, rawDcpIdsByLens, resolveIszCameraId(lensId))
 
     fun hasRawDcpLensOverride(lensId: String?): Boolean {
-        val normalizedLensId = lensId?.takeIf { it.isNotBlank() } ?: return false
+        val normalizedLensId = resolveIszCameraId(lensId)?.takeIf { it.isNotBlank() } ?: return false
         return rawDcpIdsByLens.containsKey(normalizedLensId)
     }
 
-    fun rawNoiseProfileIdForLens(lensId: String?): String {
-        val normalizedLensId = lensId?.takeIf { it.isNotBlank() }
-            ?: return rawNoiseProfileId
-        return rawNoiseProfileIdsByLens[normalizedLensId] ?: rawNoiseProfileId
-    }
+    fun rawNoiseProfileIdForLens(lensId: String?): String =
+        rawTuningConfiguration.settingsForLens(resolveIszCameraId(lensId)).rawNoiseProfileId
+
+    private fun resolveIszCameraId(cameraId: String?): String? =
+        cameraId?.let { iszLensIdAliases.legacyIszIdRemaps()[it] ?: it }
 
     companion object {
         fun resolveRawDcpIdForLens(
@@ -818,6 +836,44 @@ private fun <T> stored(
     write: UserPreferences.(MutablePreferences, T) -> Unit,
 ): ReadWriteProperty<UserPreferences, T> = StoredField(read, write)
 
+private fun <T> commonRawTuning(
+    read: (RawTuningSettings) -> T,
+    write: RawTuningOverride.(T) -> RawTuningOverride,
+): ReadWriteProperty<UserPreferences, T> = stored({
+    read(rawTuningConfiguration.settingsForLens(null))
+}) { _, value ->
+    rawTuningConfiguration = rawTuningConfiguration.edit(null) { it.write(value) }
+}
+
+private fun migrateLegacyRawTuning(preferences: Preferences): RawTuningConfiguration {
+    val common = RawTuningConfiguration.bundled.edit(null) { defaults ->
+        defaults.copy(
+            rawNoiseProfileId = preferences[K.RAW_NOISE_PROFILE_ID_KEY].rawTuningIdentifierOrNull()
+                ?: defaults.rawNoiseProfileId,
+            hdrPlusFrameCount = preferences[K.HDR_PLUS_FRAME_COUNT]?.let { MultiFrameConfig.normalizeHdrPlusFrameCount(it) }
+                ?: defaults.hdrPlusFrameCount,
+            rawMaxNoiseReduction = preferences[K.RAW_MAX_NOISE_REDUCTION_KEY]?.let(RawDenoiseDefaults::normalize)
+                ?: defaults.rawMaxNoiseReduction,
+            rawMaxChromaNoiseReduction = preferences[K.RAW_MAX_CHROMA_NOISE_REDUCTION_KEY]?.let(RawDenoiseDefaults::normalize)
+                ?: defaults.rawMaxChromaNoiseReduction,
+            rawMaxSharpening = preferences[K.RAW_MAX_SHARPENING_KEY]?.let(RawSharpeningDefaults::normalize)
+                ?: defaults.rawMaxSharpening,
+            ultraHighResolutionFrameCount = preferences[K.ULTRA_HIGH_RESOLUTION_FRAME_COUNT]
+                ?.let(MultiFrameConfig::normalizeUltraHighResolutionFrameCount) ?: defaults.ultraHighResolutionFrameCount,
+            ultraHighResolutionNoiseReduction = preferences[K.ULTRA_HIGH_RESOLUTION_NOISE_REDUCTION]
+                ?.let(RawDenoiseDefaults::normalize) ?: defaults.ultraHighResolutionNoiseReduction,
+            ultraHighResolutionChromaNoiseReduction = preferences[K.ULTRA_HIGH_RESOLUTION_CHROMA_NOISE_REDUCTION]
+                ?.let(RawDenoiseDefaults::normalize) ?: defaults.ultraHighResolutionChromaNoiseReduction,
+            ultraHighResolutionSharpening = preferences[K.ULTRA_HIGH_RESOLUTION_SHARPENING]
+                ?.let(RawSharpeningDefaults::normalize) ?: defaults.ultraHighResolutionSharpening,
+        )
+    }
+    val ids = normalizeNoiseProfileIdsByLens(parseNullableStringMap(preferences[K.RAW_NOISE_PROFILE_IDS_BY_LENS_KEY]))
+    return ids.entries.fold(common) { config, (cameraId, id) ->
+        config.edit(cameraId) { it.copy(rawNoiseProfileId = id) }
+    }
+}
+
 /** 值为 null 时删除 key。 */
 private fun <T> MutablePreferences.put(key: Preferences.Key<T>, value: T?) {
     if (value == null) remove(key) else this[key] = value
@@ -828,10 +884,13 @@ private fun normalizeLensIds(lensIds: List<String>): List<String> =
 
 private fun normalizeNoiseProfileIdsByLens(profileIdsByLens: Map<String, String?>): Map<String, String> =
     profileIdsByLens.mapNotNull { (lensId, profileId) ->
-        val normalizedLensId = lensId.takeIf { it.isNotBlank() }
-        val normalizedProfileId = profileId?.takeIf { it.isNotBlank() }
+        val normalizedLensId = lensId.rawTuningIdentifierOrNull()
+        val normalizedProfileId = profileId.rawTuningIdentifierOrNull()
         if (normalizedLensId != null && normalizedProfileId != null) normalizedLensId to normalizedProfileId else null
     }.toMap()
+
+private fun String?.rawTuningIdentifierOrNull(): String? =
+    this?.takeIf { id -> runCatching { requireIdentifier(id) }.isSuccess }
 
 private fun <T> derived(read: UserPreferences.(Preferences) -> T): ReadOnlyProperty<UserPreferences, T> = DerivedField(read)
 
@@ -849,6 +908,7 @@ internal object PreferenceKeys {
     val RAW_DCP_IDS_BY_LENS_KEY = stringPreferencesKey("raw_dcp_ids_by_lens")
     val RAW_NOISE_PROFILE_ID_KEY = stringPreferencesKey("raw_noise_profile_id")
     val RAW_NOISE_PROFILE_IDS_BY_LENS_KEY = stringPreferencesKey("raw_noise_profile_ids_by_lens")
+    val RAW_TUNING_CONFIGURATION = stringPreferencesKey("raw_tuning_configuration")
     val RAW_HNCS_FILM_CURVE_MODE_KEY = stringPreferencesKey("raw_hncs_film_curve_mode")
     val RAW_COLOR_ENGINE_KEY = stringPreferencesKey("raw_color_engine")
     val RAW_AGX_BLACK_RELATIVE_EXPOSURE_KEY = floatPreferencesKey("raw_agx_black_relative_exposure")
@@ -941,6 +1001,7 @@ internal object PreferenceKeys {
     val CUSTOM_LENS_IDS = stringPreferencesKey("custom_lens_ids")
     val LENS_ID_BLACKLIST = stringPreferencesKey("lens_id_blacklist")
     val ISZ_LENS_CONFIGS = stringPreferencesKey("isz_lens_configs")
+    val ISZ_LENS_ID_ALIASES = stringPreferencesKey("isz_lens_id_aliases")
     val PREFERRED_MAIN_CAMERA_ID = stringPreferencesKey("preferred_main_camera_id")
     val PREFERRED_MACRO_CAMERA_ID = stringPreferencesKey("preferred_macro_camera_id")
     val LOGICAL_CAMERA_BINDING_WHITELIST = stringPreferencesKey("logical_camera_binding_whitelist")

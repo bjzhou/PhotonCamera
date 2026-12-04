@@ -1,7 +1,6 @@
 package com.hinnka.mycamera.raw
 
-import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
-import com.hinnka.mycamera.processor.photonDetailSnrNodes
+import com.hinnka.mycamera.processor.PhotonDenoisePoint
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -10,26 +9,23 @@ import org.junit.Test
 class MgcFullResolutionDenoiseTest {
     // Historical fixture for the native interpolation. RAWmax now uses a different table.
     private fun p0Points() = listOf(
-        MgcFullResolutionDenoise.TuningPoint(
-            5f, MgcFullResolutionDenoise.Tuning(
-                floatArrayOf(0.60f, 0.45f, 0.30f, 0.15f, 0.15f),
-                floatArrayOf(-1f, -1f, -1f, 0f, 0f),
-                floatArrayOf(0.05f, 0f, 0f, 0.05f, 0f),
-            ),
+        PhotonDenoisePoint(
+            5f,
+            listOf(0.60f, 0.45f, 0.30f, 0.15f, 0.15f),
+            listOf(-1f, -1f, -1f, 0f, 0f),
+            listOf(0.05f, 0f, 0f, 0.05f, 0f),
         ),
-        MgcFullResolutionDenoise.TuningPoint(
-            20f, MgcFullResolutionDenoise.Tuning(
-                floatArrayOf(0.35f, 0.20f, 0.10f, 0.50f, 0f),
-                floatArrayOf(-1f, -1f, 0f, -1f, 0f),
-                floatArrayOf(0.05f, -1f, 0f, 0f, -1f),
-            ),
+        PhotonDenoisePoint(
+            20f,
+            listOf(0.35f, 0.20f, 0.10f, 0.50f, 0f),
+            listOf(-1f, -1f, 0f, -1f, 0f),
+            listOf(0.05f, -1f, 0f, 0f, -1f),
         ),
-        MgcFullResolutionDenoise.TuningPoint(
-            40f, MgcFullResolutionDenoise.Tuning(
-                floatArrayOf(0.65f, 0.35f, 0.35f, 0.20f, 0.05f),
-                FloatArray(5),
-                floatArrayOf(0f, 0.05f, 0f, 0f, 0f),
-            ),
+        PhotonDenoisePoint(
+            40f,
+            listOf(0.65f, 0.35f, 0.35f, 0.20f, 0.05f),
+            List(5) { 0f },
+            listOf(0f, 0.05f, 0f, 0f, 0f),
         ),
     )
 
@@ -71,8 +67,9 @@ class MgcFullResolutionDenoiseTest {
             floatArrayOf(0.0375f, -0.75f, 0f, 0f, -0.75f),
             floatArrayOf(0f, 0.0375f, 0f, 0f, 0f),
         )
-        p0Points().forEachIndexed { index, point ->
-            val actual = scaleP0(point.tuning)
+        val points = p0Points()
+        points.forEachIndexed { index, point ->
+            val actual = scaleP0(MgcFullResolutionDenoise.interpolateTuning(point.snr, points))
             assertArrayEquals(expectedStrength[index], actual.strength, 1e-7f)
             assertArrayEquals(expectedRevert[index], actual.revertFactor, 0f)
             assertArrayEquals(expectedOutlier[index], actual.outlierDistance, 1e-7f)
@@ -94,7 +91,7 @@ class MgcFullResolutionDenoiseTest {
         assertArrayEquals(at(5f).strength, at(0f).strength, 0f)
         assertArrayEquals(at(40f).strength, at(60f).strength, 0f)
         // Interpolating cannot modify the stored nodes for the next frame.
-        assertArrayEquals(floatArrayOf(-1f, -1f, -1f, 0f, 0f), points[0].tuning.revertFactor, 0f)
+        assertArrayEquals(floatArrayOf(-1f, -1f, -1f, 0f, 0f), points[0].revertFactor.toFloatArray(), 0f)
     }
 
     private fun scaleP0(tuning: MgcFullResolutionDenoise.Tuning): MgcFullResolutionDenoise.Tuning =
@@ -139,20 +136,16 @@ class MgcFullResolutionDenoiseTest {
     }
 
     @Test
-    fun lumaStrengthScalesChangeOnlyFiveLevelStrengthFields() {
+    fun captureStrengthScalesOnlyStrengthFields() {
         val original = MgcFullResolutionDenoise.Tuning(
             strength = floatArrayOf(1f, 2f, 3f, 4f, 5f),
             revertFactor = floatArrayOf(6f, 7f, 8f, 9f, 10f),
             outlierDistance = floatArrayOf(11f, 12f, 13f, 14f, 15f),
         )
 
-        val patched = MgcFullResolutionDenoise.applyLumaStrengthScales(
-            tuning = original,
-            globalScale = 0.5f,
-            levelScales = floatArrayOf(2f, 2f, 2f, 2f, 3f),
-        )
+        val patched = MgcFullResolutionDenoise.applyStrengthScale(original, 0.5f)
 
-        assertArrayEquals(floatArrayOf(1f, 2f, 3f, 4f, 7.5f), patched.strength, 0f)
+        assertArrayEquals(floatArrayOf(0.5f, 1f, 1.5f, 2f, 2.5f), patched.strength, 0f)
         assertArrayEquals(original.revertFactor, patched.revertFactor, 0f)
         assertArrayEquals(original.outlierDistance, patched.outlierDistance, 0f)
     }

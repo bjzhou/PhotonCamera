@@ -1,6 +1,5 @@
 package com.hinnka.mycamera.lut
 
-import android.content.Context
 import android.opengl.GLES30
 import android.util.Half
 import com.hinnka.mycamera.processor.DenoiseStrength
@@ -58,7 +57,6 @@ internal class BitmapMgcDenoiser {
      * (EXIF/metadata), or null when unknown.
      */
     fun denoise(
-        context: Context,
         sourceTextureId: Int,
         width: Int,
         height: Int,
@@ -70,9 +68,6 @@ internal class BitmapMgcDenoiser {
         val chroma = DenoiseStrength.clamp(chromaStrength)
         if (luma <= 0f && chroma <= 0f) return sourceTextureId
         require(width > 0 && height > 0)
-        check(MgcFullResolutionDenoise.ensureInitialized(context)) {
-            "MGC denoise tuning is unavailable"
-        }
         val startNs = System.nanoTime()
         ensureFullTextures(width, height)
         val noiseModel = MgcBitmapNoiseModel.forIso(sensorIso)

@@ -28,86 +28,16 @@ enum class PhotonSensorSizeGroup {
 /** Source of truth for the RAW fusion, reconstruction, denoise and sharpening presets. */
 object PhotonCoreImagingTuning {
     const val DEFAULT_CAPTURE_NOISE_PROFILE_ID = RawNoiseProfileManager.LGV50_PROFILE_ID
-    internal val defaultSensorSizeGroup = PhotonSensorSizeGroup.MEDIUM
-    internal val defaultProfile: PhotonImagingProfile
-        get() = forSensorSizeGroup(defaultSensorSizeGroup)
-    internal val singleImageDenoiseFrequencyResponse = PhotonDenoiseFrequencyResponse()
 
-    // main (slot 0), ultrawide (slot 1), telephoto (slots 2 and 3).
-    private val largeSensor by lazy {
-        photonDetailProfile(
-            coherenceScale = 3f,
-            correlationSpectrumScale = 0.5f,
-            lumaStrengthScale = 0.16f,
-            fineChromaStrengthScale = 2f,
-            coarseChromaStrengthScale = 0.75f,
-            sharpenMainGainScale = 0.875f,
-            sharpenContrastAmount = 0.453125f,
-            middleBandHighSnrMainGain = 0.15f,
+    internal val defaultProfile by lazy {
+        PhotonImagingProfile(
+            sabreKernel = PhotonSabreKernelTuning(),
+            sabreResolve = PhotonSabreResolveTuning(),
+            noiseModel = PhotonNoiseModelTuning(stackDenoiseNoiseSource = PhotonStackDenoiseNoiseSource.PROPAGATED),
+            denoise = PhotonDenoiseTuning(rawMax = photonRawMaxDenoise()),
+            sharpen = photonSharpenTuning(),
         )
     }
-    private val mediumSensor by lazy {
-        photonDetailProfile(
-            coherenceScale = 3f,
-            correlationSpectrumScale = 1.125f,
-            lumaStrengthScale = 0.21f,
-            fineChromaStrengthScale = 8f,
-            coarseChromaStrengthScale = 3f,
-            sharpenMainGainScale = 1.125f,
-            sharpenContrastAmount = 0.40625f,
-            middleBandHighSnrMainGain = 0.25f,
-        )
-    }
-    private val smallSensor by lazy {
-        photonDetailProfile(
-            coherenceScale = 0.05f,
-            correlationSpectrumScale = 1f,
-            lumaStrengthScale = 0.26f,
-            fineChromaStrengthScale = 3f,
-            coarseChromaStrengthScale = 1f,
-            sharpenMainGainScale = 1.375f,
-            sharpenContrastAmount = 0.453125f,
-            middleBandHighSnrMainGain = 0.20f,
-        )
-    }
-
-    internal fun forSensorSizeGroup(group: PhotonSensorSizeGroup?): PhotonImagingProfile = when (group ?: defaultSensorSizeGroup) {
-        PhotonSensorSizeGroup.LARGE -> largeSensor
-        PhotonSensorSizeGroup.MEDIUM -> mediumSensor
-        PhotonSensorSizeGroup.SMALL -> smallSensor
-    }
-
-    private fun photonDetailProfile(
-        coherenceScale: Float,
-        correlationSpectrumScale: Float,
-        lumaStrengthScale: Float,
-        fineChromaStrengthScale: Float,
-        coarseChromaStrengthScale: Float,
-        sharpenMainGainScale: Float,
-        sharpenContrastAmount: Float,
-        middleBandHighSnrMainGain: Float,
-    ): PhotonImagingProfile = PhotonImagingProfile(
-        sabreKernel = PhotonSabreKernelTuning(
-            weakTextureBroadeningThreshold = -31f,
-            // The source patches the value of a single-node curve, so its SNR has no effect.
-            coherenceScaleByEffectiveSnr = listOf(16f to coherenceScale),
-        ),
-        sabreResolve = PhotonSabreResolveTuning(),
-        noiseModel = PhotonNoiseModelTuning(
-            stackDenoiseNoiseSource = PhotonStackDenoiseNoiseSource.PROPAGATED,
-            sabreCorrelationSpectrumScale = correlationSpectrumScale,
-            sabreMergedVarianceLowerNodeWeight = 2f,
-        ),
-        denoise = PhotonDenoiseTuning(
-            rawMax = photonRawMaxDenoise(lumaStrengthScale, fineChromaStrengthScale, coarseChromaStrengthScale),
-            lumaStrengthScale = PhotonPyramidScales.uniform(0.3125f),
-            lumaReconstructionBlendScale = PhotonPyramidScales.uniform(0.125f),
-            lumaOutlierDistanceScale = PhotonPyramidScales.uniform(0.8125f),
-            chromaStrengthScale = PhotonPyramidScales.uniform(0.125f),
-            frequencyResponse = PhotonDenoiseFrequencyResponse(responseOffset = 0f),
-        ),
-        sharpen = photonSharpenTuning(sharpenMainGainScale, sharpenContrastAmount, middleBandHighSnrMainGain),
-    )
 }
 
 data class PhotonImagingProfile(
@@ -153,85 +83,38 @@ data class PhotonNoiseModelTuning(
     )
 }
 
-/** Absolute kernel parameters ordered by [photonDetailSnrNodes], fine to coarse within each row. */
-data class PhotonRawMaxDenoiseTuning(
-    val sabreLuma: List<PhotonLumaDenoiseLevels>,
-    val spatialLuma: List<PhotonLumaDenoiseLevels>,
-    val chroma: List<PhotonChromaDenoiseLevels>,
+/** A native denoise curve sample with pyramid bands ordered from fine to coarse. */
+data class PhotonDenoisePoint(
+    val snr: Float,
+    val strength: List<Float>,
+    val revertFactor: List<Float>,
+    val outlierDistance: List<Float>,
 ) {
     init {
-        require(listOf(sabreLuma, spatialLuma, chroma).all { it.size == photonDetailSnrNodes.size })
+        require(snr.isFinite() && snr >= 0f)
+        require(listOf(strength, revertFactor, outlierDistance).all { bands ->
+            bands.size == 5 && bands.all(Float::isFinite)
+        })
+        require(strength.all { it >= 0f })
     }
 }
 
-data class PhotonLumaDenoiseLevels(
-    val strength: PhotonPyramidScales,
-    val reconstructionBlend: PhotonPyramidScales,
-    val outlierDistance: PhotonPyramidScales,
-)
-
-data class PhotonChromaDenoiseLevels(
-    val strength: PhotonPyramidScales,
-    val outlierThreshold: PhotonPyramidScales,
-)
-
-private fun photonRawMaxDenoise(
-    lumaStrengthScale: Float,
-    fineChromaStrengthScale: Float,
-    coarseChromaStrengthScale: Float,
-): PhotonRawMaxDenoiseTuning {
-    // Sabre luma at SNR 5 / 20 / 40, resampled onto photonDetailSnrNodes.
-    val lowSabreStrength = PhotonPyramidScales.uniform(0.05f)
-    val sabreStrength = listOf(
-        lowSabreStrength,
-        PhotonPyramidScales(0.54f, 0.44f, 0.46f, 0.78f, 0.61f),
-        PhotonPyramidScales(1.8466667f, 1.48f, 1.5533333f, 2.7266667f, 2.1033332f),
-        PhotonPyramidScales(1.03f, 0.83f, 0.87f, 1.51f, 1.17f),
-        lowSabreStrength,
-        lowSabreStrength,
-    )
-    // Default spatial luma resampled onto the same six nodes.
-    val highSpatialStrength = PhotonPyramidScales(1.454f, 0.89f, 0.36f, 0.4f, 0.28f)
-    val spatialStrength = listOf(
-        PhotonPyramidScales(1.5f, 1.32f, 0.71f, 0.6f, 0.8f),
-        PhotonPyramidScales(1.384f, 1.221f, 0.704f, 0.576f, 0.752f),
-        PhotonPyramidScales(1.0746667f, 0.957f, 0.688f, 0.512f, 0.624f),
-        PhotonPyramidScales(1.2404f, 0.864f, 0.488f, 0.432f, 0.392f),
-        highSpatialStrength,
-        highSpatialStrength,
-    )
-    val highChromaStrength = PhotonPyramidScales(5f, 2f, 2f, 0f, 0f)
-    val chromaStrength = listOf(
-        PhotonPyramidScales(5f, 5f, 5f, 1.75f, 2.5f),
-        PhotonPyramidScales(5f, 3.2f, 3.2f, 0.7f, 1.1f),
-        PhotonPyramidScales(5f, 2f, 2f, 0.2f, 0.2f),
-        highChromaStrength,
-        highChromaStrength,
-        highChromaStrength,
-    )
-    val zeroLumaReconstructionBlend = PhotonPyramidScales.uniform(0f)
-    val zeroLumaOutlierDistance = PhotonPyramidScales.uniform(0f)
-    val chromaOutlierThreshold = PhotonPyramidScales(0f, 5f, 5f, 4f, 4f)
-    fun lumaLevels(strength: PhotonPyramidScales) = PhotonLumaDenoiseLevels(
-        strength = strength.scale(lumaStrengthScale, lumaStrengthScale),
-        reconstructionBlend = zeroLumaReconstructionBlend,
-        outlierDistance = zeroLumaOutlierDistance,
-    )
-    return PhotonRawMaxDenoiseTuning(
-        sabreLuma = sabreStrength.map(::lumaLevels),
-        spatialLuma = spatialStrength.map(::lumaLevels),
-        chroma = chromaStrength.map { strength ->
-            PhotonChromaDenoiseLevels(
-                strength = strength.scale(fineChromaStrengthScale, coarseChromaStrengthScale),
-                outlierThreshold = chromaOutlierThreshold,
-            )
-        },
-    )
+/** Direct RAWmax denoise curves, each ordered by its own SNR knots. */
+data class PhotonRawMaxDenoiseTuning(
+    val sabreLuma: List<PhotonDenoisePoint>,
+    val spatialLuma: List<PhotonDenoisePoint>,
+    val chroma: List<PhotonDenoisePoint>,
+    /** Scales only FinishRaw filter variance, after the SNR used to select the curves. */
+    val filterNoiseVarianceScale: Float,
+    val chromaMedianFilterType: Int = PhotonDenoiseTuning.CHROMA_MEDIAN_NONE,
+) {
+    init {
+        require(listOf(sabreLuma, spatialLuma, chroma).all { curve ->
+            curve.isNotEmpty() && curve.zipWithNext().all { (low, high) -> low.snr < high.snr }
+        })
+        require(filterNoiseVarianceScale.isFinite() && filterNoiseVarianceScale > 0f)
+    }
 }
-
-private fun PhotonPyramidScales.scale(fine: Float, coarse: Float) = PhotonPyramidScales(
-    level1 * fine, level2 * fine, level3 * fine, level4 * fine, level5 * coarse,
-)
 
 /** Fixed five-level pyramid multiplier with structural equality. */
 data class PhotonPyramidScales(
@@ -269,36 +152,13 @@ data class PhotonPyramidScales(
     }
 }
 
-/** Direct controls for the full-resolution luma/chroma denoise stage. */
+/** Direct controls for the RAWmax full-resolution luma/chroma denoise stage. */
 data class PhotonDenoiseTuning(
     val rawMax: PhotonRawMaxDenoiseTuning,
-    // Single-image controls are applied to the shared default assets.
-    val lumaStrengthScale: PhotonPyramidScales = PhotonPyramidScales.IDENTITY,
-    /** Scales the blend of reconstructed luma into the filtered result at each level. */
-    val lumaReconstructionBlendScale: PhotonPyramidScales = PhotonPyramidScales.IDENTITY,
-    val lumaOutlierDistanceScale: PhotonPyramidScales = PhotonPyramidScales.IDENTITY,
-    val chromaStrengthScale: PhotonPyramidScales = PhotonPyramidScales.IDENTITY,
     val frequencyResponse: PhotonDenoiseFrequencyResponse = PhotonDenoiseFrequencyResponse.DEFAULT,
-    /**
-     * GCam raw_finish_tuning chroma_median_filter_type of the low-frequency branch:
-     * 0 none (GCam's default), 1 dual_5_point, 2 dual_3_point (the type GCam's sensor
-     * tunings enable most often).
-     */
-    val chromaMedianFilterType: Int = CHROMA_MEDIAN_DUAL_3_POINT,
 ) {
-    fun normalized(): PhotonDenoiseTuning = copy(
-        lumaStrengthScale = lumaStrengthScale.normalized(),
-        lumaReconstructionBlendScale = lumaReconstructionBlendScale.normalized(),
-        lumaOutlierDistanceScale = lumaOutlierDistanceScale.normalized(),
-        chromaStrengthScale = chromaStrengthScale.normalized(),
-        frequencyResponse = frequencyResponse.normalized(),
-        chromaMedianFilterType = chromaMedianFilterType.coerceIn(
-            CHROMA_MEDIAN_NONE,
-            CHROMA_MEDIAN_DUAL_3_POINT,
-        ),
-    )
-
     companion object {
+        // GCam raw_finish_tuning chroma_median_filter_type for the low-frequency branch.
         const val CHROMA_MEDIAN_NONE = 0
         const val CHROMA_MEDIAN_DUAL_5_POINT = 1
         const val CHROMA_MEDIAN_DUAL_3_POINT = 2
@@ -451,59 +311,78 @@ data class PhotonSharpenSnrNode(
     }
 }
 
-private fun photonSharpenTuning(
-    mainGainScale: Float,
-    contrastAmount: Float,
-    middleBandHighSnrMainGain: Float,
-): PhotonSharpenTuning {
-    val fineBand = PhotonSharpenBand(
+internal val photonNativeSharpenBands = listOf(
+    listOf(
         PhotonSharpenPoint(0.006f, 2.5f),
         PhotonSharpenPoint(0.001f, 2.8f),
-        PhotonSharpenPoint(0f, 4f),
-    )
-    val middleBand = PhotonSharpenBand(
+        PhotonSharpenPoint(0.0002f, 5.2f),
+    ),
+    listOf(
         PhotonSharpenPoint(0.002f, 1.8f),
         PhotonSharpenPoint(0.0005f, 2.1f),
-        PhotonSharpenPoint(0.0001f, middleBandHighSnrMainGain),
-    )
-    val zeroDelta = List(photonSharpenContrastKnots.size) { 0f }
+        PhotonSharpenPoint(0.0001f, 2.1f),
+    ),
+    listOf(
+        PhotonSharpenPoint(0.002f, 1.2f),
+        PhotonSharpenPoint(0.0005f, 1.4f),
+        PhotonSharpenPoint(0.0002f, 1.4f),
+    ),
+)
+
+internal fun photonSharpenTuning(points: List<List<PhotonSharpenPoint>> = photonNativeSharpenBands): PhotonSharpenTuning {
+    val (fineBand, middleBand, coarseBand) = points.map { (low, middle, high) ->
+        PhotonSharpenBand(low, middle, high)
+    }
     return PhotonSharpenTuning(photonDetailSnrNodes.map { snr ->
         PhotonSharpenSnrNode(
             snr = snr,
-            band0ContrastDelta = fineBand.contrastDeltas(snr, mainGainScale, contrastAmount),
-            band1ContrastDelta = middleBand.contrastDeltas(snr, mainGainScale, contrastAmount),
-            band2ContrastDelta = zeroDelta,
+            band0ContrastDelta = fineBand.contrastDeltas(snr),
+            band1ContrastDelta = middleBand.contrastDeltas(snr),
+            band2ContrastDelta = coarseBand.contrastDeltas(snr),
         )
     })
 }
 
-private data class PhotonSharpenPoint(val lowInput: Float, val mainGain: Float)
+/** Output-to-input contrast gains at the low, main and high knots of a source curve. */
+internal data class PhotonSharpenPoint(
+    val lowInput: Float,
+    val mainGain: Float,
+    val lowGain: Float? = null,
+    val highGain: Float? = null,
+)
 
 private class PhotonSharpenBand(
     private val atSnr2: PhotonSharpenPoint,
     private val atSnr8: PhotonSharpenPoint,
     private val atSnr16: PhotonSharpenPoint,
 ) {
-    fun contrastDeltas(snr: Float, mainGainScale: Float, contrastAmount: Float): List<Float> {
-        val lowContrastGainLimit = 5f
+    fun contrastDeltas(snr: Float): List<Float> {
         // The first Sabre bank uses these fixed main/high contrast inputs.
         val mainInput = 0.02f
         val highInput = 0.03f
         val lower = if (snr <= 8f) atSnr2 else atSnr8
         val upper = if (snr <= 8f) atSnr8 else atSnr16
         val fraction = if (snr <= 8f) (snr - 2f) / 6f else ((snr - 8f) / 8f).coerceAtMost(1f)
-        val lowerMainGain = lower.mainGain * mainGainScale
-        val upperMainGain = upper.mainGain * mainGainScale
         val lowInput = interpolate(lower.lowInput, upper.lowInput, fraction)
         val lowOutput = interpolate(
-            lower.lowInput * (2f * lowerMainGain).coerceAtMost(lowContrastGainLimit),
-            upper.lowInput * (2f * upperMainGain).coerceAtMost(lowContrastGainLimit),
+            lower.lowInput * (lower.lowGain ?: lowContrastGain(lower.mainGain)),
+            upper.lowInput * (upper.lowGain ?: lowContrastGain(upper.mainGain)),
             fraction,
         )
-        val mainOutput = interpolate(lowerMainGain * mainInput, upperMainGain * mainInput, fraction)
-        val highOutput = mainOutput - mainInput + highInput * lowContrastGainLimit
+        val lowerMainOutput = lower.mainGain * mainInput
+        val upperMainOutput = upper.mainGain * mainInput
+        val mainOutput = interpolate(lowerMainOutput, upperMainOutput, fraction)
+        val highOutput = if (lower.highGain == null && upper.highGain == null) {
+            mainOutput - mainInput + highInput
+        } else {
+            interpolate(
+                lower.highGain?.times(highInput) ?: (lowerMainOutput - mainInput + highInput),
+                upper.highGain?.times(highInput) ?: (upperMainOutput - mainInput + highInput),
+                fraction,
+            )
+        }
         return photonSharpenContrastKnots.map { input ->
-            val delta = when {
+            when {
                 input <= 0f -> 0f
                 input < lowInput -> lowOutput * (input / lowInput) - input
                 input < mainInput -> interpolate(
@@ -514,9 +393,11 @@ private class PhotonSharpenBand(
                 ) - input
                 else -> highOutput - highInput
             }
-            contrastAmount * delta
         }
     }
+
+    private fun lowContrastGain(mainGain: Float): Float =
+        if (mainGain < 1f) (2f * mainGain).coerceAtMost(1f) else (0.5f * mainGain).coerceAtLeast(1f)
 
     private fun interpolate(low: Float, high: Float, fraction: Float): Float =
         low * (1f - fraction) + high * fraction

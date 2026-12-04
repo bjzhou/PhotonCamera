@@ -7,6 +7,8 @@ import android.graphics.Rect
 import android.os.Environment
 import android.provider.MediaStore
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import com.hinnka.mycamera.utils.DngCaptureDiagnostics
 import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.utils.SystemPropertiesUtil
@@ -20,6 +22,8 @@ import java.util.zip.ZipOutputStream
 private data class RawBurstManifest(
     val schemaVersion: Int,
     val captureId: String,
+    val cameraId: String?,
+    val rawMetadataCameraId: String?,
     val width: Int,
     val height: Int,
     val sourceBounds: IntArray,
@@ -39,6 +43,7 @@ private data class RawBurstManifest(
     val mergeMethod: MgcMergeMethod,
     val outputMode: MgcSpatialOutputMode,
     val photonSensorSizeGroup: PhotonSensorSizeGroup?,
+    val imagingTuning: JsonObject?,
     val frames: List<RawBurstFrameManifest>,
 ) {
     companion object {
@@ -132,6 +137,9 @@ internal object RawBurstCapture {
         mergeMethod: MgcMergeMethod,
         outputMode: MgcSpatialOutputMode,
         photonSensorSizeGroup: PhotonSensorSizeGroup? = null,
+        imagingTuningJson: String? = null,
+        cameraId: String? = null,
+        rawMetadataCameraId: String? = null,
     ) {
         if (!RawStackRuntimeDebug.enabled || SystemPropertiesUtil.get(PROPERTY) != "true") return
         try {
@@ -153,6 +161,8 @@ internal object RawBurstCapture {
                 val manifest = RawBurstManifest(
                     schemaVersion = RawBurstManifest.SCHEMA_VERSION,
                     captureId = captureId,
+                    cameraId = cameraId,
+                    rawMetadataCameraId = rawMetadataCameraId,
                     width = sourceBounds.width(),
                     height = sourceBounds.height(),
                     sourceBounds = intArrayOf(
@@ -174,6 +184,7 @@ internal object RawBurstCapture {
                     mergeMethod = mergeMethod,
                     outputMode = outputMode,
                     photonSensorSizeGroup = photonSensorSizeGroup,
+                    imagingTuning = imagingTuningJson?.let { JsonParser.parseString(it).asJsonObject },
                     frames = manifestFrames,
                 )
                 archive.putNextEntry(ZipEntry("manifest.json"))

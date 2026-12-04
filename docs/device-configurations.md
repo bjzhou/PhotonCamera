@@ -149,7 +149,9 @@
 
 `base_camera_id` 是非空字符串；`isz_zoom_ratio` 是 `1..100` 的有限数值；`is_macro` 是布尔值；`vendor_capture_profile_id`（如存在）是非空、经过允许字符清理的字符串。每个裁切值都是 `0..4096` 的整数。旧的 `raw_black_border_crop_left_px`、`top_px`、`right_px`、`bottom_px` 字段表示竖屏显示方向；新的 `raw_black_border_crop_sensor_left_px`、`top_px`、`right_px`、`bottom_px` 字段表示传感器方向。一个对象不能同时出现旧字段和新 sensor 字段；不要混用两套坐标。新配置应使用 sensor 字段。
 
-上例的虚拟镜头 ID 为 `isz:2:2:oplus_agingtest_mode_select_22`。该 ID 对应的 `vendor_capture_settings` 必须配置为 `{"oplus_agingtest_mode_select":22}`（在同一文件中提供，或已存在于当前设置中）。完整关联示例见 OPPO X9 Ultra 配置文件。
+应用给同一基础镜头和倍率的首个 ISZ 版本分配简短 ID，例如 `isz:2:2`。需要保留多个版本时，后续 ID 使用 `:2`、`:3` 等后缀，已有版本的 ID 不随添加或删除而改变。升级会把旧 ID 对应的镜头设置迁到简短 ID。
+
+设备配置可显式提供 `assigned_camera_id`，并使用该 ID 作为 `vendor_capture_settings` 的键。省略时，设备配置仍用旧格式匹配厂商参数，上例为 `isz:2:2:oplus_agingtest_mode_select_22`。对应的设置是 `{"oplus_agingtest_mode_select":22}`，完整示例见 OPPO X9 Ultra 配置文件。
 
 ### 内置厂商拍摄参数
 

@@ -385,10 +385,12 @@ data class CameraState(
     val ultraHighResolutionSupported: Boolean = false,
     val ultraHighResolutionEnabled: Boolean = false,
     val ultraHighResolutionFrameCount: Int = MultiFrameConfig.DEFAULT_ULTRA_HIGH_RESOLUTION_FRAME_COUNT,
+    val ultraHighResolutionFrameCountsByCameraId: Map<String, Int> = emptyMap(),
     val rawCfaCorrectionModes: Map<String, String> = emptyMap(),
     val multiFrameOutputScale: Float? = null,
     val jpgMultiFrameDenoiseFrameCount: Int = MultiFrameConfig.DEFAULT_DENOISE_FRAME_COUNT,
     val hdrPlusFrameCount: Int = MultiFrameConfig.DEFAULT_HDR_PLUS_FRAME_COUNT,
+    val hdrPlusFrameCountsByCameraId: Map<String, Int> = emptyMap(),
     val hdrPlusMergeMode: MgcRawMaxMode = MgcRawMaxMode.DEFAULT,
     val useJpgMaxHdrComposition: Boolean = false,
     val hdrPlusBracketExposureEnabled: Boolean = MultiFrameConfig.DEFAULT_HDR_PLUS_BRACKET_EXPOSURE,
@@ -464,7 +466,7 @@ data class CameraState(
     // Resolve the configured count without depending on the multi-frame enablement above.
     private val normalizedHdrPlusFrameCount: Int
         get() = MultiFrameConfig.normalizeHdrPlusFrameCount(
-            hdrPlusFrameCount,
+            hdrPlusFrameCountsByCameraId[currentCameraId] ?: hdrPlusFrameCount,
             bracketExposureEnabled = hdrPlusMergeMode.supportsBracketExposure &&
                 hdrPlusBracketExposureEnabled,
         )
@@ -477,7 +479,9 @@ data class CameraState(
                 ?.let { !RawMetadata.isQuadBayer(it) } != false
 
     private val normalizedUltraHighResolutionFrameCount: Int
-        get() = MultiFrameConfig.normalizeUltraHighResolutionFrameCount(ultraHighResolutionFrameCount)
+        get() = MultiFrameConfig.normalizeUltraHighResolutionFrameCount(
+            ultraHighResolutionFrameCountsByCameraId[currentCameraId] ?: ultraHighResolutionFrameCount,
+        )
 
     /** Whether capture itself needs a Camera2 multi-request sequence. */
     val requiresMultiFrameCaptureSequence: Boolean

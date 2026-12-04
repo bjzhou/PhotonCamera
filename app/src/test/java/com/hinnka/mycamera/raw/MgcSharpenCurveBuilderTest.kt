@@ -1,7 +1,6 @@
 package com.hinnka.mycamera.raw
 
 import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
-import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.processor.PhotonSharpenTuning
 import com.hinnka.mycamera.processor.photonDetailSnrNodes
 import com.hinnka.mycamera.processor.photonSharpenContrastKnots
@@ -14,17 +13,14 @@ class MgcSharpenCurveBuilderTest {
     private val tuning = PhotonCoreImagingTuning.defaultProfile.sharpen
 
     @Test
-    fun lmv2ProfilesUseTheirOwnResponsesAtSharedSnrNodes() {
-        for (group in PhotonSensorSizeGroup.entries) {
-            val profileTuning = PhotonCoreImagingTuning.forSensorSizeGroup(group).sharpen
-            assertEquals(photonDetailSnrNodes, profileTuning.nodes.map { it.snr })
-            for (node in profileTuning.nodes) {
-                val expected = FloatArray(3 * photonSharpenContrastKnots.size) { index ->
-                    node[index % 3][index / 3]
-                }
-                val actual = MgcSharpenCurveBuilder.build(node.snr, profileTuning)
-                assertArrayEquals(expected, actual.contrastDeltas, 0f)
+    fun nativeSharpenUsesItsResponsesAtSharedSnrNodes() {
+        assertEquals(photonDetailSnrNodes, tuning.nodes.map { it.snr })
+        for (node in tuning.nodes) {
+            val expected = FloatArray(3 * photonSharpenContrastKnots.size) { index ->
+                node[index % 3][index / 3]
             }
+            val actual = MgcSharpenCurveBuilder.build(node.snr, tuning)
+            assertArrayEquals(expected, actual.contrastDeltas, 0f)
         }
     }
 

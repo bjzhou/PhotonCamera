@@ -1654,11 +1654,7 @@ class LutImageProcessor(context: Context? = null) {
         if (DenoiseStrength.clamp(lumaStrength) <= 0f && DenoiseStrength.clamp(chromaStrength) <= 0f) {
             return imageTextureId
         }
-        val context = checkNotNull(appContext) {
-            "Bitmap MGC denoise requires the LutImageProcessor application context"
-        }
         return bitmapMgcDenoiser.denoise(
-            context = context,
             sourceTextureId = imageTextureId,
             width = width,
             height = height,

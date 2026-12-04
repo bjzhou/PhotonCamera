@@ -16,15 +16,43 @@ data class IszLensConfig(
     val rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
     val vendorCaptureProfileId: String? = null,
     val rawBlackBorderCropUsesLegacyPortraitCoordinates: Boolean = false,
+    val assignedCameraId: String? = null,
 ) {
     val virtualCameraId: String
+        get() = assignedCameraId ?: legacyCameraId
+
+    internal val legacyCameraId: String
         get() = createVirtualCameraId(baseCameraId, iszZoomRatio, vendorCaptureProfileId)
+
+    internal fun withAssignedCameraId(
+        lenses: List<IszLensConfig>,
+        assignedIds: Map<String, String>,
+    ): IszLensConfig {
+        if (assignedCameraId != null) return this
+        val baseId = createVirtualCameraId(baseCameraId, iszZoomRatio)
+        val previousId = assignedIds[legacyCameraId] ?: lenses.firstOrNull {
+            it.legacyCameraId == legacyCameraId
+        }?.assignedCameraId
+        if (previousId != null && isAssignedCameraId(baseId, previousId)) {
+            return copy(assignedCameraId = previousId)
+        }
+
+        val occupiedIds = assignedIds.values.toSet() + lenses.asSequence()
+            .filter { it.legacyCameraId != legacyCameraId }
+            .flatMap { sequenceOf(it.virtualCameraId, it.legacyCameraId) }
+            .toSet()
+        var candidate = baseId
+        var variant = 2
+        while (candidate in occupiedIds) candidate = "$baseId:${variant++}"
+        return copy(assignedCameraId = candidate)
+    }
 
     fun toJsonObject(): JsonObject {
         return JsonObject().apply {
             addProperty(KEY_BASE_CAMERA_ID, baseCameraId)
             addProperty(KEY_ISZ_ZOOM_RATIO, iszZoomRatio)
             addProperty(KEY_IS_MACRO, isMacro)
+            assignedCameraId?.let { addProperty(KEY_ASSIGNED_CAMERA_ID, it) }
             sanitizeVendorCaptureProfileId(vendorCaptureProfileId)?.let {
                 addProperty(KEY_VENDOR_CAPTURE_PROFILE_ID, it)
             }
@@ -64,6 +92,7 @@ data class IszLensConfig(
         private const val KEY_ISZ_ZOOM_RATIO = "isz_zoom_ratio"
         private const val KEY_IS_MACRO = "is_macro"
         private const val KEY_VENDOR_CAPTURE_PROFILE_ID = "vendor_capture_profile_id"
+        internal const val KEY_ASSIGNED_CAMERA_ID = "assigned_camera_id"
         private const val KEY_RAW_BLACK_BORDER_CROP_PX = "raw_black_border_crop_px"
         private const val KEY_RAW_BLACK_BORDER_CROP_LEFT_PX = "raw_black_border_crop_left_px"
         private const val KEY_RAW_BLACK_BORDER_CROP_TOP_PX = "raw_black_border_crop_top_px"
@@ -145,7 +174,10 @@ data class IszLensConfig(
                             ),
                         )
                     )
-                    if (baseCameraId.isNotEmpty() && iszZoomRatio >= 1f) {
+                    if (baseCameraId.isNotEmpty() && iszZoomRatio.isFinite() && iszZoomRatio >= 1f) {
+                        val baseId = createVirtualCameraId(baseCameraId, iszZoomRatio)
+                        val assignedCameraId = obj.stringOrDefault(KEY_ASSIGNED_CAMERA_ID)
+                            .takeIf { isAssignedCameraId(baseId, it) }
                         add(
                             IszLensConfig(
                                 baseCameraId = baseCameraId,
@@ -155,18 +187,19 @@ data class IszLensConfig(
                                 vendorCaptureProfileId = vendorCaptureProfileId,
                                 rawBlackBorderCropUsesLegacyPortraitCoordinates =
                                     !hasSensorCropCoordinates,
+                                assignedCameraId = assignedCameraId,
                             )
                         )
                     }
                 }
-            }.distinctBy { it.virtualCameraId }
+            }.distinctBy { it.legacyCameraId }
         }
 
         fun serializeList(configs: List<IszLensConfig>): String {
             return JsonArray().apply {
                 configs
-                    .filter { it.baseCameraId.isNotBlank() && it.iszZoomRatio >= 1f }
-                    .distinctBy { it.virtualCameraId }
+                    .filter { it.baseCameraId.isNotBlank() && it.iszZoomRatio.isFinite() && it.iszZoomRatio >= 1f }
+                    .distinctBy { it.legacyCameraId }
                     .forEach { add(it.toJsonObject()) }
             }.toString()
         }
@@ -182,6 +215,14 @@ data class IszLensConfig(
 
         private fun formatRatioForId(ratio: Float): String {
             return displayRatioLabel(ratio).dropLast(1)
+        }
+
+        private fun isAssignedCameraId(baseId: String, candidate: String): Boolean {
+            if (candidate == baseId) return true
+            if (!candidate.startsWith("$baseId:")) return false
+            val suffix = candidate.substring(baseId.length + 1)
+            val variant = suffix.toIntOrNull() ?: return false
+            return variant >= 2 && variant.toString() == suffix
         }
 
         fun sanitizeVendorCaptureProfileId(value: String?): String? {

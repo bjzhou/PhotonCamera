@@ -106,6 +106,7 @@ import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.processor.MgcRawMaxMode
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
+import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.RawSceneExposureMath
 import androidx.core.net.toUri
@@ -120,6 +121,8 @@ import com.hinnka.mycamera.BuildConfig
 import com.hinnka.mycamera.R
 import com.hinnka.mycamera.data.BackupCategory
 import com.hinnka.mycamera.data.BackupManager
+import com.hinnka.mycamera.data.RawTuningConfiguration
+import com.hinnka.mycamera.data.RawTuningOverride
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.GridStyle
 import com.hinnka.mycamera.camera.CameraInfo
@@ -153,8 +156,6 @@ import com.hinnka.mycamera.ml.DepthModelManager
 import com.hinnka.mycamera.ml.HfModelSource
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
-import com.hinnka.mycamera.raw.RawDenoiseDefaults
-import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.raw.RawWhiteLevelCorrection
 import com.hinnka.mycamera.raw.SpectralFilmSelection
 import com.hinnka.mycamera.stabilization.DEFAULT_VIDEO_STABILIZATION_LOOKAHEAD
@@ -177,6 +178,7 @@ import com.hinnka.mycamera.ui.components.RawLightAdjustmentSliders
 import com.hinnka.mycamera.ui.components.RawRenderingEngineSettingsPanel
 import com.hinnka.mycamera.ui.components.SliderSettingItem
 import com.hinnka.mycamera.ui.components.RawNoiseProfileSelector
+import com.hinnka.mycamera.ui.components.RawDcpLensOption
 import com.hinnka.mycamera.ui.components.RawDngMetadataCorrectionSettings
 import com.hinnka.mycamera.ui.components.rawDcpLensOptions
 import com.hinnka.mycamera.ui.components.rememberBackgroundPainter
@@ -372,7 +374,6 @@ fun SettingsScreen(
     val logicalCameraBindingWhitelist by preferenceValue { it.logicalCameraBindingWhitelist }
     val jpgMultiFrameDenoiseFrameCount by preferenceValue { it.jpgMultiFrameDenoiseFrameCount }
     val jpgMultiFrameDenoiseOutputScale by viewModel.jpgMultiFrameDenoiseOutputScale.collectAsState()
-    val hdrPlusFrameCount by preferenceValue { it.hdrPlusFrameCount }
     val hdrPlusMergeMode by preferenceValue { it.hdrPlusMergeMode }
     val hdrPlusBracketExposureEnabled by preferenceValue { it.hdrPlusBracketExposureEnabled }
     val hdrPlusLongFrameExposureEv by preferenceValue { it.hdrPlusLongFrameExposureEv }
@@ -415,8 +416,7 @@ fun SettingsScreen(
     val rawBaselineLutId by preferenceValue { it.rawBaselineLutId }
     val rawDcpId by preferenceValue { it.rawDcpId }
     val rawDcpIdsByLens by preferenceValue { it.rawDcpIdsByLens }
-    val rawNoiseProfileId by preferenceValue { it.rawNoiseProfileId }
-    val rawNoiseProfileIdsByLens by preferenceValue { it.rawNoiseProfileIdsByLens }
+    val rawTuningConfiguration by preferenceValue { it.rawTuningConfiguration }
     val rawHncsFilmCurveMode by preferenceValue { it.rawHncsFilmCurveMode }
     val rawExposureCompensation by preferenceValue { it.rawExposureCompensation }
     val rawHighlightsAdjustment by preferenceValue { it.rawHighlightsAdjustment }
@@ -433,9 +433,6 @@ fun SettingsScreen(
     val rawCfaCorrectionModes by preferenceValue { it.rawCfaCorrectionModes }
     val rawColorEngine by preferenceValue { it.rawRenderingEngine }
     val rawToneMappingParameters by preferenceValue { it.rawToneMappingParameters }
-    val rawMaxSharpening by preferenceValue { it.rawMaxSharpening }
-    val rawMaxNoiseReduction by preferenceValue { it.rawMaxNoiseReduction }
-    val rawMaxChromaNoiseReduction by preferenceValue { it.rawMaxChromaNoiseReduction }
     val rawSpectralFilmStock by preferenceValue { it.rawSpectralFilmStock }
     val rawSpectralFilmSelection by viewModel.rawSpectralFilmSelection.collectAsState()
     val rawSpectralFilmPrint by preferenceValue { it.rawSpectralFilmPrint }
@@ -451,6 +448,34 @@ fun SettingsScreen(
     val previewThumbnail = viewModel.previewThumbnail
 
     var selectedPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    var rawTuningLensId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingRawTuningLensId = rawTuningLensId
+    val rawTuningValues = rawTuningConfiguration.settingsForLens(editingRawTuningLensId)
+    val rawTuningResetValues = if (rawTuningLensId == null) {
+        RawTuningConfiguration.bundled.settingsForLens(null)
+    } else {
+        rawTuningConfiguration.settingsForLens(null)
+    }
+    val rawTuningLensOptions = if (
+        selectedPage == SettingsPage.PROFESSIONAL_MODE || selectedPage == SettingsPage.ULTRA_HIGH_RESOLUTION_MODE
+    ) {
+        val cameras = rawDcpLensOptions(state.availableCameras).distinctBy { it.id }
+        val missingIds = (rawTuningConfiguration.lenses.keys + listOfNotNull(rawTuningLensId)) -
+            cameras.map { it.id }.toSet()
+        cameras + missingIds.sorted().map { id ->
+            RawDcpLensOption(
+                id = id,
+                label = stringResource(R.string.settings_raw_tuning_camera_id, id),
+            )
+        }
+    } else {
+        emptyList()
+    }
+    fun editRawTuning(transform: (RawTuningOverride) -> RawTuningOverride) {
+        preferencesRepository.updateAsync {
+            this.rawTuningConfiguration = this.rawTuningConfiguration.edit(editingRawTuningLensId, transform)
+        }
+    }
     var isRawSliderAdjusting by remember { mutableStateOf(false) }
     var mainCameraIdOptions by remember { mutableStateOf<List<String>>(emptyList()) }
     var macroCameraIdOptions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -460,9 +485,6 @@ fun SettingsScreen(
     var rawBlackPointCorrectionUi by remember { mutableStateOf(rawBlackPointCorrection) }
     var rawWhitePointCorrectionUi by remember { mutableStateOf(rawWhitePointCorrection) }
     var rawToneMappingParametersUi by remember { mutableStateOf(rawToneMappingParameters) }
-    var rawMaxSharpeningUi by remember { mutableStateOf(rawMaxSharpening) }
-    var rawMaxNoiseReductionUi by remember { mutableStateOf(rawMaxNoiseReduction) }
-    var rawMaxChromaNoiseReductionUi by remember { mutableStateOf(rawMaxChromaNoiseReduction) }
     var windowScreenBrightnessUi by remember { mutableStateOf(windowScreenBrightness ?: 1f) }
     var windowScreenBrightnessEnabled by remember { mutableStateOf(windowScreenBrightness != null) }
     var videoEnhancedStabilizationStrengthUi by remember {
@@ -488,9 +510,6 @@ fun SettingsScreen(
         rawBlackPointCorrection,
         rawWhitePointCorrection,
         rawToneMappingParameters,
-        rawMaxSharpening,
-        rawMaxNoiseReduction,
-        rawMaxChromaNoiseReduction,
     ) {
         if (!isRawSliderAdjusting) {
             rawExposureCompensationUi = rawExposureCompensation
@@ -499,30 +518,6 @@ fun SettingsScreen(
             rawBlackPointCorrectionUi = rawBlackPointCorrection
             rawWhitePointCorrectionUi = rawWhitePointCorrection
             rawToneMappingParametersUi = rawToneMappingParameters
-            rawMaxSharpeningUi = rawMaxSharpening
-            rawMaxNoiseReductionUi = rawMaxNoiseReduction
-            rawMaxChromaNoiseReductionUi = rawMaxChromaNoiseReduction
-        }
-    }
-
-    LaunchedEffect(
-        rawNoiseProfileId,
-        rawNoiseProfileIdsByLens,
-        availableRawNoiseProfiles,
-    ) {
-        if (availableRawNoiseProfiles.isEmpty()) return@LaunchedEffect
-        val availableProfileIds = availableRawNoiseProfiles.mapTo(mutableSetOf()) { it.id }
-        val normalizedProfileId = rawNoiseProfileId.takeIf(availableProfileIds::contains)
-            ?: RawNoiseProfileManager.DEFAULT_PROFILE_ID
-        if (normalizedProfileId != rawNoiseProfileId) {
-            preferencesRepository.updateAsync { this.rawNoiseProfileId = normalizedProfileId }
-        }
-        val normalizedIdsByLens = rawNoiseProfileIdsByLens.mapValues { (_, profileId) ->
-            profileId.takeIf(availableProfileIds::contains)
-                ?: RawNoiseProfileManager.DEFAULT_PROFILE_ID
-        }
-        if (normalizedIdsByLens != rawNoiseProfileIdsByLens) {
-            preferencesRepository.updateAsync { this.rawNoiseProfileIdsByLens = normalizedIdsByLens }
         }
     }
 
@@ -571,9 +566,6 @@ fun SettingsScreen(
             this.rawBlackPointCorrection = rawBlackPointCorrectionUi
             this.rawWhitePointCorrection = rawWhitePointCorrectionUi
             this.rawToneMappingParameters = rawToneMappingParametersUi
-            this.rawMaxSharpening = rawMaxSharpeningUi
-            this.rawMaxNoiseReduction = rawMaxNoiseReductionUi
-            this.rawMaxChromaNoiseReduction = rawMaxChromaNoiseReductionUi
         }
     }
 
@@ -805,9 +797,6 @@ fun SettingsScreen(
     }
     var jpgMultiFrameDenoiseOutputScaleUi by remember(jpgMultiFrameDenoiseOutputScale) {
         mutableStateOf(MultiFrameConfig.normalizeOutputScale(jpgMultiFrameDenoiseOutputScale))
-    }
-    var hdrPlusFrameCountSliderValue by remember(hdrPlusFrameCount) {
-        mutableStateOf(hdrPlusFrameCount.toFloat())
     }
     var hdrPlusLongFrameExposureEvUi by remember(hdrPlusLongFrameExposureEv) {
         mutableStateOf(hdrPlusLongFrameExposureEv)
@@ -2076,6 +2065,38 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.PROFESSIONAL_MODE -> {
+                    SettingsSection(title = stringResource(R.string.settings_raw_tuning_title)) {
+                        RawTuningScopeSelector(rawTuningLensOptions, rawTuningLensId) { rawTuningLensId = it }
+                        RawTuningFileActions(preferencesRepository)
+                        val currentOverride = rawTuningLensId?.let(rawTuningConfiguration.lenses::get)
+                        TextButton(
+                            enabled = rawTuningLensId == null || currentOverride?.let {
+                                it.rawNoiseProfileId != null || it.hdrPlusFrameCount != null ||
+                                    it.rawMaxNoiseReduction != null || it.rawMaxChromaNoiseReduction != null ||
+                                    it.rawMaxSharpening != null
+                            } == true,
+                            onClick = {
+                                editRawTuning {
+                                    it.copy(
+                                        rawNoiseProfileId = null,
+                                        hdrPlusFrameCount = null,
+                                        rawMaxNoiseReduction = null,
+                                        rawMaxChromaNoiseReduction = null,
+                                        rawMaxSharpening = null,
+                                    )
+                                }
+                            },
+                        ) {
+                            Text(stringResource(if (rawTuningLensId == null) {
+                                R.string.settings_raw_tuning_reset_common
+                            } else {
+                                R.string.settings_raw_tuning_reset_camera
+                            }))
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+
                     SettingsSection(
                         title = stringResource(R.string.settings_raw_preview_stream),
                         showTitle = false,
@@ -2132,28 +2153,24 @@ fun SettingsScreen(
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
 
-                        SliderSettingItem(
+                        RawTuningSlider(
+                            lensId = rawTuningLensId,
                             title = stringResource(R.string.settings_hdr_plus_frame_count),
                             description = stringResource(
                                 R.string.settings_hdr_plus_frame_count_description
                             ),
-                            value = hdrPlusFrameCountSliderValue,
+                            value = rawTuningValues.hdrPlusFrameCount.toFloat(),
                             valueRange = (if (effectiveHdrPlusBracketExposure) {
                                 MultiFrameConfig.MIN_HDR_PLUS_BRACKET_FRAME_COUNT
                             } else {
                                 MultiFrameConfig.MIN_HDR_PLUS_FRAME_COUNT
                             }).toFloat()..
                                 MultiFrameConfig.MAX_FRAME_COUNT.toFloat(),
-                            onValueChange = {
-                                hdrPlusFrameCountSliderValue = it.roundToInt().toFloat()
+                            resetValue = rawTuningResetValues.hdrPlusFrameCount.toFloat(),
+                            onCommit = { count ->
+                                editRawTuning { it.copy(hdrPlusFrameCount = count?.roundToInt()) }
                             },
-                            resetValue = MultiFrameConfig.DEFAULT_HDR_PLUS_FRAME_COUNT.toFloat(),
-                            onValueChangeFinished = {
-                                viewModel.setHdrPlusFrameCount(
-                                    hdrPlusFrameCountSliderValue.roundToInt()
-                                )
-                            },
-                            valueTextFormatter = { it.roundToInt().toString() }
+                            integerValue = true,
                         )
 
                         HorizontalDivider(
@@ -2366,19 +2383,18 @@ fun SettingsScreen(
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
 
-                        SliderSettingItem(
+                        RawTuningSlider(
+                            lensId = rawTuningLensId,
                             title = stringResource(R.string.settings_raw_max_default_sharpening),
                             description = stringResource(
                                 R.string.settings_raw_max_default_sharpening_description
                             ),
-                            value = rawMaxSharpeningUi,
+                            value = rawTuningValues.rawMaxSharpening,
                             valueRange = RawSharpeningDefaults.valueRange,
-                            resetValue = RawSharpeningDefaults.DEFAULT_STRENGTH,
-                            onValueChange = {
-                                isRawSliderAdjusting = true
-                                rawMaxSharpeningUi = it
+                            resetValue = rawTuningResetValues.rawMaxSharpening,
+                            onCommit = { strength ->
+                                editRawTuning { it.copy(rawMaxSharpening = strength) }
                             },
-                            onValueChangeFinished = ::commitRawSliderValues,
                         )
 
                         HorizontalDivider(
@@ -2388,12 +2404,13 @@ fun SettingsScreen(
 
                         if (availableRawNoiseProfiles.isNotEmpty()) {
                             RawNoiseProfileSelector(
-                                lensOptions = rawDcpLensOptions(state.availableCameras),
-                                selectedProfileId = rawNoiseProfileId,
-                                profileIdsByLens = rawNoiseProfileIdsByLens,
+                                selectedProfileId = rawTuningValues.rawNoiseProfileId
+                                    .takeIf { id -> availableRawNoiseProfiles.any { it.id == id } }
+                                    ?: RawNoiseProfileManager.DEFAULT_PROFILE_ID,
                                 availableProfiles = availableRawNoiseProfiles,
-                                onSelectProfile = { preferencesRepository.updateAsync { this.rawNoiseProfileId = it } },
-                                onProfileIdsByLensChange = { preferencesRepository.updateAsync { this.rawNoiseProfileIdsByLens = it } },
+                                onSelectProfile = { profileId ->
+                                    editRawTuning { it.copy(rawNoiseProfileId = profileId) }
+                                },
                                 onImportProfile = {
                                     importRawNoiseProfileLauncher.launch(arrayOf("*/*"))
                                 },
@@ -2411,25 +2428,39 @@ fun SettingsScreen(
                                     }
                                 },
                             )
+                            if (availableRawNoiseProfiles.none { it.id == rawTuningValues.rawNoiseProfileId }) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.settings_raw_tuning_profile_unavailable,
+                                        rawTuningValues.rawNoiseProfileId,
+                                    ),
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            if (rawTuningLensId?.let(rawTuningConfiguration.lenses::get)?.rawNoiseProfileId != null) {
+                                TextButton(onClick = { editRawTuning { it.copy(rawNoiseProfileId = null) } }) {
+                                    Text(stringResource(R.string.settings_raw_tuning_inherit_noise_profile))
+                                }
+                            }
                             HorizontalDivider(
                                 color = Color.White.copy(alpha = 0.1f),
                                 modifier = Modifier.padding(vertical = 12.dp)
                             )
                         }
 
-                        SliderSettingItem(
+                        RawTuningSlider(
+                            lensId = rawTuningLensId,
                             title = stringResource(R.string.settings_raw_max_default_luma_denoise),
                             description = stringResource(
                                 R.string.settings_raw_max_default_luma_denoise_description
                             ),
-                            value = rawMaxNoiseReductionUi,
+                            value = rawTuningValues.rawMaxNoiseReduction,
                             valueRange = DenoiseStrength.valueRange,
-                            resetValue = RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH,
-                            onValueChange = {
-                                isRawSliderAdjusting = true
-                                rawMaxNoiseReductionUi = it
+                            resetValue = rawTuningResetValues.rawMaxNoiseReduction,
+                            onCommit = { strength ->
+                                editRawTuning { it.copy(rawMaxNoiseReduction = strength) }
                             },
-                            onValueChangeFinished = ::commitRawSliderValues,
                         )
 
                         HorizontalDivider(
@@ -2437,19 +2468,18 @@ fun SettingsScreen(
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
 
-                        SliderSettingItem(
+                        RawTuningSlider(
+                            lensId = rawTuningLensId,
                             title = stringResource(R.string.settings_raw_max_default_chroma_denoise),
                             description = stringResource(
                                 R.string.settings_raw_max_default_chroma_denoise_description
                             ),
-                            value = rawMaxChromaNoiseReductionUi,
+                            value = rawTuningValues.rawMaxChromaNoiseReduction,
                             valueRange = DenoiseStrength.valueRange,
-                            resetValue = RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH,
-                            onValueChange = {
-                                isRawSliderAdjusting = true
-                                rawMaxChromaNoiseReductionUi = it
+                            resetValue = rawTuningResetValues.rawMaxChromaNoiseReduction,
+                            onCommit = { strength ->
+                                editRawTuning { it.copy(rawMaxChromaNoiseReduction = strength) }
                             },
-                            onValueChangeFinished = ::commitRawSliderValues,
                         )
                     }
 
@@ -2591,7 +2621,15 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.ULTRA_HIGH_RESOLUTION_MODE -> {
-                    UltraHighResolutionSettings()
+                    UltraHighResolutionSettings(
+                        lensOptions = rawTuningLensOptions,
+                        lensId = rawTuningLensId,
+                        onSelectLens = { rawTuningLensId = it },
+                        values = rawTuningValues,
+                        resetValues = rawTuningResetValues,
+                        currentOverride = rawTuningLensId?.let(rawTuningConfiguration.lenses::get),
+                        onEdit = ::editRawTuning,
+                    )
                 }
 
                 SettingsPage.PHANTOM -> {
@@ -3171,6 +3209,7 @@ fun SettingsScreen(
         AddIszLensDialog(
             availableCameras = state.availableCameras,
             iszLensConfigs = iszLensConfigs,
+            iszLensIdAliases = userPreferences.iszLensIdAliases,
             vendorCaptureSettingsByLens = vendorCaptureSettingsByLens,
             onAddLens = { baseCameraId, iszZoomRatio, isMacro, rawBlackBorderCrop, rawDngMetadataCorrections, settings ->
                 viewModel.addIszLensConfig(
@@ -5064,6 +5103,7 @@ private fun sanitizeExternalLensMagnificationInput(value: String): String {
 private fun AddIszLensDialog(
     availableCameras: List<CameraInfo>,
     iszLensConfigs: List<IszLensConfig>,
+    iszLensIdAliases: Map<String, String>,
     vendorCaptureSettingsByLens: VendorCaptureSettingsByLens,
     onAddLens: (String, Float, Boolean, RawBlackBorderCrop, IszRawDngMetadataCorrections, VendorCaptureSettings) -> Unit,
     onRemoveLens: (IszLensConfig) -> Unit,
@@ -5103,11 +5143,11 @@ private fun AddIszLensDialog(
     val selectedBaseCamera = baseLensCandidates.firstOrNull { it.cameraId == selectedBaseCameraId }
     val selectedBaseLabel = selectedBaseCamera?.let { iszBaseLensLabel(it) }.orEmpty()
     val baseLensLabels = baseLensCandidates.map { it.cameraId to iszBaseLensLabel(it) }
-    val virtualLensId = IszLensConfig.createVirtualCameraId(
+    val virtualLensId = IszLensConfig(
         selectedBaseCameraId,
         selectedIszZoomRatio,
-        settings.toVirtualLensProfileId()
-    )
+        vendorCaptureProfileId = settings.toVirtualLensProfileId(),
+    ).withAssignedCameraId(iszLensConfigs, iszLensIdAliases).virtualCameraId
     val virtualLensName = selectedBaseCamera?.let {
         stringResource(
             R.string.settings_isz_virtual_lens_name,

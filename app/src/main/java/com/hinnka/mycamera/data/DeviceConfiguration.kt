@@ -255,7 +255,7 @@ internal object DeviceConfigurationFields {
         Field("video_nr_level", Storage.INT, { integer(it, 0, 4) }),
         Field("video_edge_level", Storage.INT, { integer(it, 0, 3) }),
         Field("isz_lens_configs", Storage.JSON, ::validateIsz,
-            merge = { current, incoming -> mergeById(current, incoming, ::iszId) }),
+            merge = { current, incoming -> mergeById(current, incoming, ::iszLegacyId) }),
         mapField("vendor_capture_settings", json = true) { value ->
             require(value.isJsonObject)
             value.asJsonObject.entrySet().forEach { (name, entry) ->
@@ -290,6 +290,11 @@ internal object DeviceConfigurationFields {
                 validateCustomVendorKeys(JsonParser.parseString(it))
             }
         }
+        if (overrides.has("isz_lens_configs")) {
+            val assigned = IszLensConfig.deserializeList(preferences[stringPreferencesKey("isz_lens_configs")])
+                .mapNotNull(IszLensConfig::assignedCameraId)
+            require(assigned.size == assigned.distinct().size) { "Duplicate assigned ISZ camera ID" }
+        }
         val lenses = overrides["isz_lens_configs"]?.takeUnless { it.isJsonNull }?.let {
             IszLensConfig.deserializeList(it.toString())
         }.orEmpty()
@@ -305,14 +310,15 @@ internal object DeviceConfigurationFields {
         }
     }
 
-    private fun iszId(value: JsonElement): String = IszLensConfig.deserializeList("[$value]").single().virtualCameraId
+    private fun iszLegacyId(value: JsonElement): String = IszLensConfig.deserializeList("[$value]").single().legacyCameraId
 
     private fun validateIsz(value: JsonElement) {
         require(value.isJsonArray)
         val ids = mutableSetOf<String>()
+        val variants = mutableSetOf<String>()
         value.asJsonArray.forEach { element ->
             val lens = element.asJsonObject
-            val common = setOf("base_camera_id", "isz_zoom_ratio", "is_macro", "vendor_capture_profile_id")
+            val common = setOf("base_camera_id", "isz_zoom_ratio", "is_macro", "vendor_capture_profile_id", IszLensConfig.KEY_ASSIGNED_CAMERA_ID)
             val portrait = setOf("raw_black_border_crop_left_px", "raw_black_border_crop_top_px", "raw_black_border_crop_right_px", "raw_black_border_crop_bottom_px")
             val sensor = setOf("raw_black_border_crop_sensor_left_px", "raw_black_border_crop_sensor_top_px", "raw_black_border_crop_sensor_right_px", "raw_black_border_crop_sensor_bottom_px")
             require(lens.keySet().all { it in common || it in portrait || it in sensor })
@@ -325,7 +331,13 @@ internal object DeviceConfigurationFields {
                 require(IszLensConfig.sanitizeVendorCaptureProfileId(it.asString) == it.asString)
             }
             (portrait + sensor).forEach { key -> lens[key]?.let { integer(it, 0, 4096) } }
-            require(ids.add(iszId(element)))
+            val parsed = IszLensConfig.deserializeList("[$element]").single()
+            lens[IszLensConfig.KEY_ASSIGNED_CAMERA_ID]?.let {
+                text(it)
+                require(parsed.assignedCameraId == it.asString)
+            }
+            require(variants.add(parsed.legacyCameraId))
+            parsed.assignedCameraId?.let { require(ids.add(it)) }
         }
     }
 

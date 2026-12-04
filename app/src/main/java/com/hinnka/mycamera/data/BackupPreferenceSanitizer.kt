@@ -1,9 +1,15 @@
 package com.hinnka.mycamera.data
 
 import androidx.datastore.preferences.PreferencesProto.PreferenceMap
+import androidx.datastore.preferences.PreferencesProto.Value
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.hinnka.mycamera.camera.MultiFrameConfig
+import com.hinnka.mycamera.data.PreferenceKeys as K
+import com.hinnka.mycamera.raw.RawDenoiseDefaults
+import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -62,6 +68,7 @@ internal object BackupPreferenceSanitizer {
         "custom_lens_ids",
         "lens_id_blacklist",
         "isz_lens_configs",
+        K.ISZ_LENS_ID_ALIASES.name,
         "preferred_main_camera_id",
         "preferred_macro_camera_id",
         "enable_logical_multi_camera_discovery",
@@ -157,6 +164,7 @@ internal object BackupPreferenceSanitizer {
                     currentPreferenceMap = currentPreferenceMap,
                     keys = deviceSpecificPreferenceKeys,
                 )
+                skippedDeviceSpecificCount += restorePortableRawTuning(restoredBuilder, currentPreferenceMap)
             }
             if (restorePresets) {
                 skippedDeviceSpecificCount += preserveCurrentPresetDeviceFields(
@@ -200,6 +208,64 @@ internal object BackupPreferenceSanitizer {
             }
         }
         return skippedCount
+    }
+
+    private fun restorePortableRawTuning(
+        restoredBuilder: PreferenceMap.Builder,
+        currentPreferenceMap: PreferenceMap?,
+    ): Int {
+        val key = K.RAW_TUNING_CONFIGURATION.name
+        val sourceValues = restoredBuilder.preferencesMap
+        val targetValues = currentPreferenceMap?.preferencesMap.orEmpty()
+        val source = sourceValues[key]?.takeIf(Value::hasString)?.let { RawTuningConfiguration.parseStored(it.string) }
+        val target = targetValues[key]?.takeIf(Value::hasString)?.let { RawTuningConfiguration.parseStored(it.string) }
+        if (source == null && target == null) return 0
+        val portable = source?.common ?: readLegacyPortableRawTuning(sourceValues)
+        val restored = (target ?: readLegacyTargetRawTuning(targetValues)).edit(null) { local ->
+            local.copy(
+                hdrPlusFrameCount = portable.hdrPlusFrameCount ?: local.hdrPlusFrameCount,
+                rawMaxNoiseReduction = portable.rawMaxNoiseReduction ?: local.rawMaxNoiseReduction,
+                rawMaxChromaNoiseReduction = portable.rawMaxChromaNoiseReduction ?: local.rawMaxChromaNoiseReduction,
+                rawMaxSharpening = portable.rawMaxSharpening ?: local.rawMaxSharpening,
+                ultraHighResolutionFrameCount = portable.ultraHighResolutionFrameCount ?: local.ultraHighResolutionFrameCount,
+                ultraHighResolutionNoiseReduction = portable.ultraHighResolutionNoiseReduction ?: local.ultraHighResolutionNoiseReduction,
+                ultraHighResolutionChromaNoiseReduction = portable.ultraHighResolutionChromaNoiseReduction
+                    ?: local.ultraHighResolutionChromaNoiseReduction,
+                ultraHighResolutionSharpening = portable.ultraHighResolutionSharpening ?: local.ultraHighResolutionSharpening,
+            )
+        }
+        restoredBuilder.putPreferences(key, Value.newBuilder().setString(restored.toJson()).build())
+        return if (source != null) 1 else 0
+    }
+
+    private fun readLegacyPortableRawTuning(values: Map<String, Value>): RawTuningOverride = RawTuningOverride(
+        hdrPlusFrameCount = values[K.HDR_PLUS_FRAME_COUNT.name]?.takeIf(Value::hasInteger)?.integer
+            ?.let { MultiFrameConfig.normalizeHdrPlusFrameCount(it) },
+        rawMaxNoiseReduction = values[K.RAW_MAX_NOISE_REDUCTION_KEY.name]?.takeIf(Value::hasFloat)?.float
+            ?.let(RawDenoiseDefaults::normalize),
+        rawMaxChromaNoiseReduction = values[K.RAW_MAX_CHROMA_NOISE_REDUCTION_KEY.name]?.takeIf(Value::hasFloat)?.float
+            ?.let(RawDenoiseDefaults::normalize),
+        rawMaxSharpening = values[K.RAW_MAX_SHARPENING_KEY.name]?.takeIf(Value::hasFloat)?.float
+            ?.let(RawSharpeningDefaults::normalize),
+        ultraHighResolutionFrameCount = values[K.ULTRA_HIGH_RESOLUTION_FRAME_COUNT.name]?.takeIf(Value::hasInteger)?.integer
+            ?.let(MultiFrameConfig::normalizeUltraHighResolutionFrameCount),
+        ultraHighResolutionNoiseReduction = values[K.ULTRA_HIGH_RESOLUTION_NOISE_REDUCTION.name]?.takeIf(Value::hasFloat)?.float
+            ?.let(RawDenoiseDefaults::normalize),
+        ultraHighResolutionChromaNoiseReduction = values[K.ULTRA_HIGH_RESOLUTION_CHROMA_NOISE_REDUCTION.name]
+            ?.takeIf(Value::hasFloat)?.float?.let(RawDenoiseDefaults::normalize),
+        ultraHighResolutionSharpening = values[K.ULTRA_HIGH_RESOLUTION_SHARPENING.name]?.takeIf(Value::hasFloat)?.float
+            ?.let(RawSharpeningDefaults::normalize),
+    )
+
+    private fun readLegacyTargetRawTuning(values: Map<String, Value>): RawTuningConfiguration {
+        val preferences = mutablePreferencesOf()
+        for (key in listOf(K.RAW_NOISE_PROFILE_ID_KEY, K.RAW_NOISE_PROFILE_IDS_BY_LENS_KEY)) {
+            values[key.name]?.takeIf(Value::hasString)?.string?.let { preferences[key] = it }
+        }
+        val local = readLegacyPortableRawTuning(values)
+        return UserPreferences(preferences).rawTuningConfiguration.edit(null) { defaults ->
+            local.copy(rawNoiseProfileId = defaults.rawNoiseProfileId, imaging = defaults.imaging)
+        }
     }
 
     private fun preserveCurrentPresetDeviceFields(

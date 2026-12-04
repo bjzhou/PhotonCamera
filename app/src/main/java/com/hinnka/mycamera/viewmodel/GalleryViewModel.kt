@@ -66,6 +66,7 @@ import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.HncsProfileManager
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
+import com.hinnka.mycamera.raw.RawMgcTuningSnr
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawProfileToneMapMode
 import com.hinnka.mycamera.raw.RawProcessingPreferences
@@ -2694,14 +2695,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      * 保存当前边框的自定义属性到持久化存储
      */
     fun saveEditCustomProperties(properties: Map<String, String>) {
-        currentMediaMetadata = currentMediaMetadata?.copy(
-            customProperties = properties
-        )
+        currentMediaMetadata = currentMediaMetadata?.let { current ->
+            current.copy(
+                customProperties = RawMgcTuningSnr.preserveCaptureProperties(current.customProperties, properties),
+            )
+        }
         viewModelScope.launch {
             editFrameId.value?.let {
                 contentRepository.frameManager.saveCustomProperties(
                     it,
-                    properties
+                    RawMgcTuningSnr.preserveCaptureProperties(emptyMap(), properties),
                 )
             }
         }
@@ -2951,13 +2954,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             CropAspectOption.Custom(it.width(), it.height())
         } ?: CropAspectOption.Free
         editApplyEffectsToVideo.value = settings.applyEffectsToVideo
-        currentMediaMetadata = (currentMediaMetadata ?: MediaMetadata()).copy(
-            customProperties = settings.customProperties.toMap()
+        val targetMetadata = currentMediaMetadata ?: MediaMetadata()
+        val properties = RawMgcTuningSnr.preserveCaptureProperties(
+            original = targetMetadata.customProperties,
+            edited = settings.customProperties,
         )
+        currentMediaMetadata = targetMetadata.copy(customProperties = properties)
 
         clearIncompatibleVideoLut()
         if (canPasteBokeh) setDepthModel(settings.bokehDepthModel)
-        return settings.customProperties.toMap()
+        return properties
     }
 
     private fun ColorRecipeParams.deepCopy(): ColorRecipeParams {
@@ -4372,13 +4378,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     current.copy(
                         lutId = look.lutId,
                         frameId = editFrameId.value,
-                        customProperties = (currentMediaMetadata?.customProperties
-                            ?: targetMetadata?.customProperties.orEmpty()).toMutableMap().apply {
-                            if (photo.isVideo) {
-                                remove(VideoColorMetadata.OVERRIDE_KEY)
-                                editVideoProfileOverride?.let { put(VideoColorMetadata.OVERRIDE_KEY, it.name) }
-                            }
-                        },
+                        customProperties = RawMgcTuningSnr.preserveCaptureProperties(
+                            original = current.customProperties,
+                            edited = (currentMediaMetadata?.customProperties
+                                ?: targetMetadata?.customProperties.orEmpty()).toMutableMap().apply {
+                                if (photo.isVideo) {
+                                    remove(VideoColorMetadata.OVERRIDE_KEY)
+                                    editVideoProfileOverride?.let { put(VideoColorMetadata.OVERRIDE_KEY, it.name) }
+                                }
+                            },
+                        ),
                         colorRecipeParams = look.recipe,
                         photoColorRecipeEdits = look.edits.toJson(),
                         sharpening = editSharpening.value,
@@ -4726,8 +4735,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         return current.copy(
             lutId = settings.lutId,
             frameId = settings.frameId,
-            customProperties = (settings.customProperties - VideoColorMetadata.OVERRIDE_KEY) +
-                current.customProperties.filterKeys { it == VideoColorMetadata.OVERRIDE_KEY },
+            customProperties = RawMgcTuningSnr.preserveCaptureProperties(
+                original = current.customProperties,
+                edited = (settings.customProperties - VideoColorMetadata.OVERRIDE_KEY) +
+                    current.customProperties.filterKeys { it == VideoColorMetadata.OVERRIDE_KEY },
+            ),
             colorRecipeParams = settings.colorRecipeParams?.deepCopy(),
             photoColorRecipeEdits = settings.photoColorRecipeEdits,
             sharpening = if (copyDetailProcessing && settings.sharpening != null) {

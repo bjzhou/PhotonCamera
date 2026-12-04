@@ -1,28 +1,31 @@
 package com.hinnka.mycamera.processor
 
+import com.hinnka.mycamera.raw.SingleImageDenoiseTuning
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PhotonCoreImagingTuningTest {
     @Test
-    fun domainControlsKeepIndependentFixedLayouts() {
-        val tuning = PhotonDenoiseTuning(
-            rawMax = PhotonCoreImagingTuning.defaultProfile.denoise.rawMax,
-            lumaStrengthScale = PhotonPyramidScales(1f, 2f, 3f, 4f, 5f),
-            lumaReconstructionBlendScale = PhotonPyramidScales(6f, 7f, 8f, 9f, 10f),
-            lumaOutlierDistanceScale = PhotonPyramidScales(2f, 3f, 4f, 5f, 6f),
-            chromaStrengthScale = PhotonPyramidScales(5f, 4f, 3f, 2f, 1f),
-        )
-
+    fun singleImageControlsUseFixedFiveLevelScales() {
         assertArrayEquals(
-            floatArrayOf(1f, 2f, 3f, 4f, 5f),
-            tuning.lumaStrengthScale.toFloatArray(),
+            FloatArray(5) { 0.3125f },
+            SingleImageDenoiseTuning.lumaStrengthScale.toFloatArray(),
             0f,
         )
         assertArrayEquals(
-            floatArrayOf(6f, 7f, 8f, 9f, 10f),
-            tuning.lumaReconstructionBlendScale.toFloatArray(),
+            FloatArray(5) { 0.125f },
+            SingleImageDenoiseTuning.lumaReconstructionBlendScale.toFloatArray(),
+            0f,
+        )
+        assertArrayEquals(
+            FloatArray(5) { 0.8125f },
+            SingleImageDenoiseTuning.lumaOutlierDistanceScale.toFloatArray(),
+            0f,
+        )
+        assertArrayEquals(
+            FloatArray(5) { 0.125f },
+            SingleImageDenoiseTuning.chromaStrengthScale.toFloatArray(),
             0f,
         )
     }
@@ -33,16 +36,13 @@ class PhotonCoreImagingTuningTest {
             missingReferenceSignal = 2f,
             sabreCorrelationSpectrumScale = Float.NaN,
         ).normalized()
-        val denoise = PhotonDenoiseTuning(
-            rawMax = PhotonCoreImagingTuning.defaultProfile.denoise.rawMax,
-            lumaStrengthScale = PhotonPyramidScales(-1f, 100f, 1f, 1f, 1f),
-        ).normalized()
+        val scales = PhotonPyramidScales(-1f, 100f, 1f, 1f, 1f).normalized()
 
         assertEquals(1f, noise.missingReferenceSignal, 0f)
         assertEquals(1f, noise.sabreCorrelationSpectrumScale, 0f)
         assertArrayEquals(
             floatArrayOf(0f, 16f, 1f, 1f, 1f),
-            denoise.lumaStrengthScale.toFloatArray(),
+            scales.toFloatArray(),
             0f,
         )
     }
