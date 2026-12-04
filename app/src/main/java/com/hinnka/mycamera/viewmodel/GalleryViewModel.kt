@@ -11,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.LruCache
 import androidx.compose.runtime.*
@@ -52,6 +53,7 @@ import com.hinnka.mycamera.video.VideoLogProfile
 import com.hinnka.mycamera.lut.getVideoExportOptions as resolveVideoExportOptions
 import com.hinnka.mycamera.lut.isVideoTransformerExportSupported
 import com.hinnka.mycamera.camera.AspectRatio
+import com.hinnka.mycamera.ml.DepthModel
 import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.toEffectParams
@@ -116,6 +118,12 @@ data class GalleryScrollTarget(
 private data class CopiedEditSettings(
     val metadata: MediaMetadata,
     val normalizedCropRect: RectF?
+)
+
+private data class BokehModelChange(
+    val photoId: String,
+    val model: DepthModel,
+    val onFailure: () -> Unit,
 )
 
 /**
@@ -482,6 +490,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private set
     var editBokehStyle = MutableStateFlow(BokehStyle.DEFAULT)
         private set
+    var editDepthModel = MutableStateFlow(DepthModel.DEPTH_ANYTHING_V3)
+        private set
     var editFocusPointX = MutableStateFlow<Float?>(null)
         private set
     var editFocusPointY = MutableStateFlow<Float?>(null)
@@ -512,6 +522,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val aiDenoiseProgress = _aiDenoiseProgress.asStateFlow()
 
     private var bokehJob: Job? = null
+    private var pendingBokehModelChange: BokehModelChange? = null
+    private var isSavingEditMetadata = false
 
     private val _isBokehProcessing = MutableStateFlow(false)
     val isBokehProcessing = _isBokehProcessing.asStateFlow()
@@ -523,19 +535,27 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setComputationalAperture(value: Float?) {
+        if (isSavingEditMetadata) return
         if (value != null && value > 0f && !requireEditPurchase()) return
         editComputationalAperture.value = value
         updateBokehPhoto()
     }
 
     fun setBokehStyle(value: BokehStyle) {
-        if (editBokehStyle.value == value || !requireEditPurchase()) return
+        if (isSavingEditMetadata || editBokehStyle.value == value || !requireEditPurchase()) return
         editBokehStyle.value = value
         updateBokehPhoto()
     }
 
+    fun setDepthModel(model: DepthModel, onFailure: () -> Unit = {}) {
+        if (isSavingEditMetadata || !requireEditPurchase()) return
+        val photo = getCurrentPhoto() ?: return
+        pendingBokehModelChange = BokehModelChange((photo.relatedPhoto ?: photo).id, model, onFailure)
+        updateBokehPhoto()
+    }
+
     fun setFocusPoint(x: Float, y: Float) {
-        if (!requireEditPurchase()) return
+        if (isSavingEditMetadata || !requireEditPurchase()) return
         val cropRect = editCropRect.value
         val croppedX = cropRect?.let { it.left + x * it.width() } ?: x
         val croppedY = cropRect?.let { it.top + y * it.height() } ?: y
@@ -589,59 +609,122 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun updateBokehPhoto() {
-        bokehJob?.cancel()
+        val canceledBokehJob = bokehJob
+        bokehJob = null
+        canceledBokehJob?.cancel()
         val photoData = getCurrentPhoto()?.let { it.relatedPhoto ?: it }
-        val aperture = editComputationalAperture.value
+        val aperture = editComputationalAperture.value ?: 0f
         val style = editBokehStyle.value
+        val modelChange = pendingBokehModelChange?.takeIf { it.photoId == photoData?.id }
+        pendingBokehModelChange = modelChange
+        val depthModel = modelChange?.model ?: editDepthModel.value
         val focusPointX = editFocusPointX.value
         val focusPointY = editFocusPointY.value
-        _isBokehProcessing.value = photoData != null && aperture != null && aperture > 0
+        _isBokehProcessing.value = photoData != null && aperture > 0f
         if (photoData == null) return
-        // LAZY 启动保证 bokehJob 已赋值，被新任务取消的旧任务不会清掉新任务的处理中状态
-        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+
+        val requestedAt = SystemClock.elapsedRealtime()
+        if (aperture > 0f) {
+            PLog.d(TAG, "Bokeh edit requested: model=$depthModel photo=${photoData.id} aperture=$aperture")
+        }
+        // Publish the selected model only after its rendition is available to the preview.
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                run {
+                val ready = aperture <= 0f || withContext(Dispatchers.IO) {
+                    val lookupStartedAt = SystemClock.elapsedRealtime()
                     val context = getApplication<Application>()
-                    if (aperture == null || aperture <= 0) {
-                        GalleryManager.getBokehFile(context, photoData.id).takeIf { it.exists() }?.delete()
-                        GalleryManager.deleteDetailHdrFile(context, photoData.id)
-                        return@run
-                    }
                     val metadata = GalleryManager.loadMetadata(context, photoData.id) ?: photoData.metadata ?: MediaMetadata()
-                    val bitmap = if (metadata.hasAiDenoisedBase) {
-                        GalleryManager.loadBitmap(context, Uri.fromFile(GalleryManager.getAiDenoiseFile(context, photoData.id)))
-                    } else {
-                        GalleryManager.loadOriginalBitmap(context, photoData.id)
-                    }
-                        ?: GalleryManager.loadBitmap(context, photoData.uri) ?: return@run
-                    if (!isActive) return@run
-                    val bokeh = contentRepository.depthBokehProcessor.applyHighQualityBokeh(
-                        context,
-                        photoData.id,
-                        bitmap,
-                        focusPointX,
-                        focusPointY,
-                        aperture,
-                        style,
-                    )
-                    if (!isActive) return@run
-                    GalleryManager.saveBokehPhoto(context, photoData.id, bokeh)
-                    GalleryManager.deleteDetailHdrFile(context, photoData.id)
-                    GalleryManager.updateThumbnail(
-                        context = context,
-                        photoId = photoData.id,
-                        photoProcessor = contentRepository.photoProcessor,
-                        metadata = metadata
-                    )
-                    photoRefreshKeys[photoData.id] = System.currentTimeMillis()
+                    val requested = metadata.copy(
+                        computationalAperture = aperture,
+                        computationalBokehStyle = style.persistedName,
+                        computationalDepthModel = depthModel.persistedName,
+                        focusPointX = focusPointX,
+                        focusPointY = focusPointY,
+                    ).keepLegacyBokehCache(metadata)
+                    val cacheHit = GalleryManager.getCachedBokehFile(
+                        context, photoData.id, requested, includeEdit = true, requireCurrentModel = true,
+                    ) != null
+                    PLog.d(TAG, "Bokeh edit cache lookup: model=$depthModel photo=${photoData.id} hit=$cacheHit " +
+                        "dispatch=${lookupStartedAt - requestedAt}ms lookup=${SystemClock.elapsedRealtime() - lookupStartedAt}ms")
+                    cacheHit ||
+                        refreshBokehRendition(context, photoData.id, requested, photoData.uri, forEdit = true)
                 }
+                ensureActive()
+                val current = getCurrentPhoto()?.let { it.relatedPhoto ?: it }
+                if (!isEditing || current?.id != photoData.id) return@launch
+                if (!ready) {
+                    modelChange?.onFailure?.invoke()
+                    return@launch
+                }
+                invalidatePreviewCache(photoData.id)
+                val previousRefresh = photoRefreshKeys[photoData.id] ?: 0L
+                photoRefreshKeys[photoData.id] = maxOf(System.currentTimeMillis(), previousRefresh + 1)
+                editDepthModel.value = depthModel
+                if (aperture > 0f) {
+                    PLog.d(TAG, "Bokeh edit ready: model=$depthModel photo=${photoData.id} " +
+                        "total=${SystemClock.elapsedRealtime() - requestedAt}ms")
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                PLog.e(TAG, "Failed to refresh bokeh for ${photoData.id}", error)
+                val current = getCurrentPhoto()?.let { it.relatedPhoto ?: it }
+                if (isEditing && current?.id == photoData.id) modelChange?.onFailure?.invoke()
             } finally {
-                if (bokehJob === coroutineContext[Job]) _isBokehProcessing.value = false
+                if (bokehJob === coroutineContext[Job]) {
+                    pendingBokehModelChange = null
+                    _isBokehProcessing.value = false
+                }
             }
         }
         bokehJob = job
         job.start()
     }
+
+    private suspend fun refreshBokehRendition(
+        context: Context,
+        photoId: String,
+        metadata: MediaMetadata,
+        fallbackUri: Uri? = null,
+        forEdit: Boolean = false,
+    ): Boolean {
+        if ((metadata.computationalAperture ?: 0f) <= 0f) {
+            GalleryManager.deleteBokehFiles(context, photoId)
+            return true
+        }
+        val decodeStartedAt = SystemClock.elapsedRealtime()
+        val denoised = if (metadata.hasAiDenoisedBase) {
+            GalleryManager.loadBitmap(context, Uri.fromFile(GalleryManager.getAiDenoiseFile(context, photoId)))
+        } else null
+        val bitmap = denoised ?: GalleryManager.loadOriginalBitmap(context, photoId)
+            ?: fallbackUri?.let { GalleryManager.loadBitmap(context, it) } ?: return false
+        return try {
+            currentCoroutineContext().ensureActive()
+            if (forEdit) {
+                PLog.d(TAG, "Bokeh edit input decoded: model=${metadata.bokehDepthModel} photo=$photoId " +
+                    "size=${bitmap.width}x${bitmap.height} decode=${SystemClock.elapsedRealtime() - decodeStartedAt}ms")
+            }
+            GalleryManager.generateBokehPhoto(context, photoId, metadata, bitmap, forEdit)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private suspend fun refreshPastedBokeh(
+        context: Context,
+        photoId: String,
+        metadata: MediaMetadata,
+        bokehChanged: Boolean,
+    ) {
+        val missingBokeh = (metadata.computationalAperture ?: 0f) > 0f &&
+            GalleryManager.getCachedBokehFile(context, photoId, metadata, requireCurrentModel = true) == null
+        if (bokehChanged || missingBokeh) refreshBokehRendition(context, photoId, metadata)
+    }
+
+    private fun MediaMetadata.keepLegacyBokehCache(saved: MediaMetadata): MediaMetadata =
+        if (saved.computationalDepthModel == null && hasSameBokehSettings(saved)) {
+            copy(computationalDepthModel = null)
+        } else this
 
     fun setAiDenoiseEnabled(enabled: Boolean) {
         _editAiDenoiseEnabled.value = enabled
@@ -703,10 +786,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         metadata.focusPointY,
                         aperture,
                         BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
+                        depthModel = metadata.bokehDepthModel,
                     )
-                    GalleryManager.saveBokehPhoto(context, photo.id, bokeh)
                     if (bokeh !== denoised && !bokeh.isRecycled) {
-                        bokeh.recycle()
+                        try {
+                            GalleryManager.saveBokehPhoto(context, photo.id, bokeh, metadata.copy(hasAiDenoisedBase = true))
+                        } finally {
+                            bokeh.recycle()
+                        }
                     }
                 }
                 val updatedMetadata = GalleryManager.updateMetadata(context, photo.id) { current ->
@@ -777,16 +864,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                val aperture = updatedMetadata.computationalAperture ?: 0f
-                if (aperture > 0f) {
-                    val originalBitmap = GalleryManager.loadOriginalBitmap(context, photo.id)
-                    if (originalBitmap != null) {
-                        GalleryManager.generateBokehPhoto(context, photo.id, updatedMetadata, originalBitmap)
-                        if (!originalBitmap.isRecycled) originalBitmap.recycle()
-                    }
-                } else {
-                    GalleryManager.getBokehFile(context, photo.id).takeIf { it.exists() }?.delete()
-                }
+                refreshBokehRendition(context, photo.id, updatedMetadata)
 
                 if (!isRawInGallery(photo.id)) buildPhotonDenoiseBase(context, photo.id, updatedMetadata)
                 GalleryManager.deleteDetailHdrFile(context, photo.id)
@@ -2191,6 +2269,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 editBokehStyle.value = BokehStyle.fromPersistedName(
                     metadata.computationalBokehStyle
                 )
+                editDepthModel.value = metadata.bokehDepthModel
                 editFocusPointX.value = metadata.focusPointX
                 editFocusPointY.value = metadata.focusPointY
             }
@@ -2231,6 +2310,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 editMirrorHorizontal.value = false
                 editComputationalAperture.value = null
                 editBokehStyle.value = BokehStyle.DEFAULT
+                editDepthModel.value = DepthModel.DEPTH_ANYTHING_V3
                 editFocusPointX.value = null
                 editFocusPointY.value = null
                 restoreCropEditState(targetPhoto, null)
@@ -2333,8 +2413,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      * 退出编辑模式
      */
     fun exitEditMode() {
+        val editingPhotoId = getCurrentPhoto()?.let { it.relatedPhoto ?: it }?.id
+        val canceledBokehJob = bokehJob
+        bokehJob = null
+        pendingBokehModelChange = null
+        canceledBokehJob?.cancel()
+        _isBokehProcessing.value = false
         viewModelScope.launch {
             flushPendingEditLutRecipeSync()
+            canceledBokehJob?.join()
+            if (editingPhotoId != null && !isEditing) {
+                withContext(Dispatchers.IO) {
+                    GalleryManager.deleteEditBokehFile(getApplication(), editingPhotoId)
+                }
+            }
         }
         isEditing = false
         editVideoSourceProfile = null
@@ -2640,6 +2732,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 customProperties = customProperties - VideoColorMetadata.OVERRIDE_KEY,
                 computationalAperture = editComputationalAperture.value,
                 computationalBokehStyle = editBokehStyle.value.persistedName,
+                computationalDepthModel = editDepthModel.value.persistedName,
                 focusPointX = editFocusPointX.value,
                 focusPointY = editFocusPointY.value,
                 postRotationDegrees = editRotationDegrees.value,
@@ -2795,6 +2888,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         customProperties = metadata.customProperties - VideoColorMetadata.OVERRIDE_KEY,
                         computationalAperture = metadata.computationalAperture,
                         computationalBokehStyle = metadata.computationalBokehStyle,
+                        computationalDepthModel = metadata.computationalDepthModel,
                         focusPointX = metadata.focusPointX,
                         focusPointY = metadata.focusPointY,
                         postRotationDegrees = metadata.postRotationDegrees,
@@ -2819,6 +2913,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      * 将已复制设置放入当前编辑态；返回边框自定义属性供编辑页同步本地预览状态。
      */
     fun pasteCopiedEditSettingsToCurrentEdit(): Map<String, String>? {
+        if (isSavingEditMetadata) return null
         val copied = copiedEditSettings ?: return null
         val settings = copied.metadata
         val canPasteBokeh = isPurchased.value
@@ -2861,7 +2956,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         )
 
         clearIncompatibleVideoLut()
-        if (canPasteBokeh) updateBokehPhoto()
+        if (canPasteBokeh) setDepthModel(settings.bokehDepthModel)
         return settings.customProperties.toMap()
     }
 
@@ -3479,10 +3574,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      * 清除指定照片的预览缓存
      */
     /** 非 RAW 照片降噪基底的源图：与预览底图同序（虚化 > AI 降噪 > 原图）。 */
-    private fun photonDenoiseSource(context: Context, photoId: String, metadata: MediaMetadata): File? {
-        val bokehFile = GalleryManager.getBokehFile(context, photoId)
+    private fun photonDenoiseSource(
+        context: Context,
+        photoId: String,
+        metadata: MediaMetadata,
+        includeEdit: Boolean = false,
+    ): File? {
+        val bokehFile = GalleryManager.getCachedBokehFile(context, photoId, metadata, includeEdit)
         return when {
-            bokehFile.exists() -> bokehFile
+            bokehFile != null -> bokehFile
             metadata.hasAiDenoisedBase -> GalleryManager.getAiDenoiseFile(context, photoId).takeIf { it.exists() }
             else -> GalleryManager.getOriginalImageFile(context, photoId)
         }
@@ -3494,10 +3594,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         metadata: MediaMetadata,
         isRaw: Boolean,
         strengths: Pair<Float, Float>?,
+        includeEdit: Boolean = false,
         load: suspend (File) -> T,
     ): T? {
         if (strengths == null || isRaw && !metadata.hasAiDenoisedBase) return null
-        val source = photonDenoiseSource(context, photo.id, metadata) ?: return null
+        val source = photonDenoiseSource(context, photo.id, metadata, includeEdit) ?: return null
         return contentRepository.photoProcessor.withPhotonDenoiseBase(
             context, photo.id, source, strengths.first,
             if (metadata.hasAiDenoisedBase) 0f else strengths.second,
@@ -3510,10 +3611,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         photo: MediaData,
         metadata: MediaMetadata,
         showOrigin: Boolean,
+        includeEdit: Boolean = false,
     ): List<Uri> = buildList {
-        val bokeh = GalleryManager.getBokehFile(context, photo.id)
+        val bokeh = if (showOrigin) null else GalleryManager.getCachedBokehFile(context, photo.id, metadata, includeEdit)
         when {
-            !showOrigin && bokeh.exists() -> add(Uri.fromFile(bokeh))
+            bokeh != null -> add(Uri.fromFile(bokeh))
             !showOrigin && metadata.hasAiDenoisedBase -> add(Uri.fromFile(GalleryManager.getAiDenoiseFile(context, photo.id)))
             else -> {
                 GalleryManager.getOriginalImageFile(context, photo.id)?.let { original ->
@@ -3540,13 +3642,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         showOrigin: Boolean,
         isRaw: Boolean,
         denoise: Pair<Float, Float>?,
+        includeEdit: Boolean = false,
         load: suspend (Uri) -> T?,
     ): T? {
         if (!showOrigin) {
-            withPreviewDenoiseBase(context, photo, metadata, isRaw, denoise) { load(Uri.fromFile(it)) }
+            withPreviewDenoiseBase(context, photo, metadata, isRaw, denoise, includeEdit) { load(Uri.fromFile(it)) }
                 ?.let { return it }
         }
-        for (uri in previewInputUris(context, photo, metadata, showOrigin)) {
+        for (uri in previewInputUris(context, photo, metadata, showOrigin, includeEdit)) {
             load(uri)?.let { return it }
         }
         return null
@@ -3562,7 +3665,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      */
     fun refreshPhotonDenoiseBase(photo: MediaData) {
         if (photo.isVideo) return
-        val metadataNow = currentMediaMetadata ?: photo.metadata ?: MediaMetadata()
+        val savedMetadata = currentMediaMetadata ?: photo.metadata ?: MediaMetadata()
+        val metadataNow = savedMetadata.copy(
+            computationalAperture = editComputationalAperture.value,
+            computationalBokehStyle = editBokehStyle.value.persistedName,
+            computationalDepthModel = editDepthModel.value.persistedName,
+            focusPointX = editFocusPointX.value,
+            focusPointY = editFocusPointY.value,
+        ).keepLegacyBokehCache(savedMetadata)
         // RAW denoise is baked in RAW development, except on an AI denoised base (a bitmap).
         if (isRawInGallery(photo.id) && !metadataNow.hasAiDenoisedBase) return
         photonDenoiseBaseJob?.cancel()
@@ -3570,9 +3680,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val context = getApplication<Application>()
             try {
-                val metadata = currentMediaMetadata ?: photo.metadata ?: MediaMetadata()
                 val (built, strengthsChanged) = buildPhotonDenoiseBase(
-                    context, photo.id, metadata, onBuild = { _isPhotonDenoising.value = true }
+                    context, photo.id, metadataNow, includeEdit = true, onBuild = { _isPhotonDenoising.value = true }
                 ) ?: return@launch
                 if (built || strengthsChanged) {
                     invalidatePreviewCache(photo.id)
@@ -3600,11 +3709,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         context: Context,
         photoId: String,
         metadata: MediaMetadata,
+        includeEdit: Boolean = false,
         onBuild: () -> Unit = {},
     ): Pair<Boolean, Boolean>? {
         val noiseReduction = editNoiseReduction.value
         val chromaNoiseReduction = editChromaNoiseReduction.value
-        val source = photonDenoiseSource(context, photoId, metadata) ?: return null
+        val source = photonDenoiseSource(context, photoId, metadata, includeEdit) ?: return null
         val built = contentRepository.photoProcessor.updatePhotonDenoiseBase(
             context, photoId, source, noiseReduction,
             if (metadata.hasAiDenoisedBase) 0f else chromaNoiseReduction,
@@ -3689,7 +3799,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 if (useGlobalEdit) {
                     val look = editLook.value
                     val spectralFilmTuning = editRawSpectralFilmTuning.value
-                    finalMetadata = (currentMediaMetadata ?: metadata).copy(
+                    val savedMetadata = currentMediaMetadata ?: metadata
+                    finalMetadata = savedMetadata.copy(
                         lutId = look.lutId,
                         frameId = editFrameId.value,
                         colorRecipeParams = recipeParamsOverride ?: look.recipe,
@@ -3726,6 +3837,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         fotufilmDocument = FotufilmDocumentStorage.encode(editRawFotufilmDocument.value),
                         computationalAperture = editComputationalAperture.value,
                         computationalBokehStyle = editBokehStyle.value.persistedName,
+                        computationalDepthModel = editDepthModel.value.persistedName,
                         focusPointX = editFocusPointX.value,
                         focusPointY = editFocusPointY.value,
                         postCropRegion = editCropRect.value?.let { rectF ->
@@ -3747,7 +3859,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         postRotationDegrees = editRotationDegrees.value,
                         postStraightenDegrees = editStraightenDegrees.value,
                         postMirrorHorizontal = editMirrorHorizontal.value
-                    )
+                    ).keepLegacyBokehCache(savedMetadata)
                     
                     if (ignoreCrop) {
                         finalMetadata = finalMetadata.copy(postCropRegion = null)
@@ -3787,12 +3899,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     return@withContext cached
                 }
 
+                val timeBokehPreview = useGlobalEdit && !showOrigin && (finalMetadata.computationalAperture ?: 0f) > 0f
+                val inputStartedAt = SystemClock.elapsedRealtime()
                 val isRawPhoto = isRawCapture(context, photo.id)
                 val preserveExternalHdr = isSystemExternal && showOrigin && !useGlobalEdit
                 // 编辑中使用最后一次松手时确认的降噪基底，详情页使用已保存的强度。
                 val denoise = if (useGlobalEdit) photonDenoiseEditStrengths[photo.id] else finalNR to finalCNR
                 val currentBitmap = bitmap ?: loadPreviewInput(
-                    context, photo, finalMetadata, showOrigin, isRawPhoto, denoise,
+                    context, photo, finalMetadata, showOrigin, isRawPhoto, denoise, includeEdit = useGlobalEdit,
                 ) { uri ->
                     GalleryManager.loadBitmap(context, uri, maxEdge, preserveExternalHdr)
                 } ?: return@withContext null
@@ -3805,6 +3919,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 if (showOrigin) {
                     currentBitmap
                 } else {
+                    val processingStartedAt = SystemClock.elapsedRealtime()
                     val applyBitmapSharpening = !isRawPhoto
                     val previewMetadata = if (applyBitmapSharpening) {
                         finalMetadata
@@ -3826,6 +3941,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     // 存入缓存
                     previewBitmapCache.put(previewCacheKey, result)
 
+                    if (timeBokehPreview) {
+                        PLog.d(TAG, "Bokeh edit display bitmap: model=${finalMetadata.bokehDepthModel} photo=${photo.id} " +
+                            "maxEdge=$maxEdge input=${processingStartedAt - inputStartedAt}ms " +
+                            "processing=${SystemClock.elapsedRealtime() - processingStartedAt}ms")
+                    }
                     result
                 }
             } catch (e: CancellationException) {
@@ -4180,6 +4300,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      * 保存编辑（只更新元数据，不修改原图）
      */
     fun saveEditMetadata(photo: MediaData, onComplete: (Boolean) -> Unit = {}) {
+        if (isSavingEditMetadata) return
         val look = editLook.value
         // 检查 VIP 权限
         val currentLut = availableLuts.find { it.id == look.lutId }
@@ -4189,9 +4310,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        isSavingEditMetadata = true
         viewModelScope.launch {
             try {
                 flushPendingEditLutRecipeSync()
+                bokehJob?.join()
                 val context = getApplication<Application>()
                 val wasSystemPhoto = selectedTab == GalleryTab.SYSTEM
 
@@ -4289,6 +4412,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         fotufilmDocument = FotufilmDocumentStorage.encode(editRawFotufilmDocument.value),
                         computationalAperture = editComputationalAperture.value,
                         computationalBokehStyle = editBokehStyle.value.persistedName,
+                        computationalDepthModel = current.computationalDepthModel
+                            ?.takeIf { current.bokehDepthModel == editDepthModel.value }
+                            ?: editDepthModel.value.persistedName,
                         focusPointX = editFocusPointX.value,
                         focusPointY = editFocusPointY.value,
                         postCropRegion = finalCropRegion,
@@ -4296,12 +4422,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         postStraightenDegrees = editStraightenDegrees.value,
                         postMirrorHorizontal = editMirrorHorizontal.value,
                         applyEffectsToVideo = editApplyEffectsToVideo.value
-                    )
+                    ).keepLegacyBokehCache(current)
                 }
 
                 if (success != null) {
                     withContext(Dispatchers.IO) {
                         GalleryManager.patchDngCorrections(context, targetPhotoId, success)
+                        if ((success.computationalAperture ?: 0f) <= 0f) {
+                            GalleryManager.deleteBokehFiles(context, targetPhotoId)
+                        } else if (!GalleryManager.publishEditBokehFile(context, targetPhotoId, success) &&
+                            (targetMetadata?.hasSameBokehSettings(success) != true ||
+                                GalleryManager.getCachedBokehFile(context, targetPhotoId, success) == null)
+                        ) {
+                            refreshBokehRendition(context, targetPhotoId, success, photo.uri)
+                        }
                     }
                     currentMediaMetadata = success
                     photo.metadata = success
@@ -4354,6 +4488,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: Exception) {
                 PLog.e(TAG, "Failed to save metadata", e)
                 onComplete(false)
+            } finally {
+                isSavingEditMetadata = false
             }
         }
     }
@@ -4613,6 +4749,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 },
             computationalAperture = if (canPasteBokeh) settings.computationalAperture else current.computationalAperture,
             computationalBokehStyle = if (canPasteBokeh) settings.computationalBokehStyle else current.computationalBokehStyle,
+            computationalDepthModel = if (canPasteBokeh) {
+                settings.computationalDepthModel ?: settings.bokehDepthModel.persistedName
+            } else current.computationalDepthModel,
             focusPointX = if (canPasteBokeh) settings.focusPointX else current.focusPointX,
             focusPointY = if (canPasteBokeh) settings.focusPointY else current.focusPointY,
             postCropRegion = cropRegion,
@@ -4622,7 +4761,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 PostEditGeometry.normalizeStraightenDegrees(settings.postStraightenDegrees),
             postMirrorHorizontal = settings.postMirrorHorizontal,
             applyEffectsToVideo = settings.applyEffectsToVideo
-        )
+        ).keepLegacyBokehCache(current)
     }
 
     /**
@@ -4658,6 +4797,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                             width = photo.width,
                             height = photo.height
                         )
+                    var bokehChanged = false
                     val updated = GalleryManager.updateMetadata(
                         context,
                         targetPhotoId
@@ -4675,9 +4815,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                             current = metadataWithResolvedSize,
                             copied = copied,
                             copyDetailProcessing = !targetIsRaw
-                        )
+                        ).also { bokehChanged = !latest.hasSameBokehSettings(it) }
                     } ?: return@withContext null
 
+                    refreshPastedBokeh(context, targetPhotoId, updated, bokehChanged)
                     invalidatePreviewCache(targetPhotoId)
                     GalleryManager.deleteDetailHdrFile(context, targetPhotoId)
                     GalleryManager.queueDetailHdrCacheBuild(
@@ -4779,6 +4920,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                         height = photo.height,
                                         mediaType = photo.mediaType
                                     )
+                                var bokehChanged = false
                                 val updated = GalleryManager.updateMetadata(
                                     context,
                                     targetPhotoId
@@ -4796,9 +4938,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                         metadataWithResolvedSize,
                                         copied,
                                         copyDetailProcessing = !targetIsRaw
-                                    )
+                                    ).also { bokehChanged = !latest.hasSameBokehSettings(it) }
                                 }
                                 if (updated != null) {
+                                    refreshPastedBokeh(context, targetPhotoId, updated, bokehChanged)
                                     invalidatePreviewCache(targetPhotoId)
                                     GalleryManager.deleteDetailHdrFile(context, targetPhotoId)
                                     GalleryManager.queueDetailHdrCacheBuild(

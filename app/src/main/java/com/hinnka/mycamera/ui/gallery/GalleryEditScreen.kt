@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -78,6 +79,7 @@ import com.hinnka.mycamera.gallery.PostEditGeometry
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.RecipeParam
 import com.hinnka.mycamera.model.toEffectParams
+import com.hinnka.mycamera.ml.DepthModel
 import com.hinnka.mycamera.ml.DepthModelDownloadState
 import com.hinnka.mycamera.ml.DepthModelManager
 import com.hinnka.mycamera.ml.HfModelSource
@@ -158,6 +160,13 @@ private data class EmbeddedDngProfileUiState(
     val defaultProfileId: String? = null,
 )
 
+private data class PendingDepthModelDownload(
+    val photoId: String,
+    val sourcePhotoId: String,
+    val model: DepthModel,
+    val apertureToEnable: Float?,
+)
+
 private data class PreviewRenderSignature(
     val photoId: String,
     val refreshKey: Long,
@@ -190,6 +199,7 @@ private data class PreviewRenderSignature(
     val editRawBaselineRecipeParams: ColorRecipeParams?,
     val editComputationalAperture: Float?,
     val editBokehStyle: BokehStyle,
+    val editDepthModel: DepthModel?,
     val editFocusX: Float?,
     val editFocusY: Float?,
     val editRotationDegrees: Int,
@@ -220,11 +230,11 @@ fun GalleryEditScreen(
 ) {
     val context = LocalContext.current
     val isPurchased by viewModel.isPurchased.collectAsState()
-    val depthModelState by remember(context.applicationContext) {
-        DepthModelManager.observe(context)
+    val editDepthModel by viewModel.editDepthModel.collectAsState()
+    val depthModelState by remember(context.applicationContext, editDepthModel) {
+        DepthModelManager.observe(context, editDepthModel)
     }.collectAsState()
-    val isDepthModelInstalled = DepthModelManager.isInstalled(context)
-    var pendingVirtualAperture by remember { mutableStateOf<Float?>(null) }
+    val isDepthModelInstalled = depthModelState is DepthModelDownloadState.Ready
     val colorFmModelState by remember(context.applicationContext) {
         ColorFmModelManager.observe(context)
     }.collectAsState()
@@ -241,13 +251,6 @@ fun GalleryEditScreen(
         }
     }
 
-    LaunchedEffect(isPurchased, depthModelState, pendingVirtualAperture) {
-        val pendingAperture = pendingVirtualAperture ?: return@LaunchedEffect
-        if (isPurchased && depthModelState !is DepthModelDownloadState.Ready) return@LaunchedEffect
-        pendingVirtualAperture = null
-        if (isPurchased) viewModel.setComputationalAperture(pendingAperture)
-    }
-
     val userPreferencesRepository = remember {
         com.hinnka.mycamera.data.ContentRepository.getInstance(context).userPreferencesRepository
     }
@@ -257,6 +260,26 @@ fun GalleryEditScreen(
     val currentPhotos by viewModel.currentPhotos.collectAsState()
     val currentPhoto = currentPhotos.getOrNull(viewModel.currentPhotoIndex)
     val editSourcePhoto = currentPhoto?.relatedPhoto ?: currentPhoto
+    var pendingDepthModel by remember(currentPhoto?.id, editSourcePhoto?.id) {
+        mutableStateOf<PendingDepthModelDownload?>(null)
+    }
+    fun applyDepthModel(model: DepthModel, apertureToEnable: Float?) {
+        viewModel.setDepthModel(model) {
+            Toast.makeText(context, R.string.refresh_failed, Toast.LENGTH_SHORT).show()
+        }
+        apertureToEnable?.let(viewModel::setComputationalAperture)
+    }
+    fun requestDepthModel(model: DepthModel, apertureToEnable: Float? = null) {
+        val photo = currentPhoto ?: return
+        val source = editSourcePhoto ?: return
+        if (!viewModel.requireEditPurchase()) return
+        if (DepthModelManager.isInstalled(context, model)) {
+            pendingDepthModel = null
+            applyDepthModel(model, apertureToEnable)
+        } else {
+            pendingDepthModel = PendingDepthModelDownload(photo.id, source.id, model, apertureToEnable)
+        }
+    }
     val editLook by viewModel.editLook.collectAsState()
     val editLutId = editLook.lutId
     val effectiveRecipe = editLook.recipe
@@ -283,6 +306,7 @@ fun GalleryEditScreen(
     val syncAdjustmentsToLut = viewModel.editSyncAdjustmentsToLut
 
     BackHandler {
+        pendingDepthModel = null
         viewModel.exitEditMode()
         onBack()
     }
@@ -478,6 +502,7 @@ fun GalleryEditScreen(
             editRawBaselineRecipeParams = editRawBaselineRecipeParams,
             editComputationalAperture = if (fast) 0f else editComputationalAperture,
             editBokehStyle = editBokehStyle,
+            editDepthModel = editDepthModel.takeIf { !fast && !showOrigin && (editComputationalAperture ?: 0f) > 0f },
             editFocusX = editFocusX,
             editFocusY = editFocusY,
             editRotationDegrees = editRotationDegrees,
@@ -495,18 +520,26 @@ fun GalleryEditScreen(
         cancelStaleResult: Boolean
     ) {
         val requestId = ++previewRenderRequestId
+        val renderRefreshKey = viewModel.photoRefreshKeys[photo.id]
+        val renderOrigin = showOrigin
+        val renderDepthModel = viewModel.editDepthModel.value.takeIf {
+            !renderOrigin && (viewModel.editComputationalAperture.value ?: 0f) > 0f
+        }
         val isCropPreview = editTab == EDIT_TAB_CROP
         val bitmap = withContext(Dispatchers.IO) {
             viewModel.getPreviewBitmap(
                 photo,
                 useGlobalEdit = true,
-                showOrigin = showOrigin,
+                showOrigin = renderOrigin,
                 ignoreCrop = isCropPreview,
                 ignoreStraighten = isCropPreview,
                 ignoreFrame = isCropPreview,
                 maxEdge = maxEdge
             )
         }
+        if (renderRefreshKey != viewModel.photoRefreshKeys[photo.id] || renderOrigin != showOrigin ||
+            (renderDepthModel != null && renderDepthModel != viewModel.editDepthModel.value)
+        ) return
         if ((!cancelStaleResult || requestId == previewRenderRequestId) && bitmap != null) {
             if (isCropPreview) {
                 if (editTab == EDIT_TAB_CROP) {
@@ -1751,6 +1784,11 @@ fun GalleryEditScreen(
                                             val aperture = editComputationalAperture
                                             val bokehEnabled = aperture != null && aperture > 0f
                                             val canAdjustBokeh = isPurchased && isDepthModelInstalled && bokehEnabled
+                                            DepthModelSelector(
+                                                selectedModel = editDepthModel,
+                                                onModelSelected = { requestDepthModel(it) },
+                                                enabled = !isSaving,
+                                            )
                                             ApertureScaleSettingItem(
                                                 title = stringResource(
                                                     R.string.gallery_large_aperture_blur_title
@@ -1771,12 +1809,9 @@ fun GalleryEditScreen(
                                                         val requestedAperture = aperture
                                                             ?.takeIf { it > 0f }
                                                             ?: DEFAULT_COMPUTATIONAL_APERTURE
-                                                        if (isDepthModelInstalled) {
-                                                            viewModel.setComputationalAperture(requestedAperture)
-                                                        } else {
-                                                            pendingVirtualAperture = requestedAperture
-                                                        }
+                                                        requestDepthModel(editDepthModel, requestedAperture)
                                                     } else {
+                                                        pendingDepthModel = null
                                                         viewModel.setComputationalAperture(null)
                                                     }
                                                 }
@@ -2187,15 +2222,39 @@ fun GalleryEditScreen(
         )
     }
 
-    if (isPurchased && pendingVirtualAperture != null) {
-        var depthModelSource by remember { mutableStateOf(HfModelSource.preferred(context)) }
-        DepthModelDownloadDialog(
-            source = depthModelSource,
-            onSourceChange = { depthModelSource = it },
-            state = depthModelState,
-            onDownload = { DepthModelManager.download(context, depthModelSource) },
-            onDismiss = { pendingVirtualAperture = null }
-        )
+    val depthRequest = pendingDepthModel
+    if (depthRequest != null) {
+        val requestedModelState by remember(context.applicationContext, depthRequest.model) {
+            DepthModelManager.observe(context, depthRequest.model)
+        }.collectAsState()
+        LaunchedEffect(depthRequest, requestedModelState, isPurchased) {
+            if (pendingDepthModel != depthRequest) return@LaunchedEffect
+            val activePhoto = viewModel.currentPhotos.value.getOrNull(viewModel.currentPhotoIndex)
+            val activeSource = activePhoto?.relatedPhoto ?: activePhoto
+            if (activePhoto?.id != depthRequest.photoId || activeSource?.id != depthRequest.sourcePhotoId ||
+                !isPurchased
+            ) {
+                pendingDepthModel = null
+                return@LaunchedEffect
+            }
+            if (requestedModelState is DepthModelDownloadState.Ready) {
+                pendingDepthModel = null
+                applyDepthModel(depthRequest.model, depthRequest.apertureToEnable)
+            }
+        }
+        if (isPurchased) {
+            var depthModelSource by remember(context.applicationContext, depthRequest.model) {
+                mutableStateOf(HfModelSource.preferred(context))
+            }
+            DepthModelDownloadDialog(
+                source = depthModelSource,
+                onSourceChange = { depthModelSource = it },
+                state = requestedModelState,
+                onDownload = { DepthModelManager.download(context, depthModelSource, depthRequest.model) },
+                onDismiss = { if (pendingDepthModel == depthRequest) pendingDepthModel = null },
+                model = depthRequest.model,
+            )
+        }
     }
 }
 
@@ -2206,6 +2265,42 @@ private fun Context.findActivity(): Activity? {
         context = context.baseContext
     }
     return null
+}
+
+@Composable
+private fun DepthModelSelector(
+    selectedModel: DepthModel,
+    onModelSelected: (DepthModel) -> Unit,
+    enabled: Boolean,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Text(
+            text = stringResource(R.string.depth_model_download_title),
+            color = Color.White.copy(alpha = 0.72f),
+            fontSize = 13.sp,
+        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                Text(depthModelDisplayName(selectedModel), modifier = Modifier.weight(1f))
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                DepthModel.entries.forEach { model ->
+                    DropdownMenuItem(
+                        text = { Text(depthModelDisplayName(model)) },
+                        onClick = {
+                            expanded = false
+                            onModelSelected(model)
+                        },
+                        trailingIcon = {
+                            if (model == selectedModel) Icon(Icons.Default.Check, contentDescription = null)
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

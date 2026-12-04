@@ -1294,6 +1294,9 @@
     <string name="edit_panel_minimize">Réduire les commandes de retouche</string>
     <string name="depth_model_download_title">Modèle de profondeur</string>
     <string name="depth_model_download_description">Le flou tenant compte de la profondeur nécessite le modèle de profondeur Depth Anything 3 (environ 55 Mo). Il sera téléchargé, vérifié et stocké en privé par l\'application.</string>
+    <string name="depth_model_apple_download_description">L’application télécharge et vérifie le modèle, puis l’enregistre dans son espace privé.</string>
+    <string name="depth_model_apple_research_notice">Réservé à la recherche scientifique non commerciale et au développement universitaire.</string>
+    <string name="depth_model_apple_license_action">Consulter la licence du modèle d’Apple</string>
     <string name="depth_model_download_action">Télécharger</string>
     <string name="depth_model_downloading">Téléchargement du modèle…</string>
     <string name="depth_model_downloading_progress">Téléchargement du modèle… %1$d %%</string>

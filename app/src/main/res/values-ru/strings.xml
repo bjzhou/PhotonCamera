@@ -1112,6 +1112,9 @@
     <string name="edit_panel_minimize">Свернуть параметры редактирования</string>
     <string name="depth_model_download_title">Модель глубины</string>
     <string name="depth_model_download_description">Для размытия с учётом глубины нужна модель Depth Anything 3 (около 55 МБ). Приложение скачает и проверит её, а затем сохранит во внутреннем хранилище.</string>
+    <string name="depth_model_apple_download_description">Приложение загрузит и проверит модель, затем сохранит её в закрытом хранилище приложения.</string>
+    <string name="depth_model_apple_research_notice">Только для некоммерческих научных исследований и академических разработок.</string>
+    <string name="depth_model_apple_license_action">Посмотреть лицензию модели Apple</string>
     <string name="depth_model_download_action">Скачать</string>
     <string name="depth_model_downloading">Загрузка модели…</string>
     <string name="depth_model_downloading_progress">Загрузка модели… %1$d%%</string>

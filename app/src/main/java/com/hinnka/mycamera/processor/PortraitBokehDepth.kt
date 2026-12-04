@@ -16,23 +16,24 @@ internal object PortraitBokehDepth {
 
     fun fromMatte(depth: RelativeDepthMap, matte: PortraitMatte, fallbackDisparity: Float): Result? {
         require(fallbackDisparity in 0f..1f) { "Fallback disparity must be normalized" }
-        val full = matte.full
+        val base = matte.base
+        val region = base.region
         val weights = DoubleArray(BINS)
         val disparitySums = DoubleArray(BINS)
         var totalWeight = 0.0
         var hasSubject = false
 
-        // Weight the whole-image grid once so denser crop texels cannot bias the focal depth.
-        val depthX = FloatArray(full.width) { x ->
-            val u = (x + 0.5f) / full.width
+        // Count the base grid once, at its location in the original image.
+        val depthX = FloatArray(base.width) { x ->
+            val u = region.left + (x + 0.5f) / base.width * region.width
             (u * depth.width - 0.5f).coerceIn(0f, depth.width - 1f)
         }
-        for (y in 0 until full.height) {
-            val v = (y + 0.5f) / full.height
+        for (y in 0 until base.height) {
+            val v = region.top + (y + 0.5f) / base.height * region.height
             val depthY = (v * depth.height - 0.5f).coerceIn(0f, depth.height - 1f)
-            for (x in 0 until full.width) {
-                val index = y * full.width + x
-                val alpha = full.values[index]
+            for (x in 0 until base.width) {
+                val index = y * base.width + x
+                val alpha = base.values[index]
                 if (alpha == 0f) continue
                 hasSubject = true
                 if (alpha < CORE_ALPHA) continue

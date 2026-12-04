@@ -954,6 +954,9 @@
     <string name="edit_panel_minimize">編集コントロールを折りたたむ</string>
     <string name="depth_model_download_title">深度モデル</string>
     <string name="depth_model_download_description">深度連動ボケには Depth Anything 3 深度モデル（約55MB）が必要です。モデルはダウンロード・検証後、アプリ内の非公開領域に保存されます。</string>
+    <string name="depth_model_apple_download_description">モデルをダウンロードして検証した後、アプリの専用領域に保存します。</string>
+    <string name="depth_model_apple_research_notice">非商用の科学研究および学術開発にのみ使用できます。</string>
+    <string name="depth_model_apple_license_action">Apple のモデルライセンスを表示</string>
     <string name="depth_model_download_action">ダウンロード</string>
     <string name="depth_model_downloading">モデルをダウンロード中…</string>
     <string name="depth_model_downloading_progress">モデルをダウンロード中… %1$d%%</string>

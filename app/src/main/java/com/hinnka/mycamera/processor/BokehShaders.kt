@@ -292,12 +292,30 @@ internal object BokehShaders {
         uniform sampler2D uPortraitDetail;
         uniform int uHasPortrait;
         uniform int uHasPortraitDetail;
+        uniform vec4 uPortraitMatteBounds;
         uniform vec4 uPortraitDetailBounds;
         uniform float uPortraitDepth;
 
+        float baseMatteAlpha(vec2 uv) {
+            vec2 low = uPortraitMatteBounds.xy;
+            vec2 high = uPortraitMatteBounds.zw;
+            if (all(equal(low, vec2(0.0))) && all(equal(high, vec2(1.0)))) {
+                return textureLod(uPortraitMatte, uv, 0.0).r;
+            }
+            vec2 local = (uv - low) / (high - low);
+            vec2 size = vec2(textureSize(uPortraitMatte, 0));
+            vec2 pixel = local * size - 0.5;
+            // Zero-extend artificial crop edges. At the original image border, clamp the alpha.
+            vec2 leftTop = mix(clamp(pixel + 1.0, 0.0, 1.0), vec2(1.0), equal(low, vec2(0.0)));
+            vec2 rightBottom = mix(clamp(size - pixel, 0.0, 1.0), vec2(1.0), equal(high, vec2(1.0)));
+            vec2 coverage = min(leftTop, rightBottom);
+            if (min(coverage.x, coverage.y) <= 0.0) return 0.0;
+            return textureLod(uPortraitMatte, local, 0.0).r * coverage.x * coverage.y;
+        }
+
         float portraitAlpha(vec2 uv) {
             if (uHasPortrait == 0) return 0.0;
-            float full = textureLod(uPortraitMatte, uv, 0.0).r;
+            float full = baseMatteAlpha(uv);
             if (uHasPortraitDetail == 0) return full;
             vec2 low = uPortraitDetailBounds.xy;
             vec2 high = uPortraitDetailBounds.zw;

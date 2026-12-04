@@ -1112,6 +1112,9 @@
     <string name="edit_panel_minimize">Contraer controles de edición</string>
     <string name="depth_model_download_title">Modelo de profundidad</string>
     <string name="depth_model_download_description">El desenfoque basado en profundidad requiere el modelo Depth Anything 3 (unos 55 MB). La aplicación lo descargará, comprobará y guardará en su almacenamiento privado.</string>
+    <string name="depth_model_apple_download_description">La aplicación descargará y verificará el modelo antes de guardarlo en su almacenamiento privado.</string>
+    <string name="depth_model_apple_research_notice">Solo para investigación científica no comercial y desarrollo académico.</string>
+    <string name="depth_model_apple_license_action">Ver la licencia del modelo de Apple</string>
     <string name="depth_model_download_action">Descargar</string>
     <string name="depth_model_downloading">Descargando modelo…</string>
     <string name="depth_model_downloading_progress">Descargando modelo… %1$d%%</string>

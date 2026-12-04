@@ -1140,4 +1140,7 @@
     <string name="camera_looks_more">เพิ่มเติม</string>
     <string name="camera_looks_collapse">ยุบ</string>
     <string name="camera_white_balance_auto">อัตโนมัติ</string>
+    <string name="depth_model_apple_download_description">แอปจะดาวน์โหลดและตรวจสอบโมเดล จากนั้นจึงบันทึกไว้ในพื้นที่จัดเก็บส่วนตัวของแอป</string>
+    <string name="depth_model_apple_research_notice">สำหรับการวิจัยทางวิทยาศาสตร์ที่ไม่ใช่เชิงพาณิชย์และการพัฒนาทางวิชาการเท่านั้น</string>
+    <string name="depth_model_apple_license_action">ดูใบอนุญาตโมเดลของ Apple</string>
 </resources>

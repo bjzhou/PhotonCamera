@@ -249,7 +249,8 @@ class PhotoProcessor(
         }
         // The noise model signature retires bases built by another denoiser or calibration.
         val model = MgcBitmapNoiseModel.cacheSignature(sensorIso)
-        return "v3|${source.name}|${source.length()}|$crc|$luma|$chroma|$model"
+        val sourceName = GalleryManager.denoiseSourceName(source)
+        return "v3|$sourceName|${source.length()}|$crc|$luma|$chroma|$model"
     }
 
     private fun resolveNoiseReduction(metadata: MediaMetadata, fallback: Float): Float {
@@ -300,7 +301,7 @@ class PhotoProcessor(
         if (source == null) {
             if (GalleryManager.getOriginalImageFile(context, photoId) != null) {
                 if (EmbeddedGainmapReusePolicy.canReuse(metadata)) {
-                    val bitmap = GalleryManager.loadBitmap(context, photoId, preserveHdr = true)
+                    val bitmap = GalleryManager.loadBitmap(context, photoId, preserveHdr = true, metadata = metadata)
                     if (bitmap != null) {
                         source = GainmapSourceSet(
                             sdrBase = bitmap,
@@ -501,6 +502,7 @@ class PhotoProcessor(
 
         metadata.computationalAperture?.let { aperture ->
             if (preparedSdrBitmap == null) {
+                val unblurred = sdrBitmap
                 sdrBitmap = depthBokehProcessor.applyHighQualityBokeh(
                     context,
                     photoId,
@@ -509,8 +511,11 @@ class PhotoProcessor(
                     metadata.focusPointY,
                     aperture,
                     BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
+                    depthModel = metadata.bokehDepthModel,
                 )
-                if (persistBokeh && photoId != null) GalleryManager.saveBokehPhoto(context, photoId, sdrBitmap)
+                if (persistBokeh && photoId != null && sdrBitmap !== unblurred) {
+                    GalleryManager.saveBokehPhoto(context, photoId, sdrBitmap, metadata)
+                }
             }
             hdrReferenceBitmap = hdrReferenceBitmap?.let {
                 depthBokehProcessor.applyHighQualityBokeh(
@@ -521,6 +526,7 @@ class PhotoProcessor(
                     metadata.focusPointY,
                     aperture,
                     BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
+                    depthModel = metadata.bokehDepthModel,
                 )
             }
         }
@@ -757,7 +763,7 @@ class PhotoProcessor(
     /**
      * [processBitmap] of a non-RAW source file (original or AI base): the Photon denoise base of the
      * saved strengths replaces it when one exists, otherwise the photo renders without denoise.
-     * With a computational aperture the preview's base is that of bokeh.jpg, so the export uses it
+     * With a computational aperture the preview uses the selected model's bokeh rendition. The export uses it
      * as is instead of re-running the bokeh pass on the undenoised source.
      */
     private suspend fun processBitmapSource(
@@ -769,12 +775,11 @@ class PhotoProcessor(
         applyFrameWatermark: Boolean = true,
         loadSource: () -> Bitmap?,
     ): Bitmap? {
-        val bokehFile = GalleryManager.getBokehFile(context, photoId)
-        val bokehBaked = (metadata.computationalAperture ?: 0f) > 0f && bokehFile.exists()
+        val bokehFile = GalleryManager.getCachedBokehFile(context, photoId, metadata)
         val base = loadPhotonDenoiseBase(
             context = context,
             photoId = photoId,
-            source = if (bokehBaked) bokehFile else source,
+            source = bokehFile ?: source,
             noiseReduction = resolveNoiseReduction(metadata, 0f),
             // With an AI denoised base, color noise was reduced before AI denoise; only luma remains.
             chromaNoiseReduction = if (metadata.hasAiDenoisedBase) 0f else resolveChromaNoiseReduction(metadata, 0f),
@@ -786,7 +791,7 @@ class PhotoProcessor(
             input = base ?: loadSource() ?: return null,
             metadata = metadata,
             sharpening = sharpening,
-            useComputationalAperture = base == null || !bokehBaked,
+            useComputationalAperture = base == null || bokehFile == null,
             applyFrameWatermark = applyFrameWatermark,
         )
     }
@@ -1045,9 +1050,10 @@ class PhotoProcessor(
                 b = depthBokehProcessor.applyHighQualityBokeh(
                     context, photoId, b,
                     metadata.focusPointX, metadata.focusPointY, aperture,
-                    BokehStyle.fromPersistedName(metadata.computationalBokehStyle)
+                    BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
+                    depthModel = metadata.bokehDepthModel,
                 )
-                photoId?.let { photoId -> GalleryManager.saveBokehPhoto(context, photoId, b) }
+                if (photoId != null && b !== it) GalleryManager.saveBokehPhoto(context, photoId, b, metadata)
             }
 
             lutImageProcessor.applyLutStack(
@@ -1098,12 +1104,16 @@ class PhotoProcessor(
             val colorCorrection = resolveColorCorrection(metadata)
             if (useComputationalAperture) {
                 metadata.computationalAperture?.let { aperture ->
+                    val unblurred = result
                     replaceBitmap(depthBokehProcessor.applyHighQualityBokeh(
                         context, photoId, result,
                         metadata.focusPointX, metadata.focusPointY, aperture,
                         BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
+                        depthModel = metadata.bokehDepthModel,
                     ))
-                    if (persistBokeh) photoId?.let { GalleryManager.saveBokehPhoto(context, it, result) }
+                    if (persistBokeh && photoId != null && result !== unblurred) {
+                        GalleryManager.saveBokehPhoto(context, photoId, result, metadata)
+                    }
                 }
             }
 

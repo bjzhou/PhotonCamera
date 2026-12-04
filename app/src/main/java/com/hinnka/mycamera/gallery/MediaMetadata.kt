@@ -10,6 +10,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.lut.BaselineColorCorrectionTarget
+import com.hinnka.mycamera.ml.DepthModel
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.hdr.HdrGainmapStrength
 import com.hinnka.mycamera.utils.PLog
@@ -116,6 +117,7 @@ data class MediaMetadata(
     // 计算摄影光圈与焦点
     val computationalAperture: Float? = null,
     val computationalBokehStyle: String = "DEFAULT",
+    val computationalDepthModel: String? = null,
     val focusPointX: Float? = null,
     val focusPointY: Float? = null,
     val postCropRegion: Rect? = null,
@@ -149,6 +151,15 @@ data class MediaMetadata(
     val fotufilmDocument: String? = null,
     val spectralFilmParameters: String? = null,
 ) {
+    val bokehDepthModel: DepthModel
+        get() = DepthModel.fromPersistedName(computationalDepthModel)
+
+    internal fun hasSameBokehSettings(other: MediaMetadata): Boolean =
+        computationalAperture == other.computationalAperture &&
+            computationalBokehStyle == other.computationalBokehStyle &&
+            bokehDepthModel == other.bokehDepthModel &&
+            focusPointX == other.focusPointX && focusPointY == other.focusPointY
+
     fun decodeSpectralFilmTuning(): SpectralFilmTuning = SpectralFilmTuning.decodeParameters(spectralFilmParameters)
 
     /**
@@ -489,6 +500,9 @@ data class MediaMetadata(
                         "computationalBokehStyle",
                         "DEFAULT",
                     ),
+                    computationalDepthModel = obj.optString("computationalDepthModel").takeUnless {
+                        obj.isNull("computationalDepthModel")
+                    },
                     focusPointX = if (obj.isNull("focusPointX")) null else obj.optDouble("focusPointX").toFloat(),
                     focusPointY = if (obj.isNull("focusPointY")) null else obj.optDouble("focusPointY").toFloat(),
                     presentationTimestampUs = if (obj.isNull("presentationTimestampUs")) null else obj.optLong("presentationTimestampUs"),

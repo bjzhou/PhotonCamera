@@ -1086,6 +1086,9 @@
     <string name="edit_panel_minimize">最小化編輯面板</string>
     <string name="depth_model_download_title">深度模型</string>
     <string name="depth_model_download_description">景深虛化功能需要 Depth Anything 3 深度模型（約 55 MB）。模型下載並驗證後將儲存在 App 的私人目錄中。</string>
+    <string name="depth_model_apple_download_description">App 會下載並驗證此模型，再將它儲存在 App 的私人目錄中。</string>
+    <string name="depth_model_apple_research_notice">僅限非商業科學研究與學術開發。</string>
+    <string name="depth_model_apple_license_action">查看 Apple 模型授權</string>
     <string name="depth_model_download_action">下載</string>
     <string name="depth_model_downloading">正在下載模型…</string>
     <string name="depth_model_downloading_progress">正在下載模型… %1$d%%</string>

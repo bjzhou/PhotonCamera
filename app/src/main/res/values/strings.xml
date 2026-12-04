@@ -1130,6 +1130,12 @@
     <string name="edit_panel_minimize">Minimize editing controls</string>
     <string name="depth_model_download_title">Depth Model</string>
     <string name="depth_model_download_description">Depth-aware blur requires the Depth Anything 3 depth model (about 55 MB). It will be downloaded, verified and stored privately by the app.</string>
+    <string name="depth_model_da3_name" translatable="false">Depth Anything V3</string>
+    <string name="depth_model_apple_name" translatable="false">Apple Depth Pro 2</string>
+    <string name="depth_model_apple_license_url" translatable="false">https://huggingface.co/apple/DepthPro2-B/blob/main/LICENSE</string>
+    <string name="depth_model_apple_download_description">The app will download and verify the model, then store it privately.</string>
+    <string name="depth_model_apple_research_notice">For non-commercial scientific research and academic development only.</string>
+    <string name="depth_model_apple_license_action">View Apple’s model license</string>
     <string name="depth_model_download_action">Download</string>
     <string name="depth_model_downloading">Downloading model…</string>
     <string name="depth_model_downloading_progress">Downloading model… %1$d%%</string>

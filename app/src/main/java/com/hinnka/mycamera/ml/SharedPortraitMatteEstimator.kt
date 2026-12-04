@@ -21,8 +21,8 @@ import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.Tensor
 
-/** The whole-image matte and its optional detail at the native crop sampling density. */
-internal data class PortraitMatte(val full: SubjectMask, val detail: SubjectMask? = null)
+/** An image-aligned matte and its optional detail, each kept at its inference resolution. */
+internal data class PortraitMatte(val base: SubjectMask, val detail: SubjectMask? = null)
 
 /** Refines the depth guide with the bundled portrait model. */
 internal object SharedPortraitMatteEstimator {
@@ -45,17 +45,25 @@ internal object SharedPortraitMatteEstimator {
     private var model: PortraitModel? = null
     private var gpuDisabled = false
 
-    suspend fun estimateMask(context: Context, inputBitmap: Bitmap, guide: SubjectMask): PortraitMatte? =
+    suspend fun estimateMask(
+        context: Context,
+        inputBitmap: Bitmap,
+        guide: SubjectMask,
+    ): PortraitMatte? =
         withContext(dispatcher) {
             require(guide.region == SubjectMaskRegion.FULL) { "Portrait matte requires a full-image guide" }
             ensureActive()
             val loaded = model ?: PortraitModel().also { model = it }
             val appContext = context.applicationContext
-            val wholeImage = PortraitMatteRefinement.Crop(0, 0, inputBitmap.width, inputBitmap.height)
             val faces = loaded.detectFaces(appContext, inputBitmap)
             ensureActive()
+            if (faces.isEmpty()) {
+                PLog.d(TAG, "Portrait refinement skipped: no face detected")
+                return@withContext null
+            }
+            val wholeImage = PortraitMatteRefinement.Crop(0, 0, inputBitmap.width, inputBitmap.height)
             val portraitGuide = loaded.estimateGuide(appContext, inputBitmap, wholeImage, faces)
-            PLog.d(TAG, "Portrait matte full guide: source=${if (portraitGuide == null) "DA3" else "Vakunov"} faces=${faces.size}")
+            PLog.d(TAG, "Portrait matte full guide: source=${if (portraitGuide == null) "depth" else "Vakunov"} faces=${faces.size}")
             ensureActive()
             val full = try {
                 loaded.estimate(appContext, inputBitmap, portraitGuide ?: guide, wholeImage)
@@ -195,10 +203,10 @@ internal object SharedPortraitMatteEstimator {
     }
 
     private class PortraitModel : AutoCloseable {
-        private val rgb = allocateBuffer(PIXELS * 3)
-        private val coarseAlpha = allocateBuffer(PIXELS)
-        private val refinedAlpha = allocateBuffer(PIXELS)
-        private val pixels = IntArray(PIXELS)
+        private val rgb by lazy(LazyThreadSafetyMode.NONE) { allocateBuffer(PIXELS * 3) }
+        private val coarseAlpha by lazy(LazyThreadSafetyMode.NONE) { allocateBuffer(PIXELS) }
+        private val refinedAlpha by lazy(LazyThreadSafetyMode.NONE) { allocateBuffer(PIXELS) }
+        private val pixels by lazy(LazyThreadSafetyMode.NONE) { IntArray(PIXELS) }
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         private var backend: Backend? = null
         private var segmentation: PortraitSegmentationEstimator? = null
@@ -303,6 +311,9 @@ internal object SharedPortraitMatteEstimator {
             width: Int,
             height: Int,
         ) {
+            val pixels = this.pixels
+            val rgb = this.rgb
+            val coarseAlpha = this.coarseAlpha
             val resized = Bitmap.createBitmap(
                 width, height, Bitmap.Config.ARGB_8888, false, ColorSpace.get(ColorSpace.Named.SRGB),
             )

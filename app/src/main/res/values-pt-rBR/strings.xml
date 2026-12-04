@@ -520,4 +520,7 @@
     <string name="settings_raw_capture_format">Formato RAW</string>
     <string name="settings_raw_capture_format_description">Usado na captura RAW e no visor RAW. O modo automático tenta RAW12, RAW10 e RAW_SENSOR nessa ordem. Se o formato escolhido não estiver disponível, o modo automático será usado.</string>
     <string name="settings_raw_capture_format_auto">Automático</string>
+    <string name="depth_model_apple_download_description">O app baixará e verificará o modelo antes de salvá-lo no armazenamento privado.</string>
+    <string name="depth_model_apple_research_notice">Apenas para pesquisa científica não comercial e desenvolvimento acadêmico.</string>
+    <string name="depth_model_apple_license_action">Ver a licença do modelo da Apple</string>
 </resources>

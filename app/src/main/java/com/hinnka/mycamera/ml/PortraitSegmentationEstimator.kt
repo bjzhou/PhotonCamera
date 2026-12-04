@@ -21,9 +21,9 @@ import org.tensorflow.lite.Interpreter
 /** Produces a soft portrait guide from RGB and the centers of the detected faces. */
 internal class PortraitSegmentationEstimator(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
-    private val rgb = IntArray(SIZE * SIZE)
-    private val inputBuffer = floatBuffer(SIZE * SIZE * 4)
-    private val outputBuffer = floatBuffer(SIZE * SIZE)
+    private val rgb by lazy(LazyThreadSafetyMode.NONE) { IntArray(SIZE * SIZE) }
+    private val inputBuffer by lazy(LazyThreadSafetyMode.NONE) { floatBuffer(SIZE * SIZE * 4) }
+    private val outputBuffer by lazy(LazyThreadSafetyMode.NONE) { floatBuffer(SIZE * SIZE) }
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var faceDetector: BlazeFaceDetector? = null
     private var interpreter: Interpreter? = null
@@ -49,15 +49,7 @@ internal class PortraitSegmentationEstimator(context: Context) : AutoCloseable {
         crop: PortraitMatteRefinement.Crop,
         faces: List<BlazeFaceDetector.Detection>,
     ): SubjectMask? {
-        check(!closed) { "Portrait segmentation is closed" }
-        require(crop.left >= 0 && crop.top >= 0 && crop.right <= input.width && crop.bottom <= input.height &&
-            crop.width > 0 && crop.height > 0) { "Portrait segmentation crop is outside the image" }
-        val scale = minOf(SIZE.toFloat() / crop.width, SIZE.toFloat() / crop.height)
-        val width = (crop.width * scale).roundToInt().coerceIn(1, SIZE)
-        val height = (crop.height * scale).roundToInt().coerceIn(1, SIZE)
-        val left = (SIZE - width) / 2
-        val top = (SIZE - height) / 2
-        val roi = Rect(left, top, left + width, top + height)
+        val roi = inferenceRoi(input, crop)
         val anchors = faces.mapNotNull { face ->
             val x = face.box.centerX() * input.width - crop.left
             val y = face.box.centerY() * input.height - crop.top
@@ -70,7 +62,27 @@ internal class PortraitSegmentationEstimator(context: Context) : AutoCloseable {
             }
         }
         if (anchors.isEmpty()) return null
+        return infer(input, crop, roi, anchors)
+    }
 
+    private fun inferenceRoi(input: Bitmap, crop: PortraitMatteRefinement.Crop): Rect {
+        check(!closed) { "Portrait segmentation is closed" }
+        require(crop.left >= 0 && crop.top >= 0 && crop.right <= input.width && crop.bottom <= input.height &&
+            crop.width > 0 && crop.height > 0) { "Portrait segmentation crop is outside the image" }
+        val scale = minOf(SIZE.toFloat() / crop.width, SIZE.toFloat() / crop.height)
+        val width = (crop.width * scale).roundToInt().coerceIn(1, SIZE)
+        val height = (crop.height * scale).roundToInt().coerceIn(1, SIZE)
+        val left = (SIZE - width) / 2
+        val top = (SIZE - height) / 2
+        return Rect(left, top, left + width, top + height)
+    }
+
+    private fun infer(
+        input: Bitmap,
+        crop: PortraitMatteRefinement.Crop,
+        roi: Rect,
+        anchors: List<Pair<Int, Int>>,
+    ): SubjectMask? {
         return try {
             prepareInput(input, crop, roi, anchors)
             val model = interpreter ?: loadModel().also { interpreter = it }
@@ -79,11 +91,13 @@ internal class PortraitSegmentationEstimator(context: Context) : AutoCloseable {
             model.run(inputBuffer, outputBuffer)
             val runMs = SystemClock.elapsedRealtime() - startedAt
 
+            val width = roi.width()
+            val height = roi.height()
             val values = FloatArray(width * height)
             outputBuffer.rewind()
             val output = outputBuffer.asFloatBuffer()
             for (y in 0 until height) {
-                output.position((top + y) * SIZE + left)
+                output.position((roi.top + y) * SIZE + roi.left)
                 output.get(values, y * width, width)
             }
             val mask = SubjectMask(width, height, values, crop.region(input.width, input.height))
@@ -99,6 +113,8 @@ internal class PortraitSegmentationEstimator(context: Context) : AutoCloseable {
     }
 
     private fun prepareInput(input: Bitmap, crop: PortraitMatteRefinement.Crop, roi: Rect, anchors: List<Pair<Int, Int>>) {
+        val rgb = this.rgb
+        val inputBuffer = this.inputBuffer
         val resized = Bitmap.createBitmap(
             SIZE, SIZE, Bitmap.Config.ARGB_8888, false, ColorSpace.get(ColorSpace.Named.SRGB),
         )
@@ -109,10 +125,10 @@ internal class PortraitSegmentationEstimator(context: Context) : AutoCloseable {
                 input
             }
             try {
-                    Canvas(resized).apply {
-                        drawColor(Color.BLACK)
-                        drawBitmap(source, Rect(crop.left, crop.top, crop.right, crop.bottom), roi, paint)
-                    }
+                Canvas(resized).apply {
+                    drawColor(Color.BLACK)
+                    drawBitmap(source, Rect(crop.left, crop.top, crop.right, crop.bottom), roi, paint)
+                }
                 resized.getPixels(rgb, 0, SIZE, 0, 0, SIZE, SIZE)
             } finally {
                 if (source !== input) source.recycle()

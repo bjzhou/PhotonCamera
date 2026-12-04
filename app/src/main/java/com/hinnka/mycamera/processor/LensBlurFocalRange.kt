@@ -20,7 +20,7 @@ internal data class LensBlurFocalRange(
     companion object {
         private const val RAMP_SIZE = 0.8f
         private const val SAMPLE_MIN_SIZE = 0.2f
-        private const val SAMPLE_MAX_SIZE = 0.5f
+        internal const val MAX_FOCUS_WIDTH = 0.5f
         private const val SAMPLE_EDGE_SNAP = 0.1f
         private const val HISTOGRAM_BINS = 256
         private const val LOW_PERCENTILE = 0.01f
@@ -91,7 +91,7 @@ internal data class LensBlurFocalRange(
                 r3 += 1f - hi
             }
             return LensBlurFocalRange(r0, r1, r2, r3)
-                .limitSize(SAMPLE_MIN_SIZE, SAMPLE_MAX_SIZE)
+                .limitSize(SAMPLE_MIN_SIZE, MAX_FOCUS_WIDTH)
                 .rounded()
         }
     }

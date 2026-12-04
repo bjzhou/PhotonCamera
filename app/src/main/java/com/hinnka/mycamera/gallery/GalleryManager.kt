@@ -12,6 +12,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.FileObserver
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.core.graphics.createBitmap
@@ -36,6 +37,7 @@ import com.hinnka.mycamera.lut.BaselineColorCorrectionTarget
 import com.hinnka.mycamera.lut.ChromaDenoiseDefaults
 import com.hinnka.mycamera.lut.applyEffectsToVideoFile
 import com.hinnka.mycamera.lut.isVideoTransformerExportSupported
+import com.hinnka.mycamera.ml.DepthModel
 import com.hinnka.mycamera.model.SafeImage
 import com.hinnka.mycamera.processor.BokehStyle
 import com.hinnka.mycamera.processor.GpuBayerSource
@@ -144,7 +146,12 @@ object GalleryManager {
     private const val AI_DENOISE_FILE = "ai_denoise.jpg"
     private const val THUMBNAIL_FILE = "thumbnail.jpg"
     private const val BOKEH_FILE = "bokeh.jpg"
+    private const val DEPTH_PRO_BOKEH_FILE = "bokeh-depth-pro-2.jpg"
+    private const val EDIT_BOKEH_FILE = "bokeh-edit.jpg"
+    private const val EDIT_DEPTH_PRO_BOKEH_FILE = "bokeh-edit-depth-pro-2.jpg"
+    private const val EXTERNAL_BOKEH_EDIT_CACHE = "external-bokeh-edits"
     private const val DEPTH_CACHE_FILE = "depthmap.phdp"
+    private const val DEPTH_PRO_2_CACHE_FILE = "depthmap-depth-pro-2.phdp"
     /** 8-bit depth PNG of versions before the float cache; never read any more. */
     private const val LEGACY_DEPTH_CACHE_FILE = "depthmap.png"
     private const val DETAIL_HDR_FILE = "detail_hdr.jpg"
@@ -741,9 +748,17 @@ object GalleryManager {
         return File(getPhotoDir(context, photoId), AI_DENOISE_FILE)
     }
 
-    fun getFloatDepthFile(context: Context, photoId: String): File {
-        return File(getPhotoDir(context, photoId), DEPTH_CACHE_FILE)
-    }
+    fun getFloatDepthFile(
+        context: Context,
+        photoId: String,
+        model: DepthModel = DepthModel.DEPTH_ANYTHING_V3,
+    ): File = File(
+        getPhotoDir(context, photoId),
+        when (model) {
+            DepthModel.DEPTH_ANYTHING_V3 -> DEPTH_CACHE_FILE
+            DepthModel.APPLE_DEPTH_PRO_2 -> DEPTH_PRO_2_CACHE_FILE
+        },
+    )
 
     /**
      * Removes every photo's former 8-bit depth cache and each float depth cache for which
@@ -764,8 +779,93 @@ object GalleryManager {
         return File(getPhotoDir(context, photoId), THUMBNAIL_FILE)
     }
 
-    fun getBokehFile(context: Context, photoId: String): File {
-        return File(getPhotoDir(context, photoId), BOKEH_FILE)
+    private fun getBokehFile(context: Context, photoId: String, depthModel: DepthModel): File {
+        val name = when (depthModel) {
+            DepthModel.DEPTH_ANYTHING_V3 -> BOKEH_FILE
+            DepthModel.APPLE_DEPTH_PRO_2 -> DEPTH_PRO_BOKEH_FILE
+        }
+        return File(getPhotoDir(context, photoId), name)
+    }
+
+    private fun getEditBokehFile(context: Context, photoId: String, depthModel: DepthModel): File {
+        val photoDir = getPhotoDir(context, photoId)
+        val directory = if (photoDir.isDirectory) photoDir
+            else File(context.cacheDir, EXTERNAL_BOKEH_EDIT_CACHE).resolve(photoId)
+        val name = when (depthModel) {
+            DepthModel.DEPTH_ANYTHING_V3 -> EDIT_BOKEH_FILE
+            DepthModel.APPLE_DEPTH_PRO_2 -> EDIT_DEPTH_PRO_BOKEH_FILE
+        }
+        return File(directory, name)
+    }
+
+    private fun bokehSettingsKey(metadata: MediaMetadata): String = with(metadata) {
+        "photon-bokeh-v1|${bokehDepthModel.persistedName}|${computationalAperture?.toBits()}|" +
+            "${BokehStyle.fromPersistedName(computationalBokehStyle).persistedName}|" +
+            "${focusPointX?.toBits()}|${focusPointY?.toBits()}|$hasAiDenoisedBase"
+    }
+
+    private fun bokehRenderKey(metadata: MediaMetadata): String {
+        val key = bokehSettingsKey(metadata)
+        val model = metadata.bokehDepthModel
+        return if (model == DepthModel.APPLE_DEPTH_PRO_2) "$key|${model.modelId}" else key
+    }
+
+    private fun readBokehRenderKey(file: File): String? = try {
+        ExifInterface(file).getAttribute(ExifInterface.TAG_USER_COMMENT)
+    } catch (_: IOException) {
+        null
+    }
+
+    internal fun getCachedBokehFile(
+        context: Context,
+        photoId: String,
+        metadata: MediaMetadata,
+        includeEdit: Boolean = false,
+        requireCurrentModel: Boolean = false,
+    ): File? {
+        if ((metadata.computationalAperture ?: 0f) <= 0f) return null
+        val key = bokehRenderKey(metadata)
+        val original = getOriginalImageFile(context, photoId)
+        val source = if (metadata.hasAiDenoisedBase) {
+            getAiDenoiseFile(context, photoId).takeIf { it.isFile } ?: original
+        } else original
+        val sourceModifiedAt = source?.lastModified() ?: 0L
+        if (includeEdit) {
+            val edit = getEditBokehFile(context, photoId, metadata.bokehDepthModel)
+            if (edit.isFile && edit.lastModified() >= sourceModifiedAt && readBokehRenderKey(edit) == key) return edit
+        }
+        val committed = getBokehFile(context, photoId, metadata.bokehDepthModel)
+        if (!committed.isFile || committed.lastModified() < sourceModifiedAt) return null
+        val committedKey = readBokehRenderKey(committed)
+        // Rows written before model selection can still use their original DA3 rendition.
+        val legacyDa3 = committedKey == null && metadata.computationalDepthModel == null
+        // Saved renditions from the previous Depth Pro 2 export remain readable.
+        val legacyDepthPro2 = !requireCurrentModel && metadata.bokehDepthModel == DepthModel.APPLE_DEPTH_PRO_2 &&
+            committedKey == bokehSettingsKey(metadata)
+        return committed.takeIf { committedKey == key || legacyDa3 || legacyDepthPro2 }
+    }
+
+    internal fun denoiseSourceName(file: File): String = when (file.name) {
+        EDIT_BOKEH_FILE, EDIT_DEPTH_PRO_BOKEH_FILE, DEPTH_PRO_BOKEH_FILE -> BOKEH_FILE
+        else -> file.name
+    }
+
+    internal fun deleteBokehFiles(context: Context, photoId: String) {
+        DepthModel.entries.forEach { model -> getBokehFile(context, photoId, model).delete() }
+        deleteEditBokehFile(context, photoId)
+    }
+
+    internal fun deleteEditBokehFile(context: Context, photoId: String) {
+        DepthModel.entries.forEach { model -> getEditBokehFile(context, photoId, model).delete() }
+        File(context.cacheDir, EXTERNAL_BOKEH_EDIT_CACHE).resolve(photoId).delete()
+    }
+
+    internal fun publishEditBokehFile(context: Context, photoId: String, metadata: MediaMetadata): Boolean {
+        val editFile = getEditBokehFile(context, photoId, metadata.bokehDepthModel)
+        if (getCachedBokehFile(context, photoId, metadata, includeEdit = true) != editFile) return false
+        val committed = getBokehFile(context, photoId, metadata.bokehDepthModel)
+        if (!editFile.renameTo(committed)) throw IOException("Failed to publish edited bokeh for $photoId")
+        return true
     }
 
     fun getDetailHdrFile(context: Context, photoId: String): File {
@@ -2617,17 +2717,39 @@ object GalleryManager {
         }
     }
 
-    suspend fun saveBokehPhoto(context: Context, photoId: String, bitmap: Bitmap) = withContext(Dispatchers.IO) {
-        val photoDir = getPhotoDir(context, photoId)
-        val bokehFile = File(photoDir, BOKEH_FILE)
+    suspend fun saveBokehPhoto(
+        context: Context,
+        photoId: String,
+        bitmap: Bitmap,
+        metadata: MediaMetadata,
+        forEdit: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        val bokehFile = if (forEdit) getEditBokehFile(context, photoId, metadata.bokehDepthModel)
+            else getBokehFile(context, photoId, metadata.bokehDepthModel)
+        val directory = checkNotNull(bokehFile.parentFile)
+        if (forEdit && !directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
+            throw IOException("Failed to create bokeh preview directory for $photoId")
+        }
         // Detail previews can read this file while capture post-processing continues.
-        val tempFile = File.createTempFile("bokeh_", ".jpg", photoDir)
+        val tempFile = File.createTempFile("bokeh_", ".jpg", directory)
         try {
+            val compressionStartedAt = SystemClock.elapsedRealtime()
             val written = FileOutputStream(tempFile).use { outputStream ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 95, outputStream)
             }
-            if (!written || !tempFile.renameTo(bokehFile)) {
+            if (!written) throw IOException("Failed to encode bokeh JPEG for $photoId")
+            val compressedAt = SystemClock.elapsedRealtime()
+            ExifInterface(tempFile).apply {
+                setAttribute(ExifInterface.TAG_USER_COMMENT, bokehRenderKey(metadata))
+                saveAttributes()
+            }
+            currentCoroutineContext().ensureActive()
+            if (!tempFile.renameTo(bokehFile)) {
                 throw IOException("Failed to publish bokeh JPEG for $photoId")
+            }
+            if (forEdit) {
+                PLog.d(TAG, "Bokeh edit cache written: model=${metadata.bokehDepthModel} photo=$photoId " +
+                    "jpeg=${compressedAt - compressionStartedAt}ms exifAndPublish=${SystemClock.elapsedRealtime() - compressedAt}ms")
             }
         } finally {
             tempFile.delete()
@@ -2639,14 +2761,16 @@ object GalleryManager {
         photoId: String,
         metadata: MediaMetadata,
         bitmap: Bitmap,
+        forEdit: Boolean = false,
     ): Bitmap {
         val aperture = metadata.computationalAperture ?: 0f
         if (aperture <= 0f) {
-            getBokehFile(context, photoId).takeIf { it.exists() }?.delete()
+            deleteBokehFiles(context, photoId)
             return bitmap
         }
         val focusPointX = metadata.focusPointX
         val focusPointY = metadata.focusPointY
+        val renderStartedAt = SystemClock.elapsedRealtime()
         val bokeh = ContentRepository.getInstance(context).depthBokehProcessor.applyHighQualityBokeh(
             context,
             photoId,
@@ -2655,16 +2779,33 @@ object GalleryManager {
             focusPointY,
             aperture,
             BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
+            depthModel = metadata.bokehDepthModel,
         )
-        saveBokehPhoto(context, photoId, bokeh)
+        if (forEdit) {
+            PLog.d(TAG, "Bokeh edit render finished: model=${metadata.bokehDepthModel} photo=$photoId " +
+                "render=${SystemClock.elapsedRealtime() - renderStartedAt}ms output=${bokeh !== bitmap}")
+        }
+        if (bokeh === bitmap) return bitmap
+        try {
+            saveBokehPhoto(context, photoId, bokeh, metadata, forEdit)
+        } catch (error: Throwable) {
+            if (bokeh !== bitmap) bokeh.recycle()
+            throw error
+        }
         return bokeh
     }
 
-    suspend fun generateBokehPhoto(context: Context, photoId: String, metadata: MediaMetadata, bitmap: Bitmap) {
-        val bokeh = renderAndSaveBokehPhoto(context, photoId, metadata, bitmap)
-        if (bokeh !== bitmap && !bokeh.isRecycled) {
-            bokeh.recycle()
-        }
+    suspend fun generateBokehPhoto(
+        context: Context,
+        photoId: String,
+        metadata: MediaMetadata,
+        bitmap: Bitmap,
+        forEdit: Boolean = false,
+    ): Boolean {
+        val bokeh = renderAndSaveBokehPhoto(context, photoId, metadata, bitmap, forEdit)
+        if (bokeh === bitmap) return false
+        if (!bokeh.isRecycled) bokeh.recycle()
+        return true
     }
 
     suspend fun saveYuvPhoto(
@@ -5875,15 +6016,18 @@ object GalleryManager {
         photoId
     }
 
-    fun loadBitmap(context: Context, photoId: String, maxEdge: Int? = null, preserveHdr: Boolean = false): Bitmap? {
-        val bokehFile = getBokehFile(context, photoId)
-        if (bokehFile.exists()) {
-            return loadBitmap(context, Uri.fromFile(bokehFile), maxEdge, preserveHdr)
+    suspend fun loadBitmap(
+        context: Context,
+        photoId: String,
+        maxEdge: Int? = null,
+        preserveHdr: Boolean = false,
+        metadata: MediaMetadata? = null,
+    ): Bitmap? {
+        val resolvedMetadata = metadata ?: loadMetadata(context, photoId)
+        resolvedMetadata?.let { getCachedBokehFile(context, photoId, it) }?.let { bokehFile ->
+            loadBitmap(context, Uri.fromFile(bokehFile), maxEdge, preserveHdr)?.let { return it }
         }
-        val originalFile = getOriginalImageFile(context, photoId)
-        if (originalFile != null) {
-            return loadBitmap(context, Uri.fromFile(originalFile), maxEdge, preserveHdr)
-        }
+        loadOriginalBitmap(context, photoId, maxEdge, preserveHdr)?.let { return it }
         val thumbnailFile = getThumbnailFile(context, photoId)
         if (thumbnailFile.exists()) {
             return loadBitmap(context, Uri.fromFile(thumbnailFile), maxEdge, preserveHdr)
@@ -5920,11 +6064,10 @@ object GalleryManager {
             try {
                 val resolvedMetadata = metadata ?: loadMetadata(context, photoId) ?: return@withContext
                 // Use provided bitmap or load from disk if unavailable
-                val originalBitmap = inputBitmap?.let { 
-                    createScaledThumbnail(it, THUMBNAIL_MAX_EDGE) 
-                } ?: loadOriginalBitmap(context, photoId, maxEdge = THUMBNAIL_MAX_EDGE)
-                  ?: loadBitmap(context, photoId, maxEdge = THUMBNAIL_MAX_EDGE)
-                  ?: return@withContext
+                val originalBitmap = inputBitmap?.let {
+                    createScaledThumbnail(it, THUMBNAIL_MAX_EDGE)
+                } ?: loadBitmap(context, photoId, maxEdge = THUMBNAIL_MAX_EDGE, metadata = resolvedMetadata)
+                    ?: return@withContext
 
                 // 应用所有效果（LUT、虚化、裁切、边框等）到缩略图尺寸的位图
                 val thumbnailMetadata = resolvedMetadata.copy(

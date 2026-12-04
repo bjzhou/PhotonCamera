@@ -13,8 +13,9 @@ internal object DepthBokehSubject {
 
     data class Range(val minDisparity: Float, val maxDisparity: Float, val source: Source)
 
-    data class Detection(val range: Range, val coarsePrior: SubjectMask)
+    data class Detection(val range: Range, val coarsePrior: SubjectMask, val focusRange: Range)
 
+    private data class Selection(val subject: Range, val focus: Range = subject)
     private data class Split(val bin: Int, val lowerCount: Int)
 
     private const val BINS = 256
@@ -32,15 +33,15 @@ internal object DepthBokehSubject {
     private val EDGE_X = intArrayOf(-1, 1, 0, 0)
     private val EDGE_Y = intArrayOf(0, 0, -1, 1)
 
-    fun detect(depth: RelativeDepthMap): Range = detect(depth, null)
+    fun detect(depth: RelativeDepthMap): Range = detect(depth, null).focus
 
     fun detectWithPrior(depth: RelativeDepthMap): Detection {
         val prior = FloatArray(depth.values.size)
-        val range = detect(depth, prior)
-        return Detection(range, SubjectMask(depth.width, depth.height, prior))
+        val selection = detect(depth, prior)
+        return Detection(selection.subject, SubjectMask(depth.width, depth.height, prior), selection.focus)
     }
 
-    private fun detect(depth: RelativeDepthMap, prior: FloatArray?): Range {
+    private fun detect(depth: RelativeDepthMap, prior: FloatArray?): Selection {
         require(depth.values.all { it.isFinite() && it in 0f..1f }) {
             "Automatic lens blur requires normalized DA3 disparities"
         }
@@ -58,12 +59,40 @@ internal object DepthBokehSubject {
             if (splits.isNotEmpty()) {
                 val search = ComponentSearch(filtered, bins, minimumArea, prior)
                 for (split in splits) search.scan(split)
-                search.subject?.let { return it }
+                search.selection?.let { return it }
             }
         }
         val range = selectDepthLayer(filtered.values, counts)
         if (prior != null) fillDepthPrior(filtered.values, counts, range, prior)
-        return range
+        return Selection(range)
+    }
+
+    private fun connectedSelection(samples: FloatArray): Selection {
+        samples.sort()
+        val trim = (samples.lastIndex * RANGE_TRIM).roundToInt()
+        val last = samples.lastIndex - trim
+        val subject = Range(samples[trim], samples[last], Source.CONNECTED_FOREGROUND)
+        val maxWidth = LensBlurFocalRange.MAX_FOCUS_WIDTH
+        if (subject.maxDisparity - subject.minDisparity <= maxWidth) return Selection(subject)
+
+        // A continuous component can cross several focus distances. Select the
+        // supported focus band separately from the full subject used for matting.
+        var left = trim
+        var bestLeft = trim
+        var bestRight = trim
+        for (right in trim..last) {
+            while (samples[right] - samples[left] > maxWidth) left++
+            // With equal support, prefer the nearer band (larger disparity).
+            if (right - left >= bestRight - bestLeft) {
+                bestLeft = left
+                bestRight = right
+            }
+        }
+        val bandTrim = ((bestRight - bestLeft) * RANGE_TRIM).roundToInt()
+        return Selection(
+            subject,
+            Range(samples[bestLeft + bandTrim], samples[bestRight - bandTrim], Source.CONNECTED_FOREGROUND),
+        )
     }
 
     private fun selectDepthLayer(disparities: FloatArray, counts: IntArray): Range {
@@ -165,7 +194,7 @@ internal object DepthBokehSubject {
         private val queue = IntArray(values.size)
         private val boundaryReach = (minOf(width, height) / 128).coerceIn(1, 3)
         private var bestScore = 0f
-        var subject: Range? = null
+        var selection: Selection? = null
             private set
 
         fun scan(split: Int) {
@@ -178,10 +207,7 @@ internal object DepthBokehSubject {
                 if (area < minimumArea || areaFraction > MAX_SUBJECT_FRACTION) continue
                 val score = scoreComponent(label, area, areaFraction)
                 if (score > bestScore) {
-                    val samples = FloatArray(area) { values[queue[it]] }
-                    samples.sort()
-                    val trim = ((area - 1) * RANGE_TRIM).roundToInt()
-                    subject = Range(samples[trim], samples[area - 1 - trim], Source.CONNECTED_FOREGROUND)
+                    selection = connectedSelection(FloatArray(area) { values[queue[it]] })
                     if (prior != null) {
                         prior.fill(0f)
                         for (index in 0 until area) prior[queue[index]] = 1f

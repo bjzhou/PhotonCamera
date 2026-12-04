@@ -73,17 +73,17 @@ class OglBokehProcessor {
     private sealed interface FocusTarget {
         data class Point(val x: Float, val y: Float) : FocusTarget
         data class Subject(val range: LensBlurFocalRange, val source: DepthBokehSubject.Source) : FocusTarget
-        data class Portrait(val range: LensBlurFocalRange) : FocusTarget
+        data class Matte(val range: LensBlurFocalRange) : FocusTarget
     }
 
-    private data class MatteDetailTexture(val texture: Int, val region: SubjectMaskRegion)
+    private data class MatteTexture(val texture: Int, val region: SubjectMaskRegion)
 
     private data class PortraitTexture(
-        val texture: Int,
+        val base: MatteTexture,
         val depth: Float,
         val width: Int,
         val height: Int,
-        val detail: MatteDetailTexture?,
+        val detail: MatteTexture?,
     )
 
     private data class DomainTargets(
@@ -216,19 +216,19 @@ class OglBokehProcessor {
                 release(lowResDepthTex)
                 val portraitTexture = portrait?.let {
                     PortraitTexture(
-                        track(createPortraitMatteTexture(it.matte.full)),
+                        MatteTexture(track(createPortraitMatteTexture(it.matte.base)), it.matte.base.region),
                         LensBlurFocalRange.depthCode(it.representativeDisparity) / 255f,
                         width,
                         height,
                         it.matte.detail?.let { detail ->
-                            MatteDetailTexture(track(createPortraitMatteTexture(detail)), detail.region)
+                            MatteTexture(track(createPortraitMatteTexture(detail)), detail.region)
                         },
                     )
                 }
                 val focalRange = when (focus) {
                     is FocusTarget.Point -> sampleFocalRange(guidedDepthTex, width, height, focus, portraitTexture)
                     is FocusTarget.Subject -> focus.range
-                    is FocusTarget.Portrait -> focus.range
+                    is FocusTarget.Matte -> focus.range
                 }
                 PLog.d(TAG, "Lens blur focal range: $focalRange")
                 val depthSubmittedAtMs = SystemClock.elapsedRealtime()
@@ -260,7 +260,7 @@ class OglBokehProcessor {
                 }
                 release(guidedDepthTex)
                 portraitTexture?.let {
-                    release(it.texture)
+                    release(it.base.texture)
                     it.detail?.let { detail -> release(detail.texture) }
                 }
 
@@ -333,7 +333,7 @@ class OglBokehProcessor {
         }
         if (portrait != null && point == null) {
             val disparity = portrait.representativeDisparity
-            return FocusTarget.Portrait(LensBlurFocalRange.forSubject(disparity, disparity))
+            return FocusTarget.Matte(LensBlurFocalRange.forSubject(disparity, disparity))
         }
         if (point != null) return point
         val subject = automaticSubject ?: DepthBokehSubject.detect(depth)
@@ -669,14 +669,18 @@ class OglBokehProcessor {
     }
 
     private fun bindPortraitDepth(program: Int, depthTex: Int, portrait: PortraitTexture?) {
-        bindSampler(program, "uPortraitMatte", 1, portrait?.texture ?: depthTex)
+        bindSampler(program, "uPortraitMatte", 1, portrait?.base?.texture ?: depthTex)
         bindSampler(program, "uPortraitDetail", 2, portrait?.detail?.texture ?: depthTex)
         uniform1i(program, "uHasPortrait", if (portrait == null) 0 else 1)
         uniform1i(program, "uHasPortraitDetail", if (portrait?.detail == null) 0 else 1)
         uniform1f(program, "uPortraitDepth", portrait?.depth ?: 0f)
-        val bounds = portrait?.detail?.region ?: SubjectMaskRegion.FULL
+        setMatteBounds(program, "uPortraitMatteBounds", portrait?.base?.region ?: SubjectMaskRegion.FULL)
+        setMatteBounds(program, "uPortraitDetailBounds", portrait?.detail?.region ?: SubjectMaskRegion.FULL)
+    }
+
+    private fun setMatteBounds(program: Int, name: String, bounds: SubjectMaskRegion) {
         GLES30.glUniform4f(
-            GLES30.glGetUniformLocation(program, "uPortraitDetailBounds"),
+            GLES30.glGetUniformLocation(program, name),
             bounds.left, bounds.top, bounds.right, bounds.bottom,
         )
     }

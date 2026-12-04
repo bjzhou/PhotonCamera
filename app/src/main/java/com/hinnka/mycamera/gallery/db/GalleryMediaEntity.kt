@@ -130,6 +130,7 @@ data class GalleryMediaEntity(
     val exportedUris: String?,
     val computationalAperture: Float?,
     val computationalBokehStyle: String,
+    val computationalDepthModel: String?,
     val focusPointX: Float?,
     val focusPointY: Float?,
     val postCropLeft: Int?,

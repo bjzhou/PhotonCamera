@@ -11,11 +11,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.hinnka.mycamera.R
+import com.hinnka.mycamera.ml.DepthModel
 import com.hinnka.mycamera.ml.DepthModelDownloadState
 import com.hinnka.mycamera.ml.HfModelSource
-import androidx.compose.ui.res.stringResource
 import kotlin.math.roundToInt
 
 @Composable
@@ -24,14 +26,16 @@ fun DepthModelDownloadDialog(
     source: HfModelSource,
     onSourceChange: (HfModelSource) -> Unit,
     onDownload: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    model: DepthModel = DepthModel.DEPTH_ANYTHING_V3,
 ) {
     val isBusy = state is DepthModelDownloadState.Downloading
+    val isResearchModel = model == DepthModel.APPLE_DEPTH_PRO_2
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = stringResource(R.string.depth_model_download_title),
+                text = depthModelDisplayName(model),
                 style = MaterialTheme.typography.titleLarge
             )
         },
@@ -43,10 +47,17 @@ fun DepthModelDownloadDialog(
                             stringResource(R.string.depth_model_download_failed)
                         DepthModelDownloadState.Ready ->
                             stringResource(R.string.depth_model_download_ready)
-                        else -> stringResource(R.string.depth_model_download_description)
+                        else -> stringResource(
+                            if (isResearchModel) R.string.depth_model_apple_download_description
+                            else R.string.depth_model_download_description,
+                        )
                     },
                     style = MaterialTheme.typography.bodyMedium
                 )
+                if (isResearchModel) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DepthProResearchNotice()
+                }
                 if (state == DepthModelDownloadState.Missing || state == DepthModelDownloadState.Failed) {
                     Spacer(modifier = Modifier.height(16.dp))
                     HfModelSourcePicker(source = source, onSourceChange = onSourceChange)
@@ -112,4 +123,28 @@ fun DepthModelDownloadDialog(
             }
         }
     )
+}
+
+@Composable
+internal fun depthModelDisplayName(model: DepthModel): String = stringResource(
+    when (model) {
+        DepthModel.DEPTH_ANYTHING_V3 -> R.string.depth_model_da3_name
+        DepthModel.APPLE_DEPTH_PRO_2 -> R.string.depth_model_apple_name
+    },
+)
+
+@Composable
+private fun DepthProResearchNotice() {
+    val uriHandler = LocalUriHandler.current
+    val licenseUrl = stringResource(R.string.depth_model_apple_license_url)
+    Column {
+        Text(
+            text = stringResource(R.string.depth_model_apple_research_notice),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        TextButton(onClick = { uriHandler.openUri(licenseUrl) }) {
+            Text(stringResource(R.string.depth_model_apple_license_action))
+        }
+    }
 }

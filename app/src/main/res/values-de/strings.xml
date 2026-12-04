@@ -519,4 +519,7 @@
     <string name="settings_raw_capture_format">RAW-Format</string>
     <string name="settings_raw_capture_format_description">Gilt für RAW-Aufnahmen und den RAW-Sucher. Automatisch werden RAW12, RAW10 und RAW_SENSOR in dieser Reihenfolge geprüft. Ist das gewählte Format nicht verfügbar, wird automatisch gewählt.</string>
     <string name="settings_raw_capture_format_auto">Automatisch</string>
+    <string name="depth_model_apple_download_description">Die App lädt das Modell herunter, überprüft es und speichert es im privaten App-Speicher.</string>
+    <string name="depth_model_apple_research_notice">Ausschließlich für nichtkommerzielle wissenschaftliche Forschung und akademische Entwicklung.</string>
+    <string name="depth_model_apple_license_action">Apple-Modelllizenz anzeigen</string>
 </resources>

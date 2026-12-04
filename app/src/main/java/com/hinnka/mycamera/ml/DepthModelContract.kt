@@ -22,6 +22,32 @@ internal data class DepthModelContract(
     val outputDataType: DataType,
 )
 
+// The manager verifies the exact SHA-256 of this export before it reaches the GPU path.
+internal val depthPro2Contract = DepthModelContract(
+    inputWidth = 504,
+    inputHeight = 896,
+    inputChannelsFirst = true,
+    inputDataType = DataType.FLOAT32,
+    outputTensorIndex = 0,
+    outputWidth = 504,
+    outputHeight = 896,
+    outputDataType = DataType.FLOAT32,
+)
+
+internal fun inspectDepthModelContract(interpreter: Interpreter, model: DepthModel): DepthModelContract {
+    val contract = inspectDepthModelContract(interpreter)
+    require(contract.inputDataType == DataType.FLOAT32 &&
+        contract.outputDataType == DataType.FLOAT32 && interpreter.outputTensorCount == 1
+    ) { "Depth model $model requires a FLOAT32 RGB input and one FLOAT32 depth output" }
+    if (model == DepthModel.APPLE_DEPTH_PRO_2) {
+        val outputShape = interpreter.getOutputTensor(contract.outputTensorIndex).shape()
+        require(contract == depthPro2Contract &&
+            outputShape.contentEquals(intArrayOf(1, depthPro2Contract.outputHeight, depthPro2Contract.outputWidth))
+        ) { "Apple Depth Pro 2 requires [1,3,896,504] RGB and [1,896,504] inverse depth" }
+    }
+    return contract
+}
+
 internal fun inspectDepthModelContract(interpreter: Interpreter): DepthModelContract {
     require(interpreter.inputTensorCount == 1) {
         "Depth model must have exactly one input tensor"
