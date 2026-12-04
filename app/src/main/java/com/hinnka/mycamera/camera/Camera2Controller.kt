@@ -29,6 +29,7 @@ import android.view.Surface
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import com.hinnka.mycamera.data.RawTuningConfiguration
+import com.hinnka.mycamera.data.RawTuningOverride
 import com.hinnka.mycamera.raw.RawEnginePreviewSource
 import com.hinnka.mycamera.raw.RawCameraCalibration
 import com.hinnka.mycamera.raw.RawCfaCorrection
@@ -8348,14 +8349,18 @@ class Camera2Controller(private val context: Context) {
 
     private fun CameraState.withRawTuningFrameCounts(configuration: RawTuningConfiguration): CameraState {
         val common = configuration.settingsForLens(null)
+        val bundledLenses = RawTuningConfiguration.bundled.lenses
+        val scopeKeys = bundledLenses.keys + configuration.lenses.keys
+        fun effectiveFrameCount(key: String, field: (RawTuningOverride) -> Int?): Int? =
+            configuration.lenses[key]?.let(field) ?: bundledLenses[key]?.let(field)
         return copy(
             hdrPlusFrameCount = common.hdrPlusFrameCount,
             ultraHighResolutionFrameCount = common.ultraHighResolutionFrameCount,
-            hdrPlusFrameCountsByCameraId = configuration.lenses.mapNotNull { (cameraId, settings) ->
-                settings.hdrPlusFrameCount?.let { cameraId to it }
+            hdrPlusFrameCountsByCameraId = scopeKeys.mapNotNull { key ->
+                effectiveFrameCount(key, RawTuningOverride::hdrPlusFrameCount)?.let { key to it }
             }.toMap(),
-            ultraHighResolutionFrameCountsByCameraId = configuration.lenses.mapNotNull { (cameraId, settings) ->
-                settings.ultraHighResolutionFrameCount?.let { cameraId to it }
+            ultraHighResolutionFrameCountsByCameraId = scopeKeys.mapNotNull { key ->
+                effectiveFrameCount(key, RawTuningOverride::ultraHighResolutionFrameCount)?.let { key to it }
             }.toMap(),
         )
     }

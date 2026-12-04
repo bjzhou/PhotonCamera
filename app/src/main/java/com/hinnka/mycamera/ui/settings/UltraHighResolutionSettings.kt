@@ -27,6 +27,7 @@ internal fun UltraHighResolutionSettings(
     resetValues: RawTuningSettings,
     currentOverride: RawTuningOverride?,
     onEdit: ((RawTuningOverride) -> RawTuningOverride) -> Unit,
+    onResetCommon: () -> Unit,
 ) {
     val dividerColor = Color.White.copy(alpha = 0.1f)
 
@@ -42,13 +43,17 @@ internal fun UltraHighResolutionSettings(
                         it.ultraHighResolutionChromaNoiseReduction != null || it.ultraHighResolutionSharpening != null
                 } == true,
                 onClick = {
-                    onEdit {
-                        it.copy(
-                            ultraHighResolutionFrameCount = null,
-                            ultraHighResolutionNoiseReduction = null,
-                            ultraHighResolutionChromaNoiseReduction = null,
-                            ultraHighResolutionSharpening = null,
-                        )
+                    if (lensId == null) {
+                        onResetCommon()
+                    } else {
+                        onEdit {
+                            it.copy(
+                                ultraHighResolutionFrameCount = null,
+                                ultraHighResolutionNoiseReduction = null,
+                                ultraHighResolutionChromaNoiseReduction = null,
+                                ultraHighResolutionSharpening = null,
+                            )
+                        }
                     }
                 },
             ) {

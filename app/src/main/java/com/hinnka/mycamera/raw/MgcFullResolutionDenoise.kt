@@ -129,6 +129,21 @@ internal object MgcFullResolutionDenoise {
         val coreTuning = metadata.resolvedPhotonImagingTuning
         val denoiseTuning = coreTuning.denoise
         val stackTuning = denoiseTuning.rawMax
+        val effectiveLumaScale = if (useSpatialModel || useSabreModel) {
+            finiteLumaScale * stackTuning.lumaStrengthScale
+        } else {
+            finiteLumaScale
+        }
+        val effectiveChromaScale = if (useSpatialModel || useSabreModel) {
+            finiteChromaScale * stackTuning.chromaStrengthScale
+        } else {
+            finiteChromaScale
+        }
+        val lumaActive = effectiveLumaScale > 0f
+        val chromaActive = effectiveChromaScale > 0f
+        if (!lumaActive && !chromaActive) {
+            return null
+        }
         val filterNoiseVarianceScale = if (useSpatialModel || useSabreModel) {
             stackTuning.filterNoiseVarianceScale
         } else 1f
@@ -143,8 +158,8 @@ internal object MgcFullResolutionDenoise {
         val lumaCorrelation = preparedYuvNoiseModel?.lumaCorrelation ?: mergedCorrelation ?: defaultCorrelation
         val chromaCorrelation = preparedYuvNoiseModel?.chromaCorrelation ?: mergedCorrelation ?: defaultCorrelation
         if ((useSpatialModel || useSabreModel) &&
-            ((lumaEnabled && !validCorrelation(lumaCorrelation)) ||
-                (chromaEnabled && !validCorrelation(chromaCorrelation)))
+            ((lumaActive && !validCorrelation(lumaCorrelation)) ||
+                (chromaActive && !validCorrelation(chromaCorrelation)))
         ) {
             PLog.e(TAG, "MGC denoise config rejected missing/malformed $pass correlation spectrum")
             return null
@@ -187,12 +202,12 @@ internal object MgcFullResolutionDenoise {
         val filterNoiseObservation = stackObservation.takeIf {
             coreTuning.noiseModel.stackDenoiseNoiseSource == PhotonStackDenoiseNoiseSource.OBSERVED
         }
-        val lumaConfig = if (lumaEnabled) {
+        val lumaConfig = if (lumaActive) {
             val lumaTuning = if (pass == Pass.USER_ADJUSTMENT) {
-                singleImageLumaTuning(effectiveSnr, finiteLumaScale)
+                singleImageLumaTuning(effectiveSnr, effectiveLumaScale)
             } else {
                 val points = if (useSabreModel) stackTuning.sabreLuma else stackTuning.spatialLuma
-                applyStrengthScale(interpolateTuning(effectiveSnr, points), finiteLumaScale)
+                applyStrengthScale(interpolateTuning(effectiveSnr, points), effectiveLumaScale)
             }
             val noise = filterNoiseObservation?.luma ?: MgcLumaNoiseModel.prepareQ14Noise(
                 normalizedRgbRead = rgbRead,
@@ -209,11 +224,11 @@ internal object MgcFullResolutionDenoise {
             )
         } else null
 
-        val chromaConfig = if (chromaEnabled) {
+        val chromaConfig = if (chromaActive) {
             val chromaTuning = if (pass == Pass.USER_ADJUSTMENT) {
-                singleImageChromaTuning(effectiveSnr, finiteChromaScale)
+                singleImageChromaTuning(effectiveSnr, effectiveChromaScale)
             } else {
-                applyStrengthScale(interpolateTuning(effectiveSnr, stackTuning.chroma), finiteChromaScale)
+                applyStrengthScale(interpolateTuning(effectiveSnr, stackTuning.chroma), effectiveChromaScale)
             }
             val lowFrequencyLog2 = MgcFinishResolution.resolve(
                 cropWidth = fullWidth,
@@ -243,7 +258,7 @@ internal object MgcFullResolutionDenoise {
 
         // Resolve can retain sensor CFA metadata even when its output is linear RGB.
         // V25 requires explicit tuning to run MeasureMoire on that RGB input.
-        val measureMoireEnabled = chromaEnabled && sourceIsBayer &&
+        val measureMoireEnabled = chromaActive && sourceIsBayer &&
             metadata.cfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_BGGR &&
             outputScale == 1f
 

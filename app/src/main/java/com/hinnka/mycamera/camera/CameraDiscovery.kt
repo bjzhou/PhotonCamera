@@ -10,6 +10,7 @@ import android.os.Build
 import android.util.Log
 import android.util.Range
 import com.hinnka.mycamera.data.UserPreferencesRepository
+import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.utils.DeviceUtil
 import com.hinnka.mycamera.utils.PLog
 import kotlinx.coroutines.flow.firstOrNull
@@ -1550,6 +1551,10 @@ class CameraDiscovery(private val context: Context) {
         // 活动区域大小
         val activeArraySize = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
 
+        // 传感器物理尺寸分组
+        val physicalSize = characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val sensorSizeGroup = PhotonSensorSizeGroup.fromPhysicalSize(physicalSize?.width, physicalSize?.height)
+
         // 硬件支持级别
         val hardwareLevel = characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL) ?: -1
 
@@ -1577,7 +1582,8 @@ class CameraDiscovery(private val context: Context) {
             supportsManualProcessing = checkManualProcessingSupport(characteristics),
             supportsRaw = CameraUtils.getRawCaptureOutput(characteristics) != null,
             isCustomLensId = isCustomLensId,
-            minimumFocusDistance = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+            minimumFocusDistance = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f,
+            sensorSizeGroup = sensorSizeGroup,
         )
     }
 

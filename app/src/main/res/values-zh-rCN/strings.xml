@@ -1207,6 +1207,9 @@
     <string name="settings_raw_tuning_title">RAW 调参</string>
     <string name="settings_raw_tuning_scope">调参范围</string>
     <string name="settings_raw_tuning_common">通用</string>
+    <string name="settings_raw_tuning_sensor_small">小底传感器 (small)</string>
+    <string name="settings_raw_tuning_sensor_medium">中底传感器 (medium)</string>
+    <string name="settings_raw_tuning_sensor_large">大底传感器 (large)</string>
     <string name="settings_raw_tuning_camera_id">镜头 %1$s</string>
     <string name="settings_raw_tuning_reset_common">恢复这些默认设置</string>
     <string name="settings_raw_tuning_reset_camera">清除这些镜头覆盖设置</string>

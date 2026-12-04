@@ -29,6 +29,7 @@ import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.LutSelectorMode
 import com.hinnka.mycamera.processor.MgcRawMaxMode
+import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.raw.CanonPictureStyle
 import com.hinnka.mycamera.raw.ColorSpace
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
@@ -245,7 +246,14 @@ class UserPreferences internal constructor(
         p[K.RAW_TUNING_CONFIGURATION]?.let(RawTuningConfiguration::parseStored)
             ?: migrateLegacyRawTuning(p)
     }) { p, v ->
-        p[K.RAW_TUNING_CONFIGURATION] = v.remapLensIds(iszLensIdAliases.legacyIszIdRemaps()).toJson()
+        val remapped = v.remapLensIds(iszLensIdAliases.legacyIszIdRemaps())
+        if (remapped.isEmpty) p.remove(K.RAW_TUNING_CONFIGURATION)
+        else p[K.RAW_TUNING_CONFIGURATION] = remapped.toJson()
+    }
+
+    internal fun resetRawTuning() {
+        rawTuningConfiguration = RawTuningConfiguration.empty
+        mutablePreferences().removeLegacyRawTuningKeys()
     }
 
     var rawNoiseProfileId: String
@@ -728,8 +736,11 @@ class UserPreferences internal constructor(
         return rawDcpIdsByLens.containsKey(normalizedLensId)
     }
 
-    fun rawNoiseProfileIdForLens(lensId: String?): String =
-        rawTuningConfiguration.settingsForLens(resolveIszCameraId(lensId)).rawNoiseProfileId
+    fun rawNoiseProfileIdForLens(
+        lensId: String?,
+        sensorSizeGroup: PhotonSensorSizeGroup? = null,
+    ): String =
+        rawTuningConfiguration.settingsForLens(resolveIszCameraId(lensId), sensorSizeGroup).rawNoiseProfileId
 
     private fun resolveIszCameraId(cameraId: String?): String? =
         cameraId?.let { iszLensIdAliases.legacyIszIdRemaps()[it] ?: it }
@@ -845,27 +856,42 @@ private fun <T> commonRawTuning(
     rawTuningConfiguration = rawTuningConfiguration.edit(null) { it.write(value) }
 }
 
+internal fun hasLegacyRawTuningKeys(preferences: Preferences): Boolean =
+    legacyRawTuningKeys.any { it in preferences }
+
+internal fun MutablePreferences.removeLegacyRawTuningKeys() {
+    legacyRawTuningKeys.forEach { remove(it) }
+}
+
+private val legacyRawTuningKeys = listOf<Preferences.Key<*>>(
+    K.RAW_NOISE_PROFILE_ID_KEY,
+    K.RAW_NOISE_PROFILE_IDS_BY_LENS_KEY,
+    K.HDR_PLUS_FRAME_COUNT,
+    K.RAW_MAX_NOISE_REDUCTION_KEY,
+    K.RAW_MAX_CHROMA_NOISE_REDUCTION_KEY,
+    K.RAW_MAX_SHARPENING_KEY,
+    K.ULTRA_HIGH_RESOLUTION_FRAME_COUNT,
+    K.ULTRA_HIGH_RESOLUTION_NOISE_REDUCTION,
+    K.ULTRA_HIGH_RESOLUTION_CHROMA_NOISE_REDUCTION,
+    K.ULTRA_HIGH_RESOLUTION_SHARPENING,
+)
+
 private fun migrateLegacyRawTuning(preferences: Preferences): RawTuningConfiguration {
-    val common = RawTuningConfiguration.bundled.edit(null) { defaults ->
-        defaults.copy(
-            rawNoiseProfileId = preferences[K.RAW_NOISE_PROFILE_ID_KEY].rawTuningIdentifierOrNull()
-                ?: defaults.rawNoiseProfileId,
-            hdrPlusFrameCount = preferences[K.HDR_PLUS_FRAME_COUNT]?.let { MultiFrameConfig.normalizeHdrPlusFrameCount(it) }
-                ?: defaults.hdrPlusFrameCount,
-            rawMaxNoiseReduction = preferences[K.RAW_MAX_NOISE_REDUCTION_KEY]?.let(RawDenoiseDefaults::normalize)
-                ?: defaults.rawMaxNoiseReduction,
-            rawMaxChromaNoiseReduction = preferences[K.RAW_MAX_CHROMA_NOISE_REDUCTION_KEY]?.let(RawDenoiseDefaults::normalize)
-                ?: defaults.rawMaxChromaNoiseReduction,
-            rawMaxSharpening = preferences[K.RAW_MAX_SHARPENING_KEY]?.let(RawSharpeningDefaults::normalize)
-                ?: defaults.rawMaxSharpening,
+    val common = RawTuningConfiguration.empty.edit(null) {
+        RawTuningOverride(
+            rawNoiseProfileId = preferences[K.RAW_NOISE_PROFILE_ID_KEY].rawTuningIdentifierOrNull(),
+            hdrPlusFrameCount = preferences[K.HDR_PLUS_FRAME_COUNT]?.let { MultiFrameConfig.normalizeHdrPlusFrameCount(it) },
+            rawMaxNoiseReduction = preferences[K.RAW_MAX_NOISE_REDUCTION_KEY]?.let(RawDenoiseDefaults::normalize),
+            rawMaxChromaNoiseReduction = preferences[K.RAW_MAX_CHROMA_NOISE_REDUCTION_KEY]?.let(RawDenoiseDefaults::normalize),
+            rawMaxSharpening = preferences[K.RAW_MAX_SHARPENING_KEY]?.let(RawSharpeningDefaults::normalize),
             ultraHighResolutionFrameCount = preferences[K.ULTRA_HIGH_RESOLUTION_FRAME_COUNT]
-                ?.let(MultiFrameConfig::normalizeUltraHighResolutionFrameCount) ?: defaults.ultraHighResolutionFrameCount,
+                ?.let(MultiFrameConfig::normalizeUltraHighResolutionFrameCount),
             ultraHighResolutionNoiseReduction = preferences[K.ULTRA_HIGH_RESOLUTION_NOISE_REDUCTION]
-                ?.let(RawDenoiseDefaults::normalize) ?: defaults.ultraHighResolutionNoiseReduction,
+                ?.let(RawDenoiseDefaults::normalize),
             ultraHighResolutionChromaNoiseReduction = preferences[K.ULTRA_HIGH_RESOLUTION_CHROMA_NOISE_REDUCTION]
-                ?.let(RawDenoiseDefaults::normalize) ?: defaults.ultraHighResolutionChromaNoiseReduction,
+                ?.let(RawDenoiseDefaults::normalize),
             ultraHighResolutionSharpening = preferences[K.ULTRA_HIGH_RESOLUTION_SHARPENING]
-                ?.let(RawSharpeningDefaults::normalize) ?: defaults.ultraHighResolutionSharpening,
+                ?.let(RawSharpeningDefaults::normalize),
         )
     }
     val ids = normalizeNoiseProfileIdsByLens(parseNullableStringMap(preferences[K.RAW_NOISE_PROFILE_IDS_BY_LENS_KEY]))

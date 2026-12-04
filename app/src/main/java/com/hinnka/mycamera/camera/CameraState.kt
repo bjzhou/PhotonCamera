@@ -6,6 +6,7 @@ import android.hardware.camera2.params.RggbChannelVector
 import android.util.Range
 import android.util.Size
 import com.hinnka.mycamera.processor.MgcRawMaxMode
+import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.video.CaptureMode
@@ -201,7 +202,8 @@ data class CameraInfo(
     val baseCameraId: String? = null, // 虚拟镜头对应的真实物理镜头 ID
     val iszZoomRatio: Float = 1f, // ISZ 虚拟倍率
     val rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(), // RAW 原始分辨率黑边裁切像素
-    val minimumFocusDistance: Float = 0f // 最小对焦距离 (diopters, 0 = infinity only)
+    val minimumFocusDistance: Float = 0f, // 最小对焦距离 (diopters, 0 = infinity only)
+    val sensorSizeGroup: PhotonSensorSizeGroup? = null, // 传感器物理尺寸分组 (small / medium / large)
 ) {
     fun getOpenCameraId(): String {
         if (!isVirtualIszLens) return logicalCameraId ?: cameraId
@@ -462,11 +464,16 @@ data class CameraState(
                 (!useRaw || (isRawSupported && isRawMultiFrameSupported && normalizedHdrPlusFrameCount > 1))
         }
 
+    private val currentSensorSizeKey: String?
+        get() = getCurrentCameraInfo()?.sensorSizeGroup?.key
+
     // A single RAW frame uses the ordinary capture and development path.
     // Resolve the configured count without depending on the multi-frame enablement above.
     private val normalizedHdrPlusFrameCount: Int
         get() = MultiFrameConfig.normalizeHdrPlusFrameCount(
-            hdrPlusFrameCountsByCameraId[currentCameraId] ?: hdrPlusFrameCount,
+            hdrPlusFrameCountsByCameraId[currentCameraId]
+                ?: currentSensorSizeKey?.let(hdrPlusFrameCountsByCameraId::get)
+                ?: hdrPlusFrameCount,
             bracketExposureEnabled = hdrPlusMergeMode.supportsBracketExposure &&
                 hdrPlusBracketExposureEnabled,
         )
@@ -480,7 +487,9 @@ data class CameraState(
 
     private val normalizedUltraHighResolutionFrameCount: Int
         get() = MultiFrameConfig.normalizeUltraHighResolutionFrameCount(
-            ultraHighResolutionFrameCountsByCameraId[currentCameraId] ?: ultraHighResolutionFrameCount,
+            ultraHighResolutionFrameCountsByCameraId[currentCameraId]
+                ?: currentSensorSizeKey?.let(ultraHighResolutionFrameCountsByCameraId::get)
+                ?: ultraHighResolutionFrameCount,
         )
 
     /** Whether capture itself needs a Camera2 multi-request sequence. */

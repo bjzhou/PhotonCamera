@@ -30,7 +30,9 @@ import com.hinnka.mycamera.R
 import com.hinnka.mycamera.data.DevelopAnimationStyle
 import com.hinnka.mycamera.frame.FrameRenderer
 import com.hinnka.mycamera.data.PresetPackageManager
+import com.hinnka.mycamera.data.RawTuningConfiguration
 import com.hinnka.mycamera.data.RawTuningSettings
+import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.data.UserPreferences
 import com.hinnka.mycamera.data.VolumeKeyAction
 import com.hinnka.mycamera.data.builtInPresetRevision
@@ -150,6 +152,7 @@ private data class CaptureSettingsSnapshot(
     val recipe: ColorRecipeParams,
     val photoColorRecipeEdits: String?,
     val cameraId: String,
+    val sensorSizeGroup: PhotonSensorSizeGroup?,
     val sensorOrientation: Int,
     val lensFacing: Int,
     val deviceRotation: Int,
@@ -166,8 +169,8 @@ private data class CaptureSettingsSnapshot(
     @Volatile var processingFinished: Boolean = false,
     @Volatile var savedPhotoId: String? = null,
 ) {
-    val rawTuningSettings = preferences.rawTuningConfiguration.settingsForLens(cameraId)
-    val rawTuningImaging by lazy { preferences.rawTuningConfiguration.imagingForLens(cameraId) }
+    val rawTuningSettings = preferences.rawTuningConfiguration.settingsForLens(cameraId, sensorSizeGroup)
+    val rawTuningImaging by lazy { preferences.rawTuningConfiguration.imagingForLens(cameraId, sensorSizeGroup) }
 
     fun photoOrientationOffset(captureInfo: CaptureInfo): Int {
         val manualOffset = preferences.cameraOrientationOffsets[cameraId] ?: 0
@@ -1161,9 +1164,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawRenderingEngine = desiredRawRenderingEngine
             }
             rawToneMappingUpdate?.let { rawToneMappingParameters = it }
-            update.rawMaxSharpening?.let { rawMaxSharpening = it.value }
-            update.rawMaxNoiseReduction?.let { rawMaxNoiseReduction = it.value }
-            update.rawMaxChromaNoiseReduction?.let { rawMaxChromaNoiseReduction = it.value }
+            val bundledCommon = RawTuningConfiguration.bundled.settingsForLens(null)
+            update.rawMaxSharpening?.let {
+                val normalized = RawSharpeningDefaults.normalize(it.value)
+                rawTuningConfiguration = rawTuningConfiguration.edit(null) { scope ->
+                    scope.copy(rawMaxSharpening = normalized.takeUnless { it == bundledCommon.rawMaxSharpening })
+                }
+            }
+            update.rawMaxNoiseReduction?.let {
+                val normalized = RawDenoiseDefaults.normalize(it.value)
+                rawTuningConfiguration = rawTuningConfiguration.edit(null) { scope ->
+                    scope.copy(rawMaxNoiseReduction = normalized.takeUnless { it == bundledCommon.rawMaxNoiseReduction })
+                }
+            }
+            update.rawMaxChromaNoiseReduction?.let {
+                val normalized = RawDenoiseDefaults.normalize(it.value)
+                rawTuningConfiguration = rawTuningConfiguration.edit(null) { scope ->
+                    scope.copy(rawMaxChromaNoiseReduction = normalized.takeUnless { it == bundledCommon.rawMaxChromaNoiseReduction })
+                }
+            }
             update.rawExposureCompensation?.let { rawExposureCompensation = it.value }
             update.rawHighlightsAdjustment?.let { rawHighlightsAdjustment = it.value }
             update.rawShadowsAdjustment?.let { rawShadowsAdjustment = it.value }
@@ -3125,6 +3144,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             recipe = look.recipe,
             photoColorRecipeEdits = look.photoColorRecipeEdits(),
             cameraId = captureState.currentCameraId,
+            sensorSizeGroup = captureState.getCurrentCameraInfo()?.sensorSizeGroup,
             sensorOrientation = cameraController.getSensorOrientation(),
             lensFacing = cameraController.getLensFacing(),
             deviceRotation = OrientationObserver.captureRotationDegrees.toInt(),

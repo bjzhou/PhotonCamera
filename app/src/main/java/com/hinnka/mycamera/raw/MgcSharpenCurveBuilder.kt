@@ -17,6 +17,7 @@ internal object MgcSharpenCurveBuilder {
     fun build(snr: Float, tuning: PhotonSharpenTuning, curveStrength: Float = 1f): Selection {
         require(snr.isFinite() && snr >= 0f)
         require(curveStrength in RawSharpeningDefaults.valueRange)
+        val effectiveStrength = curveStrength * tuning.strengthScale
         val nodes = tuning.nodes
         require(nodes.map { it.snr } == photonDetailSnrNodes)
         val upperIndex = nodes.indexOfFirst { it.snr >= snr }
@@ -31,10 +32,10 @@ internal object MgcSharpenCurveBuilder {
             val a = lower[band]
             val b = upper[band]
             for (point in photonSharpenContrastKnots.indices) {
-                val delta = (a[point] * (1f - t) + b[point] * t) * curveStrength
+                val delta = (a[point] * (1f - t) + b[point] * t) * effectiveStrength
                 val output = photonSharpenContrastKnots[point] + delta
                 require(output.isFinite() && output >= 0f) {
-                    "Invalid sharpen response at band=$band point=$point strength=$curveStrength"
+                    "Invalid sharpen response at band=$band point=$point strength=$effectiveStrength"
                 }
                 result[3 * point + band] = delta
             }

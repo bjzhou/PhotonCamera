@@ -17,18 +17,43 @@
       // Sabre curves use the effective SNR of the reference frame.
       "sabre_kernel": {
         "snr_reference_frame_count": 12,
-        "directional_scale_by_effective_snr": {"7.2": 0.33, "14.4": 0.25},
-        "isotropic_scale_by_effective_snr": {"5.4": 4.2, "11": 4, "27": 3},
-        "weak_texture_broadening_threshold": null,
-        "weak_texture_broadening_threshold_by_effective_snr": {"0.9": 0.01, "1": 0.0012, "3.6": 0.0012, "12.6": 0.001, "27": 0.001},
-        "weak_texture_broadening_transition_by_effective_snr": {"0.9": 0.028, "2.7": 0.025, "10.8": 0.015, "27": 0.009},
-        "anisotropy_scale_by_effective_snr": {"16": 3},
-        "coherence_scale_by_effective_snr": {"16": 1.5},
+        "directional_scale_by_effective_snr": {
+          "7.2": 0.33,
+          "14.4": 0.25
+        },
+        "isotropic_scale_by_effective_snr": {
+          "5.4": 4.2,
+          "11": 4,
+          "27": 3
+        },
+        "weak_texture_broadening_threshold": -31,
+        "weak_texture_broadening_threshold_by_effective_snr": {
+          "0.9": 0.01,
+          "1": 0.0012,
+          "3.6": 0.0012,
+          "12.6": 0.001,
+          "27": 0.001
+        },
+        "weak_texture_broadening_transition_by_effective_snr": {
+          "0.9": 0.028,
+          "2.7": 0.025,
+          "10.8": 0.015,
+          "27": 0.009
+        },
+        "anisotropy_scale_by_effective_snr": {
+          "16": 3
+        },
+        "coherence_scale_by_effective_snr": {
+          "16": 1.5
+        },
         "filtered_reference_guide_max_snr": 10
       },
       "sabre_resolve": {
         "coverage_by_stack_frame_count": {
-          "1": {"full_demosaic_frame_coverage": 3, "full_accumulated_rgb_frame_coverage": 4}
+          "1": {
+            "full_demosaic_frame_coverage": 3,
+            "full_accumulated_rgb_frame_coverage": 4
+          }
         },
         "maximum_demosaic_exposure_ratio": 1,
         "missing_demosaic_exposure_ratio": 1
@@ -37,65 +62,68 @@
         "stack_denoise_noise_source": "PROPAGATED",
         "missing_reference_signal": 0.18,
         "default_spectrum_seed": 1,
-        "sabre_correlation_spectrum_scale": 1,
-        "sabre_merged_variance_scale_by_reference_snr": {"0.5": 0.8, "4": 1, "10": 0.7},
-        "sabre_merged_variance_lower_node_weight": 1
+        "sabre_correlation_spectrum_scale": 0.5,
+        "sabre_merged_variance_scale_by_reference_snr": {
+          "0.5": 0.8,
+          "4": 1,
+          "10": 0.7
+        },
+        "sabre_merged_variance_lower_node_weight": 2
       },
       "denoise": {
         "raw_max": {
-          // Original FinishRaw parameters at the binarypb SNR knots.
           "sabre_luma": {
             "5": {
-              "strength": [1.2, 1.1, 1.2, 1.1, 1],
-              "revert_factor": [0.15, 0.1, 0.08, 0.12, 0],
-              "outlier_distance": [0.6340436, 0.23193581, 0.24472441, 0.23830435, 0.34727788]
+              "strength": [0.6, 0.55, 0.4, 0.37, 0.5],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0.08, 0.03, 0.03, 0.03, 0.04]
             },
             "20": {
-              "strength": [1.2, 1, 1, 0.7, 0.1],
-              "revert_factor": [0.15, 0.1, 0.1, 0.14, 0],
-              "outlier_distance": [0.5038159, 0.3706992, 0.32202312, 0.5079724, 0.58202845]
+              "strength": [0.6, 0.5, 0.33, 0.23, 0.05],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0.06, 0.05, 0.04, 0.06, 0.07]
             },
             "40": {
-              "strength": [1.2, 0.7, 0.4012414, 0.55654716, 0.3794141],
-              "revert_factor": [0.2, 0.1, 0.1, 0.1, 0],
-              "outlier_distance": [0.642869, 0.6271181, 0.47252142, 0.36297283, 0.07775246]
+              "strength": [0.6, 0.35, 0.13, 0.18, 0.19],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0.08, 0.07, 0.06, 0.05, 0.01]
             }
           },
           "spatial_luma": {
             "5": {
-              "strength": [1.5, 1.32, 0.71, 0.6, 0.8],
-              "revert_factor": [0.1, 0.1, 0.05, 0.05, 0],
-              "outlier_distance": [0.6340436, 0.23193581, 0.24472441, 0.23830435, 0.34727788]
+              "strength": [0.375, 0.33, 0.12, 0.1, 0.16],
+              "revert_factor": [0.01, 0.01, 0.005, 0.005, 0],
+              "outlier_distance": [0.08, 0.03, 0.03, 0.03, 0.04]
             },
             "20": {
-              "strength": [0.92, 0.825, 0.68, 0.48, 0.56],
-              "revert_factor": [0.1, 0.1, 0.1, 0.075, 0],
-              "outlier_distance": [0.5038159, 0.3706992, 0.32202312, 0.5079724, 0.58202845]
+              "strength": [0.23, 0.2, 0.11, 0.08, 0.11],
+              "revert_factor": [0.01, 0.01, 0.01, 0.0075, 0],
+              "outlier_distance": [0.06, 0.05, 0.04, 0.06, 0.07]
             },
             "40": {
-              "strength": [1.454, 0.89, 0.36, 0.4, 0.28],
-              "revert_factor": [0.15, 0.1, 0.1, 0.1, 0],
-              "outlier_distance": [0.642869, 0.6271181, 0.47252142, 0.36297283, 0.07775246]
+              "strength": [0.48, 0.3, 0.06, 0.07, 0.06],
+              "revert_factor": [0.015, 0.01, 0.01, 0.01, 0],
+              "outlier_distance": [0.08, 0.07, 0.06, 0.04, 0.01]
             }
           },
           "chroma": {
             "1": {
-              "strength": [5, 5, 5, 4, 4],
+              "strength": [10, 10, 10, 8, 3],
               "revert_factor": [0, 0, 0, 0, 0],
               "outlier_distance": [0, 5, 5, 4, 4]
             },
             "5": {
-              "strength": [5, 5, 5, 1, 2],
+              "strength": [10, 10, 10, 2, 1.5],
               "revert_factor": [0, 0, 0, 0, 0],
               "outlier_distance": [0, 5, 5, 4, 4]
             },
             "10": {
-              "strength": [5, 5, 4, 1, 1.5],
+              "strength": [10, 4, 4, 1, 0.375],
               "revert_factor": [0, 0, 0, 0, 0],
               "outlier_distance": [0, 5, 5, 4, 4]
             },
             "20": {
-              "strength": [5, 4, 4, 0.8, 1],
+              "strength": [10, 4, 4, 0, 0],
               "revert_factor": [0, 0, 0, 0, 0],
               "outlier_distance": [0, 5, 5, 4, 4]
             }
@@ -103,73 +131,109 @@
           "filter_noise_variance_scale": 1,
           "chroma_median_filter_type": 0
         },
-        "frequency_response": {"response_offset": 1, "cosine_offset": -1}
+        "frequency_response": {
+          "response_offset": 1,
+          "cosine_offset": -1
+        }
       },
       // Effective contrast gains on the native reference-frame SNR nodes.
       "sharpen": {
         "fine": {
           "2": {
             "low_contrast_input": 0.006,
-            "low_contrast_gain": 1.25,
-            "main_contrast_gain": 2.5,
-            "high_contrast_gain": 2
+            "low_contrast_gain": 2.5,
+            "main_contrast_gain": 1.5,
+            "high_contrast_gain": 3
           },
           "8": {
             "low_contrast_input": 0.001,
-            "low_contrast_gain": 1.4,
-            "main_contrast_gain": 2.8,
-            "high_contrast_gain": 2.2
+            "low_contrast_gain": 2.8,
+            "main_contrast_gain": 1.6,
+            "high_contrast_gain": 3.2
           },
           "16": {
-            "low_contrast_input": 0.0002,
-            "low_contrast_gain": 2.6,
-            "main_contrast_gain": 5.2,
-            "high_contrast_gain": 3.8
+            "low_contrast_input": 0,
+            "low_contrast_gain": 2.2,
+            "main_contrast_gain": 2.2,
+            "high_contrast_gain": 3.5
           }
         },
         "middle": {
           "2": {
             "low_contrast_input": 0.002,
-            "low_contrast_gain": 1,
-            "main_contrast_gain": 1.8,
-            "high_contrast_gain": 1.533333
+            "low_contrast_gain": 2,
+            "main_contrast_gain": 1.2,
+            "high_contrast_gain": 3
           },
           "8": {
             "low_contrast_input": 0.0005,
-            "low_contrast_gain": 1.05,
-            "main_contrast_gain": 2.1,
-            "high_contrast_gain": 1.733333
+            "low_contrast_gain": 2.2,
+            "main_contrast_gain": 1.4,
+            "high_contrast_gain": 3
           },
           "16": {
             "low_contrast_input": 0.0001,
-            "low_contrast_gain": 1.05,
-            "main_contrast_gain": 2.1,
-            "high_contrast_gain": 1.733333
+            "low_contrast_gain": 0.66,
+            "main_contrast_gain": 0.6,
+            "high_contrast_gain": 2.5
           }
         },
         "coarse": {
           "2": {
-            "low_contrast_input": 0.002,
+            "low_contrast_input": 0,
             "low_contrast_gain": 1,
-            "main_contrast_gain": 1.2,
-            "high_contrast_gain": 1.133333
+            "main_contrast_gain": 1,
+            "high_contrast_gain": 1
           },
           "8": {
-            "low_contrast_input": 0.0005,
+            "low_contrast_input": 0,
             "low_contrast_gain": 1,
-            "main_contrast_gain": 1.4,
-            "high_contrast_gain": 1.266667
+            "main_contrast_gain": 1,
+            "high_contrast_gain": 1
           },
           "16": {
-            "low_contrast_input": 0.0002,
+            "low_contrast_input": 0,
             "low_contrast_gain": 1,
-            "main_contrast_gain": 1.4,
-            "high_contrast_gain": 1.266667
+            "main_contrast_gain": 1,
+            "high_contrast_gain": 1
           }
         }
       }
     }
   },
-  // Lens keys match the full camera ID displayed in the settings.
-  "lenses": {}
+  // Lens keys match the full camera ID displayed in the settings, or sensor size groups ("small", "medium", "large").
+  "lenses": {
+    "small": {
+      "imaging": {
+        "noise_model": {
+          "sabre_correlation_spectrum_scale": 1.125
+        },
+        "denoise": {
+          "raw_max": {
+            "luma_strength_scale": 1.2,
+            "chroma_strength_scale": 1.5
+          }
+        },
+        "sharpen": {
+          "strength_scale": 1.15
+        }
+      }
+    },
+    "medium": {
+      "imaging": {
+        "noise_model": {
+          "sabre_correlation_spectrum_scale": 1
+        },
+        "denoise": {
+          "raw_max": {
+            "luma_strength_scale": 1.2,
+            "chroma_strength_scale": 1.5
+          }
+        },
+        "sharpen": {
+          "strength_scale": 1.15
+        }
+      }
+    }
+  }
 }

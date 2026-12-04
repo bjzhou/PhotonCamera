@@ -26,6 +26,13 @@
           "27": 3
         },
         "weak_texture_broadening_threshold": -31,
+        "weak_texture_broadening_threshold_by_effective_snr": {
+          "0.9": 0.01,
+          "1": 0.0012,
+          "3.6": 0.0012,
+          "12.6": 0.001,
+          "27": 0.001
+        },
         "weak_texture_broadening_transition_by_effective_snr": {
           "0.9": 0.028,
           "2.7": 0.025,

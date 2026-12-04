@@ -7615,7 +7615,8 @@ class RawDemosaicProcessor {
         stackCompletionTimeline: GpuStackCompletionTimeline? = null,
     ) {
         val curveStrength = RawSharpeningDefaults.normalize(sharpeningValue)
-        if (curveStrength == 0f && !mgcSharpen.guided.isPrepared) {
+        val sharpenTuning = metadata.resolvedPhotonImagingTuning.sharpen
+        if (curveStrength * sharpenTuning.strengthScale == 0f && !mgcSharpen.guided.isPrepared) {
             renderSharpenPass(metadata, 0f, inputTextureId)
             return
         }

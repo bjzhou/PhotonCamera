@@ -7,10 +7,10 @@ import com.hinnka.mycamera.data.PreferenceKeys as K
 internal class UltraHighResolutionPreferencesMigration : DataMigration<Preferences> {
     override suspend fun shouldMigrate(currentData: Preferences): Boolean =
         K.RAW_TUNING_CONFIGURATION !in currentData && (
-            K.ULTRA_HIGH_RESOLUTION_NOISE_REDUCTION !in currentData ||
-                K.ULTRA_HIGH_RESOLUTION_CHROMA_NOISE_REDUCTION !in currentData ||
-                K.ULTRA_HIGH_RESOLUTION_SHARPENING !in currentData
-        )
+            (K.ULTRA_HIGH_RESOLUTION_NOISE_REDUCTION !in currentData && K.RAW_MAX_NOISE_REDUCTION_KEY in currentData) ||
+                (K.ULTRA_HIGH_RESOLUTION_CHROMA_NOISE_REDUCTION !in currentData && K.RAW_MAX_CHROMA_NOISE_REDUCTION_KEY in currentData) ||
+                (K.ULTRA_HIGH_RESOLUTION_SHARPENING !in currentData && K.RAW_MAX_SHARPENING_KEY in currentData)
+            )
 
     override suspend fun migrate(currentData: Preferences): Preferences {
         // Ultra HD previously used the effective RAW Max processing settings.
@@ -33,12 +33,15 @@ internal class UltraHighResolutionPreferencesMigration : DataMigration<Preferenc
 
 internal class RawTuningPreferencesMigration : DataMigration<Preferences> {
     override suspend fun shouldMigrate(currentData: Preferences): Boolean =
-        K.RAW_TUNING_CONFIGURATION !in currentData
+        K.RAW_TUNING_CONFIGURATION !in currentData && hasLegacyRawTuningKeys(currentData)
 
     override suspend fun migrate(currentData: Preferences): Preferences {
         val configuration = UserPreferences(currentData).rawTuningConfiguration
         return currentData.toMutablePreferences().apply {
-            this[K.RAW_TUNING_CONFIGURATION] = configuration.toJson()
+            if (!configuration.isEmpty) {
+                this[K.RAW_TUNING_CONFIGURATION] = configuration.toJson()
+            }
+            removeLegacyRawTuningKeys()
         }
     }
 

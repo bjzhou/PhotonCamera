@@ -4351,6 +4351,7 @@ object GalleryManager {
                 mgcSharpenAttenuationScale =
                     finalStackResult.mgcSharpenAttenuationScale,
             )
+            val rawMaxDenoiseTuning = mergeOutputMetadata.resolvedPhotonImagingTuning.denoise.rawMax
             val configuredRawMaxLumaStrength = RawDenoiseDefaults.normalize(
                 metadata.rawDenoiseValue ?: RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH
             )
@@ -4359,7 +4360,8 @@ object GalleryManager {
                     ?: RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH
             )
             val defaultDenoiseRequested =
-                (configuredRawMaxLumaStrength > 0f || configuredRawMaxChromaStrength > 0f)
+                (configuredRawMaxLumaStrength * rawMaxDenoiseTuning.lumaStrengthScale > 0f ||
+                    configuredRawMaxChromaStrength * rawMaxDenoiseTuning.chromaStrengthScale > 0f)
             val defaultDenoiseMode = when {
                 !defaultDenoiseRequested ->
                     MgcSpatialGpuDenoiseMode.BYPASS_DEFAULT_DENOISE

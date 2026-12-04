@@ -1234,6 +1234,9 @@
     <string name="settings_raw_tuning_title">RAW tuning</string>
     <string name="settings_raw_tuning_scope">Editing scope</string>
     <string name="settings_raw_tuning_common">All cameras</string>
+    <string name="settings_raw_tuning_sensor_small">Small sensor (small)</string>
+    <string name="settings_raw_tuning_sensor_medium">Medium sensor (medium)</string>
+    <string name="settings_raw_tuning_sensor_large">Large sensor (large)</string>
     <string name="settings_raw_tuning_camera_id">Camera %1$s</string>
     <string name="settings_raw_tuning_reset_common">Restore these defaults</string>
     <string name="settings_raw_tuning_reset_camera">Clear these camera overrides</string>

@@ -310,6 +310,7 @@ internal object RawTuningImagingCodec {
         val rawMax = json.obj("raw_max")?.let {
             it.requireKeys(
                 *denoiseCurves, "filter_noise_variance_scale", "chroma_median_filter_type",
+                "luma_strength_scale", "chroma_strength_scale",
             )
             val defaultRaw = stock.rawMax
             defaultRaw.copy(
@@ -319,6 +320,8 @@ internal object RawTuningImagingCodec {
                 filterNoiseVarianceScale = it.number("filter_noise_variance_scale", positive)
                     ?: defaultRaw.filterNoiseVarianceScale,
                 chromaMedianFilterType = it.medianType() ?: defaultRaw.chromaMedianFilterType,
+                lumaStrengthScale = it.number("luma_strength_scale", nonnegative) ?: defaultRaw.lumaStrengthScale,
+                chromaStrengthScale = it.number("chroma_strength_scale", nonnegative) ?: defaultRaw.chromaStrengthScale,
             )
         }
         val response = json.obj("frequency_response")?.let {
@@ -335,12 +338,13 @@ internal object RawTuningImagingCodec {
     }
 
     private fun decodeSharpen(json: JsonObject): PhotonSharpenTuning {
-        json.requireKeys(*sharpenBands.toTypedArray(), SHARPEN_DELTAS)
+        json.requireKeys(*sharpenBands.toTypedArray(), SHARPEN_DELTAS, "strength_scale")
         val sourceTuning = if (sharpenBands.any(json::has)) decodeSharpenSource(json)
         else PhotonCoreImagingTuning.defaultProfile.sharpen
+        val strengthScale = json.number("strength_scale", nonnegative) ?: sourceTuning.strengthScale
         val direct = json.obj(SHARPEN_DELTAS)
         direct?.requireKeys(*photonDetailSnrNodes.map { it.toInt().toString() }.toTypedArray())
-        val tuning = if (direct == null) sourceTuning else PhotonSharpenTuning(sourceTuning.nodes.map { stock ->
+        val baseTuning = if (direct == null) sourceTuning else PhotonSharpenTuning(sourceTuning.nodes.map { stock ->
             val row = direct.obj(stock.snr.toInt().toString()) ?: return@map stock
             row.requireKeys(*sharpenBands.toTypedArray())
             val values = sharpenBands.mapIndexed { index, band ->
@@ -350,6 +354,7 @@ internal object RawTuningImagingCodec {
             }
             PhotonSharpenSnrNode(stock.snr, values[0], values[1], values[2])
         })
+        val tuning = baseTuning.copy(strengthScale = strengthScale)
         for (snr in photonDetailSnrNodes) {
             MgcSharpenCurveBuilder.build(snr, tuning, RawSharpeningDefaults.valueRange.endInclusive)
         }

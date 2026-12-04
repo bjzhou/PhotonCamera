@@ -11,12 +11,14 @@ import com.google.gson.stream.JsonToken
 import com.hinnka.mycamera.camera.MultiFrameConfig
 import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.processor.PhotonImagingProfile
+import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import com.hinnka.mycamera.utils.PLog
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /** Missing values inherit from the common scope. Lens IDs are the app's exact camera IDs. */
 internal data class RawTuningOverride(
@@ -51,13 +53,34 @@ internal class RawTuningConfiguration private constructor(
     val lenses: Map<String, RawTuningOverride>,
     private val document: RawTuningJsonc? = null,
 ) {
-    private val commonImaging by lazy { resolveImaging(null) }
-    private val lensImaging by lazy {
-        lenses.filterValues { it.imaging != null }.mapValues { (_, scope) -> resolveImaging(scope.imaging) }
+    private class ImagingCache {
+        val snapshots = ConcurrentHashMap<Pair<String?, String?>, RawTuningImagingSnapshot>()
     }
 
-    fun settingsForLens(lensId: String?): RawTuningSettings {
-        val values = listOfNotNull(lensId?.let(lenses::get), common, bundled.common, fallback.common)
+    @Volatile
+    private var cachedImaging: Pair<RawTuningConfiguration, ImagingCache>? = null
+
+    private fun imagingCache(currentBundled: RawTuningConfiguration): ImagingCache {
+        val cached = cachedImaging
+        if (cached != null && cached.first === currentBundled) return cached.second
+        return ImagingCache().also { cachedImaging = currentBundled to it }
+    }
+
+    fun settingsForLens(
+        lensId: String?,
+        sensorSizeGroup: PhotonSensorSizeGroup? = null,
+    ): RawTuningSettings {
+        val currentBundled = bundled
+        val sensorSizeKey = sensorSizeGroup?.key?.takeIf { it != lensId }
+        val values = listOfNotNull(
+            lensId?.let(lenses::get),
+            lensId?.let(currentBundled.lenses::get),
+            sensorSizeKey?.let(lenses::get),
+            sensorSizeKey?.let(currentBundled.lenses::get),
+            common,
+            currentBundled.common,
+            fallback.common,
+        )
         return RawTuningSettings(
             rawNoiseProfileId = values.firstNotNullOf { it.rawNoiseProfileId },
             hdrPlusFrameCount = values.firstNotNullOf { it.hdrPlusFrameCount },
@@ -71,18 +94,36 @@ internal class RawTuningConfiguration private constructor(
         )
     }
 
-    fun imagingForLens(lensId: String?): RawTuningImagingSnapshot =
-        lensId?.let(lensImaging::get) ?: commonImaging
+    val isEmpty: Boolean get() = common == RawTuningOverride() && lenses.isEmpty() && document == null
+
+    fun imagingForLens(
+        lensId: String?,
+        sensorSizeGroup: PhotonSensorSizeGroup? = null,
+    ): RawTuningImagingSnapshot {
+        val currentBundled = bundled
+        val activeSensorKey = sensorSizeGroup?.key?.takeIf { key ->
+            key != lensId && (lenses[key]?.imaging != null || currentBundled.lenses[key]?.imaging != null)
+        }
+        val activeLensId = lensId?.takeIf { key ->
+            lenses[key]?.imaging != null || currentBundled.lenses[key]?.imaging != null
+        }
+        val cache = imagingCache(currentBundled)
+        return cache.snapshots.computeIfAbsent(activeLensId to activeSensorKey) { (id, sensorKey) ->
+            resolveImaging(currentBundled, id, sensorKey)
+        }
+    }
 
     fun edit(lensId: String?, transform: (RawTuningOverride) -> RawTuningOverride): RawTuningConfiguration {
-        if (lensId == null) return RawTuningConfiguration(transform(common), lenses, document)
+        if (lensId == null) {
+            val updatedCommon = transform(common)
+            return if (updatedCommon == RawTuningOverride() && lenses.isEmpty()) empty
+            else RawTuningConfiguration(updatedCommon, lenses, document)
+        }
         requireIdentifier(lensId)
         val scope = transform(lenses[lensId] ?: RawTuningOverride())
-        return RawTuningConfiguration(
-            common,
-            if (scope == RawTuningOverride()) lenses - lensId else lenses + (lensId to scope),
-            document,
-        )
+        val updatedLenses = if (scope == RawTuningOverride()) lenses - lensId else lenses + (lensId to scope)
+        return if (common == RawTuningOverride() && updatedLenses.isEmpty()) empty
+        else RawTuningConfiguration(common, updatedLenses, document)
     }
 
     internal fun remapLensIds(aliases: Map<String, String>): RawTuningConfiguration {
@@ -145,21 +186,61 @@ internal class RawTuningConfiguration private constructor(
     }
 
     fun toExportJson(): String {
-        val resolved = parseRawTuningObject(commonImaging.json)
-        val sharedImaging = common.imaging?.let(::parseRawTuningObject) ?: JsonObject()
-        for (section in listOf("denoise", "sharpen")) {
-            resolved.obj(section)?.let { sharedImaging.add(section, it) }
-        }
-        return RawTuningConfiguration(common.copy(imaging = sharedImaging.toString()), lenses, document).toJson()
+        val currentBundled = bundled
+        val effective = settingsForLens(null)
+        val exportedCommon = RawTuningOverride(
+            rawNoiseProfileId = effective.rawNoiseProfileId,
+            hdrPlusFrameCount = effective.hdrPlusFrameCount,
+            rawMaxNoiseReduction = effective.rawMaxNoiseReduction,
+            rawMaxChromaNoiseReduction = effective.rawMaxChromaNoiseReduction,
+            rawMaxSharpening = effective.rawMaxSharpening,
+            ultraHighResolutionFrameCount = effective.ultraHighResolutionFrameCount,
+            ultraHighResolutionNoiseReduction = effective.ultraHighResolutionNoiseReduction,
+            ultraHighResolutionChromaNoiseReduction = effective.ultraHighResolutionChromaNoiseReduction,
+            ultraHighResolutionSharpening = effective.ultraHighResolutionSharpening,
+            imaging = imagingForLens(null).json,
+        )
+        val exportedLenses = (currentBundled.lenses.keys + lenses.keys).associateWith { id ->
+            mergeScope(currentBundled.lenses[id], lenses[id])
+        }.filterValues { it != RawTuningOverride() }
+        return RawTuningConfiguration(
+            common = exportedCommon,
+            lenses = exportedLenses,
+            document = document ?: currentBundled.document,
+        ).toJson()
     }
 
-    private fun resolveImaging(lens: String?): RawTuningImagingSnapshot {
-        var document = JsonObject()
-        for (json in listOfNotNull(bundled.common.imaging, common.imaging, lens)) {
-            val patch = readField { parseRawTuningObject(json) } ?: continue
-            document = RawTuningImagingCodec.merge(document, patch)
+    private fun resolveImaging(
+        currentBundled: RawTuningConfiguration,
+        lensId: String?,
+        sensorSizeKey: String?,
+    ): RawTuningImagingSnapshot {
+        val sources = if (this === currentBundled) {
+            listOfNotNull(
+                common.imaging,
+                sensorSizeKey?.let { lenses[it]?.imaging },
+                lensId?.let { lenses[it]?.imaging },
+            )
+        } else {
+            listOfNotNull(
+                currentBundled.common.imaging,
+                common.imaging,
+                sensorSizeKey?.let { currentBundled.lenses[it]?.imaging },
+                sensorSizeKey?.let { lenses[it]?.imaging },
+                lensId?.let { currentBundled.lenses[it]?.imaging },
+                lensId?.let { lenses[it]?.imaging },
+            )
         }
-        return RawTuningImagingSnapshot(RawTuningImagingCodec.decode(document), document.toString())
+        return mergeImagingSources(sources)
+    }
+
+    private fun validateStandalone() {
+        mergeImagingSources(listOfNotNull(common.imaging))
+        for (scope in lenses.values) {
+            if (scope.imaging != null) {
+                mergeImagingSources(listOfNotNull(common.imaging, scope.imaging))
+            }
+        }
     }
 
     companion object {
@@ -189,18 +270,29 @@ internal class RawTuningConfiguration private constructor(
             ),
             emptyMap(),
         )
+        val empty = RawTuningConfiguration(RawTuningOverride(), emptyMap())
         @Volatile private var assetConfiguration: RawTuningConfiguration? = null
         val bundled: RawTuningConfiguration get() = assetConfiguration ?: fallback
 
         @Synchronized
         fun initialize(context: Context) {
             if (assetConfiguration != null) return
-            assetConfiguration = runCatching { context.assets.open(ASSET).use(::read) }
-                .onFailure { PLog.w(TAG, "Invalid bundled RAW tuning configuration, using defaults", it) }
-                .getOrDefault(fallback)
+            assetConfiguration = loadBundled(context)
         }
 
-        fun read(input: InputStream): RawTuningConfiguration {
+        @Synchronized
+        fun reloadBundled(context: Context): RawTuningConfiguration = loadBundled(context).also {
+            assetConfiguration = it
+        }
+
+        private fun loadBundled(context: Context): RawTuningConfiguration =
+            runCatching { context.assets.open(ASSET).use { read(it, standalone = true) } }
+                .onFailure { PLog.w(TAG, "Invalid bundled RAW tuning configuration, using defaults", it) }
+                .getOrDefault(fallback)
+
+        fun read(input: InputStream): RawTuningConfiguration = read(input, standalone = false)
+
+        private fun read(input: InputStream, standalone: Boolean): RawTuningConfiguration {
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
@@ -209,10 +301,12 @@ internal class RawTuningConfiguration private constructor(
                 require(output.size() + count <= MAX_FILE_BYTES) { "RAW tuning file is too large" }
                 output.write(buffer, 0, count)
             }
-            return parse(output.toString(Charsets.UTF_8.name()))
+            return parse(output.toString(Charsets.UTF_8.name()), standalone = standalone)
         }
 
-        fun parse(json: String): RawTuningConfiguration {
+        fun parse(json: String): RawTuningConfiguration = parse(json, standalone = false)
+
+        private fun parse(json: String, standalone: Boolean): RawTuningConfiguration {
             require(json.length <= MAX_FILE_BYTES)
             val document = RawTuningJsonc.parse(json)
             val root = document.root
@@ -227,8 +321,12 @@ internal class RawTuningConfiguration private constructor(
             }?.toMap().orEmpty()
             val configuration = RawTuningConfiguration(common, lenses, document)
             // Validate the merged operational values before accepting a file.
-            configuration.imagingForLens(null)
-            lenses.keys.forEach(configuration::imagingForLens)
+            if (standalone) {
+                configuration.validateStandalone()
+            } else {
+                configuration.imagingForLens(null)
+                lenses.keys.forEach { configuration.imagingForLens(it) }
+            }
             return configuration
         }
 
@@ -293,6 +391,42 @@ internal class RawTuningConfiguration private constructor(
         }
 
         private inline fun <T> readField(read: () -> T?): T? = runCatching(read).getOrNull()
+
+        private fun mergeImagingSources(sources: List<String>): RawTuningImagingSnapshot {
+            var document = JsonObject()
+            for (json in sources) {
+                val patch = readField { parseRawTuningObject(json) } ?: continue
+                document = RawTuningImagingCodec.merge(document, patch)
+            }
+            return RawTuningImagingSnapshot(RawTuningImagingCodec.decode(document), document.toString())
+        }
+
+        private fun mergeScope(base: RawTuningOverride?, override: RawTuningOverride?): RawTuningOverride {
+            if (base == null) return override ?: RawTuningOverride()
+            if (override == null) return base
+            val mergedImaging = when {
+                base.imaging == null -> override.imaging
+                override.imaging == null -> base.imaging
+                else -> RawTuningImagingCodec.merge(
+                    parseRawTuningObject(base.imaging),
+                    parseRawTuningObject(override.imaging),
+                ).toString()
+            }
+            return RawTuningOverride(
+                rawNoiseProfileId = override.rawNoiseProfileId ?: base.rawNoiseProfileId,
+                hdrPlusFrameCount = override.hdrPlusFrameCount ?: base.hdrPlusFrameCount,
+                rawMaxNoiseReduction = override.rawMaxNoiseReduction ?: base.rawMaxNoiseReduction,
+                rawMaxChromaNoiseReduction = override.rawMaxChromaNoiseReduction ?: base.rawMaxChromaNoiseReduction,
+                rawMaxSharpening = override.rawMaxSharpening ?: base.rawMaxSharpening,
+                ultraHighResolutionFrameCount = override.ultraHighResolutionFrameCount ?: base.ultraHighResolutionFrameCount,
+                ultraHighResolutionNoiseReduction = override.ultraHighResolutionNoiseReduction
+                    ?: base.ultraHighResolutionNoiseReduction,
+                ultraHighResolutionChromaNoiseReduction = override.ultraHighResolutionChromaNoiseReduction
+                    ?: base.ultraHighResolutionChromaNoiseReduction,
+                ultraHighResolutionSharpening = override.ultraHighResolutionSharpening ?: base.ultraHighResolutionSharpening,
+                imaging = mergedImaging,
+            )
+        }
     }
 }
 

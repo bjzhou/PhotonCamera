@@ -210,7 +210,7 @@ data class RawMetadata(
     val photonImagingTuning: PhotonImagingProfile? = null,
 ) {
     internal val resolvedPhotonImagingTuning: PhotonImagingProfile
-        get() = photonImagingTuning ?: RawTuningConfiguration.bundled.imagingForLens(null).profile
+        get() = photonImagingTuning ?: RawTuningConfiguration.bundled.imagingForLens(null, photonSensorSizeGroup).profile
 
     fun withNoiseProfileSelection(selection: RawNoiseProfileSelection): RawMetadata {
         val profile = when (selection) {

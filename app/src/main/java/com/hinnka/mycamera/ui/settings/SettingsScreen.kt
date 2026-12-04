@@ -123,6 +123,7 @@ import com.hinnka.mycamera.data.BackupCategory
 import com.hinnka.mycamera.data.BackupManager
 import com.hinnka.mycamera.data.RawTuningConfiguration
 import com.hinnka.mycamera.data.RawTuningOverride
+import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.GridStyle
 import com.hinnka.mycamera.camera.CameraInfo
@@ -450,19 +451,46 @@ fun SettingsScreen(
     var selectedPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var rawTuningLensId by rememberSaveable { mutableStateOf<String?>(null) }
     val editingRawTuningLensId = rawTuningLensId
-    val rawTuningValues = rawTuningConfiguration.settingsForLens(editingRawTuningLensId)
+    val editingRawTuningSensorSizeGroup = editingRawTuningLensId?.let { id ->
+        state.availableCameras.firstOrNull { it.cameraId == id }?.sensorSizeGroup
+    }
+    val rawTuningValues = rawTuningConfiguration.settingsForLens(
+        editingRawTuningLensId,
+        editingRawTuningSensorSizeGroup,
+    )
     val rawTuningResetValues = if (rawTuningLensId == null) {
         RawTuningConfiguration.bundled.settingsForLens(null)
     } else {
-        rawTuningConfiguration.settingsForLens(null)
+        rawTuningConfiguration.edit(rawTuningLensId) { RawTuningOverride() }.settingsForLens(
+            rawTuningLensId,
+            editingRawTuningSensorSizeGroup,
+        )
     }
     val rawTuningLensOptions = if (
         selectedPage == SettingsPage.PROFESSIONAL_MODE || selectedPage == SettingsPage.ULTRA_HIGH_RESOLUTION_MODE
     ) {
+        val sensorSizeGroups = listOf(
+            RawDcpLensOption(
+                id = PhotonSensorSizeGroup.SMALL.key,
+                label = stringResource(R.string.settings_raw_tuning_sensor_small),
+            ),
+            RawDcpLensOption(
+                id = PhotonSensorSizeGroup.MEDIUM.key,
+                label = stringResource(R.string.settings_raw_tuning_sensor_medium),
+            ),
+            RawDcpLensOption(
+                id = PhotonSensorSizeGroup.LARGE.key,
+                label = stringResource(R.string.settings_raw_tuning_sensor_large),
+            ),
+        )
         val cameras = rawDcpLensOptions(state.availableCameras).distinctBy { it.id }
-        val missingIds = (rawTuningConfiguration.lenses.keys + listOfNotNull(rawTuningLensId)) -
-            cameras.map { it.id }.toSet()
-        cameras + missingIds.sorted().map { id ->
+        val knownIds = (sensorSizeGroups + cameras).map { it.id }.toSet()
+        val missingIds = (
+            rawTuningConfiguration.lenses.keys +
+                RawTuningConfiguration.bundled.lenses.keys +
+                listOfNotNull(rawTuningLensId)
+            ) - knownIds
+        sensorSizeGroups + cameras + missingIds.sorted().map { id ->
             RawDcpLensOption(
                 id = id,
                 label = stringResource(R.string.settings_raw_tuning_camera_id, id),
@@ -2073,17 +2101,25 @@ fun SettingsScreen(
                             enabled = rawTuningLensId == null || currentOverride?.let {
                                 it.rawNoiseProfileId != null || it.hdrPlusFrameCount != null ||
                                     it.rawMaxNoiseReduction != null || it.rawMaxChromaNoiseReduction != null ||
-                                    it.rawMaxSharpening != null
+                                    it.rawMaxSharpening != null || it.imaging != null
                             } == true,
                             onClick = {
-                                editRawTuning {
-                                    it.copy(
-                                        rawNoiseProfileId = null,
-                                        hdrPlusFrameCount = null,
-                                        rawMaxNoiseReduction = null,
-                                        rawMaxChromaNoiseReduction = null,
-                                        rawMaxSharpening = null,
-                                    )
+                                if (rawTuningLensId == null) {
+                                    preferencesRepository.updateAsync {
+                                        RawTuningConfiguration.reloadBundled(context.applicationContext)
+                                        resetRawTuning()
+                                    }
+                                } else {
+                                    editRawTuning {
+                                        it.copy(
+                                            rawNoiseProfileId = null,
+                                            hdrPlusFrameCount = null,
+                                            rawMaxNoiseReduction = null,
+                                            rawMaxChromaNoiseReduction = null,
+                                            rawMaxSharpening = null,
+                                            imaging = null,
+                                        )
+                                    }
                                 }
                             },
                         ) {
@@ -2629,6 +2665,19 @@ fun SettingsScreen(
                         resetValues = rawTuningResetValues,
                         currentOverride = rawTuningLensId?.let(rawTuningConfiguration.lenses::get),
                         onEdit = ::editRawTuning,
+                        onResetCommon = {
+                            preferencesRepository.updateAsync {
+                                RawTuningConfiguration.reloadBundled(context.applicationContext)
+                                this.rawTuningConfiguration = this.rawTuningConfiguration.edit(null) {
+                                    it.copy(
+                                        ultraHighResolutionFrameCount = null,
+                                        ultraHighResolutionNoiseReduction = null,
+                                        ultraHighResolutionChromaNoiseReduction = null,
+                                        ultraHighResolutionSharpening = null,
+                                    )
+                                }
+                            }
+                        },
                     )
                 }
 

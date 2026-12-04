@@ -4,13 +4,18 @@ import com.hinnka.mycamera.raw.RawNoiseProfileManager
 
 internal val photonDetailSnrNodes = listOf(4f, 8f, 16f, 32f, 48f, 64f)
 
-enum class PhotonSensorSizeGroup {
-    SMALL, MEDIUM, LARGE;
+enum class PhotonSensorSizeGroup(val key: String) {
+    SMALL("small"),
+    MEDIUM("medium"),
+    LARGE("large");
 
     companion object {
         // Rounded geometric midpoints between the 24.5, 62.94 and 128 mm² reference sensors.
         private const val MEDIUM_MIN_AREA_MM2 = 40f
         private const val LARGE_MIN_AREA_MM2 = 90f
+
+        internal fun fromKey(key: String?): PhotonSensorSizeGroup? =
+            entries.firstOrNull { it.key == key }
 
         internal fun fromPhysicalSize(widthMm: Float?, heightMm: Float?): PhotonSensorSizeGroup? {
             if (widthMm == null || heightMm == null || widthMm <= 0f || heightMm <= 0f) return null
@@ -107,12 +112,16 @@ data class PhotonRawMaxDenoiseTuning(
     /** Scales only FinishRaw filter variance, after the SNR used to select the curves. */
     val filterNoiseVarianceScale: Float,
     val chromaMedianFilterType: Int = PhotonDenoiseTuning.CHROMA_MEDIAN_NONE,
+    val lumaStrengthScale: Float = 1f,
+    val chromaStrengthScale: Float = 1f,
 ) {
     init {
         require(listOf(sabreLuma, spatialLuma, chroma).all { curve ->
             curve.isNotEmpty() && curve.zipWithNext().all { (low, high) -> low.snr < high.snr }
         })
         require(filterNoiseVarianceScale.isFinite() && filterNoiseVarianceScale > 0f)
+        require(lumaStrengthScale.isFinite() && lumaStrengthScale >= 0f)
+        require(chromaStrengthScale.isFinite() && chromaStrengthScale >= 0f)
     }
 }
 
@@ -278,11 +287,15 @@ internal val photonSharpenContrastKnots = listOf(
 }
 
 /** Effective sharpening response at the shared linear reference-frame SNR nodes. */
-data class PhotonSharpenTuning(val nodes: List<PhotonSharpenSnrNode>) {
+data class PhotonSharpenTuning(
+    val nodes: List<PhotonSharpenSnrNode>,
+    val strengthScale: Float = 1f,
+) {
     init {
         require(nodes.map(PhotonSharpenSnrNode::snr) == photonDetailSnrNodes) {
             "Sharpen tuning must use the shared reference SNR nodes"
         }
+        require(strengthScale.isFinite() && strengthScale >= 0f)
     }
 }
 
