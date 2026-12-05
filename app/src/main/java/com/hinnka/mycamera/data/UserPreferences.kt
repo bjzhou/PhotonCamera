@@ -242,6 +242,10 @@ class UserPreferences internal constructor(
         p.put(K.RAW_DCP_IDS_BY_LENS_KEY, CameraPreset.normalizeRawDcpIdsByLens(remapped).takeIf { it.isNotEmpty() }
             ?.let(::serializeNullableStringMap))
     }
+    var rawTuningProfileId: String by string(
+        "raw_tuning_profile_id",
+        RawTuningProfileManager.DEFAULT_PROFILE_ID,
+    )
     internal var rawTuningConfiguration: RawTuningConfiguration by stored({ p ->
         p[K.RAW_TUNING_CONFIGURATION]?.let(RawTuningConfiguration::parseStored)
             ?: migrateLegacyRawTuning(p)
@@ -252,6 +256,7 @@ class UserPreferences internal constructor(
     }
 
     internal fun resetRawTuning() {
+        rawTuningProfileId = RawTuningProfileManager.DEFAULT_PROFILE_ID
         rawTuningConfiguration = RawTuningConfiguration.empty
         mutablePreferences().removeLegacyRawTuningKeys()
     }
@@ -934,6 +939,7 @@ internal object PreferenceKeys {
     val RAW_DCP_IDS_BY_LENS_KEY = stringPreferencesKey("raw_dcp_ids_by_lens")
     val RAW_NOISE_PROFILE_ID_KEY = stringPreferencesKey("raw_noise_profile_id")
     val RAW_NOISE_PROFILE_IDS_BY_LENS_KEY = stringPreferencesKey("raw_noise_profile_ids_by_lens")
+    val RAW_TUNING_PROFILE_ID = stringPreferencesKey("raw_tuning_profile_id")
     val RAW_TUNING_CONFIGURATION = stringPreferencesKey("raw_tuning_configuration")
     val RAW_HNCS_FILM_CURVE_MODE_KEY = stringPreferencesKey("raw_hncs_film_curve_mode")
     val RAW_COLOR_ENGINE_KEY = stringPreferencesKey("raw_color_engine")

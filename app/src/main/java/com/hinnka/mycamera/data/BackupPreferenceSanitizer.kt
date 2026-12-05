@@ -51,6 +51,7 @@ internal object BackupPreferenceSanitizer {
         "raw_dcp_ids_by_lens",
         "raw_noise_profile_id",
         "raw_noise_profile_ids_by_lens",
+        K.RAW_TUNING_PROFILE_ID.name,
         "raw_hncs_profile_id",
         "raw_color_engine",
         "raw_black_level_modes",

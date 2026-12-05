@@ -46,6 +46,8 @@ object BackupManager {
         "custom_raw_noise_profiles.json",
         "custom_dcps",
         "custom_raw_noise_profiles",
+        RawTuningProfileManager.CUSTOM_RAW_TUNING_INDEX,
+        RawTuningProfileManager.CUSTOM_RAW_TUNING_DIR,
     )
 
     /**

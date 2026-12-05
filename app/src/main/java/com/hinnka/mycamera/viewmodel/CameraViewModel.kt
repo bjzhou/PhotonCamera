@@ -31,6 +31,8 @@ import com.hinnka.mycamera.data.DevelopAnimationStyle
 import com.hinnka.mycamera.frame.FrameRenderer
 import com.hinnka.mycamera.data.PresetPackageManager
 import com.hinnka.mycamera.data.RawTuningConfiguration
+import com.hinnka.mycamera.data.RawTuningProfileInfo
+import com.hinnka.mycamera.data.RawTuningProfileManager
 import com.hinnka.mycamera.data.RawTuningSettings
 import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.data.UserPreferences
@@ -1520,6 +1522,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private set
     var availableRawNoiseProfiles: List<RawNoiseProfileInfo> by mutableStateOf(emptyList())
         private set
+    var availableRawTuningProfiles: List<RawTuningProfileInfo> by mutableStateOf(
+        listOf(RawTuningProfileManager.BUILT_IN_DEFAULT_PROFILE),
+    )
+        private set
     val jpgMultiFrameDenoiseOutputScale: StateFlow<Float> = userPreferencesRepository.userPreferences
         .map { MultiFrameConfig.normalizeOutputScale(it.jpgMultiFrameDenoiseOutputScale) }
         .stateIn(
@@ -2051,6 +2057,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
+            contentRepository.availableRawTuningProfiles.collect { profiles ->
+                availableRawTuningProfiles = profiles
+            }
+        }
+
+        viewModelScope.launch {
             contentRepository.availableFrames.combine(
                 userPreferencesRepository.userPreferences.map { it.frameOrder }
             ) { frames, order ->
@@ -2462,6 +2474,127 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     rawNoiseProfileIdsByLens = rawNoiseProfileIdsByLens.filterValues { it != profileId }
                 }
                 contentRepository.refreshCustomContent()
+            }
+            onComplete(success)
+        }
+    }
+
+    fun selectRawTuningProfile(profileId: String, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val currentPrefs = userPreferencesRepository.latest()
+            val availableIds = availableRawTuningProfiles.mapTo(mutableSetOf()) { it.id }
+            val effectiveCurrentId = currentPrefs.rawTuningProfileId
+                .takeIf { it in availableIds }
+                ?: RawTuningProfileManager.DEFAULT_PROFILE_ID
+            if (profileId == effectiveCurrentId) {
+                onComplete(true)
+                return@launch
+            }
+            val loadedConfig = withContext(Dispatchers.IO) {
+                if (profileId == RawTuningProfileManager.DEFAULT_PROFILE_ID) {
+                    RawTuningConfiguration.reloadBundled(getApplication<Application>().applicationContext)
+                    RawTuningConfiguration.empty
+                } else {
+                    contentRepository.rawTuningProfileManager.loadConfiguration(profileId)
+                }
+            }
+            if (loadedConfig == null) {
+                onComplete(false)
+                return@launch
+            }
+            userPreferencesRepository.update {
+                rawTuningProfileId = profileId
+                rawTuningConfiguration = loadedConfig
+            }
+            onComplete(true)
+        }
+    }
+
+    fun importRawTuningProfiles(
+        uris: List<Uri>,
+        onComplete: (importedProfiles: List<RawTuningProfileInfo>, failedCount: Int, hasMissingNoiseProfiles: Boolean) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val results = withContext(Dispatchers.IO) {
+                val availableNoiseIds = contentRepository.rawNoiseProfileManager
+                    .getAvailableProfiles()
+                    .mapTo(mutableSetOf()) { it.id }
+                uris.mapNotNull { uri ->
+                    runCatching {
+                        contentRepository.rawTuningProfileManager.importProfile(uri, availableNoiseIds)
+                    }.onFailure { error ->
+                        PLog.w(TAG, "RAW tuning import failed for $uri", error)
+                    }.getOrNull()
+                }
+            }
+            if (results.isNotEmpty()) {
+                val latest = results.last()
+                userPreferencesRepository.update {
+                    rawTuningProfileId = latest.profile.id
+                    rawTuningConfiguration = latest.configuration
+                }
+                contentRepository.refreshRawTuningProfiles()
+            }
+            onComplete(
+                results.map { it.profile },
+                uris.size - results.size,
+                results.any { it.hasMissingNoiseProfiles },
+            )
+        }
+    }
+
+    fun renameRawTuningProfile(profileId: String, newName: String, onComplete: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                contentRepository.rawTuningProfileManager.renameProfile(profileId, newName)
+            }
+            if (success) {
+                contentRepository.refreshRawTuningProfiles()
+            }
+            onComplete(success)
+        }
+    }
+
+    fun deleteRawTuningProfile(profileId: String, onComplete: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                contentRepository.rawTuningProfileManager.deleteProfile(profileId)
+            }
+            if (success) {
+                userPreferencesRepository.update {
+                    if (rawTuningProfileId == profileId) {
+                        RawTuningConfiguration.reloadBundled(getApplication<Application>().applicationContext)
+                        rawTuningProfileId = RawTuningProfileManager.DEFAULT_PROFILE_ID
+                        rawTuningConfiguration = RawTuningConfiguration.empty
+                    }
+                }
+                contentRepository.refreshRawTuningProfiles()
+            }
+            onComplete(success)
+        }
+    }
+
+    fun exportRawTuningProfile(profileId: String, outputUri: Uri, onComplete: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                runCatching {
+                    val prefs = userPreferencesRepository.latest()
+                    val document = checkNotNull(
+                        contentRepository.rawTuningProfileManager.buildExportJson(
+                            profileId = profileId,
+                            activeProfileId = prefs.rawTuningProfileId,
+                            activeConfiguration = prefs.rawTuningConfiguration,
+                        )
+                    ) { "RAW tuning profile unavailable for export: $profileId" }
+                    checkNotNull(
+                        getApplication<Application>().contentResolver.openOutputStream(outputUri, "wt")
+                    ).bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(document)
+                    }
+                    true
+                }.onFailure { error ->
+                    PLog.w(TAG, "RAW tuning export failed for $profileId", error)
+                }.getOrDefault(false)
             }
             onComplete(success)
         }
