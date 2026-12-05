@@ -164,6 +164,8 @@ fun RawEditPanel(
                     stringResource(R.string.settings_raw_adaptive_exposure_mode_photon_hdr),
                 RawAdaptiveExposureMode.QUALCOMM_ADRC.persistedValue to
                     stringResource(R.string.settings_raw_adaptive_exposure_mode_qualcomm_adrc),
+                RawAdaptiveExposureMode.GOOGLE_LTM.persistedValue to
+                    stringResource(R.string.settings_raw_adaptive_exposure_mode_google_ltm),
                 RawAdaptiveExposureMode.OFF.persistedValue to
                     stringResource(R.string.video_option_off),
             )

@@ -190,10 +190,7 @@ internal object RawAdrcReplayCapture {
             val cfaName = cfaMeter?.let { "base_cfa_meter_rgb_64x64.f32le" }
 
             val effectiveRawMeta = snapshot?.metadata ?: rawMetadata
-            val exposureMode = RawAdaptiveExposureMode.resolve(
-                usePhotonHdr = mediaMetadata.rawToneMappingParameters.usePhotonHdr,
-                useQualcommAdrc = mediaMetadata.rawToneMappingParameters.useQualcommAdrc,
-            )
+            val exposureMode = mediaMetadata.rawToneMappingParameters.adaptiveExposureMode
             val bounds = snapshot?.statsBounds ?: statsBounds
             val manifest = AdrcReplayManifest(
                 schemaVersion = AdrcReplayManifest.SCHEMA_VERSION,

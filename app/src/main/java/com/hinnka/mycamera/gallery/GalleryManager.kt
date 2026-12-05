@@ -4205,10 +4205,7 @@ object GalleryManager {
                 1f
             }
             val applyRawLensShading = resolveRawLensShadingCorrectionEnabled(context, metadata)
-            val captureExposureMode = RawAdaptiveExposureMode.resolve(
-                usePhotonHdr = metadata.rawToneMappingParameters.usePhotonHdr,
-                useQualcommAdrc = metadata.rawToneMappingParameters.useQualcommAdrc,
-            )
+            val captureExposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode
             var selectedCaptureCfaMeter: RawCaptureCfaMeter? = null
             val prepareBaseFrame: ((RawStackFrame) -> Boolean)? = if (
                 captureExposureMode.generatesProfileGainTableMap &&
@@ -5508,10 +5505,7 @@ object GalleryManager {
         val mlAeMaxHdrRatio = ContentRepository.getInstance(context)
             .userPreferencesRepository.userPreferences.firstOrNull()?.mlAeMaxHdrRatio
             ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
-        val exposureMode = RawAdaptiveExposureMode.resolve(
-            usePhotonHdr = metadata.rawToneMappingParameters.usePhotonHdr,
-            useQualcommAdrc = metadata.rawToneMappingParameters.useQualcommAdrc,
-        )
+        val exposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode
         val generatePhotonPgtm = exposureMode.generatesProfileGainTableMap
         val blackBorderDefaultCrop =
             RawDefaultCropOverride.resolveRawBlackBorderDefaultCrop(
@@ -5560,7 +5554,7 @@ object GalleryManager {
                 "additionalExposureEv=${metadata.rawExposureCompensation ?: 0f}"
         )
         return RawDngProfilePreparationOptions(
-            generatePhotonPgtm = generatePhotonPgtm,
+            adaptiveExposureMode = exposureMode,
             statsBounds = statsBounds,
             captureProfilePreparer = captureProfilePreparer,
         )
@@ -6364,6 +6358,8 @@ object GalleryManager {
             .sortedBy { it.id != DngEmbeddedProfile.PRIMARY_PROFILE_ID }
             .firstOrNull()
         val importedAdaptiveToneMapping = when {
+            embeddedPhotonProfile?.isGoogleLtm == true ->
+                globalToneMappingParameters.withAdaptiveExposureMode(RawAdaptiveExposureMode.GOOGLE_LTM)
             embeddedPhotonProfile != null -> globalToneMappingParameters.withPhotonHdr(true)
             // Keep the camera's local tone map together with its profile curve and exposure.
             // A global ADRC setting would otherwise rebuild the map when the DNG is opened.
@@ -6382,8 +6378,7 @@ object GalleryManager {
                 "profile=${importedToneMappingParameters.profileToneMapMode} " +
                 "embeddedProfile=${embeddedProfile?.profileName ?: "none"} " +
                 "embeddedPhotonPgtm=${embeddedPhotonProfile?.id ?: "none"} " +
-                "photonHdr=${importedToneMappingParameters.usePhotonHdr} " +
-                "qualcommAdrc=${importedToneMappingParameters.useQualcommAdrc} " +
+                "adaptiveExposure=${importedToneMappingParameters.adaptiveExposureMode} " +
                 "dng=$isDng activation=${when {
                     embeddedPhotonProfile != null -> "embedded-photon-pgtm"
                     embeddedProfile != null -> "embedded-profile"

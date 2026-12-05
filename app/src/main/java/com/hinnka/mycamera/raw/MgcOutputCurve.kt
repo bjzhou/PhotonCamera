@@ -2,27 +2,34 @@ package com.hinnka.mycamera.raw
 
 import kotlin.math.pow
 
-/** HDRNet linear output -> MGC Standard Gamma -> sRGB decode -> inverse ACR3. */
-internal object MgcHdrNetOutputCurve {
-    // CPU LUT, independent of GL_MAX_TEXTURE_SIZE. Keep both normalized endpoints.
+/** MGC tone output → Standard Gamma → sRGB decode → input to the shared ACR3 curve. */
+internal object MgcOutputCurve {
     private const val SAMPLE_COUNT = 65537
-
     private val preAcrSamples by lazy {
         FloatArray(SAMPLE_COUNT) { index ->
-            val encoded = standardGamma(index.toDouble() / (SAMPLE_COUNT - 1))
-            val linear = if (encoded <= 0.04045) {
-                encoded / 12.92
-            } else {
-                ((encoded + 0.055) / 1.055).pow(2.4)
-            }
-            ACR3Curve.inputForOutput(linear.toFloat())
+            val input = index.toDouble() / (SAMPLE_COUNT - 1)
+            ACR3Curve.inputForOutput(decodeSrgb(standardGamma(input)))
         }
     }
 
     fun samples(): FloatArray = preAcrSamples
 
+    fun toPreAcr3(input: Float): Float {
+        val samples = preAcrSamples
+        val index = input.coerceIn(0f, 1f) * samples.lastIndex
+        val lower = index.toInt().coerceAtMost(samples.lastIndex - 1)
+        val fraction = index - lower
+        return samples[lower] + (samples[lower + 1] - samples[lower]) * fraction
+    }
+
+    private fun decodeSrgb(encoded: Double): Float = if (encoded <= 0.04045) {
+        (encoded / 12.92).toFloat()
+    } else {
+        ((encoded + 0.055) / 1.055).pow(2.4).toFloat()
+    }
+
     /** Full linear-input Standard function (0x4E94060), including its power transform. */
-    internal fun standardGamma(input: Double): Double {
+    private fun standardGamma(input: Double): Double {
         val knots = MgcStandardGammaData.KNOTS
         val position = input.coerceIn(0.0, 1.0).pow(MgcStandardGammaData.EXPONENT) * knots.lastIndex
         val index = position.toInt().coerceAtMost(knots.lastIndex - 1)

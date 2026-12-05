@@ -22,6 +22,7 @@ import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.CanonPictureStyle
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawToneMappingParameters
+import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.RawCaptureExposureCompensationMetadata
 import com.hinnka.mycamera.raw.SpectralFilmTuning
@@ -417,12 +418,14 @@ data class MediaMetadata(
                         canonUseR5ColorMatrix = obj.optBoolean("rawCanonUseR5ColorMatrix", false),
                         leicaUseM9ColorMatrix = obj.optBoolean("rawLeicaUseM9ColorMatrix", false),
                         useOppoMasterToneMap = obj.optBoolean("rawOppoMasterToneMap", false),
+                        useGoogleLtm = obj.optString("rawAutoExposureMode")
+                            .equals(RawAdaptiveExposureMode.GOOGLE_LTM.persistedValue, ignoreCase = true),
                         useQualcommAdrc = obj.optString("rawAutoExposureMode")
-                            .equals("QUALCOMM_ADRC", ignoreCase = true) ||
+                            .equals(RawAdaptiveExposureMode.QUALCOMM_ADRC.persistedValue, ignoreCase = true) ||
                             obj.optBoolean("rawQualcommAdrc", false),
                         usePhotonHdr =
                             !obj.optString("rawAutoExposureMode")
-                                .equals("QUALCOMM_ADRC", ignoreCase = true) &&
+                                .equals(RawAdaptiveExposureMode.QUALCOMM_ADRC.persistedValue, ignoreCase = true) &&
                                 (obj.optBoolean("rawPhotonHdr", false) ||
                                     obj.optBoolean("rawPhotonPgtmToneMap", false) ||
                                     obj.optBoolean("rawGooglePixelToneMap", false))

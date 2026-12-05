@@ -137,6 +137,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
     enum class Mode {
         QUALCOMM_ADRC,
         HDR_NET,
+        GOOGLE_LTM,
     }
 
     data class Input(
@@ -170,6 +171,8 @@ internal class DngPhotonProfileGainTableAlgorithm {
     private var captureInputTexture = 0
     private val hdrNet = RawHdrNetGl()
     private val hdrNetExport = RawHdrNetPgtmExportGl()
+    private val googleLtm = RawGoogleLtmGl()
+    private var googleExposure: RawHdrNetExposureGl? = null
     private var qualcommExposure: RawHdrNetExposureGl? = null
     private val qualcommStats = RawAdrcPreviewStatsGl()
     private val qualcommTmc = RawAdrcPreviewTmcGl()
@@ -202,16 +205,68 @@ internal class DngPhotonProfileGainTableAlgorithm {
         val colorMatrix = input.colorCorrectionMatrix.takeIf { matrix ->
             matrix.size >= 9 && (0..8).all { matrix[it].isFinite() }
         } ?: return null
-        if (!prepareCaptureInput(input, sourceBounds, colorMatrix)) return null
+        if (input.mode != Mode.GOOGLE_LTM && !prepareCaptureInput(input, sourceBounds, colorMatrix)) return null
 
         return try {
             when (input.mode) {
                 Mode.QUALCOMM_ADRC -> generateQualcommAdrc(input, stage3Bounds, sourceBounds, samplingArea, colorMatrix)
                 Mode.HDR_NET -> generateHdrNet(input, samplingArea, sourceBounds)
+                Mode.GOOGLE_LTM -> generateGoogleLtm(input, samplingArea, sourceBounds, colorMatrix)
             }
         } catch (error: RuntimeException) {
             PLog.e(TAG, "${input.mode} DNG ProfileGainTableMap generation failed", error)
             null
+        }
+    }
+
+    private fun generateGoogleLtm(
+        input: Input,
+        area: PhotonPgtmSamplingArea,
+        bounds: Rect,
+        colorMatrix: FloatArray,
+    ): Output? {
+        val overrideTexture = input.hdrNetExposureOverride?.let { (shortGain, ratio) ->
+            googleLtm.exposureOverride(shortGain, ratio)
+        } ?: 0
+        val exposureTexture = if (overrideTexture != 0) overrideTexture else {
+            val meter = googleExposure ?: RawHdrNetExposureGl(input.context)
+                .also { googleExposure = it }
+            val meteringPlan = meteringPlan(input, area, bounds)
+            val cfa = input.captureCfaMeter
+            if (cfa != null) {
+                meter.prepareCaptureCfa(cfa, input.metadata, input.hdrNetMaxRatio, meteringPlan)
+            } else {
+                if (!prepareCaptureInput(input, bounds, colorMatrix)) return null
+                meter.prepare(
+                    profileTexture = captureInputTexture,
+                    width = CAPTURE_INPUT_WIDTH,
+                    height = CAPTURE_INPUT_HEIGHT,
+                    profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
+                    metadata = input.metadata,
+                    maxHdrRatio = input.hdrNetMaxRatio,
+                    boxedSourceWidth = bounds.width(),
+                    boxedSourceHeight = bounds.height(),
+                    meteringPlan = meteringPlan,
+                )
+            }
+        }
+        val baked = googleLtm.bake(
+            context = input.context,
+            sourceTexture = input.linearRgbTextureId,
+            bounds = bounds,
+            toLinearSrgb = DngSdkColorSpec.multiplyMatrix3x3(PROFILE_TO_LINEAR_SRGB, colorMatrix),
+            exposureTexture = exposureTexture,
+            baselineGain = DngBaselineExposure.exactGain(input.rendererBaselineExposureEv),
+            samplingArea = area,
+        ) ?: return null
+        val map = baked.map
+        var installed = false
+        try {
+            input.installProfileGainTableTexture(map, baked.textureId)
+            installed = true
+            return Output(map, baked.hdrRatio, baked.shortGain)
+        } finally {
+            if (!installed) GLES30.glDeleteTextures(1, intArrayOf(baked.textureId), 0)
         }
     }
 
@@ -429,6 +484,8 @@ internal class DngPhotonProfileGainTableAlgorithm {
     fun release() {
         hdrNet.release()
         hdrNetExport.release()
+        googleExposure?.release()
+        googleLtm.release()
         qualcommExposure?.release()
         if (captureInputProgram != 0) GLES31.glDeleteProgram(captureInputProgram)
         captureInputProgram = 0

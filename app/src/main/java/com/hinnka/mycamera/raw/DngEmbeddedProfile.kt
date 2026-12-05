@@ -18,6 +18,15 @@ internal data class DngEmbeddedProfileEntry(
 
     val isPhotonHdr: Boolean
         get() = DngEmbeddedProfile.isPhotonHdrProfileName(profileName)
+
+    val isGoogleLtm: Boolean
+        get() = profileGainTableMap?.mapPointsN == 1 &&
+            (hasSceneLinearGoogleLtm || profileName.trim()
+                .equals(DngProfileToneCurve.LEGACY_GOOGLE_LTM_PGTM_PROFILE_NAME, ignoreCase = true))
+
+    val hasSceneLinearGoogleLtm: Boolean
+        get() = profileGainTableMap?.mapPointsN == 1 && profileName.trim()
+            .equals(DngProfileToneCurve.GOOGLE_LTM_PGTM_PROFILE_NAME, ignoreCase = true)
 }
 
 internal object DngEmbeddedProfile {
@@ -155,9 +164,10 @@ internal object DngEmbeddedProfile {
     }
 
     fun isPhotonHdrProfileName(profileName: String?): Boolean {
-        return profileName
-            ?.trim()
-            ?.equals(DngProfileToneCurve.PHOTON_PGTM_PROFILE_NAME, ignoreCase = true) == true
+        val name = profileName?.trim() ?: return false
+        return name.equals(DngProfileToneCurve.PHOTON_PGTM_PROFILE_NAME, ignoreCase = true) ||
+            name.equals(DngProfileToneCurve.GOOGLE_LTM_PGTM_PROFILE_NAME, ignoreCase = true) ||
+            name.equals(DngProfileToneCurve.LEGACY_GOOGLE_LTM_PGTM_PROFILE_NAME, ignoreCase = true)
     }
 
     private fun decodeEntry(

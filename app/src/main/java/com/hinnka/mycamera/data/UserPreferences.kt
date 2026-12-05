@@ -313,9 +313,7 @@ class UserPreferences internal constructor(
             hncsColorMatchingEnabled = p[K.RAW_HNCS_COLOR_MATCHING_KEY] ?: true,
             canonUseR5ColorMatrix = p[K.RAW_CANON_USE_R5_COLOR_MATRIX_KEY] ?: false,
             leicaUseM9ColorMatrix = p[K.RAW_LEICA_USE_M9_COLOR_MATRIX_KEY] ?: false,
-            usePhotonHdr = resolveRawAdaptiveExposureMode(p).usesPhotonHdr,
-            useQualcommAdrc = resolveRawAdaptiveExposureMode(p).usesQualcommAdrc,
-        ).normalized()
+        ).withAdaptiveExposureMode(resolveRawAdaptiveExposureMode(p))
     }) { p, value ->
         val mode = resolveRawAdaptiveExposureMode(p)
         val v = value.withAdaptiveExposureMode(mode)

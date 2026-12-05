@@ -786,15 +786,18 @@ object RawProcessor {
         )
         val finalBaselineExposureEv = DngBaselineExposure.sanitize(sourceBaselineExposureEv)
         val profileRequired = options.generatePhotonPgtm
-        if (profileRequired && captureProfile?.profileGainTableMap == null) {
+        val captureMap = captureProfile?.profileGainTableMap
+        if (profileRequired && captureMap?.isValid != true ||
+            options.adaptiveExposureMode.usesGoogleLtm && captureMap?.mapPointsN != 1
+        ) {
             PLog.e(
                 TAG,
-                "GPU RAW profile preparation failed: photonPgtm=${options.generatePhotonPgtm} " +
+                "RAW profile preparation failed: mode=${options.adaptiveExposureMode} " +
                     "size=${width}x$height samplesPerPixel=$inputSamplesPerPixel"
             )
             return null
         }
-        val preparedProfileGainTableMap = captureProfile?.profileGainTableMap?.let { map ->
+        val preparedProfileGainTableMap = captureMap?.let { map ->
             if (map.sourceTag == DngProfileGainTableMap.TAG_PROFILE_GAIN_TABLE_MAP2) {
                 map
             } else {
@@ -911,16 +914,17 @@ object RawProcessor {
         } else {
             profileGainTableMap
         }
-        val photonHdrCaptureRequested =
+        val adaptiveCaptureRequested =
             dngProfilePreparationOptions?.generatePhotonPgtm == true
-        val writtenProfileName = if (photonHdrCaptureRequested) {
-            DngProfileToneCurve.PHOTON_PGTM_PROFILE_NAME
-        } else {
-            profileName
+        val writtenProfileName = when {
+            dngProfilePreparationOptions?.adaptiveExposureMode?.usesGoogleLtm == true ->
+                DngProfileToneCurve.GOOGLE_LTM_PGTM_PROFILE_NAME
+            adaptiveCaptureRequested -> DngProfileToneCurve.PHOTON_PGTM_PROFILE_NAME
+            else -> profileName
         }
-        val writtenProfileToneCurve = if (photonHdrCaptureRequested) {
+        val writtenProfileToneCurve = if (adaptiveCaptureRequested) {
             if (profileToneCurve != null) {
-                PLog.w(TAG, "Ignoring ProfileToneCurve for Photon HDR capture")
+                PLog.w(TAG, "Ignoring ProfileToneCurve for adaptive RAW capture")
             }
             null
         } else {

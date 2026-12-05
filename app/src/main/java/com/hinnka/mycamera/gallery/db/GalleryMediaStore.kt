@@ -225,10 +225,7 @@ object GalleryMediaStore {
             rawChromaDenoiseValue = metadata.rawChromaDenoiseValue,
             rawExposureCompensation = metadata.rawExposureCompensation,
             rawAutoExposure = false,
-            rawAutoExposureMode = RawAdaptiveExposureMode.resolve(
-                usePhotonHdr = metadata.rawToneMappingParameters.usePhotonHdr,
-                useQualcommAdrc = metadata.rawToneMappingParameters.useQualcommAdrc,
-            ).persistedValue,
+            rawAutoExposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode.persistedValue,
             rawHighlightsAdjustment = metadata.rawHighlightsAdjustment,
             rawShadowsAdjustment = metadata.rawShadowsAdjustment,
             rawBlackPointCorrection = metadata.rawBlackPointCorrection,
@@ -410,6 +407,8 @@ object GalleryMediaStore {
     }
 
     private fun GalleryMediaEntity.toMetadata(): MediaMetadata {
+        val isGoogleLtmMode = rawAutoExposureMode
+            ?.equals(RawAdaptiveExposureMode.GOOGLE_LTM.persistedValue, true) == true
         val isQualcommAdrcMode = rawAutoExposureMode
             ?.equals(RawAdaptiveExposureMode.QUALCOMM_ADRC.persistedValue, true) == true
         val resolvedRawAutoExposure = false
@@ -464,8 +463,9 @@ object GalleryMediaStore {
                 hncsColorMatchingEnabled = rawHncsColorMatchingEnabled,
                 canonUseR5ColorMatrix = rawCanonUseR5ColorMatrix,
                 leicaUseM9ColorMatrix = rawLeicaUseM9ColorMatrix,
+                useGoogleLtm = isGoogleLtmMode,
                 useQualcommAdrc = isQualcommAdrcMode,
-                usePhotonHdr = !isQualcommAdrcMode && (rawPhotonHdr || legacyPhotonToneMap)
+                usePhotonHdr = !isGoogleLtmMode && !isQualcommAdrcMode && (rawPhotonHdr || legacyPhotonToneMap)
             ).normalized(),
             frameId = frameId,
             width = width,

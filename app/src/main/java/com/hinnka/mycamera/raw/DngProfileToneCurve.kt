@@ -4,6 +4,8 @@ import kotlin.math.pow
 
 internal object DngProfileToneCurve {
     const val PHOTON_PGTM_PROFILE_NAME = "Photon HDR"
+    const val GOOGLE_LTM_PGTM_PROFILE_NAME = "Photon Google LTM (Scene Linear)"
+    const val LEGACY_GOOGLE_LTM_PGTM_PROFILE_NAME = "Photon Google LTM"
 
     private const val POINT_TOLERANCE = 2e-4f
     private const val LUT_TOLERANCE = 2e-3f

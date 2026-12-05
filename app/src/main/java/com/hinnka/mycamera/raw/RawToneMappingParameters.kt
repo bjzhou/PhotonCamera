@@ -20,7 +20,11 @@ data class RawToneMappingParameters(
     val canonUseR5ColorMatrix: Boolean = false,
     /** Use M9 sensor calibration directly instead of the capture device calibration. */
     val leicaUseM9ColorMatrix: Boolean = false,
+    val useGoogleLtm: Boolean = false,
 ) {
+    val adaptiveExposureMode: RawAdaptiveExposureMode
+        get() = RawAdaptiveExposureMode.resolve(usePhotonHdr, useQualcommAdrc, useGoogleLtm)
+
     /** Explicit engine adjustment, applied once after PGTM with the shared render exposure. */
     fun engineExposureCompensationEv(engine: RawRenderingEngine): Float =
         if (engine.isCanon) normalizeCanonExposureCompensation(canonExposureCompensationEv) else 0f
@@ -78,7 +82,8 @@ data class RawToneMappingParameters(
             agxShoulder = agxShoulder.coerceIn(AGX_SHOULDER_MIN, AGX_SHOULDER_MAX),
             filmicBlackRelativeExposure = minOf(blackFilmic, whiteFilmic - MIN_DYNAMIC_RANGE_EV),
             filmicWhiteRelativeExposure = maxOf(whiteFilmic, blackFilmic + MIN_DYNAMIC_RANGE_EV),
-            usePhotonHdr = if (useQualcommAdrc) false else usePhotonHdr,
+            usePhotonHdr = adaptiveExposureMode.usesPhotonHdr,
+            useQualcommAdrc = adaptiveExposureMode.usesQualcommAdrc,
         )
     }
 
@@ -92,6 +97,7 @@ data class RawToneMappingParameters(
         return copy(
             usePhotonHdr = enabled,
             useQualcommAdrc = if (enabled) false else useQualcommAdrc,
+            useGoogleLtm = if (enabled) false else useGoogleLtm,
         ).normalized()
     }
 
@@ -99,6 +105,7 @@ data class RawToneMappingParameters(
         return copy(
             useQualcommAdrc = enabled,
             usePhotonHdr = if (enabled) false else usePhotonHdr,
+            useGoogleLtm = if (enabled) false else useGoogleLtm,
         ).normalized()
     }
 
@@ -106,6 +113,7 @@ data class RawToneMappingParameters(
         return copy(
             usePhotonHdr = mode.usesPhotonHdr,
             useQualcommAdrc = mode.usesQualcommAdrc,
+            useGoogleLtm = mode.usesGoogleLtm,
         ).normalized()
     }
 

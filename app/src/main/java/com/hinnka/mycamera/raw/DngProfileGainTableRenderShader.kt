@@ -4,6 +4,7 @@ package com.hinnka.mycamera.raw
 internal object DngProfileGainTableRenderShader {
     val LOOKUP_GLSL = """
         float profileGainTableValue(highp sampler2D gainTable, ivec3 size, int tableX, int tableY, float tableIndex) {
+            if (size.z == 1) return texelFetch(gainTable, ivec2(tableX, tableY), 0).r;
             int pointCount = max(size.z, 1);
             float clampedIndex = clamp(tableIndex, 0.0, float(pointCount - 1));
             int i0 = int(floor(clampedIndex));

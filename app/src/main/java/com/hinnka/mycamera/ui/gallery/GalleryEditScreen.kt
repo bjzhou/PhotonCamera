@@ -87,7 +87,6 @@ import com.hinnka.mycamera.ml.AiDenoiseModelManager
 import com.hinnka.mycamera.ml.HfModelState
 import com.hinnka.mycamera.raw.SpectralFilmSelection
 import com.hinnka.mycamera.raw.DngEmbeddedProfile
-import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.processor.BokehStyle
 import com.hinnka.mycamera.ui.camera.LutEditBottomSheet
@@ -1325,12 +1324,10 @@ fun GalleryEditScreen(
 
                                 IconButton(
                                     onClick = {
-                                        // Explicit refresh recomputes Photon PGTM; changing an
-                                        // edit setting or enabling HDR reuses the embedded map.
                                         requestRawPreviewRefresh(
                                             showResultToast = true,
-                                            forceRegeneratePhotonPgtm = editRawToneMappingParameters.usePhotonHdr ||
-                                                editRawToneMappingParameters.useQualcommAdrc,
+                                            forceRegeneratePhotonPgtm =
+                                                editRawToneMappingParameters.adaptiveExposureMode.generatesProfileGainTableMap,
                                         )
                                     },
                                     enabled = !isRefreshingRawPreview
@@ -1893,12 +1890,7 @@ fun GalleryEditScreen(
                                             availableLuts = availableLuts,
                                             thumbnail = previewBitmap,
                                             rawExposureCompensation = editRawExposureCompensation,
-                                            rawAdaptiveExposureMode = RawAdaptiveExposureMode.resolve(
-                                                usePhotonHdr =
-                                                    editRawToneMappingParameters.usePhotonHdr,
-                                                useQualcommAdrc =
-                                                    editRawToneMappingParameters.useQualcommAdrc,
-                                            ),
+                                            rawAdaptiveExposureMode = editRawToneMappingParameters.adaptiveExposureMode,
                                             rawHighlightsAdjustment = editRawHighlightsAdjustment,
                                             rawShadowsAdjustment = editRawShadowsAdjustment,
                                             rawBlackPointCorrection = editRawBlackPointCorrection,
@@ -1962,8 +1954,7 @@ fun GalleryEditScreen(
                                                 ) { success ->
                                                     if (success) {
                                                         requestRawPreviewRefresh(
-                                                            forceRegeneratePhotonPgtm =
-                                                                mode.usesPhotonHdr || mode.usesQualcommAdrc,
+                                                            forceRegeneratePhotonPgtm = mode.generatesProfileGainTableMap,
                                                         )
                                                     }
                                                 }

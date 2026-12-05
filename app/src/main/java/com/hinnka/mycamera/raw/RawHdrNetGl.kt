@@ -132,7 +132,7 @@ internal class RawHdrNetGl {
         bindTexture(program, "uHdrNetGrid", coefficientsUnit, GLES30.GL_TEXTURE_3D, prepared.coefficientsTexture)
         bindTexture(program, "uHdrNetExposure", exposureUnit, GLES30.GL_TEXTURE_2D, prepared.exposureTexture)
         bindTexture(program, "uHdrNetOutputCurve", curveUnit, GLES30.GL_TEXTURE_2D, curveTexture)
-        GLES30.glUniform1i(location(program, "uHdrNetOutputLastIndex"), MgcHdrNetOutputCurve.samples().lastIndex)
+        GLES30.glUniform1i(location(program, "uHdrNetOutputLastIndex"), MgcOutputCurve.samples().lastIndex)
     }
 
     private fun uploadOverride(shortGain: Float, ratio: Float): Int {
@@ -148,7 +148,7 @@ internal class RawHdrNetGl {
 
     private fun ensureOutputCurve(): Boolean {
         if (curveTexture != 0) return true
-        val samples = MgcHdrNetOutputCurve.samples()
+        val samples = MgcOutputCurve.samples()
         val height = (samples.size + CURVE_WIDTH - 1) / CURVE_WIDTH
         val buffer = directFloats(CURVE_WIDTH * height).put(samples)
         buffer.rewind()
