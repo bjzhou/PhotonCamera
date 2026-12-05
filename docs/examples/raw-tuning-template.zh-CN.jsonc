@@ -1,0 +1,554 @@
+// Photon RAW 调校模板。初始值与应用内置配置一致。
+// 在专业模式的 RAW 设置中导入此 UTF-8 JSONC 文件。支持行注释、块注释和尾随逗号。
+// 范围记号中，[ ] 包含端点，( ) 排除端点。Float.MAX_VALUE 约为 3.4028235e38。
+// SNR 为线性信噪比。曲线使用带引号的数值作为节点键。
+{
+  // 配置格式标识。唯一支持的标识是 "photon_raw_tuning"。
+  "format": "photon_raw_tuning",
+  // 模板的格式版本，使用整数 1。
+  "version": 1,
+
+  // 通用配置，提供给所有镜头。传感器分组及具体镜头可以逐项覆盖。
+  "common": {
+    // 拍摄时使用的传感器噪声标定。支持以下内置 ID，也可填写应用中已导入的自定义标定 ID。
+    // "system_camera2" 使用 Camera2 噪声参数，参数缺失时使用默认标定。
+    // "builtin_noise_agc26_gc02m1_lmipro"（AGC 26，GC02M1 LMIPRO）。
+    // "builtin_noise_lgv50_imx363"（AGC 48，LG V50 IMX363，默认）。
+    // "builtin_noise_galaxym51_gc5035_54"（AGC 70，Galaxy M51 GC5035 54）。
+    // "builtin_noise_pixel5_agc"（Pixel 5）。
+    // "builtin_noise_pixel8_pro"（Pixel 8 Pro）。
+    // 引用未安装的自定义标定时，暂用默认标定。
+    "raw_noise_profile_id": "builtin_noise_lgv50_imx363",
+    // RAWmax 拍摄帧数，整数 [1, 20]。1 帧走单帧显影，启用包围曝光时实际至少使用 2 帧。
+    "hdr_plus_frame_count": 20,
+    // RAWmax 合成图亮度降噪倍率，[0, 2]。0 关闭，1 使用基准强度。
+    "raw_max_noise_reduction": 1,
+    // RAWmax 合成图色度降噪倍率，[0, 2]。0 关闭，1 使用基准强度。
+    "raw_max_chroma_noise_reduction": 1,
+    // 普通 RAW 和 RAWmax 的锐化倍率，[0, 2]。0 关闭，1 使用基准强度。
+    "raw_max_sharpening": 1,
+    // RAWmax 输出超分算法。"LANCZOS3" 使用 Lanczos-3，倍率由 raw_max_output_scale 指定。
+    // "MGC_RAISR" 使用 RAISR，实际输出固定为 2×。
+    "raw_output_upscale_mode": "LANCZOS3",
+    // Lanczos-3 输出的宽、高倍率，[1, 2]。1 为原尺寸。选择 RAISR 时，保留此值供切回 Lanczos-3 后使用。
+    "raw_max_output_scale": 1,
+    // 超高清拍摄帧数，整数 [1, 20]。1 帧走单帧显影。
+    "ultra_high_resolution_frame_count": 12,
+    // 超高清合成图亮度降噪倍率，[0, 2]。0 关闭，1 使用基准强度。
+    "ultra_high_resolution_noise_reduction": 1,
+    // 超高清合成图色度降噪倍率，[0, 2]。0 关闭，1 使用基准强度。
+    "ultra_high_resolution_chroma_noise_reduction": 1,
+    // 超高清锐化倍率，[0, 2]。0 关闭，1 使用基准强度。
+    "ultra_high_resolution_sharpening": 1,
+
+    // 成像处理参数。各小节和字段可在镜头或传感器分组下逐项覆盖。
+    "imaging": {
+      // RAW 自适应曝光估算场景亮度所用的测光权重。
+      "exposure_metering": {
+        // 中央重点测光中，中央峰值相对于背景的权重，[1, 250]。1 为等权。
+        "center_weight": 16,
+        // 场景统计中叠加到点测光框的权重，[0, 250]。0 取消额外加权。
+        "spot_weight": 25,
+        // 点测光方框边长占 RAW 裁切区域短边的比例，(0, 1]。
+        "spot_size_fraction": 0.1225,
+        // 高光优先测光中，高光区域相对于背景的空间权重峰值，[1, 250]。
+        "highlight_weight": 2,
+        // 高光测光的亮度加权强度，[0, 1]。0 为等权，1 按线性亮度的平方加权。
+        "highlight_luma_strength": 0.9,
+        // 短曝光测光的人脸权重系数，[0, 250]。0 关闭短曝光的人脸加权。
+        "face_short_weight": 63,
+        // 长曝光测光的人脸权重系数，[0, 250]。0 关闭长曝光的人脸加权。
+        "face_long_weight": 115,
+        // 额外人脸分量占对应曝光统计总权重的上限，[0, 1]。0 关闭人脸加权。
+        "face_max_weight_fraction": 0.35
+      },
+
+      // Sabre 合并的协方差核。有效 SNR = 参考帧 SNR × sqrt(堆栈帧数 / snr_reference_frame_count)。
+      // 本节曲线按有效 SNR 线性插值，超出区间时使用最近端点。
+      "sabre_kernel": {
+        // 计算有效 SNR 时的归一化参考帧数，(0, Float.MAX_VALUE]，可为小数。增大该值会降低有效 SNR。
+        "snr_reference_frame_count": 12,
+
+        // 方向性核的基础尺度曲线。值越大，方向性核通常越宽。
+        // 键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。每条曲线至少有一个节点，值的范围为 (0, Float.MAX_VALUE]。
+        "directional_scale_by_effective_snr": {
+          // 有效 SNR 为 7.2 时的系数。
+          "7.2": 0.33,
+          // 有效 SNR 为 14.4 时的系数。
+          "14.4": 0.25
+        },
+
+        // 弱纹理区域的各向同性展宽尺度曲线。值越大，展宽越强。
+        // 键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。每条曲线至少有一个节点，值的范围为 (0, Float.MAX_VALUE]。
+        "isotropic_scale_by_effective_snr": {
+          // 有效 SNR 为 5.4 时的系数。
+          "5.4": 4.2,
+          // 有效 SNR 为 11 时的系数。
+          "11": 4,
+          // 有效 SNR 为 27 时的系数。
+          "27": 3
+        },
+        // 弱纹理展宽的固定梯度阈值，[-Float.MAX_VALUE, Float.MAX_VALUE]。内置的 -31 抑制展宽。
+        // 可显式填写 null，改用下方按有效 SNR 变化的阈值。
+        "weak_texture_broadening_threshold": -31,
+
+        // 固定阈值为 null 时使用的自适应阈值曲线。局部梯度低于该阈值时使用完整展宽。
+        // 键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。每条曲线至少有一个节点，值的范围为 [0, Float.MAX_VALUE]。
+        "weak_texture_broadening_threshold_by_effective_snr": {
+          // 有效 SNR 为 0.9 时的阈值。
+          "0.9": 0.01,
+          // 有效 SNR 为 1 时的阈值。
+          "1": 0.0012,
+          // 有效 SNR 为 3.6 时的阈值。
+          "3.6": 0.0012,
+          // 有效 SNR 为 12.6 时的阈值。
+          "12.6": 0.001,
+          // 有效 SNR 为 27 时的阈值。
+          "27": 0.001
+        },
+
+        // 展宽从完整衰减到关闭时的梯度过渡宽度曲线。固定阈值和自适应阈值均使用该曲线。
+        // 键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。每条曲线至少有一个节点，值的范围为 (0, Float.MAX_VALUE]。
+        "weak_texture_broadening_transition_by_effective_snr": {
+          // 有效 SNR 为 0.9 时的过渡宽度。
+          "0.9": 0.028,
+          // 有效 SNR 为 2.7 时的过渡宽度。
+          "2.7": 0.025,
+          // 有效 SNR 为 10.8 时的过渡宽度。
+          "10.8": 0.015,
+          // 有效 SNR 为 27 时的过渡宽度。
+          "27": 0.009
+        },
+
+        // 方向性结构中用于调整跨方向核尺度的各向异性系数曲线。
+        // 键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。每条曲线至少有一个节点，值的范围为 (0, Float.MAX_VALUE]。
+        "anisotropy_scale_by_effective_snr": {
+          // 有效 SNR 为 16 时的系数。
+          "16": 3
+        },
+
+        // 用于调整另一条协方差轴对纹理方向一致性响应的系数曲线。
+        // 键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。每条曲线至少有一个节点，值的范围为 [0, Float.MAX_VALUE]。
+        "coherence_scale_by_effective_snr": {
+          // 有效 SNR 为 16 时的系数。
+          "16": 1.5
+        },
+        // 参考帧 SNR 不高于此值时，使用滤波后的 RGB 参考引导图。范围 [0, Float.MAX_VALUE]。
+        "filtered_reference_guide_max_snr": 10
+      },
+
+      // Sabre 重建时，按累积覆盖量混合去马赛克 Bayer 与累积 RGB 的亮度。
+      "sabre_resolve": {
+        // 覆盖阈值曲线。键为堆栈帧数，使用字符串 "1" 至 "20"。至少有一个节点，新增节点需同时填写两个阈值。
+        // 在相邻帧数间线性插值，区间外取最近端点。阈值表示加权等效帧数，可大于堆栈帧数。
+        "coverage_by_stack_frame_count": {
+          // 堆栈为 1 帧时的覆盖端点。
+          "1": {
+            // 覆盖量不高于此值时，完全使用去马赛克 Bayer 的亮度。范围 [0, Float.MAX_VALUE]，须小于下方的 RGB 端点。
+            "full_demosaic_frame_coverage": 3,
+            // 覆盖量达到此值时，完全使用累积 RGB 的亮度。范围 (full_demosaic_frame_coverage, Float.MAX_VALUE]。
+            "full_accumulated_rgb_frame_coverage": 4
+          }
+        },
+        // 去马赛克时的曝光比上限，(0, 1]。曝光比为目标曝光量除以参考帧曝光量，曝光量按时间 × ISO 计算。
+        "maximum_demosaic_exposure_ratio": 1,
+        // 目标或参考曝光量缺失或无效时使用的曝光比，(0, maximum_demosaic_exposure_ratio]。
+        "missing_demosaic_exposure_ratio": 1
+      },
+
+      // 参考帧噪声估计、Sabre 合并方差传播和合并后降噪的噪声参数。
+      "noise_model": {
+        // 多帧降噪的噪声模型来源。"PROPAGATED" 使用合并时传播的噪声模型。
+        // "OBSERVED" 优先使用合成图实测的噪声模型，测量不可用时回退到传播模型。两种模式均优先用实测 SNR 选降噪曲线。
+        "stack_denoise_noise_source": "PROPAGATED",
+        // 参考帧缺少可用测量时，估算 SNR 所用的归一化线性 RAW 信号，[0, 1]。
+        "missing_reference_signal": 0.18,
+        // 未实测的 128 个噪声谱频点的初始常量，[0, 8]。
+        "default_spectrum_seed": 1,
+        // Sabre 归一化前的噪声谱幅度倍率，[0, 8]。其平方作用于传播的读出噪声和散粒噪声方差。
+        "sabre_correlation_spectrum_scale": 0.5,
+
+        // 按参考帧 SNR 调整 Sabre 合并方差的曲线。节点区间外取最近端点，区间内按下方的低节点权重计算。
+        // 键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。每条曲线至少有一个节点，值的范围为 (0, Float.MAX_VALUE]。
+        "sabre_merged_variance_scale_by_reference_snr": {
+          // 参考帧 SNR 为 0.5 时的系数。
+          "0.5": 0.8,
+          // 参考帧 SNR 为 4 时的系数。
+          "4": 1,
+          // 参考帧 SNR 为 10 时的系数。
+          "10": 0.7
+        },
+        // 合并方差插值中低 SNR 节点的权重，[1, Float.MAX_VALUE]。1 为线性插值，增大时提高低 SNR 节点贡献。
+        // 设 t 为区间内的插值比例，结果为低节点值 × (此权重 − t) + 高节点值 × t。
+        "sabre_merged_variance_lower_node_weight": 2
+      },
+
+      // 合成 RAW 的多尺度降噪曲线和滤波器参数。
+      "denoise": {
+        // RAWmax 和超高清合成后的降噪。曲线使用 FinishRaw SNR，优先使用合成图实测 SNR，测量不可用时使用传播 SNR。
+        // 曲线键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。相邻节点间线性插值，区间外取最近端点。
+        // 数组均为五项，依次从最细到最粗。可逐个覆写已有节点的数组，也可添加新节点。
+        "raw_max": {
+          // Sabre 合成的亮度降噪曲线。
+          "sabre_luma": {
+            // FinishRaw SNR 为 5 时的节点。
+            "5": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [0.6, 0.55, 0.4, 0.37, 0.5],
+              // 亮度降噪逐层回混原始细节的系数。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，实际回混权重限制在 [0, 1]，0 无回混，第五项保留。
+              "revert_factor": [0, 0, 0, 0, 0],
+              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效范围 [0, 4095.9375]，区间外饱和，第五项保留。
+              "outlier_distance": [0.08, 0.03, 0.03, 0.03, 0.04]
+            },
+
+            // FinishRaw SNR 为 20 时的节点。
+            "20": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [0.6, 0.5, 0.33, 0.23, 0.05],
+              // 亮度降噪逐层回混原始细节的系数。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，实际回混权重限制在 [0, 1]，0 无回混，第五项保留。
+              "revert_factor": [0, 0, 0, 0, 0],
+              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效范围 [0, 4095.9375]，区间外饱和，第五项保留。
+              "outlier_distance": [0.06, 0.05, 0.04, 0.06, 0.07]
+            },
+
+            // FinishRaw SNR 为 40 时的节点。
+            "40": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [0.6, 0.35, 0.13, 0.18, 0.19],
+              // 亮度降噪逐层回混原始细节的系数。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，实际回混权重限制在 [0, 1]，0 无回混，第五项保留。
+              "revert_factor": [0, 0, 0, 0, 0],
+              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效范围 [0, 4095.9375]，区间外饱和，第五项保留。
+              "outlier_distance": [0.08, 0.07, 0.06, 0.05, 0.01]
+            }
+          },
+
+          // Spatial 合成的亮度降噪曲线。
+          "spatial_luma": {
+            // FinishRaw SNR 为 5 时的节点。
+            "5": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [0.375, 0.33, 0.12, 0.1, 0.16],
+              // 亮度降噪逐层回混原始细节的系数。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，实际回混权重限制在 [0, 1]，0 无回混，第五项保留。
+              "revert_factor": [0.01, 0.01, 0.005, 0.005, 0],
+              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效范围 [0, 4095.9375]，区间外饱和，第五项保留。
+              "outlier_distance": [0.08, 0.03, 0.03, 0.03, 0.04]
+            },
+
+            // FinishRaw SNR 为 20 时的节点。
+            "20": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [0.23, 0.2, 0.11, 0.08, 0.11],
+              // 亮度降噪逐层回混原始细节的系数。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，实际回混权重限制在 [0, 1]，0 无回混，第五项保留。
+              "revert_factor": [0.01, 0.01, 0.01, 0.0075, 0],
+              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效范围 [0, 4095.9375]，区间外饱和，第五项保留。
+              "outlier_distance": [0.06, 0.05, 0.04, 0.06, 0.07]
+            },
+
+            // FinishRaw SNR 为 40 时的节点。
+            "40": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [0.48, 0.3, 0.06, 0.07, 0.06],
+              // 亮度降噪逐层回混原始细节的系数。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，实际回混权重限制在 [0, 1]，0 无回混，第五项保留。
+              "revert_factor": [0.015, 0.01, 0.01, 0.01, 0],
+              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效范围 [0, 4095.9375]，区间外饱和，第五项保留。
+              "outlier_distance": [0.08, 0.07, 0.06, 0.04, 0.01]
+            }
+          },
+
+          // Sabre 与 Spatial 共用的色度降噪曲线。
+          "chroma": {
+            // FinishRaw SNR 为 1 时的节点。
+            "1": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [10, 10, 10, 8, 3],
+              // 逐层细节回混系数，色度曲线保留此字段。每项可填 [-Float.MAX_VALUE, Float.MAX_VALUE]，当前色度滤波不使用。
+              "revert_factor": [0, 0, 0, 0, 0],
+              // 逐层色度离群阈值。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效整数范围 [0, 255]。处理时截去小数并保留低 8 位。
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+
+            // FinishRaw SNR 为 5 时的节点。
+            "5": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [10, 10, 10, 2, 1.5],
+              // 逐层细节回混系数，色度曲线保留此字段。每项可填 [-Float.MAX_VALUE, Float.MAX_VALUE]，当前色度滤波不使用。
+              "revert_factor": [0, 0, 0, 0, 0],
+              // 逐层色度离群阈值。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效整数范围 [0, 255]。处理时截去小数并保留低 8 位。
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+
+            // FinishRaw SNR 为 10 时的节点。
+            "10": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [10, 4, 4, 1, 0.375],
+              // 逐层细节回混系数，色度曲线保留此字段。每项可填 [-Float.MAX_VALUE, Float.MAX_VALUE]，当前色度滤波不使用。
+              "revert_factor": [0, 0, 0, 0, 0],
+              // 逐层色度离群阈值。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效整数范围 [0, 255]。处理时截去小数并保留低 8 位。
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+
+            // FinishRaw SNR 为 20 时的节点。
+            "20": {
+              // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
+              "strength": [10, 4, 4, 0, 0],
+              // 逐层细节回混系数，色度曲线保留此字段。每项可填 [-Float.MAX_VALUE, Float.MAX_VALUE]，当前色度滤波不使用。
+              "revert_factor": [0, 0, 0, 0, 0],
+              // 逐层色度离群阈值。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效整数范围 [0, 255]。处理时截去小数并保留低 8 位。
+              "outlier_distance": [0, 5, 5, 4, 4]
+            }
+          },
+          // 降噪滤波器方差倍率，(0, Float.MAX_VALUE]。1 保持原方差。选曲线所用的 SNR 沿用缩放前的值。
+          "filter_noise_variance_scale": 1,
+          // 低频色度分支的中值滤波。支持整数 0（关闭）、1（双 5 点，轴向与对角十字）、2（双 3 点，水平与垂直）。
+          "chroma_median_filter_type": 0
+        },
+
+        // 亮度和色度降噪共用的金字塔频率响应，公式为 (response_offset − cos²) + (cos + cosine_offset)²。
+        "frequency_response": {
+          // 频率响应中减去 cos² 前的常量项，[-32, 32]。
+          "response_offset": 1,
+          // 频率响应中先加到 cos 上、再平方的偏移量，[-32, 32]。
+          "cosine_offset": -1
+        }
+      },
+
+      // 多频段 RAW 锐化和亮度过冲限制。
+      "sharpen": {
+        // 总体锐化倍率，[0, Float.MAX_VALUE]。与拍摄设置中的锐化倍率相乘，缩放曲线中的对比度增量。0 关闭，1 保持曲线基准。
+        "strength_scale": 1,
+
+        // 默认锐化曲线。支持的 FinishRaw SNR 节点为 "5"、"10"、"20"、"40"、"80"。节点间线性插值，区间外取最近端点。
+        // 每个节点支持 fine、middle、coarse 三个频段，可单独覆写。曲线生成的输入拐点须严格递增，最大锐化强度下的输出须为有限非负数。
+        "snr_curve": {
+          // FinishRaw SNR 为 5 时的节点。
+          "5": {
+            // 细频段，主要对应较小尺度的细节。
+            "fine": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 1.6,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.05
+            },
+            // 中频段，对应中等尺度的结构。
+            "middle": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 1.2,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.03
+            },
+            // 粗频段，对应较大尺度的结构。
+            "coarse": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 1,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.02
+            }
+          },
+
+          // FinishRaw SNR 为 10 时的节点。
+          "10": {
+            // 细频段，主要对应较小尺度的细节。
+            "fine": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 1.8,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.05
+            },
+            // 中频段，对应中等尺度的结构。
+            "middle": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 1.4,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.03
+            },
+            // 粗频段，对应较大尺度的结构。
+            "coarse": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 1,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.02
+            }
+          },
+
+          // FinishRaw SNR 为 20 时的节点。
+          "20": {
+            // 细频段，主要对应较小尺度的细节。
+            "fine": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 2.5,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.05
+            },
+            // 中频段，对应中等尺度的结构。
+            "middle": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 0.6,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.03
+            },
+            // 粗频段，对应较大尺度的结构。
+            "coarse": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 1,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.02
+            }
+          },
+
+          // FinishRaw SNR 为 40 时的节点。
+          "40": {
+            // 细频段，主要对应较小尺度的细节。
+            "fine": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 3.5,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.02
+            },
+            // 中频段，对应中等尺度的结构。
+            "middle": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 0.6,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.02
+            },
+            // 粗频段，对应较大尺度的结构。
+            "coarse": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 1,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.02
+            }
+          },
+
+          // FinishRaw SNR 为 80 时的节点。
+          "80": {
+            // 细频段，主要对应较小尺度的细节。
+            "fine": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 2.8,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.02
+            },
+            // 中频段，对应中等尺度的结构。
+            "middle": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 0.6,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.02
+            },
+            // 粗频段，对应较大尺度的结构。
+            "coarse": {
+              // 细节拐点的输出对比度与输入对比度之比，[0, Float.MAX_VALUE]。1 保持原对比度。
+              "contrast_gain": 1,
+              // 细节拐点的输入对比度，(0, Float.MAX_VALUE]。它决定低对比度增益作用到哪个输入水平。
+              "detail_contrast": 0.02
+            }
+          }
+        },
+
+        // 按重采样倍率缩放锐化强度。仅支持键 "1"、"2"、"4"，值均为 [0, 1]。节点间线性插值，区间外取最近端点。
+        "strength_scale_by_resample": {
+          // 1× 时的锐化倍率，[0, 1]。
+          "1": 1,
+          // 2× 时的锐化倍率，[0, 1]。
+          "2": 0.9,
+          // 4× 时的锐化倍率，[0, 1]。
+          "4": 0.7
+        },
+        //锐化结果允许超出 5×5 邻域亮度上下界的相对幅度，[0, 1]。0 将亮度严格限制在邻域范围内。
+        "halo_attenuation": 0.15,
+        // 仍启用邻域亮度限制的最大重采样倍率，[1, Float.MAX_VALUE]。倍率等于该值时仍启用。
+        "halo_max_resample": 2
+      },
+
+      // Lanczos-3 重采样和 RAISR 输出细化的参数。
+      "super_resolution": {
+        // Lanczos-3 重采样后的锐化曲线。仅支持重采样倍率键 "1"、"2"、"4"，值均为 [0, 0.2]。0 关闭锐化。
+        // 节点间线性插值，区间外取最近端点。RAISR 前如需 Lanczos 重采样，该步骤也使用此曲线。
+        "lanczos_sharpen_by_zoom": {
+          // 1× 时的后锐化强度，[0, 0.2]。
+          "1": 0,
+          // 2× 时的后锐化强度，[0, 0.2]。
+          "2": 0.02,
+          // 4× 时的后锐化强度，[0, 0.2]。
+          "4": 0.06
+        },
+
+        // 固定 2× RAISR 的细化和 Polysharp 参数。
+        "raisr": {
+          // RAISR 在 2× 时的中频亮度细化基准强度，[0, 120]。计算时按实际重采样倍率调整，结果上限为 120。
+          "refine_strength_at_2x": 15,
+          // RAISR 的 Polysharp 强度上限，[0, 1]。限幅后的强度达到 0.38 才执行这一步。
+          "polysharp_max_strength": 1
+        }
+      }
+    }
+  },
+
+  // 镜头覆盖配置。键可以是设置中显示的完整 Camera ID（含 ISZ），或传感器尺寸分组。
+  // 支持 "small"（面积 <40 mm²）、"medium"（40 ≤ 面积 <90 mm²）、"large"（面积 ≥90 mm²）。
+  // 逐字段按具体镜头 → 尺寸分组 → common → 程序默认值查找。同一层优先使用导入值，其次是内置值。
+  // 因此，内置分组的覆盖值仍优先于导入文件中的通用值。
+  "lenses": {
+    // 小底传感器分组，物理面积小于 40 mm²。仅填写需要覆盖的参数。
+    "small": {
+      // 成像处理参数。各小节和字段可在镜头或传感器分组下逐项覆盖。
+      "imaging": {
+        // 参考帧噪声估计、Sabre 合并方差传播和合并后降噪的噪声参数。
+        "noise_model": {
+          // Sabre 归一化前的噪声谱幅度倍率，[0, 8]。其平方作用于传播的读出噪声和散粒噪声方差。
+          "sabre_correlation_spectrum_scale": 1.125
+        },
+
+        // 合成 RAW 的多尺度降噪曲线和滤波器参数。
+        "denoise": {
+          // RAWmax 和超高清合成后的降噪。曲线使用 FinishRaw SNR，优先使用合成图实测 SNR，测量不可用时使用传播 SNR。
+          // 曲线键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。相邻节点间线性插值，区间外取最近端点。
+          // 数组均为五项，依次从最细到最粗。可逐个覆写已有节点的数组，也可添加新节点。
+          "raw_max": {
+            // 亮度曲线强度倍率，[0, Float.MAX_VALUE]。与拍摄设置中的亮度降噪倍率相乘。0 关闭，1 保持曲线基准。
+            "luma_strength_scale": 1.2,
+            // 色度曲线强度倍率，[0, Float.MAX_VALUE]。与拍摄设置中的色度降噪倍率相乘。0 关闭，1 保持曲线基准。
+            "chroma_strength_scale": 1.5
+          }
+        },
+
+        // 多频段 RAW 锐化和亮度过冲限制。
+        "sharpen": {
+          // 总体锐化倍率，[0, Float.MAX_VALUE]。与拍摄设置中的锐化倍率相乘，缩放曲线中的对比度增量。0 关闭，1 保持曲线基准。
+          "strength_scale": 1.15
+        }
+      }
+    },
+    // 中底传感器分组，物理面积至少为 40 mm² 且小于 90 mm²。仅填写需要覆盖的参数。
+    "medium": {
+      // 成像处理参数。各小节和字段可在镜头或传感器分组下逐项覆盖。
+      "imaging": {
+        // 参考帧噪声估计、Sabre 合并方差传播和合并后降噪的噪声参数。
+        "noise_model": {
+          // Sabre 归一化前的噪声谱幅度倍率，[0, 8]。其平方作用于传播的读出噪声和散粒噪声方差。
+          "sabre_correlation_spectrum_scale": 1
+        },
+
+        // 合成 RAW 的多尺度降噪曲线和滤波器参数。
+        "denoise": {
+          // RAWmax 和超高清合成后的降噪。曲线使用 FinishRaw SNR，优先使用合成图实测 SNR，测量不可用时使用传播 SNR。
+          // 曲线键为唯一的 SNR 数值字符串，范围 [0, Float.MAX_VALUE]。相邻节点间线性插值，区间外取最近端点。
+          // 数组均为五项，依次从最细到最粗。可逐个覆写已有节点的数组，也可添加新节点。
+          "raw_max": {
+            // 亮度曲线强度倍率，[0, Float.MAX_VALUE]。与拍摄设置中的亮度降噪倍率相乘。0 关闭，1 保持曲线基准。
+            "luma_strength_scale": 1.2,
+            // 色度曲线强度倍率，[0, Float.MAX_VALUE]。与拍摄设置中的色度降噪倍率相乘。0 关闭，1 保持曲线基准。
+            "chroma_strength_scale": 1.5
+          }
+        },
+
+        // 多频段 RAW 锐化和亮度过冲限制。
+        "sharpen": {
+          // 总体锐化倍率，[0, Float.MAX_VALUE]。与拍摄设置中的锐化倍率相乘，缩放曲线中的对比度增量。0 关闭，1 保持曲线基准。
+          "strength_scale": 1.15
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,554 @@
+// Photon RAW tuning template. The initial values match the app's bundled configuration.
+// Import this UTF-8 JSONC file from the RAW settings in Pro mode. Line comments, block comments, and trailing commas are supported.
+// In ranges, [ ] include endpoints and ( ) exclude them. Float.MAX_VALUE is approximately 3.4028235e38.
+// SNR is a linear signal-to-noise ratio. Curve coordinates are written as quoted numeric keys.
+{
+  // Configuration format identifier. The only supported identifier is "photon_raw_tuning".
+  "format": "photon_raw_tuning",
+  // Template format version. Use the integer 1.
+  "version": 1,
+
+  // Common settings for all cameras. A sensor group or a specific camera can override individual fields.
+  "common": {
+    // Sensor noise calibration used at capture. Use any built-in ID below or the exact ID of a custom profile imported into the app.
+    // "system_camera2" uses Camera2 noise parameters and falls back to the default calibration when unavailable.
+    // "builtin_noise_agc26_gc02m1_lmipro" (AGC 26, GC02M1 LMIPRO).
+    // "builtin_noise_lgv50_imx363" (AGC 48, LG V50 IMX363, default).
+    // "builtin_noise_galaxym51_gc5035_54" (AGC 70, Galaxy M51 GC5035 54).
+    // "builtin_noise_pixel5_agc" (Pixel 5).
+    // "builtin_noise_pixel8_pro" (Pixel 8 Pro).
+    // An unavailable custom profile falls back to the default calibration until installed.
+    "raw_noise_profile_id": "builtin_noise_lgv50_imx363",
+    // RAWmax capture frame count, integer [1, 20]. A count of 1 uses single-frame development. Exposure bracketing requires at least 2 frames.
+    "hdr_plus_frame_count": 20,
+    // RAWmax merged luma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    "raw_max_noise_reduction": 1,
+    // RAWmax merged chroma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    "raw_max_chroma_noise_reduction": 1,
+    // Sharpening multiplier for regular RAW and RAWmax, [0, 2]. 0 disables it and 1 uses baseline strength.
+    "raw_max_sharpening": 1,
+    // RAWmax output upscaling algorithm. "LANCZOS3" uses Lanczos-3 at the scale set by raw_max_output_scale.
+    // "MGC_RAISR" uses RAISR and always outputs at 2×.
+    "raw_output_upscale_mode": "LANCZOS3",
+    // Lanczos-3 output width and height multiplier, [1, 2]. 1 is native size. RAISR retains this setting for when you switch back to Lanczos-3.
+    "raw_max_output_scale": 1,
+    // Ultra-high-resolution capture frame count, integer [1, 20]. A count of 1 uses single-frame development.
+    "ultra_high_resolution_frame_count": 12,
+    // Ultra-high-resolution merged luma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    "ultra_high_resolution_noise_reduction": 1,
+    // Ultra-high-resolution merged chroma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    "ultra_high_resolution_chroma_noise_reduction": 1,
+    // Ultra-high-resolution sharpening multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    "ultra_high_resolution_sharpening": 1,
+
+    // Image-processing settings. A camera or sensor group can override individual sections and fields.
+    "imaging": {
+      // Metering weights used to estimate scene brightness for RAW adaptive exposure.
+      "exposure_metering": {
+        // Peak center-weighted metering weight relative to the background, [1, 250]. 1 gives equal weight.
+        "center_weight": 16,
+        // Extra scene-statistics weight assigned to the spot-metering box, [0, 250]. 0 removes the extra weight.
+        "spot_weight": 25,
+        // Spot-metering box side length as a fraction of the shorter RAW crop dimension, (0, 1].
+        "spot_size_fraction": 0.1225,
+        // Peak spatial weight of highlight regions relative to the background in highlight-priority metering, [1, 250].
+        "highlight_weight": 2,
+        // Luminance-weighting strength for highlight metering, [0, 1]. 0 weights equally and 1 weights by squared linear luminance.
+        "highlight_luma_strength": 0.9,
+        // Face weighting coefficient for short-exposure metering, [0, 250]. 0 disables face weighting for this exposure.
+        "face_short_weight": 63,
+        // Face weighting coefficient for long-exposure metering, [0, 250]. 0 disables face weighting for this exposure.
+        "face_long_weight": 115,
+        // Upper limit on the fraction of an exposure's metering weight contributed by extra face weighting, [0, 1]. 0 disables it.
+        "face_max_weight_fraction": 0.35
+      },
+
+      // Covariance kernel for Sabre merging. Effective SNR = reference-frame SNR × sqrt(stack frame count / snr_reference_frame_count).
+      // Curves in this section interpolate linearly over effective SNR and hold the nearest endpoint outside the curve.
+      "sabre_kernel": {
+        // Frame-count divisor for effective SNR normalization, (0, Float.MAX_VALUE]. Fractions are allowed. Increasing it lowers effective SNR.
+        "snr_reference_frame_count": 12,
+
+        // Base scale curve for the directional kernel. Larger values generally broaden the directional kernel.
+        // Use at least one node with unique numeric string keys in [0, Float.MAX_VALUE] and values in (0, Float.MAX_VALUE].
+        "directional_scale_by_effective_snr": {
+          // Curve value at effective SNR 7.2.
+          "7.2": 0.33,
+          // Curve value at effective SNR 14.4.
+          "14.4": 0.25
+        },
+
+        // Isotropic kernel scale curve for weak textures. Larger values broaden the kernel more.
+        // Use at least one node with unique numeric string keys in [0, Float.MAX_VALUE] and values in (0, Float.MAX_VALUE].
+        "isotropic_scale_by_effective_snr": {
+          // Curve value at effective SNR 5.4.
+          "5.4": 4.2,
+          // Curve value at effective SNR 11.
+          "11": 4,
+          // Curve value at effective SNR 27.
+          "27": 3
+        },
+        // Fixed gradient threshold for weak-texture broadening, [-Float.MAX_VALUE, Float.MAX_VALUE]. The bundled -31 suppresses broadening.
+        // Set this to null to use the adaptive effective-SNR threshold curve below.
+        "weak_texture_broadening_threshold": -31,
+
+        // Adaptive gradient threshold curve used when the fixed threshold is null. Gradients below the threshold get full broadening.
+        // Use at least one node with unique numeric string keys in [0, Float.MAX_VALUE] and values in [0, Float.MAX_VALUE].
+        "weak_texture_broadening_threshold_by_effective_snr": {
+          // Curve value at effective SNR 0.9.
+          "0.9": 0.01,
+          // Curve value at effective SNR 1.
+          "1": 0.0012,
+          // Curve value at effective SNR 3.6.
+          "3.6": 0.0012,
+          // Curve value at effective SNR 12.6.
+          "12.6": 0.001,
+          // Curve value at effective SNR 27.
+          "27": 0.001
+        },
+
+        // Gradient transition width for tapering from full broadening to none. Both the fixed and adaptive thresholds use this curve.
+        // Use at least one node with unique numeric string keys in [0, Float.MAX_VALUE] and values in (0, Float.MAX_VALUE].
+        "weak_texture_broadening_transition_by_effective_snr": {
+          // Curve value at effective SNR 0.9.
+          "0.9": 0.028,
+          // Curve value at effective SNR 2.7.
+          "2.7": 0.025,
+          // Curve value at effective SNR 10.8.
+          "10.8": 0.015,
+          // Curve value at effective SNR 27.
+          "27": 0.009
+        },
+
+        // Anisotropy factor curve controlling the cross-direction kernel scale around directional structure.
+        // Use at least one node with unique numeric string keys in [0, Float.MAX_VALUE] and values in (0, Float.MAX_VALUE].
+        "anisotropy_scale_by_effective_snr": {
+          // Curve value at effective SNR 16.
+          "16": 3
+        },
+
+        // Factor curve controlling how texture coherence affects the other covariance axis.
+        // Use at least one node with unique numeric string keys in [0, Float.MAX_VALUE] and values in [0, Float.MAX_VALUE].
+        "coherence_scale_by_effective_snr": {
+          // Curve value at effective SNR 16.
+          "16": 1.5
+        },
+        // Use the filtered RGB reference guide when reference-frame SNR is at or below this value. Range [0, Float.MAX_VALUE].
+        "filtered_reference_guide_max_snr": 10
+      },
+
+      // Settings for blending demosaiced Bayer and accumulated RGB luminance during Sabre reconstruction.
+      "sabre_resolve": {
+        // Coverage threshold curve. Keys are stack frame counts written as strings "1" through "20". Provide at least one node and both thresholds in each new node.
+        // The curve interpolates linearly between counts and holds the nearest endpoint outside the curve. Weighted frame-equivalent coverage can exceed the stack frame count.
+        "coverage_by_stack_frame_count": {
+          // Coverage endpoints for a 1-frame stack.
+          "1": {
+            // Coverage at or below which luminance comes entirely from demosaiced Bayer. Range [0, Float.MAX_VALUE], strictly below the RGB endpoint.
+            "full_demosaic_frame_coverage": 3,
+            // Coverage at or above which luminance comes entirely from accumulated RGB. Range (full_demosaic_frame_coverage, Float.MAX_VALUE].
+            "full_accumulated_rgb_frame_coverage": 4
+          }
+        },
+        // Upper limit on the demosaic exposure ratio, (0, 1]. The ratio divides target exposure by reference-frame exposure, measured as exposure time × ISO.
+        "maximum_demosaic_exposure_ratio": 1,
+        // Demosaic exposure ratio used when either exposure value is unavailable or invalid, (0, maximum_demosaic_exposure_ratio].
+        "missing_demosaic_exposure_ratio": 1
+      },
+
+      // Noise settings for reference-frame estimation, Sabre variance propagation, and post-merge denoising.
+      "noise_model": {
+        // Noise model source for stack denoising. "PROPAGATED" uses the noise model propagated during merging.
+        // "OBSERVED" prefers noise measured from the merged image and falls back to the propagated model. Both modes prefer measured SNR for curve selection.
+        "stack_denoise_noise_source": "PROPAGATED",
+        // Normalized linear RAW signal used to estimate SNR when a usable reference measurement is unavailable, [0, 1].
+        "missing_reference_signal": 0.18,
+        // Initial constant for each of the 128 unmeasured noise-spectrum bins, [0, 8].
+        "default_spectrum_seed": 1,
+        // Sabre noise-spectrum amplitude multiplier before normalization, [0, 8]. Its square scales propagated read and shot noise variance.
+        "sabre_correlation_spectrum_scale": 0.5,
+
+        // Sabre merged-variance scale curve over reference-frame SNR. Outside the curve, use the nearest endpoint. Between nodes, use the lower-node weight below.
+        // Use at least one node with unique numeric string keys in [0, Float.MAX_VALUE] and values in (0, Float.MAX_VALUE].
+        "sabre_merged_variance_scale_by_reference_snr": {
+          // Curve value at reference-frame SNR 0.5.
+          "0.5": 0.8,
+          // Curve value at reference-frame SNR 4.
+          "4": 1,
+          // Curve value at reference-frame SNR 10.
+          "10": 0.7
+        },
+        // Lower-SNR node weight in merged-variance interpolation, [1, Float.MAX_VALUE]. 1 gives linear interpolation. Higher values increase the lower node's contribution.
+        // With fraction t within an interval, the result is lower value × (this weight − t) + upper value × t.
+        "sabre_merged_variance_lower_node_weight": 2
+      },
+
+      // Multiscale denoise curves and filter settings for merged RAW.
+      "denoise": {
+        // Post-merge denoising for RAWmax and ultra-high resolution. Curves use FinishRaw SNR, measured from the merged image when available and propagated otherwise.
+        // Use unique numeric string keys in [0, Float.MAX_VALUE]. Curves interpolate linearly between nodes and hold the nearest endpoint outside the curve.
+        // Arrays contain five entries, from finest to coarsest. You can override individual arrays at existing nodes or add new nodes.
+        "raw_max": {
+          // Luma denoise curve for Sabre merges.
+          "sabre_luma": {
+            // Node at FinishRaw SNR 5.
+            "5": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [0.6, 0.55, 0.4, 0.37, 0.5],
+              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
+              "outlier_distance": [0.08, 0.03, 0.03, 0.03, 0.04]
+            },
+
+            // Node at FinishRaw SNR 20.
+            "20": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [0.6, 0.5, 0.33, 0.23, 0.05],
+              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
+              "outlier_distance": [0.06, 0.05, 0.04, 0.06, 0.07]
+            },
+
+            // Node at FinishRaw SNR 40.
+            "40": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [0.6, 0.35, 0.13, 0.18, 0.19],
+              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
+              "outlier_distance": [0.08, 0.07, 0.06, 0.05, 0.01]
+            }
+          },
+
+          // Luma denoise curve for Spatial merges.
+          "spatial_luma": {
+            // Node at FinishRaw SNR 5.
+            "5": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [0.375, 0.33, 0.12, 0.1, 0.16],
+              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
+              "revert_factor": [0.01, 0.01, 0.005, 0.005, 0],
+              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
+              "outlier_distance": [0.08, 0.03, 0.03, 0.03, 0.04]
+            },
+
+            // Node at FinishRaw SNR 20.
+            "20": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [0.23, 0.2, 0.11, 0.08, 0.11],
+              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
+              "revert_factor": [0.01, 0.01, 0.01, 0.0075, 0],
+              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
+              "outlier_distance": [0.06, 0.05, 0.04, 0.06, 0.07]
+            },
+
+            // Node at FinishRaw SNR 40.
+            "40": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [0.48, 0.3, 0.06, 0.07, 0.06],
+              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
+              "revert_factor": [0.015, 0.01, 0.01, 0.01, 0],
+              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
+              "outlier_distance": [0.08, 0.07, 0.06, 0.04, 0.01]
+            }
+          },
+
+          // Chroma denoise curve shared by Sabre and Spatial.
+          "chroma": {
+            // Node at FinishRaw SNR 1.
+            "1": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [10, 10, 10, 8, 3],
+              // Per-level detail blend-back coefficients retained in the chroma curve. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Chroma filtering currently ignores this field.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Chroma outlier threshold per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Use integers in [0, 255]. Processing truncates fractions and keeps the low 8 bits.
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+
+            // Node at FinishRaw SNR 5.
+            "5": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [10, 10, 10, 2, 1.5],
+              // Per-level detail blend-back coefficients retained in the chroma curve. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Chroma filtering currently ignores this field.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Chroma outlier threshold per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Use integers in [0, 255]. Processing truncates fractions and keeps the low 8 bits.
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+
+            // Node at FinishRaw SNR 10.
+            "10": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [10, 4, 4, 1, 0.375],
+              // Per-level detail blend-back coefficients retained in the chroma curve. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Chroma filtering currently ignores this field.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Chroma outlier threshold per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Use integers in [0, 255]. Processing truncates fractions and keeps the low 8 bits.
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+
+            // Node at FinishRaw SNR 20.
+            "20": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [10, 4, 4, 0, 0],
+              // Per-level detail blend-back coefficients retained in the chroma curve. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Chroma filtering currently ignores this field.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Chroma outlier threshold per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Use integers in [0, 255]. Processing truncates fractions and keeps the low 8 bits.
+              "outlier_distance": [0, 5, 5, 4, 4]
+            }
+          },
+          // Noise variance multiplier for denoise filtering, (0, Float.MAX_VALUE]. 1 preserves the variance. Curve selection uses SNR from before this scaling.
+          "filter_noise_variance_scale": 1,
+          // Median filter for the low-frequency chroma branch. Integers are 0 (off), 1 (dual 5-point, axial and diagonal crosses), and 2 (dual 3-point, horizontal and vertical).
+          "chroma_median_filter_type": 0
+        },
+
+        // Pyramid frequency response shared by luma and chroma denoise, given by (response_offset − cos²) + (cos + cosine_offset)².
+        "frequency_response": {
+          // Constant term before subtracting cos² in the frequency response, [-32, 32].
+          "response_offset": 1,
+          // Offset added to cos before squaring in the frequency response, [-32, 32].
+          "cosine_offset": -1
+        }
+      },
+
+      // Multiband RAW sharpening and local luminance overshoot limits.
+      "sharpen": {
+        // Overall sharpening multiplier, [0, Float.MAX_VALUE]. Combines with the capture sharpening setting to scale contrast deltas. 0 disables it and 1 preserves the curve baseline.
+        "strength_scale": 1,
+
+        // Default sharpening curve. Supported FinishRaw SNR knots are "5", "10", "20", "40", and "80". Interpolate linearly and hold the nearest endpoint outside the curve.
+        // Each node supports fine, middle, and coarse bands that can be overridden individually. Derived input knots must increase strictly and outputs at maximum sharpening must be finite and nonnegative.
+        "snr_curve": {
+          // Node at FinishRaw SNR 5.
+          "5": {
+            // Fine band for smaller-scale detail.
+            "fine": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 1.6,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.05
+            },
+            // Middle band for medium-scale structure.
+            "middle": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 1.2,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.03
+            },
+            // Coarse band for larger-scale structure.
+            "coarse": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 1,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.02
+            }
+          },
+
+          // Node at FinishRaw SNR 10.
+          "10": {
+            // Fine band for smaller-scale detail.
+            "fine": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 1.8,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.05
+            },
+            // Middle band for medium-scale structure.
+            "middle": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 1.4,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.03
+            },
+            // Coarse band for larger-scale structure.
+            "coarse": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 1,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.02
+            }
+          },
+
+          // Node at FinishRaw SNR 20.
+          "20": {
+            // Fine band for smaller-scale detail.
+            "fine": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 2.5,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.05
+            },
+            // Middle band for medium-scale structure.
+            "middle": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 0.6,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.03
+            },
+            // Coarse band for larger-scale structure.
+            "coarse": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 1,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.02
+            }
+          },
+
+          // Node at FinishRaw SNR 40.
+          "40": {
+            // Fine band for smaller-scale detail.
+            "fine": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 3.5,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.02
+            },
+            // Middle band for medium-scale structure.
+            "middle": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 0.6,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.02
+            },
+            // Coarse band for larger-scale structure.
+            "coarse": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 1,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.02
+            }
+          },
+
+          // Node at FinishRaw SNR 80.
+          "80": {
+            // Fine band for smaller-scale detail.
+            "fine": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 2.8,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.02
+            },
+            // Middle band for medium-scale structure.
+            "middle": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 0.6,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.02
+            },
+            // Coarse band for larger-scale structure.
+            "coarse": {
+              // Output-to-input contrast ratio at the detail knee, [0, Float.MAX_VALUE]. 1 preserves contrast.
+              "contrast_gain": 1,
+              // Input contrast at the detail knee, (0, Float.MAX_VALUE]. It sets the input level up to which the low-contrast gain applies.
+              "detail_contrast": 0.02
+            }
+          }
+        },
+
+        // sharpening multiplier by resample scale. Only "1", "2", and "4" are valid keys, with values in [0, 1]. Interpolate linearly and hold the nearest endpoint outside the curve.
+        "strength_scale_by_resample": {
+          // Sharpening multiplier at 1×, [0, 1].
+          "1": 1,
+          // Sharpening multiplier at 2×, [0, 1].
+          "2": 0.9,
+          // Sharpening multiplier at 4×, [0, 1].
+          "4": 0.7
+        },
+        // Relative amount by which sharpening may exceed the luminance bounds of the 5×5 neighborhood, [0, 1]. 0 clamps to the local range.
+        "halo_attenuation": 0.15,
+        // Maximum resample scale that still applies the local luminance clamp, [1, Float.MAX_VALUE]. The limit is inclusive.
+        "halo_max_resample": 2
+      },
+
+      // Lanczos-3 resampling and RAISR output refinement settings.
+      "super_resolution": {
+        // Post-resample Lanczos-3 sharpening curve. Only zoom keys "1", "2", and "4" are valid, with values in [0, 0.2]. 0 disables sharpening.
+        // Interpolate linearly and hold the nearest endpoint outside the curve. Any Lanczos resampling before RAISR uses this curve too.
+        "lanczos_sharpen_by_zoom": {
+          // Post-resample sharpening at 1×, [0, 0.2].
+          "1": 0,
+          // Post-resample sharpening at 2×, [0, 0.2].
+          "2": 0.02,
+          // Post-resample sharpening at 4×, [0, 0.2].
+          "4": 0.06
+        },
+
+        // Refinement and Polysharp settings for the fixed 2× RAISR model.
+        "raisr": {
+          // Base strength of RAISR mid-frequency luma refinement at 2×, [0, 120]. The actual resample scale adjusts this value, with a final cap of 120.
+          "refine_strength_at_2x": 15,
+          // Maximum RAISR Polysharp strength, [0, 1]. The step runs when the capped strength reaches 0.38.
+          "polysharp_max_strength": 1
+        }
+      }
+    }
+  },
+
+  // Per-camera overrides. Keys may be full Camera IDs shown in Settings, including ISZ IDs, or sensor size groups.
+  // Groups are "small" (area <40 mm²), "medium" (40 ≤ area <90 mm²), and "large" (area ≥90 mm²).
+  // Per-field lookup goes from camera to size group to common to code defaults. Within each scope, imported values take precedence over bundled values.
+  // A bundled group override therefore takes precedence over an imported common value.
+  "lenses": {
+    // Small sensor group, physical area under 40 mm². Set only the fields to override.
+    "small": {
+      // Image-processing settings. A camera or sensor group can override individual sections and fields.
+      "imaging": {
+        // Noise settings for reference-frame estimation, Sabre variance propagation, and post-merge denoising.
+        "noise_model": {
+          // Sabre noise-spectrum amplitude multiplier before normalization, [0, 8]. Its square scales propagated read and shot noise variance.
+          "sabre_correlation_spectrum_scale": 1.125
+        },
+
+        // Multiscale denoise curves and filter settings for merged RAW.
+        "denoise": {
+          // Post-merge denoising for RAWmax and ultra-high resolution. Curves use FinishRaw SNR, measured from the merged image when available and propagated otherwise.
+          // Use unique numeric string keys in [0, Float.MAX_VALUE]. Curves interpolate linearly between nodes and hold the nearest endpoint outside the curve.
+          // Arrays contain five entries, from finest to coarsest. You can override individual arrays at existing nodes or add new nodes.
+          "raw_max": {
+            // Luma curve strength multiplier, [0, Float.MAX_VALUE]. Multiplies the capture luma denoise setting. 0 disables it and 1 preserves the curve baseline.
+            "luma_strength_scale": 1.2,
+            // Chroma curve strength multiplier, [0, Float.MAX_VALUE]. Multiplies the capture chroma denoise setting. 0 disables it and 1 preserves the curve baseline.
+            "chroma_strength_scale": 1.5
+          }
+        },
+
+        // Multiband RAW sharpening and local luminance overshoot limits.
+        "sharpen": {
+          // Overall sharpening multiplier, [0, Float.MAX_VALUE]. Combines with the capture sharpening setting to scale contrast deltas. 0 disables it and 1 preserves the curve baseline.
+          "strength_scale": 1.15
+        }
+      }
+    },
+    // Medium sensor group, physical area at least 40 mm² and under 90 mm². Set only the fields to override.
+    "medium": {
+      // Image-processing settings. A camera or sensor group can override individual sections and fields.
+      "imaging": {
+        // Noise settings for reference-frame estimation, Sabre variance propagation, and post-merge denoising.
+        "noise_model": {
+          // Sabre noise-spectrum amplitude multiplier before normalization, [0, 8]. Its square scales propagated read and shot noise variance.
+          "sabre_correlation_spectrum_scale": 1
+        },
+
+        // Multiscale denoise curves and filter settings for merged RAW.
+        "denoise": {
+          // Post-merge denoising for RAWmax and ultra-high resolution. Curves use FinishRaw SNR, measured from the merged image when available and propagated otherwise.
+          // Use unique numeric string keys in [0, Float.MAX_VALUE]. Curves interpolate linearly between nodes and hold the nearest endpoint outside the curve.
+          // Arrays contain five entries, from finest to coarsest. You can override individual arrays at existing nodes or add new nodes.
+          "raw_max": {
+            // Luma curve strength multiplier, [0, Float.MAX_VALUE]. Multiplies the capture luma denoise setting. 0 disables it and 1 preserves the curve baseline.
+            "luma_strength_scale": 1.2,
+            // Chroma curve strength multiplier, [0, Float.MAX_VALUE]. Multiplies the capture chroma denoise setting. 0 disables it and 1 preserves the curve baseline.
+            "chroma_strength_scale": 1.5
+          }
+        },
+
+        // Multiband RAW sharpening and local luminance overshoot limits.
+        "sharpen": {
+          // Overall sharpening multiplier, [0, Float.MAX_VALUE]. Combines with the capture sharpening setting to scale contrast deltas. 0 disables it and 1 preserves the curve baseline.
+          "strength_scale": 1.15
+        }
+      }
+    }
+  }
+}
