@@ -91,6 +91,7 @@ data class RawDngCaptureProfileInput(
     val metadata: RawMetadata,
     val meteringRenderPlan: DcpRenderPlan,
     val gpuLinearRgbSource: GpuLinearRgbSource? = null,
+    val captureFrameNumber: Long? = null,
 )
 
 /**

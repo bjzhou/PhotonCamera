@@ -33,6 +33,7 @@ internal class GlesMgcRawFusion(
     private val useCurrentGlContext: Boolean,
     private val exportGpuLinearRgbSource: Boolean,
     private val gpuLinearRgbStorage: GpuLinearRgbStorage,
+    private val prepareBaseFrame: ((RawStackFrame) -> Boolean)? = null,
 ) {
     private val width = sourceBounds.width()
     private val height = sourceBounds.height()
@@ -45,6 +46,8 @@ internal class GlesMgcRawFusion(
                 frames.forEach { it.image.close() }
                 return null
             }
+            val base = frames.firstOrNull { it.role == RawBurstFrameRole.NORMAL }
+            if (base != null && !prepareSelectedBase(frames, base)) return null
             return processSabre(frames)
         }
         if (cfaPattern !in 0..3) {
@@ -103,6 +106,7 @@ internal class GlesMgcRawFusion(
         baseFrameSelection: GlesMgcRawBaseFrameSelection,
     ): RawStackResult? {
         val selectedBaseIndex = baseFrameSelection.referenceIndex
+        val selectedBaseFrame = frames[selectedBaseIndex]
         val referenceFirstFrames = if (selectedBaseIndex == 0) {
             frames
         } else {
@@ -116,13 +120,14 @@ internal class GlesMgcRawFusion(
         PLog.i(
             TAG,
             "MGC Spatial ${outputMode.name} baseFrame=" +
-                "${frames[selectedBaseIndex].frameNumber} inputIndex=$selectedBaseIndex source=" +
+                "${selectedBaseFrame.frameNumber} inputIndex=$selectedBaseIndex source=" +
                 if (normalIndicesBeforeSelection.size == 1) {
                     "single_normal"
                 } else {
                     "gles_raw_sharpness"
                 },
         )
+        if (!prepareSelectedBase(frames, selectedBaseFrame)) return null
         if (mergeMethod == MgcMergeMethod.SABRE) {
             return processSabre(referenceFirstFrames)
         }
@@ -240,6 +245,19 @@ internal class GlesMgcRawFusion(
 
     private fun strictExposureProduct(frame: RawStackFrame): Double? =
         frame.exposureProduct.takeIf { it.isFinite() && it > 0.0 }
+
+    private fun prepareSelectedBase(frames: List<RawStackFrame>, selected: RawStackFrame): Boolean {
+        val prepared = try {
+            prepareBaseFrame?.invoke(selected) != false
+        } catch (error: Throwable) {
+            frames.forEach { it.image.close() }
+            throw error
+        }
+        if (prepared) return true
+        PLog.e(TAG, "Unable to prepare CFA metering from base frame ${selected.frameNumber}")
+        frames.forEach { it.image.close() }
+        return false
+    }
 
     private companion object {
         const val TAG = "GlesMgcRawFusion"

@@ -14,6 +14,7 @@ import com.hinnka.mycamera.processor.PhotonImagingProfile
 import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
+import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import com.hinnka.mycamera.utils.PLog
 import java.io.ByteArrayOutputStream
@@ -31,6 +32,8 @@ internal data class RawTuningOverride(
     val ultraHighResolutionNoiseReduction: Float? = null,
     val ultraHighResolutionChromaNoiseReduction: Float? = null,
     val ultraHighResolutionSharpening: Float? = null,
+    val rawOutputUpscaleMode: RawOutputUpscaleMode? = null,
+    val rawMaxOutputScale: Float? = null,
     val imaging: String? = null,
 )
 
@@ -44,7 +47,11 @@ internal data class RawTuningSettings(
     val ultraHighResolutionNoiseReduction: Float,
     val ultraHighResolutionChromaNoiseReduction: Float,
     val ultraHighResolutionSharpening: Float,
-)
+    val rawOutputUpscaleMode: RawOutputUpscaleMode,
+    val requestedRawMaxOutputScale: Float,
+) {
+    val rawMaxOutputScale: Float get() = rawOutputUpscaleMode.resolveOutputScale(requestedRawMaxOutputScale)
+}
 
 internal data class RawTuningImagingSnapshot(val profile: PhotonImagingProfile, val json: String)
 
@@ -91,6 +98,8 @@ internal class RawTuningConfiguration private constructor(
             ultraHighResolutionNoiseReduction = values.firstNotNullOf { it.ultraHighResolutionNoiseReduction },
             ultraHighResolutionChromaNoiseReduction = values.firstNotNullOf { it.ultraHighResolutionChromaNoiseReduction },
             ultraHighResolutionSharpening = values.firstNotNullOf { it.ultraHighResolutionSharpening },
+            rawOutputUpscaleMode = values.firstNotNullOf { it.rawOutputUpscaleMode },
+            requestedRawMaxOutputScale = values.firstNotNullOf { it.rawMaxOutputScale },
         )
     }
 
@@ -198,6 +207,8 @@ internal class RawTuningConfiguration private constructor(
             ultraHighResolutionNoiseReduction = effective.ultraHighResolutionNoiseReduction,
             ultraHighResolutionChromaNoiseReduction = effective.ultraHighResolutionChromaNoiseReduction,
             ultraHighResolutionSharpening = effective.ultraHighResolutionSharpening,
+            rawOutputUpscaleMode = effective.rawOutputUpscaleMode,
+            rawMaxOutputScale = effective.requestedRawMaxOutputScale,
             imaging = imagingForLens(null).json,
         )
         val exportedLenses = (currentBundled.lenses.keys + lenses.keys).associateWith { id ->
@@ -252,6 +263,7 @@ internal class RawTuningConfiguration private constructor(
         private val scopeFields = setOf(
             "raw_noise_profile_id", "hdr_plus_frame_count",
             "raw_max_noise_reduction", "raw_max_chroma_noise_reduction", "raw_max_sharpening",
+            "raw_output_upscale_mode", "raw_max_output_scale",
             "ultra_high_resolution_frame_count", "ultra_high_resolution_noise_reduction",
             "ultra_high_resolution_chroma_noise_reduction", "ultra_high_resolution_sharpening", "imaging",
         )
@@ -267,6 +279,8 @@ internal class RawTuningConfiguration private constructor(
                 RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH,
                 RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH,
                 RawSharpeningDefaults.DEFAULT_STRENGTH,
+                rawOutputUpscaleMode = RawOutputUpscaleMode.DEFAULT,
+                rawMaxOutputScale = MultiFrameConfig.DEFAULT_SUPER_RESOLUTION_SCALE,
             ),
             emptyMap(),
         )
@@ -347,6 +361,13 @@ internal class RawTuningConfiguration private constructor(
                     scope.number("raw_max_chroma_noise_reduction", DenoiseStrength.valueRange)
                 },
                 rawMaxSharpening = readField { scope.number("raw_max_sharpening", RawSharpeningDefaults.valueRange) },
+                rawOutputUpscaleMode = readField {
+                    val name = scope.text("raw_output_upscale_mode")
+                    RawOutputUpscaleMode.entries.firstOrNull { it.name == name }
+                },
+                rawMaxOutputScale = readField {
+                    scope.number("raw_max_output_scale", MultiFrameConfig.MIN_OUTPUT_SCALE..MultiFrameConfig.MAX_OUTPUT_SCALE)
+                },
                 ultraHighResolutionFrameCount = readField {
                     scope.integer("ultra_high_resolution_frame_count")
                 }?.takeIf {
@@ -383,6 +404,8 @@ internal class RawTuningConfiguration private constructor(
             scope.rawMaxNoiseReduction?.let { addProperty("raw_max_noise_reduction", it) }
             scope.rawMaxChromaNoiseReduction?.let { addProperty("raw_max_chroma_noise_reduction", it) }
             scope.rawMaxSharpening?.let { addProperty("raw_max_sharpening", it) }
+            scope.rawOutputUpscaleMode?.let { addProperty("raw_output_upscale_mode", it.name) }
+            scope.rawMaxOutputScale?.let { addProperty("raw_max_output_scale", it) }
             scope.ultraHighResolutionFrameCount?.let { addProperty("ultra_high_resolution_frame_count", it) }
             scope.ultraHighResolutionNoiseReduction?.let { addProperty("ultra_high_resolution_noise_reduction", it) }
             scope.ultraHighResolutionChromaNoiseReduction?.let { addProperty("ultra_high_resolution_chroma_noise_reduction", it) }
@@ -418,6 +441,8 @@ internal class RawTuningConfiguration private constructor(
                 rawMaxNoiseReduction = override.rawMaxNoiseReduction ?: base.rawMaxNoiseReduction,
                 rawMaxChromaNoiseReduction = override.rawMaxChromaNoiseReduction ?: base.rawMaxChromaNoiseReduction,
                 rawMaxSharpening = override.rawMaxSharpening ?: base.rawMaxSharpening,
+                rawOutputUpscaleMode = override.rawOutputUpscaleMode ?: base.rawOutputUpscaleMode,
+                rawMaxOutputScale = override.rawMaxOutputScale ?: base.rawMaxOutputScale,
                 ultraHighResolutionFrameCount = override.ultraHighResolutionFrameCount ?: base.ultraHighResolutionFrameCount,
                 ultraHighResolutionNoiseReduction = override.ultraHighResolutionNoiseReduction
                     ?: base.ultraHighResolutionNoiseReduction,

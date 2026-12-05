@@ -262,6 +262,8 @@ class Camera2Controller(private val context: Context) {
     private var releaseCloseLatch: java.util.concurrent.CountDownLatch? = null
     private var captureSession: CameraCaptureSession? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
+    private var previewRawMeteringRequest: RawMeteringRequest? = null
+    private var previewEyeFocusCenter: Pair<Float, Float>? = null
     private var previewSessionGeneration: Long = 0L
     // Camera-thread state: only this configured input and its request epoch may feed EIS.
     private var activeStabilizationInput: StabilizationImageReader? = null
@@ -1228,7 +1230,8 @@ class Camera2Controller(private val context: Context) {
                 } else {
                     pendingResults[timestamp] = result
                 }
-                if (request.tag !is MultiFrameCaptureRole || request.tag == MultiFrameCaptureRole.BASE) {
+                val role = request.operationTag as? MultiFrameCaptureRole
+                if (role == null || role == MultiFrameCaptureRole.BASE) {
                     lastCaptureResult = result
                 }
                 if (shot.state.hdrBracketCapturing) logHdrBracketActualExposure(request, result)
@@ -1374,7 +1377,7 @@ class Camera2Controller(private val context: Context) {
             rollingShutterSkewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
             gyroWindow = burstGyroRecorder.exposureWindow(sensorTimestampNs, exposureTimeNs),
             channelNoiseProfile = channelNoiseProfile,
-            multiFrameCaptureRole = result.request.tag as? MultiFrameCaptureRole,
+            multiFrameCaptureRole = result.request.operationTag as? MultiFrameCaptureRole,
             desiredExposureProduct = desiredExposureProduct,
             dynamicBlackLevelByCfaPosition = result
                 .get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
@@ -2599,6 +2602,8 @@ class Camera2Controller(private val context: Context) {
         clearRawPreview()
         _enginePreviewSource.value = null
         previewRequestBuilder = null
+        previewRawMeteringRequest = null
+        previewEyeFocusCenter = null
         safeReleasePreviewSurface(reason)
         if (closeImageReader) {
             safeCloseImageReader(imageReader)
@@ -3261,6 +3266,7 @@ class Camera2Controller(private val context: Context) {
                         minimumFocusDistance = minimumFocusDistance,
                         supportsPointAutoFocus = supportsPointAutoFocus,
                         supportsPointMetering = maxAeRegions > 0,
+                        supportsManualSensorExposure = supportsManualSensorExposure,
                     )
                 }
                 if (_state.value.isLivePhotoEnabled) livePhotoRecorder.startRecording()
@@ -4640,7 +4646,8 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun submitRegularPreviewRequest(session: CameraCaptureSession, builder: CaptureRequest.Builder) {
-        val request = builder.build()
+        clearUnavailableMeteringPoint()
+        val request = buildRawMeteredRequest(builder)
         session.setRepeatingRequest(request, previewCallback, cameraHandler)
         if (rawPreviewReader != null) {
             rawZslRepeatingRequest = request
@@ -4648,6 +4655,21 @@ class Camera2Controller(private val context: Context) {
             pendingRawPreviewFailures.clear()
             clearRawZslFrames()
         }
+    }
+
+    private fun buildRawMeteredRequest(
+        builder: CaptureRequest.Builder,
+        operation: Any? = null,
+        metering: RawMeteringRequest? = currentRawMeteringRequest(),
+    ): CaptureRequest {
+        builder.setTag(metering?.let { RawMeteredRequestTag(it, operation) } ?: operation)
+        return builder.build()
+    }
+
+    private fun currentRawMeteringRequest(): RawMeteringRequest? {
+        val metering = previewRawMeteringRequest ?: return null
+        val eyeCenter = previewEyeFocusCenter?.takeIf { isEyeTargetRecentlySeen() }
+        return if (eyeCenter == null) metering else metering.copy(eyeFocusActive = true, eyeCenter = eyeCenter)
     }
 
     private fun fallbackFromRawPreview(
@@ -6865,6 +6887,24 @@ class Camera2Controller(private val context: Context) {
         PLog.d(TAG, "测光模式: $mode")
     }
 
+    fun setRawAdaptiveMeteringEnabled(enabled: Boolean) {
+        val handler = cameraHandler
+        if (handler != null && Looper.myLooper() != handler.looper) {
+            handler.post { setRawAdaptiveMeteringEnabled(enabled) }
+            return
+        }
+        _state.update { it.copy(rawAdaptiveMeteringEnabled = enabled) }
+        if (clearUnavailableMeteringPoint()) updatePreview()
+    }
+
+    private fun clearUnavailableMeteringPoint(): Boolean {
+        val state = _state.value
+        if (state.meteringPoint == null || state.canSetMeteringPoint) return false
+        _state.update { it.copy(meteringPoint = null) }
+        applyMeteringRegions()
+        return true
+    }
+
     /**
      * 更新高光区域坐标（由 GL 测光回调调用）
      * 使用 EMA 平滑防止 AE 频繁跳动
@@ -6912,37 +6952,57 @@ class Camera2Controller(private val context: Context) {
      * 点测光和高光优先模式设置加权区域；
      * 平均测光模式设置全画面 AE 区域。
      */
-    private fun applyMeteringRegions() {
+    private fun applyMeteringRegions(updateHardware: Boolean = true) {
         val builder = previewRequestBuilder ?: return
         val currentState = _state.value
         val mode = currentState.effectiveMeteringMode
-        if (mode == MeteringMode.SYSTEM_DEFAULT) {
-            clearCustomAeRegions(builder)
-            return
+        val target = when {
+            currentState.meteringPoint != null -> RawMeteringTarget.INDEPENDENT
+            mode == MeteringMode.AVERAGE -> RawMeteringTarget.CENTER
+            mode == MeteringMode.HIGHLIGHT_PRIORITY && highlightPointInitialized -> RawMeteringTarget.HIGHLIGHT
+            currentState.meteringReferencePoint != null -> RawMeteringTarget.TOUCH
+            mode == MeteringMode.SYSTEM_DEFAULT -> RawMeteringTarget.DEFAULT
+            else -> RawMeteringTarget.CENTER
         }
-        if (maxAeRegions <= 0) return
+        previewRawMeteringRequest = RawMeteringRequest(mode, target)
+        if (mode == MeteringMode.SYSTEM_DEFAULT && updateHardware) {
+            clearCustomAeRegions(builder)
+        }
+        if (target == RawMeteringTarget.DEFAULT) return
         try {
-            val point = if (mode == MeteringMode.HIGHLIGHT_PRIORITY && highlightPointInitialized) {
-                highlightPointSmoothedX to highlightPointSmoothedY
-            } else {
-                currentState.meteringReferencePoint ?: (0.5f to 0.5f)
-            }
+            val point = when (target) {
+                RawMeteringTarget.HIGHLIGHT -> highlightPointSmoothedX to highlightPointSmoothedY
+                RawMeteringTarget.TOUCH, RawMeteringTarget.INDEPENDENT -> currentState.meteringReferencePoint
+                else -> null
+            } ?: (0.5f to 0.5f)
             val mapping = mapPreviewMeteringPoint(point.first, point.second, pointMeteringViewAspectRatio)
                 ?: return
-            val rect = if (mode == MeteringMode.AVERAGE) {
-                mapping.visibleRegion
-            } else {
-                val fraction = when (mode) {
-                    MeteringMode.SPOT -> SPOT_AE_REGION_FRACTION
-                    MeteringMode.CENTER_WEIGHTED -> CENTER_WEIGHTED_AE_REGION_FRACTION
-                    MeteringMode.HIGHLIGHT_PRIORITY -> HIGHLIGHT_AE_REGION_FRACTION
-                }
-                PreviewMeteringMapper.buildCenteredRegion(mapping, fraction)
+            val rect = when (mode) {
+                MeteringMode.AVERAGE -> mapping.visibleRegion
+                MeteringMode.SPOT -> PreviewMeteringMapper.buildCenteredRegion(mapping, SPOT_AE_REGION_FRACTION)
+                MeteringMode.CENTER_WEIGHTED -> PreviewMeteringMapper.buildCenteredRegion(mapping, CENTER_WEIGHTED_AE_REGION_FRACTION)
+                MeteringMode.HIGHLIGHT_PRIORITY -> PreviewMeteringMapper.buildCenteredRegion(mapping, HIGHLIGHT_AE_REGION_FRACTION)
+                MeteringMode.SYSTEM_DEFAULT -> null
             }
-            builder.set(
-                CaptureRequest.CONTROL_AE_REGIONS,
-                arrayOf(MeteringRectangle(rect.toAndroidRect(), MeteringRectangle.METERING_WEIGHT_MAX))
+            val active = mapping.activeArray
+            previewRawMeteringRequest = RawMeteringRequest(
+                mode = mode,
+                target = target,
+                area = rect?.let {
+                    CameraCoordinateRect(it.left - active.left, it.top - active.top,
+                        it.right - active.left, it.bottom - active.top)
+                },
+                centerX = mapping.centerX - active.left,
+                centerY = mapping.centerY - active.top,
+                coordinateWidth = active.width,
+                coordinateHeight = active.height,
             )
+            if (updateHardware && rect != null && maxAeRegions > 0) {
+                builder.set(
+                    CaptureRequest.CONTROL_AE_REGIONS,
+                    arrayOf(MeteringRectangle(rect.toAndroidRect(), MeteringRectangle.METERING_WEIGHT_MAX)),
+                )
+            }
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to apply metering regions", e)
         }
@@ -6997,9 +7057,10 @@ class Camera2Controller(private val context: Context) {
         }
         val currentState = _state.value
         if (!normX.isFinite() || !normY.isFinite() || !viewAspectRatio.isFinite() || viewAspectRatio <= 0f) return
-        if (isCaptureFocusFrozen || currentState.isCapturing || !currentState.supportsPointMetering) return
-        if (previewRequestBuilder == null || currentState.focusPoint == null ||
-            currentState.focusPointSource != FocusPointSource.MANUAL) return
+        if (isCaptureFocusFrozen || currentState.isCapturing || !currentState.canSetMeteringPoint) return
+        if (previewRequestBuilder == null) return
+        if (currentState.isAutoFocus && (currentState.focusPoint == null ||
+                currentState.focusPointSource != FocusPointSource.MANUAL)) return
         val point = normX.coerceIn(0f, 1f) to normY.coerceIn(0f, 1f)
         pointMeteringViewAspectRatio = viewAspectRatio
         _state.value = currentState.copy(meteringPoint = point)
@@ -7030,6 +7091,7 @@ class Camera2Controller(private val context: Context) {
 
     private fun clearCustomAfRegions(builder: CaptureRequest.Builder) {
         builder.set(CaptureRequest.CONTROL_AF_REGIONS, null)
+        if (builder === previewRequestBuilder) previewEyeFocusCenter = null
     }
 
     /**
@@ -7118,9 +7180,7 @@ class Camera2Controller(private val context: Context) {
                 zoomRatioRange = zoomRatioRange,
                 resetCropAtUnitZoom = true
             )
-            if (_state.value.meteringPoint != null) {
-                applyMeteringRegions()
-            }
+            applyMeteringRegions(updateHardware = _state.value.meteringPoint != null)
             if (cameraDevice != null && captureSession != null) {
                 updatePreview()
             }
@@ -7437,6 +7497,7 @@ class Camera2Controller(private val context: Context) {
         focusLockedReferenceDistance = 0f
         focusLockSettleFrames = 0
         eyeTargetLastSeenElapsedMs = 0L
+        previewEyeFocusCenter = null
         _state.value = _state.value.copy(
             focusPoint = null,
             meteringPoint = null,
@@ -7522,7 +7583,9 @@ class Camera2Controller(private val context: Context) {
             return
         }
         if (!_state.value.isAutoFocus) {
-            PLog.d(TAG, "Ignoring point-focus AF trigger while manual focus is active: source=$source")
+            if (source == FocusPointSource.MANUAL && !lockFocus && !preserveMeteringPoint && triggerFocus) {
+                moveMeteringPoint(normX, normY, previewViewAspectRatio ?: _state.value.getPreviewAspectRatio())
+            }
             return
         }
         if (
@@ -7594,6 +7657,11 @@ class Camera2Controller(private val context: Context) {
             if (maxAfRegions > 0) {
                 builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRegion))
             }
+            previewEyeFocusCenter = if (source == FocusPointSource.EYE && maxAfRegions > 0) {
+                val active = mapping.activeArray
+                (mapping.centerX - active.left).toFloat() / active.width to
+                    (mapping.centerY - active.top).toFloat() / active.height
+            } else null
             // 人眼跟踪只接管 AF，不移动用户当前的测光区域。
             if (source == FocusPointSource.MANUAL && !preserveMeteringPoint) {
                 applyMeteringRegions()
@@ -8437,7 +8505,7 @@ class Camera2Controller(private val context: Context) {
         try {
             builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-            session.capture(builder.build(), previewCallback, cameraHandler)
+            session.capture(buildRawMeteredRequest(builder), previewCallback, cameraHandler)
             submitted = true
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to submit one-shot AF trigger for $reason", e)
@@ -9028,7 +9096,7 @@ class Camera2Controller(private val context: Context) {
         baseRequest: CaptureRequest,
         isRawCapture: Boolean,
     ): CaptureRequest {
-        return device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+        val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(reader.surface)
             applyBaseCameraSettings(this, isCapture = true, isRawCapture = isRawCapture, currentState = state)
             setAePrecaptureTriggerIfSupported(
@@ -9051,8 +9119,8 @@ class Camera2Controller(private val context: Context) {
                 baseResult = baseResult,
                 baseRequest = baseRequest,
             )
-            setTag(MultiFrameCaptureRole.SHORT)
-        }.build()
+        }
+        return buildRawMeteredRequest(builder, MultiFrameCaptureRole.SHORT, baseRequest.rawMeteringRequest)
     }
 
     private fun applyMultiFrameShortExposure(
@@ -9152,8 +9220,7 @@ class Camera2Controller(private val context: Context) {
             )
         }
         if (!applyMultiFrameLongExposure(builder, state, baseResult, baseRequest)) return null
-        builder.setTag(MultiFrameCaptureRole.LONG)
-        return builder.build()
+        return buildRawMeteredRequest(builder, MultiFrameCaptureRole.LONG, baseRequest.rawMeteringRequest)
     }
 
     private fun applyMultiFrameLongExposure(
@@ -9426,8 +9493,10 @@ class Camera2Controller(private val context: Context) {
             if (currentState.requiresMultiFrameCaptureSequence) {
                 // Burst Mode
                 val frameCount = currentState.activeMultiFrameCount
-                captureBuilder.setTag(MultiFrameCaptureRole.BASE)
-                val baseRequest = captureBuilder.build()
+                val metering = if (isRawZslTopUp) baseExposureResult?.request?.rawMeteringRequest else null
+                val baseRequest = buildRawMeteredRequest(
+                    captureBuilder, MultiFrameCaptureRole.BASE, metering ?: currentRawMeteringRequest(),
+                )
                 val requests = if (!useHdrPlusBracketExposurePlan) {
                     List(shot.freshFrameCount) { baseRequest }
                 } else {
@@ -9515,7 +9584,7 @@ class Camera2Controller(private val context: Context) {
 
                 submitPhotoCapture(shot, session, requests, baseExposureResult)
             } else {
-                submitPhotoCapture(shot, session, listOf(captureBuilder.build()), baseExposureResult)
+                submitPhotoCapture(shot, session, listOf(buildRawMeteredRequest(captureBuilder)), baseExposureResult)
             }
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to perform capture", e)
@@ -9612,7 +9681,7 @@ class Camera2Controller(private val context: Context) {
                 // The preview builder also targets the stabilization ImageReader. Keep this one-shot
                 // AF/AE reset request on the normal preview callback so its YUV image has matching
                 // CaptureResult metadata; otherwise the stabilizer must emit an identity-pose frame.
-                session.capture(builder.build(), previewCallback, cameraHandler)
+                session.capture(buildRawMeteredRequest(builder), previewCallback, cameraHandler)
             }
 
             clearCaptureFocusState("capture sequence finished")
@@ -9934,6 +10003,8 @@ class Camera2Controller(private val context: Context) {
         captureSession = null
         _enginePreviewSource.value = null
         previewRequestBuilder = null
+        previewRawMeteringRequest = null
+        previewEyeFocusCenter = null
         val wasBurstCapturing = _state.value.burstCapturing
         burstCapturing = false
         _state.update {
@@ -10124,7 +10195,7 @@ class Camera2Controller(private val context: Context) {
                     // the noise resolver use its declared fallback, not another sensor's model.
                     channelNoiseProfile = captureChannelNoiseProfile(frameResult),
                     multiFrameCaptureRole = if (fromRawZsl && shot.expectedFrames > 1) MultiFrameCaptureRole.BASE
-                        else frozenMetadata?.multiFrameCaptureRole ?: (frameResult.request.tag as? MultiFrameCaptureRole),
+                        else frozenMetadata?.multiFrameCaptureRole ?: (frameResult.request.operationTag as? MultiFrameCaptureRole),
                     dynamicBlackLevelByCfaPosition = frameResult
                         .get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
                         ?.takeIf { it.size >= 4 }
@@ -10136,7 +10207,7 @@ class Camera2Controller(private val context: Context) {
                 null
             }
             if (shot.inspectRawIspCcm && frameResult != null) {
-                val role = frameMetadata?.multiFrameCaptureRole ?: (frameResult.request.tag as? MultiFrameCaptureRole)
+                val role = frameMetadata?.multiFrameCaptureRole ?: (frameResult.request.operationTag as? MultiFrameCaptureRole)
                 if (role == null || role == MultiFrameCaptureRole.BASE) {
                     try {
                         logRawIspCcmComparison(
@@ -10344,7 +10415,7 @@ class Camera2Controller(private val context: Context) {
                 builder.get(CaptureRequest.CONTROL_AE_REGIONS)?.let { set(CaptureRequest.CONTROL_AE_REGIONS, it) }
             }
 
-            val request = captureBuilder.build()
+            val request = buildRawMeteredRequest(captureBuilder)
             val requests = mutableListOf<CaptureRequest>()
             for (i in 0 until BURST_CAPTURE_BATCH_SIZE) {
                 requests.add(request)

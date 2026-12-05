@@ -268,6 +268,7 @@ internal object RawHdrSidecarStore {
             mgcTuning?.photonSensorSizeGroup?.name,
             mgcTuning?.imagingTuningJson,
             mgcTuning?.sharpenAttenuationScale,
+            mgcTuning?.sharpenUsesFinishSnr?.takeIf { it },
         )
         val values = buildString {
             for (field in fields) {

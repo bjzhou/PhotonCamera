@@ -1600,8 +1600,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             previewGlSurfaceView = value
             value?.let { view ->
                 val prefs = userPreferencesRepository.current
+                val camera = state.value
+                val meteringTuning = prefs.rawTuningConfiguration.imagingForLens(
+                    camera.currentCameraId,
+                    camera.getCurrentCameraInfo()?.sensorSizeGroup,
+                ).profile.exposureMetering
                 view.setPreviewRawChannel(cameraController.previewRawChannel)
-                view.setAdaptivePreviewMode(prefs.rawAdaptiveExposureMode, prefs.mlAeMaxHdrRatio)
+                view.setAdaptivePreviewMode(prefs.rawAdaptiveExposureMode, prefs.mlAeMaxHdrRatio, meteringTuning)
             }
         }
     var isEyeFocusBusy by mutableStateOf(false)
@@ -1792,7 +1797,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (photo.state.isLivePhotoEnabled) {
                     val primaryFrame = photo.frames.firstOrNull { frame ->
                         val role = frame.frameMetadata?.multiFrameCaptureRole
-                            ?: (frame.captureResult?.request?.tag as? MultiFrameCaptureRole)
+                            ?: (frame.captureResult?.request?.operationTag as? MultiFrameCaptureRole)
                         role == null || role == MultiFrameCaptureRole.BASE
                     } ?: photo.frames.first()
                     shotSettings.livePhotoVideo = CompletableDeferred<Pair<File, Long>?>().also { deferred ->
@@ -2089,10 +2094,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
-            userPreferencesRepository.userPreferences
-                .map { it.rawAdaptiveExposureMode to it.mlAeMaxHdrRatio }
+            combine(
+                userPreferencesRepository.userPreferences,
+                state.map { camera ->
+                    camera.currentCameraId to camera.getCurrentCameraInfo()?.sensorSizeGroup
+                }.distinctUntilChanged(),
+            ) { prefs, (cameraId, sensorGroup) ->
+                val meteringTuning = prefs.rawTuningConfiguration.imagingForLens(cameraId, sensorGroup)
+                    .profile.exposureMetering
+                Triple(prefs.rawAdaptiveExposureMode, prefs.mlAeMaxHdrRatio, meteringTuning)
+            }
                 .distinctUntilChanged()
-                .collect { (mode, maxHdrRatio) -> glSurfaceView?.setAdaptivePreviewMode(mode, maxHdrRatio) }
+                .collect { (mode, maxHdrRatio, meteringTuning) ->
+                    cameraController.setRawAdaptiveMeteringEnabled(mode.generatesProfileGainTableMap)
+                    glSurfaceView?.setAdaptivePreviewMode(mode, maxHdrRatio, meteringTuning)
+                }
         }
 
         viewModelScope.launch {
@@ -2926,7 +2942,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawBlackBorderCrop = settings.blackBorderCrop,
             rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
             rawToneMappingParameters = rawToneMappingParameters,
-            rawOutputUpscaleMode = userPrefs?.rawOutputUpscaleMode ?: RawOutputUpscaleMode.DEFAULT,
+            rawOutputUpscaleMode = settings.rawTuningSettings.rawOutputUpscaleMode,
             spectralFilmStock = spectralFilmSettings.stock,
             spectralFilmPrint = spectralFilmSettings.print,
             spectralFilmParameters = spectralFilmSettings.tuning.encodeParameters(),
@@ -3359,7 +3375,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val burstPlanningStartedAtMs = SystemClock.elapsedRealtime()
             val chronologicalFrames = photo.frames.map {
                 PendingRawStackFrame(
-                    frame = rawStackFrame(it.image, it.captureResult, it.frameMetadata),
+                    frame = rawStackFrame(it.image, it.captureResult, it.frameMetadata, it.characteristics),
                     captureInfo = it.captureInfo,
                     characteristics = it.characteristics,
                     captureResult = it.captureResult,
@@ -4678,38 +4694,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setRawMaxOutputScale(scale: Float) {
-        viewModelScope.launch {
-            val prefs = userPreferencesRepository.userPreferences.first()
-            val normalizedScale = prefs.rawOutputUpscaleMode.resolveOutputScale(scale)
-            userPreferencesRepository.update { rawMaxOutputScale = normalizedScale }
-            cameraController.setMultiFrameOutputScale(
-                resolveMultiFrameOutputScale(
-                    useJpgMax = prefs.useJpgMax && !prefs.useRaw &&
-                        !prefs.useMultipleExposure,
-                    useRawMax = prefs.useRawMax && prefs.useRaw &&
-                        !prefs.useMultipleExposure,
-                    rawMaxOutputScale = normalizedScale,
-                    jpgMultiFrameDenoiseOutputScale = prefs.jpgMultiFrameDenoiseOutputScale,
-                )
-            )
-        }
+        userPreferencesRepository.updateAsync { rawMaxOutputScale = scale }
     }
 
     fun setRawOutputUpscaleMode(mode: RawOutputUpscaleMode) {
-        viewModelScope.launch {
-            userPreferencesRepository.update { rawOutputUpscaleMode = mode }
-            val prefs = userPreferencesRepository.userPreferences.first()
-            cameraController.setMultiFrameOutputScale(
-                resolveMultiFrameOutputScale(
-                    useJpgMax = prefs.useJpgMax && !prefs.useRaw &&
-                        !prefs.useMultipleExposure,
-                    useRawMax = prefs.useRawMax && prefs.useRaw &&
-                        !prefs.useMultipleExposure,
-                    rawMaxOutputScale = prefs.rawMaxOutputScale,
-                    jpgMultiFrameDenoiseOutputScale = prefs.jpgMultiFrameDenoiseOutputScale,
-                )
-            )
-        }
+        userPreferencesRepository.updateAsync { rawOutputUpscaleMode = mode }
     }
 
     private fun shouldEnableLivePhoto(prefs: UserPreferences): Boolean {
@@ -5495,7 +5484,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawBlackBorderCrop = settings.blackBorderCrop,
                 rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
                 rawToneMappingParameters = rawToneMappingParameters,
-                rawOutputUpscaleMode = userPrefs?.rawOutputUpscaleMode ?: RawOutputUpscaleMode.DEFAULT,
+                rawOutputUpscaleMode = settings.rawTuningSettings.rawOutputUpscaleMode,
                 spectralFilmStock = spectralFilmSettings.stock,
                 spectralFilmPrint = spectralFilmSettings.print,
                 spectralFilmParameters = spectralFilmSettings.tuning.encodeParameters(),
@@ -5712,6 +5701,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         image: SafeImage,
         captureResult: CaptureResult?,
         metadata: CapturedFrameMetadata?,
+        characteristics: CameraCharacteristics?,
     ): RawStackFrame {
         return RawStackFrame(
             image = image,
@@ -5750,13 +5740,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     ?.copyOf(4),
             role = when (
                 metadata?.multiFrameCaptureRole
-                    ?: (captureResult?.request?.tag as? MultiFrameCaptureRole)
+                    ?: (captureResult?.request?.operationTag as? MultiFrameCaptureRole)
             ) {
                 MultiFrameCaptureRole.SHORT -> RawBurstFrameRole.HIGHLIGHT_SHORT
                 MultiFrameCaptureRole.LONG -> RawBurstFrameRole.SHADOW_LONG
                 else -> RawBurstFrameRole.NORMAL
             },
             fromRawZsl = metadata?.fromRawZsl == true,
+            captureResult = captureResult,
+            captureCharacteristics = characteristics,
         )
     }
 
@@ -5829,12 +5821,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 MgcMergeMethod.SPATIAL_BAYER
             }
+            val rawUpscaleMode = settings.rawTuningSettings.rawOutputUpscaleMode
             val superResScale = when {
                 captureInfo.isUltraHighResolutionRaw -> 1f
                 isRawStack && settings.preferences.useRawMax && rawSpatialOutputMode == MgcSpatialOutputMode.RGB ->
-                    settings.state.multiFrameOutputScale
-                    ?.let(MultiFrameConfig::normalizeOutputScale)
-                    ?: MultiFrameConfig.MIN_OUTPUT_SCALE
+                    settings.rawTuningSettings.rawMaxOutputScale
                 isRawStack -> 1f
                 else -> MultiFrameConfig.normalizeOutputScale(
                     userPrefs?.jpgMultiFrameDenoiseOutputScale
@@ -5846,7 +5837,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 PLog.i(
                     TAG,
                     "RAWmax mergeMode=${rawMaxMode.name} output layout=${rawSpatialOutputMode.name} " +
-                        "outputScale=$superResScale " +
+                        "upscaleMode=${rawUpscaleMode.name} outputScale=$superResScale " +
                         "superResolution=$useSuperRes",
                 )
             }
@@ -5913,7 +5904,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawBlackBorderCrop = settings.blackBorderCrop,
                 rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
                 rawToneMappingParameters = rawToneMappingParameters,
-                rawOutputUpscaleMode = userPrefs?.rawOutputUpscaleMode ?: RawOutputUpscaleMode.DEFAULT,
+                rawOutputUpscaleMode = rawUpscaleMode,
                 spectralFilmStock = spectralFilmSettings.stock,
                 spectralFilmPrint = spectralFilmSettings.print,
                 spectralFilmParameters = spectralFilmSettings.tuning.encodeParameters(),
@@ -6244,7 +6235,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawBlackBorderCrop = settings.blackBorderCrop,
             rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
             rawToneMappingParameters = rawToneMappingParameters,
-            rawOutputUpscaleMode = userPrefs?.rawOutputUpscaleMode ?: RawOutputUpscaleMode.DEFAULT,
+            rawOutputUpscaleMode = settings.rawTuningSettings.rawOutputUpscaleMode,
             spectralFilmStock = spectralFilmSettings.stock,
             spectralFilmPrint = spectralFilmSettings.print,
             spectralFilmParameters = spectralFilmSettings.tuning.encodeParameters(),

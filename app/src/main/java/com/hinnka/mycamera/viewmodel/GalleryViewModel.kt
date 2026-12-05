@@ -4572,7 +4572,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val context = getApplication<Application>()
             val success = GalleryManager.exportPhoto(
                 context, photoId, bitmap, contentRepository.photoProcessor, metadata,
-                0f, 0f, 0f, userPreferencesRepository.latest().photoQuality, suffix
+                null, 0f, 0f, userPreferencesRepository.latest().photoQuality, suffix
             )
             if (success) {
                 exitEditMode()
@@ -5057,15 +5057,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                     ?: photo.metadata
                                     ?: MediaMetadata()
                                 val exported = GalleryManager.exportPhoto(
-                                    context,
-                                    photoId,
-                                    null,
-                                    contentRepository.photoProcessor,
-                                    metadata,
-                                    0f,
-                                    0f,
-                                    0f,
-                                    quality
+                                    context = context,
+                                    id = photoId,
+                                    photoProcessor = contentRepository.photoProcessor,
+                                    metadata = metadata,
+                                    sharpeningValue = null,
+                                    noiseReductionValue = 0f,
+                                    chromaNoiseReductionValue = 0f,
+                                    photoQuality = quality,
                                 )
                                 if (exported) {
                                     successCount += 1

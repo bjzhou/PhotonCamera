@@ -24,6 +24,7 @@ import com.hinnka.mycamera.camera.MultiFrameConfig
 import com.hinnka.mycamera.camera.associatedMetadataCameraId
 import com.hinnka.mycamera.data.ContentRepository
 import com.hinnka.mycamera.data.CustomImportManager
+import com.hinnka.mycamera.data.RawTuningImagingCodec
 import com.hinnka.mycamera.gallery.db.GalleryMediaStore
 import com.hinnka.mycamera.hdr.GainmapResult
 import com.hinnka.mycamera.hdr.GainmapSourceSet
@@ -56,6 +57,7 @@ import com.hinnka.mycamera.processor.YuvHdrStackFrame
 import com.hinnka.mycamera.processor.YuvHdrStackFrameRole
 import com.hinnka.mycamera.raw.DngEmbeddedProfile
 import com.hinnka.mycamera.raw.DngCameraRawProfileXmp
+import com.hinnka.mycamera.raw.ColorSpace as RawColorSpace
 import com.hinnka.mycamera.raw.DngProfileGainTableMap
 import com.hinnka.mycamera.raw.GpuDemosaicedRawSource
 import com.hinnka.mycamera.raw.MgcSpatialGpuDenoiseMode
@@ -69,6 +71,8 @@ import com.hinnka.mycamera.raw.RawOutputScaling
 import com.hinnka.mycamera.raw.RawDigitalZoomResampling
 import com.hinnka.mycamera.raw.RawDemosaicProcessor
 import com.hinnka.mycamera.raw.RawMetadata
+import com.hinnka.mycamera.raw.RawCaptureCfaMeter
+import com.hinnka.mycamera.raw.RawFastMomentsCfaMeter
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
 import com.hinnka.mycamera.raw.SingleImageDenoiseTuning
@@ -110,6 +114,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.IntBuffer
 import java.text.SimpleDateFormat
 import java.util.*
@@ -1988,7 +1993,7 @@ object GalleryManager {
         bitmap: Bitmap? = null,
         photoProcessor: PhotoProcessor,
         metadata: MediaMetadata,
-        sharpeningValue: Float,
+        sharpeningValue: Float?,
         noiseReductionValue: Float,
         chromaNoiseReductionValue: Float,
         photoQuality: Int = 95,
@@ -2075,7 +2080,7 @@ object GalleryManager {
                 } else {
                     metadata
                 }
-                val bitmapSharpeningValue = if (isRawPhoto) 0f else sharpeningValue
+                val bitmapSharpeningValue = if (isRawPhoto) 0f else sharpeningValue ?: 0f
                 var gainmapResult: GainmapResult? = preparedGainmapResult
                 if (preparedGainmapResult == null) {
                     val gainmapElapsed = measureTimeMillis {
@@ -3044,6 +3049,12 @@ object GalleryManager {
             val rawNoiseReduction = resolveNoiseReduction(updatedMetadata, noiseReductionValue)
             val rawChromaNoiseReduction = updatedMetadata.chromaNoiseReduction
                 ?: ChromaDenoiseDefaults.forRawCapture(chromaNoiseReductionValue)
+            val captureImagingTuning = imagingTuningJson?.let { json ->
+                runCatching { RawTuningImagingCodec.parse(json) }.getOrElse { error ->
+                    PLog.w(TAG, "Failed to read the capture imaging tuning", error)
+                    null
+                }
+            }
             val sourceRawMetadata = RawMetadata.create(
                 width = sourceRawWidth,
                 height = sourceRawHeight,
@@ -3055,6 +3066,7 @@ object GalleryManager {
                 useDynamicWhiteLevel = useDynamicWhiteLevel,
             ).let(physicalRawCrop::rebase).copy(
                 exposureCompensation = captureExposureCompensationEv,
+                photonImagingTuning = captureImagingTuning,
             )
             val rawBuffer = image.use {
                 RawProcessor.copyRawSensorImageToContiguousBuffer(
@@ -3099,6 +3111,7 @@ object GalleryManager {
                 options = profileOptions,
                 defaultCrop = processingRawBounds,
                 physicalRawCrop = physicalRawCrop,
+                imagingTuning = captureImagingTuning,
             ) ?: return@withContext
             preparedDemosaicSourceToRelease = preparedProfile.gpuDemosaicedRawSource
             updatedMetadata = updatedMetadata.copy(
@@ -4192,6 +4205,75 @@ object GalleryManager {
                 1f
             }
             val applyRawLensShading = resolveRawLensShadingCorrectionEnabled(context, metadata)
+            val captureExposureMode = RawAdaptiveExposureMode.resolve(
+                usePhotonHdr = metadata.rawToneMappingParameters.usePhotonHdr,
+                useQualcommAdrc = metadata.rawToneMappingParameters.useQualcommAdrc,
+            )
+            var selectedCaptureCfaMeter: RawCaptureCfaMeter? = null
+            val prepareBaseFrame: ((RawStackFrame) -> Boolean)? = if (
+                captureExposureMode.generatesProfileGainTableMap &&
+                    stackCfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_QUAD_8X8_BGGR
+            ) {
+                val meteringBounds = Rect(captureProcessingBounds).apply {
+                    offset(physicalRawCrop.sourceBounds.left, physicalRawCrop.sourceBounds.top)
+                }
+                val meteringCrop = physicalRawCrop.withSourceBounds(meteringBounds)
+                val prepare: (RawStackFrame) -> Boolean = prepare@{ frame ->
+                    val baseCaptureResult = frame.captureResult ?: captureResult.takeIf {
+                        frame.frameNumber < 0 || it.frameNumber == frame.frameNumber
+                    } ?: return@prepare false
+                    val image = frame.image
+                    val plane = image.planes.singleOrNull() ?: return@prepare false
+                    val pixelStride = plane.pixelStride
+                    if (pixelStride <= 0 || pixelStride % Short.SIZE_BYTES != 0 ||
+                        plane.rowStride % Short.SIZE_BYTES != 0
+                    ) {
+                        return@prepare false
+                    }
+                    val frameMetadata = RawMetadata.create(
+                        width = image.width,
+                        height = image.height,
+                        characteristics = frame.captureCharacteristics ?: characteristics,
+                        captureResult = baseCaptureResult,
+                        userExposureBias = exposureBias,
+                        captureExposureCompensationEv = captureExposureCompensationEv,
+                        colorSpace = RawColorSpace.ProPhoto,
+                        sourceFormat = image.sourceFormat,
+                        useDynamicWhiteLevel = useDynamicWhiteLevel,
+                        includeLensShadingMap = applyRawLensShading,
+                    ).let(meteringCrop::rebase)
+                    val meteringMetadata = frameMetadata.copy(
+                        cfaPattern = stackCfaPattern,
+                        photonImagingTuning = imagingTuning,
+                        blackLevel = RawProcessor.resolveBlackLevelForMode(
+                            frameMetadata.blackLevel, metadata.rawBlackLevelMode, metadata.rawCustomBlackLevel,
+                        ),
+                        whiteLevel = RawProcessor.resolveWhiteLevelForMode(
+                            frameMetadata.whiteLevel, metadata.rawWhiteLevelMode, metadata.rawCustomWhiteLevel,
+                        ),
+                        iso = frame.sensitivityIso.takeIf { it > 0 } ?: frameMetadata.iso,
+                        shutterSpeed = frame.exposureTimeNs.takeIf { it > 0 } ?: frameMetadata.shutterSpeed,
+                        minimumSensitivityIso = frame.minimumSensitivityIso.takeIf { it > 0 }
+                            ?: frameMetadata.minimumSensitivityIso,
+                    )
+                    val samples = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
+                    samples.rewind()
+                    selectedCaptureCfaMeter = RawFastMomentsCfaMeter.prepare(
+                        samples = samples.asShortBuffer(),
+                        width = image.width,
+                        height = image.height,
+                        sourceBounds = meteringBounds,
+                        metadata = meteringMetadata,
+                        frameNumber = baseCaptureResult.frameNumber,
+                        rowStride = plane.rowStride / Short.SIZE_BYTES,
+                        columnStride = pixelStride / Short.SIZE_BYTES,
+                        cfaOriginX = physicalRawCrop.activeSourceBounds.left,
+                        cfaOriginY = physicalRawCrop.activeSourceBounds.top,
+                    )
+                    selectedCaptureCfaMeter != null
+                }
+                prepare
+            } else null
             val effectiveRawStackFrames = if (rawStackFrames.size == images.size &&
                 rawStackFrames.indices.all { rawStackFrames[it].image === images[it] }
             ) {
@@ -4295,6 +4377,7 @@ object GalleryManager {
                     enableHdrFusion = rawMaxHdrFusionEnabled,
                     mergeMethod = rawMaxMergeMethod,
                     imagingTuning = imagingTuning,
+                    prepareBaseFrame = prepareBaseFrame,
                 )
             }
 
@@ -4302,7 +4385,8 @@ object GalleryManager {
             DngCaptureDiagnostics.put("merge.mergedFrameCount", finalStackResult.mergedFrameCount)
             DngCaptureDiagnostics.put("merge.outputSize", "${finalStackResult.width}x${finalStackResult.height}")
             DngCaptureDiagnostics.put("merge.tuningSnr", finalStackResult.mgcDenoiseTuningSnr)
-            DngCaptureDiagnostics.put("sharpen.referenceSnr", finalStackResult.mgcSharpenTuningSnr)
+            DngCaptureDiagnostics.put("sharpen.tuningSnr", finalStackResult.mgcSharpenTuningSnr)
+            DngCaptureDiagnostics.put("capture.aeBaseFrameNumber", selectedCaptureCfaMeter?.frameNumber)
             DngCaptureDiagnostics.put("merge.readNoise", finalStackResult.mgcDenoiseReadNoise?.contentToString())
             DngCaptureDiagnostics.put("merge.shotNoise", finalStackResult.mgcDenoiseShotNoise?.contentToString())
             gpuSourceToRelease = finalStackResult.gpuLinearRgbSource
@@ -4350,6 +4434,7 @@ object GalleryManager {
                 mgcSharpenTuningSnr = finalStackResult.mgcSharpenTuningSnr,
                 mgcSharpenAttenuationScale =
                     finalStackResult.mgcSharpenAttenuationScale,
+                captureCfaMeter = selectedCaptureCfaMeter,
             )
             val rawMaxDenoiseTuning = mergeOutputMetadata.resolvedPhotonImagingTuning.denoise.rawMax
             val configuredRawMaxLumaStrength = RawDenoiseDefaults.normalize(
@@ -4548,6 +4633,8 @@ object GalleryManager {
                     defaultCrop = dngDefaultCrop,
                     physicalRawCrop = physicalRawCrop,
                     noiseProfile = mergedNoiseProfile,
+                    captureCfaMeter = selectedCaptureCfaMeter,
+                    imagingTuning = imagingTuning,
                 )
                 if (dngProfilePreparation == null) {
                     PLog.e(TAG, "Failed to prepare shared RAW render/DNG profile")
@@ -4567,6 +4654,8 @@ object GalleryManager {
                         photonSensorSizeGroup = photonSensorSizeGroup,
                         imagingTuningJson = imagingTuningJson,
                         sharpenAttenuationScale = finalStackResult.mgcSharpenAttenuationScale,
+                        sharpenUsesFinishSnr = mergeOutputMetadata.resolvedPhotonImagingTuning
+                            .sharpen.v25Nodes != null,
                     ),
                 )
                 val profileElapsedMs = System.currentTimeMillis() - profileStartMs
@@ -6271,20 +6360,22 @@ object GalleryManager {
         }
         val embeddedProfile = embeddedProfiles.asSequence()
             .filterNot { it.isPhotonHdr }
-            .filter { it.profile?.toneCurve?.isValid == true }
+            .filter { it.hasProfileGainTableMap || it.profile?.toneCurve?.isValid == true }
             .sortedBy { it.id != DngEmbeddedProfile.PRIMARY_PROFILE_ID }
             .firstOrNull()
-        // A valid embedded Photon map carries the capture's rendering intent. Restore it on
-        // import, but do not opt other RAWs into HDRNet based on the global capture defaults.
-        val importedToneMappingParameters = globalToneMappingParameters
-            .withPhotonHdr(embeddedPhotonProfile != null)
-            .let {
-                if (embeddedProfile != null) {
-                    it.withProfileToneMapMode(RawProfileToneMapMode.Profile)
-                } else {
-                    it
-                }
-            }
+        val importedAdaptiveToneMapping = when {
+            embeddedPhotonProfile != null -> globalToneMappingParameters.withPhotonHdr(true)
+            // Keep the camera's local tone map together with its profile curve and exposure.
+            // A global ADRC setting would otherwise rebuild the map when the DNG is opened.
+            embeddedProfile?.hasProfileGainTableMap == true ->
+                globalToneMappingParameters.withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF)
+            else -> globalToneMappingParameters.withPhotonHdr(false)
+        }
+        val importedToneMappingParameters = if (embeddedProfile != null) {
+            importedAdaptiveToneMapping.withProfileToneMapMode(RawProfileToneMapMode.Profile)
+        } else {
+            importedAdaptiveToneMapping
+        }
         PLog.d(
             TAG,
             "Applying RAW tone defaults to imported RAW: " +
@@ -6292,6 +6383,7 @@ object GalleryManager {
                 "embeddedProfile=${embeddedProfile?.profileName ?: "none"} " +
                 "embeddedPhotonPgtm=${embeddedPhotonProfile?.id ?: "none"} " +
                 "photonHdr=${importedToneMappingParameters.usePhotonHdr} " +
+                "qualcommAdrc=${importedToneMappingParameters.useQualcommAdrc} " +
                 "dng=$isDng activation=${when {
                     embeddedPhotonProfile != null -> "embedded-photon-pgtm"
                     embeddedProfile != null -> "embedded-profile"

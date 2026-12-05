@@ -16,6 +16,7 @@ import com.hinnka.mycamera.camera.MeteringMode
 import com.hinnka.mycamera.camera.PreviewRawFrame
 import com.hinnka.mycamera.camera.PreviewRawFrameChannel
 import com.hinnka.mycamera.camera.PreviewYuvFrameChannel
+import com.hinnka.mycamera.processor.PhotonExposureMeteringTuning
 import com.hinnka.mycamera.stabilization.DEFAULT_VIDEO_STABILIZATION_LOOKAHEAD
 import com.hinnka.mycamera.stabilization.RealtimeStabilizationCoordinator
 import com.hinnka.mycamera.stabilization.StabilizationImageReader
@@ -283,7 +284,11 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     private var lastDevelopedRawTexture = 0
     private var rawStabilizationActive = false
 
-    private data class AdaptivePreviewSelection(val mode: RawAdaptiveExposureMode, val maxHdrRatio: Float)
+    private data class AdaptivePreviewSelection(
+        val mode: RawAdaptiveExposureMode,
+        val maxHdrRatio: Float,
+        val meteringTuning: PhotonExposureMeteringTuning = PhotonExposureMeteringTuning(),
+    )
 
     @Volatile private var adaptivePreviewSelection = AdaptivePreviewSelection(
         RawAdaptiveExposureMode.DEFAULT, RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
@@ -1694,6 +1699,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             streamId = input.sessionGeneration,
             cameraId = input.cameraId,
             maxHdrRatio = selection.maxHdrRatio,
+            meteringPlan = metadata.exposureMetering.inSamplingArea(source.crop.samplingArea)
+                .resolve(source.crop.width, source.crop.height, selection.meteringTuning),
         )
         val gainRevision = if (adaptedTexture != 0) adaptivePreview.outputRevision else 0L
         val texture = if (lastDevelopedRawInput === prepared && lastDevelopedRawGainRevision == gainRevision) {
@@ -1767,8 +1774,12 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         channel?.onFrameAvailable = previewRawFrameAvailable
     }
 
-    fun setAdaptivePreviewMode(mode: RawAdaptiveExposureMode, maxHdrRatio: Float) {
-        adaptivePreviewSelection = AdaptivePreviewSelection(mode, maxHdrRatio)
+    fun setAdaptivePreviewMode(
+        mode: RawAdaptiveExposureMode,
+        maxHdrRatio: Float,
+        meteringTuning: PhotonExposureMeteringTuning,
+    ) {
+        adaptivePreviewSelection = AdaptivePreviewSelection(mode, maxHdrRatio, meteringTuning)
     }
 
     /** Converts a viewfinder YUV frame and makes it the camera texture. Always closes [frame]. */

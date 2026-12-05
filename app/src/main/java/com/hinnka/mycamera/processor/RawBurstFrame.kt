@@ -1,5 +1,7 @@
 package com.hinnka.mycamera.processor
 
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.CameraCharacteristics
 import com.hinnka.mycamera.camera.GyroExposureWindow
 import com.hinnka.mycamera.model.SafeImage
 
@@ -74,4 +76,7 @@ data class RawStackFrame(
     val role: RawBurstFrameRole = RawBurstFrameRole.NORMAL,
     val preAlignmentToReference: RawFramePreAlignment? = null,
     val fromRawZsl: Boolean = false,
+    /** Frame-matched color, lens shading and AE regions, consumed before this image is released. */
+    val captureResult: CaptureResult? = null,
+    val captureCharacteristics: CameraCharacteristics? = null,
 )

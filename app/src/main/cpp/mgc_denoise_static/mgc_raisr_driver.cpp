@@ -17,6 +17,7 @@
 // See docs/research/raisr-performance-original-parity.md for numeric evidence.
 
 #include <android/log.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -80,8 +81,9 @@ constexpr int32_t kRefineBaselineOffset = 3;
 // and hands it to the DOG wrapper, which truncates it to int32.  The second
 // strength stays 0, so the wrapper passes (baseline 3, strength_high 0,
 // strength_mid (int)strength).
-constexpr float kRefineStrengthBase = 15.0f;
 constexpr float kRefineStrengthRateOffset = 2.0f;
+// DOG's signed 16-bit lanes accumulate (strength + 8) * a - strength * b for U8 samples.
+constexpr float kMaxRefineStrength = 120.0f;
 constexpr int16_t kDebugOutputSelect = 0;
 
 // RaisrUpsample copies {0.7, 1, 3, -0.25} from 0x6BE390 into params+0xC.
@@ -193,12 +195,13 @@ int RefineLuma(std::vector<uint8_t>& raisr, std::vector<uint8_t>& fallback,
 
 // Runs the whole RAISR chain on one band of float RGBA input. Only the requested
 // core is emitted, in tightly packed 2x RGBA8, with no intermediate float output.
-// Exposed with C linkage so the on-device probe can drive it without the app.
-extern "C" int photon_mgc_raisr_upscale_rgba8(const float* input, int width, int height,
-    uint8_t* output, int core_left, int core_top, int core_width, int core_height,
-    float resample_rate) try {
+int photon_raisr::UpscaleRgba8(const float* input, int width, int height, uint8_t* output,
+                             int core_left, int core_top, int core_width, int core_height,
+                             float resample_rate, UpscaleTuning tuning) try {
     if (input == nullptr || output == nullptr || width <= 0 || height <= 0 ||
         !std::isfinite(resample_rate) || resample_rate <= 0.0f ||
+        !(tuning.refine_strength_at_2x >= 0.0f && tuning.refine_strength_at_2x <= kMaxRefineStrength) ||
+        !(tuning.polysharp_max_strength >= 0.0f && tuning.polysharp_max_strength <= 1.0f) ||
         core_left < 0 || core_top < 0 || core_width <= 0 || core_height <= 0 ||
         core_left + core_width > width || core_top + core_height > height) {
         return -1;
@@ -332,8 +335,9 @@ extern "C" int photon_mgc_raisr_upscale_rgba8(const float* input, int width, int
             return result;
         }
     }
-    const float refine_strength =
-        (resample_rate - kRefineStrengthRateOffset) * 55.0f / 6.0f + kRefineStrengthBase;
+    const float refine_strength = std::min(
+        (resample_rate - kRefineStrengthRateOffset) * 55.0f / 6.0f + tuning.refine_strength_at_2x,
+        kMaxRefineStrength);
     const int refine_status = RefineLuma(raisr, fallback, out_width, out_height,
                                          RefineParams{refine_strength}, luma);
     if (refine_status != 0) {
@@ -345,7 +349,8 @@ extern "C" int photon_mgc_raisr_upscale_rgba8(const float* input, int width, int
     // resample rate reaches 0.38 (0x355F940..0x355F99C), with
     //     s = -0.7 / resample_rate + 0.699285.
     // The original additionally applies an external device-tuning cap.
-    const float polysharp_strength = -0.7f / resample_rate + 0.699285f;
+    const float polysharp_strength =
+        std::min(-0.7f / resample_rate + 0.699285f, tuning.polysharp_max_strength);
     if (polysharp_strength >= 0.38f) {
         std::vector<uint8_t> polished(size_t(out_width) * out_height);
         const int status = photon_mgc_polysharp_sharpen(luma.data(), out_width, out_height,
@@ -387,6 +392,14 @@ extern "C" int photon_mgc_raisr_upscale_rgba8(const float* input, int width, int
     // failure crosses the C/JNI boundary and let the caller discard the output.
     __android_log_print(ANDROID_LOG_ERROR, kTag, "unable to allocate RAISR intermediate planes");
     return -2;
+}
+
+// Keep the original C entry point for the independent probes using stock tuning.
+extern "C" int photon_mgc_raisr_upscale_rgba8(const float* input, int width, int height,
+    uint8_t* output, int core_left, int core_top, int core_width, int core_height,
+    float resample_rate) {
+    return photon_raisr::UpscaleRgba8(input, width, height, output, core_left, core_top,
+                                      core_width, core_height, resample_rate, {});
 }
 
 // Float output adapter used by the independent full-frame/banding probes.

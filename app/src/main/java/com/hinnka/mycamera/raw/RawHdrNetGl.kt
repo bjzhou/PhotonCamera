@@ -42,6 +42,8 @@ internal class RawHdrNetGl {
         profileAlphaHasPeak: Boolean = false,
         boxedSourceWidth: Int = width,
         boxedSourceHeight: Int = height,
+        meteringPlan: RawExposureMeteringPlan? = null,
+        captureCfaMeter: RawCaptureCfaMeter? = null,
     ): Prepared? {
         if (profileTexture == 0 || width <= 0 || height <= 0 ||
             (profileAlphaHasPeak && (width != INPUT_WIDTH || height != INPUT_HEIGHT))
@@ -54,10 +56,20 @@ internal class RawHdrNetGl {
             uploadOverride(exposureOverride.first, exposureOverride.second)
         } else {
             val solver = exposure ?: RawHdrNetExposureGl(context.applicationContext).also { exposure = it }
-            solver.prepare(
-                profileTexture, width, height, profileToLinearSrgb, metadata, maxHdrRatio,
-                boxedSourceWidth = boxedSourceWidth, boxedSourceHeight = boxedSourceHeight,
-            )
+            if (captureCfaMeter != null) {
+                val plan = meteringPlan ?: captureCfaMeter.metadata.exposureMetering.resolve(
+                    captureCfaMeter.width, captureCfaMeter.height, metadata.resolvedPhotonImagingTuning.exposureMetering,
+                )
+                solver.prepareCaptureCfa(captureCfaMeter, metadata, maxHdrRatio, plan)
+            } else {
+                solver.prepare(
+                    profileTexture, width, height, profileToLinearSrgb, metadata, maxHdrRatio,
+                    boxedSourceWidth = boxedSourceWidth, boxedSourceHeight = boxedSourceHeight,
+                    meteringPlan = meteringPlan ?: metadata.exposureMetering.resolve(
+                        boxedSourceWidth, boxedSourceHeight, metadata.resolvedPhotonImagingTuning.exposureMetering,
+                    ),
+                )
+            }
         }
         if (exposureTexture == 0) return null
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)

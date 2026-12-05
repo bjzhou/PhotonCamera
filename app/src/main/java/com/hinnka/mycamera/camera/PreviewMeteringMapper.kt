@@ -43,6 +43,7 @@ internal data class PreviewMeteringMapping(
     val centerX: Int,
     val centerY: Int,
     val visibleRegion: CameraCoordinateRect,
+    val activeArray: CameraCoordinateRect,
 )
 
 /**
@@ -97,6 +98,7 @@ internal object PreviewMeteringMapper {
                 length = visibleRegion.height,
             ),
             visibleRegion = visibleRegion,
+            activeArray = activeArray,
         )
     }
 

@@ -167,17 +167,7 @@ internal class RawPreviewDemosaicGl {
                 previewHeight, useShading,
             )
             checkGl("demosaic")
-            val faceSamplingArea = if (frame.rawBlackBorderCrop != null && metadata.faceRects.isNotEmpty()) {
-                val active = crop.activeSourceBounds
-                PhotonPgtmSamplingArea(
-                    originH = (source.left - active.left).toDouble() / active.width(),
-                    originV = (source.top - active.top).toDouble() / active.height(),
-                    extentH = crop.width.toDouble() / active.width(),
-                    extentV = crop.height.toDouble() / active.height(),
-                )
-            } else {
-                null
-            }
+            val faceSamplingArea = crop.samplingArea.takeIf { metadata.faceRects.isNotEmpty() }
             return Frame(output.id, previewWidth, previewHeight, metadata, crop, faceSamplingArea)
         } catch (error: IllegalStateException) {
             PLog.w(TAG, "RAW preview frame unavailable: ${error.message}")

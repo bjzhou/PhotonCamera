@@ -5,6 +5,7 @@ import com.hinnka.mycamera.raw.DngBaselineExposure
 import com.hinnka.mycamera.raw.DngQualcommAdrcPgtm
 import com.hinnka.mycamera.raw.PhotonPgtmSamplingArea
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
+import com.hinnka.mycamera.raw.RawExposureMeteringPlan
 import com.hinnka.mycamera.raw.RawForwardPreviewEngineGl
 import com.hinnka.mycamera.raw.RawHdrNetExposureGl
 import com.hinnka.mycamera.raw.RawHdrNetGl
@@ -30,6 +31,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
     private var stream: Stream? = null
     private var renderedTimestampNs = 0L
     private var renderedFrame: RawForwardPreviewEngineGl.PreparedFrame? = null
+    private var renderedMeteringPlan: RawExposureMeteringPlan? = null
     private var renderedTexture = 0
 
     var outputRevision = 0L
@@ -47,6 +49,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
         streamId: Long,
         cameraId: String,
         maxHdrRatio: Float,
+        meteringPlan: RawExposureMeteringPlan,
     ): Int {
         if (mode == RawAdaptiveExposureMode.OFF) {
             clearStream()
@@ -58,13 +61,16 @@ internal class RawAdaptivePreviewGl(context: Context) {
             clearStream()
             stream = current
         }
-        if (timestampNs == renderedTimestampNs && renderedFrame === frame) return renderedTexture
+        if (timestampNs == renderedTimestampNs && renderedFrame === frame && renderedMeteringPlan == meteringPlan) {
+            return renderedTexture
+        }
 
         val rendererBaselineGain = DngBaselineExposure.exactGain(frame.rendererBaselineExposureEv)
         val output = if (mode.usesQualcommAdrc) {
             val sourceBaselineGain = DngBaselineExposure.exactGain(metadata.baselineExposure)
             val exposureTexture = adrcExposure.prepare(
                 frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
+                meteringPlan = meteringPlan,
             )
             if (exposureTexture == 0) return 0
             val faceRects = faceSamplingArea?.let {
@@ -83,12 +89,14 @@ internal class RawAdaptivePreviewGl(context: Context) {
         } else {
             val solution = hdrNet.prepare(
                 context, frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
+                meteringPlan = meteringPlan,
             ) ?: return 0
             hdrNet.render(solution, frame.textureId, width, height, rendererBaselineGain)
         }
         if (output == 0) return 0
         renderedTimestampNs = timestampNs
         renderedFrame = frame
+        renderedMeteringPlan = meteringPlan
         renderedTexture = output
         outputRevision++
         return output
@@ -98,6 +106,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
         stream = null
         renderedTimestampNs = 0L
         renderedFrame = null
+        renderedMeteringPlan = null
         renderedTexture = 0
     }
 

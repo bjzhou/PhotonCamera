@@ -39,6 +39,7 @@ import com.hinnka.mycamera.processor.GpuStackCompletionTimeline
 import com.hinnka.mycamera.processor.PhotonStackDenoiseNoiseSource
 import com.hinnka.mycamera.processor.RawStackResult
 import com.hinnka.mycamera.processor.RawStackRuntimeDebug
+import com.hinnka.mycamera.processor.samplePhotonResampleCurve
 import com.hinnka.mycamera.utils.DngCaptureDiagnostics
 import com.hinnka.mycamera.utils.DirectBufferPixelPacker
 import com.hinnka.mycamera.utils.LargeDirectBuffer
@@ -243,6 +244,7 @@ class RawDemosaicProcessor {
             profileGainTableMap = baseMetadata?.profileGainTableMap,
             sceneHasFace = baseMetadata?.sceneHasFace ?: false,
             faceRects = baseMetadata?.faceRects ?: emptyList(),
+            exposureMetering = baseMetadata?.exposureMetering ?: RawExposureMeteringContext(),
             photonSensorSizeGroup = baseMetadata?.photonSensorSizeGroup,
             photonImagingTuning = baseMetadata?.photonImagingTuning,
         )
@@ -2006,6 +2008,40 @@ class RawDemosaicProcessor {
     ): RawDngCaptureProfileResult? = withContext(glDispatcher) {
         var preparedResult: RawDngCaptureProfileResult? = null
         try {
+            val captureMetadata = input.metadata
+            val singleCfa = generatePhotonPgtm && captureMetadata.captureCfaMeter == null &&
+                input.samplesPerPixel == 1 &&
+                captureMetadata.cfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_QUAD_8X8_BGGR
+            val captureCfaMeter = if (singleCfa) {
+                val requested = statsBounds ?: calculateOutputSourceBounds(
+                    input.width, input.height, aspectRatio, cropRegion, captureMetadata.defaultCrop,
+                )
+                val phasePeriod = RawCfaCorrection.expandedBayerBlockSize(captureMetadata.cfaPattern) * 2
+                val bounds = RawDefaultCropOverride.alignToBayerPhase(
+                    requested, input.width, input.height, phasePeriod = phasePeriod,
+                )
+                    ?: return@withContext null
+                val source = input.rawData?.duplicate()?.order(ByteOrder.nativeOrder())?.asShortBuffer()
+                    ?: return@withContext null
+                val metadataForMeter = if (applyLensShadingCorrection) captureMetadata
+                    else captureMetadata.copy(lensShadingMap = null)
+                val croppedMetadata = RawPhysicalCrop(
+                    sourceBounds = bounds,
+                    sourceWidth = input.width,
+                    sourceHeight = input.height,
+                    activeSourceBounds = Rect(0, 0, input.width, input.height),
+                    sensorOriginX = bounds.left,
+                    sensorOriginY = bounds.top,
+                    activeSensorWidth = input.width,
+                    activeSensorHeight = input.height,
+                ).rebase(metadataForMeter)
+                RawFastMomentsCfaMeter.prepare(
+                    source, input.width, input.height, bounds, croppedMetadata,
+                    frameNumber = input.captureFrameNumber, rowStride = input.rowStride / Short.SIZE_BYTES,
+                ) ?: return@withContext null
+            } else {
+                captureMetadata.captureCfaMeter
+            }
             processInternal(
                 context = context,
                 rawData = input.rawData,
@@ -2014,7 +2050,7 @@ class RawDemosaicProcessor {
                 rowStride = input.rowStride,
                 samplesPerPixel = input.samplesPerPixel,
                 gpuLinearRgbSource = input.gpuLinearRgbSource,
-                metadata = input.metadata.copy(profileGainTableMap = null),
+                metadata = captureMetadata.copy(profileGainTableMap = null, captureCfaMeter = captureCfaMeter),
                 aspectRatio = aspectRatio,
                 cropRegion = cropRegion,
                 rotation = rotation,
@@ -2631,18 +2667,23 @@ class RawDemosaicProcessor {
         val engineColorTemperature = engineWhitePointXy?.let(DngSdkColorSpec::colorTemperatureForXy)
         if (mgcTuningSnr != null) {
             actualMetadata = actualMetadata?.let { source ->
-                source.copy(
-                    mgcSharpenTuningSnr = mgcTuningSnr.sharpen ?: source.mgcSharpenTuningSnr,
+                val restored = source.copy(
                     mgcDenoiseTuningSnr = mgcTuningSnr.denoise ?: source.mgcDenoiseTuningSnr,
                     photonSensorSizeGroup = mgcTuningSnr.photonSensorSizeGroup ?: source.photonSensorSizeGroup,
-                    mgcSharpenAttenuationScale =
-                        source.mgcSharpenAttenuationScale ?: mgcTuningSnr.sharpenAttenuationScale,
                     photonImagingTuning = source.photonImagingTuning
                         ?: mgcTuningSnr.imagingTuningJson?.let { json ->
                             runCatching { RawTuningImagingCodec.parse(json) }
                                 .onFailure { error -> PLog.w(TAG, "Invalid saved RAW imaging tuning", error) }
                                 .getOrNull()
                         },
+                )
+                val usesFinishSnr = restored.resolvedPhotonImagingTuning.sharpen.v25Nodes != null
+                restored.copy(
+                    mgcSharpenTuningSnr = mgcTuningSnr.sharpen
+                        ?.takeIf { mgcTuningSnr.sharpenUsesFinishSnr == usesFinishSnr }
+                        ?: source.mgcSharpenTuningSnr,
+                    mgcSharpenAttenuationScale =
+                        source.mgcSharpenAttenuationScale ?: mgcTuningSnr.sharpenAttenuationScale,
                 )
             }
             PLog.i(
@@ -2652,6 +2693,13 @@ class RawDemosaicProcessor {
             )
         }
         if (dngFile != null) onMetadata?.invoke(requireNotNull(actualMetadata))
+
+        // A selected denoise profile may override the embedded coefficients. Preserve the DNG's
+        // own noise model for the V25 sharpening coordinate before applying that selection.
+        val embeddedSharpenNoise = actualMetadata?.takeIf {
+            dngFile != null && it.noiseProfileLayout == RawNoiseProfileLayout.DNG_RGB &&
+                it.mgcSharpenTuningSnr == null && it.resolvedPhotonImagingTuning.sharpen.v25Nodes != null
+        }?.let(MgcFullResolutionDenoise::resolveCanonicalBayerNoise)
 
         // A merged capture (marked by its group or tuning SNRs) stores the merge output noise
         // model in its DNG, already reduced by sum(w^2)/sum(w)^2 and built from the profile
@@ -2677,6 +2725,7 @@ class RawDemosaicProcessor {
                 rawData = actualRawData,
                 rowStride = actualRowStride,
                 samplesPerPixel = actualSamplesPerPixel,
+                embeddedSharpenNoise = embeddedSharpenNoise,
             )
         }
 
@@ -2859,13 +2908,15 @@ class RawDemosaicProcessor {
             referenceWidth = physicalOutputBounds?.width() ?: outputSourceBounds.width(),
             referenceHeight = physicalOutputBounds?.height() ?: outputSourceBounds.height(),
             upscaleMode = rawOutputUpscaleMode,
+            superResolutionTuning = actualMetadata.resolvedPhotonImagingTuning.superResolution,
         )
         PLog.i(
             TAG,
             "RAW_OUTPUT_RESAMPLING source=${outputSourceBounds.width()}x${outputSourceBounds.height()} " +
                 "physicalSize=$rawPhysicalOutputSize scale=$rawOutputScale " +
                 "output=${outputGeometry.width}x${outputGeometry.height} " +
-                "lanczos=${outputGeometry.resample} " +
+                "lanczos=${outputGeometry.resample && !outputGeometry.raisrUpsample} " +
+                "lanczosSharpen=${outputGeometry.lanczosSharpenStrength} " +
                 "upscale=${rawOutputUpscaleMode.name} raisr=${outputGeometry.raisrUpsample}",
         )
         val rawOutputBounds = outputSourceBounds.toOutputBounds(actualRotation)
@@ -2948,7 +2999,7 @@ class RawDemosaicProcessor {
                 ),
                 rotation = actualRotation,
                 coreEdgePx = (tileCoreEdge / restoredOutputScale).toInt(),
-                supportPx = tileSupport + if (outputGeometry.resample) 3 else 0,
+                supportPx = tileSupport + outputGeometry.resampleSupport,
                 cfaPeriod = RawCfaCorrection.repeatPatternDim(actualMetadata.cfaPattern)[0],
                 processingPeriod = if (usesGuidedToneUpsample(outputGeometry, colorEngine, spektrafilmLut)) {
                     outputGeometry.mgcFinishResolution.processingPeriod
@@ -3439,6 +3490,7 @@ class RawDemosaicProcessor {
                             linearRgbTextureHeight = demosaicHeight,
                             metadata = actualMetadata.copy(profileGainTableMap = null),
                             statsBounds = processingBounds,
+                            captureCfaMeter = actualMetadata.captureCfaMeter,
                             rendererBaselineExposureEv = initialBaselineExposureEv +
                                 dcpBaselineExposureOffsetEv,
                             hdrNetMaxRatio = captureHdrNetMaxRatio,
@@ -3457,6 +3509,7 @@ class RawDemosaicProcessor {
                             linearRgbTextureHeight = demosaicHeight,
                             metadata = actualMetadata.copy(profileGainTableMap = null),
                             statsBounds = processingBounds,
+                            captureCfaMeter = actualMetadata.captureCfaMeter,
                             rendererBaselineExposureEv = initialBaselineExposureEv +
                                 dcpBaselineExposureOffsetEv,
                             hdrNetMaxRatio = captureHdrNetMaxRatio,
@@ -3959,6 +4012,7 @@ class RawDemosaicProcessor {
             val sharpenStart = System.currentTimeMillis()
             renderFinalSharpenPass(
                 actualMetadata, sharpeningValue, combinedOutput.encodedTextureId,
+                outputGeometry.mgcFinishResolution,
                 borrowedGpuSource?.stackCompletionTimeline,
             )
             PLog.d(TAG, "Sharpen Pass took: ${System.currentTimeMillis() - sharpenStart}ms")
@@ -4041,7 +4095,7 @@ class RawDemosaicProcessor {
                 val upscaled = nativeBitmap?.let {
                     val raisrStartNs = System.nanoTime()
                     try {
-                        mgcRaisrUpscale.upscale(it, raisrResampleRate)
+                        mgcRaisrUpscale.upscale(it, raisrResampleRate, outputGeometry.superResolutionTuning)
                     } finally {
                         raisrUpscaleNs += System.nanoTime() - raisrStartNs
                         it.recycle()
@@ -4583,6 +4637,8 @@ class RawDemosaicProcessor {
                     metadata = config.metadata.copy(width = workWidth, height = workHeight),
                     sharpeningValue = config.sharpeningValue,
                     inputTextureId = combinedOutput.encodedTextureId,
+                    finishResolution = config.outputGeometry.mgcFinishResolution,
+                    traceFinish = tile.index == 0,
                 )
                 if (config.includeHdrReference) {
                     setupHdrReferenceFramebuffer(workWidth, workHeight)
@@ -4711,6 +4767,7 @@ class RawDemosaicProcessor {
                             coreWidth = localSourceCore.width(),
                             coreHeight = localSourceCore.height(),
                             resampleRate = raisrResampleRate,
+                            tuning = config.outputGeometry.superResolutionTuning,
                         )
                     }
                     val nativeTile = upscaledTile
@@ -4997,6 +5054,7 @@ class RawDemosaicProcessor {
         hdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
         hdrNetExposureOverride: Pair<Float, Float>? = null,
         warpRectilinear: FloatArray? = null,
+        captureCfaMeter: RawCaptureCfaMeter? = null,
     ): DngPhotonProfileGainTableAlgorithm.Output? {
         return profileGainTableAlgorithm.execute(
             DngPhotonProfileGainTableAlgorithm.Input(
@@ -5012,6 +5070,7 @@ class RawDemosaicProcessor {
                 rendererBaselineExposureEv = rendererBaselineExposureEv,
                 hdrNetMaxRatio = hdrNetMaxRatio,
                 hdrNetExposureOverride = hdrNetExposureOverride,
+                captureCfaMeter = captureCfaMeter,
                 colorCorrectionMatrix = colorCorrectionMatrix,
                 warpRectilinear = warpRectilinear,
                 installProfileGainTableTexture = ::installProfileGainTableTexture,
@@ -7505,6 +7564,7 @@ class RawDemosaicProcessor {
         rawData: ByteBuffer?,
         rowStride: Int,
         samplesPerPixel: Int,
+        embeddedSharpenNoise: MgcFullResolutionDenoise.CanonicalBayerNoise?,
     ): RawMetadata {
         // CFA and LinearRaw sources alike: the pixels' own noise model (Camera2 single frame, or
         // a merged DNG's output model) evaluated at the measured green signal.
@@ -7534,28 +7594,29 @@ class RawDemosaicProcessor {
         val read = noiseModel?.read ?: FloatArray(4)
         val greenShot = 0.5f * (shot[1] + shot[2])
         val greenRead = 0.5f * (read[1] + read[2])
-        val variance = greenShot * signal + greenRead
-        check(variance.isFinite() && signal.isFinite() && signal >= 0f)
-        // V25 returns zero when modeled variance is not positive; curve lookup
-        // then uses its first SNR node. Missing noise data does not change geometry.
-        val snr = if (variance > 0f) {
-            signal / sqrt(variance)
-        } else {
-            0f
+        fun signalToNoise(shot: Float, read: Float): Float {
+            val variance = shot * signal + read
+            check(variance.isFinite() && signal.isFinite() && signal >= 0f)
+            return (if (variance > 0f) signal / sqrt(variance) else 0f).also {
+                check(it.isFinite() && it >= 0f)
+            }
         }
-        check(snr.isFinite() && snr >= 0f)
+        val snr = signalToNoise(greenShot, greenRead)
+        val sharpenSnr = embeddedSharpenNoise?.let {
+            signalToNoise(0.5f * (it.shot[1] + it.shot[2]), 0.5f * (it.read[1] + it.read[2]))
+        } ?: snr
         PLog.i(
             TAG,
-                "MGC RAW render tuning signal=$signal snr=$snr " +
+                "MGC RAW render tuning signal=$signal denoiseSnr=$snr sharpenSnr=$sharpenSnr " +
                     "greenShot=$greenShot greenRead=$greenRead " +
                     "noiseModel=${if (noiseModel == null) "NONE" else noiseProfileLayout.name} " +
                     "singleFrameDenoise=$needsSingleFrameDenoiseSnr " +
-                    "sharpen=$needsSharpenSnr " +
+                    "sharpen=$needsSharpenSnr embeddedSharpenNoise=${embeddedSharpenNoise != null} " +
                     "signalSource=${if (measuredSignal != null) "NATIVE_OMP" else "MGC_MISSING_MEAN"} " +
                     "signalMs=$signalElapsedMs",
         )
         return copy(
-            mgcSharpenTuningSnr = if (needsSharpenSnr) snr else mgcSharpenTuningSnr,
+            mgcSharpenTuningSnr = if (needsSharpenSnr) sharpenSnr else mgcSharpenTuningSnr,
             // V25 EstimateSnr uses the 0.18 mean when the source has no CPU pixels to measure.
             mgcDenoiseTuningSnr = if (needsSingleFrameDenoiseSnr && snr > 0f) {
                 snr
@@ -7612,21 +7673,47 @@ class RawDemosaicProcessor {
         metadata: RawMetadata,
         sharpeningValue: Float,
         inputTextureId: Int,
+        finishResolution: MgcFinishResolution,
         stackCompletionTimeline: GpuStackCompletionTimeline? = null,
+        traceFinish: Boolean = true,
     ) {
-        val curveStrength = RawSharpeningDefaults.normalize(sharpeningValue)
         val sharpenTuning = metadata.resolvedPhotonImagingTuning.sharpen
-        if (curveStrength * sharpenTuning.strengthScale == 0f && !mgcSharpen.guided.isPrepared) {
+        val usesFinishSnr = sharpenTuning.v25Nodes != null
+        val resampleScale = finishResolution.resampleScale
+        val finishScale = if (usesFinishSnr) {
+            sharpenTuning.strengthScaleByResample.samplePhotonResampleCurve(resampleScale)
+        } else {
+            1f
+        }
+        val curveStrength = RawSharpeningDefaults.normalize(sharpeningValue) * finishScale
+        val effectiveStrength = curveStrength * sharpenTuning.strengthScale
+        val guided = mgcSharpen.guided.isPrepared
+        val bypass = effectiveStrength == 0f && !guided
+        val haloSuppression = if (usesFinishSnr) {
+            sharpenTuning.haloAttenuation.takeIf { resampleScale <= sharpenTuning.haloMaxResample }
+        } else {
+            metadata.mgcSharpenAttenuationScale ?: 1f
+        }
+        if (traceFinish) {
+            val path = when {
+                guided -> "GUIDED"
+                bypass -> "COPY"
+                else -> "SHARPEN"
+            }
+            val coordinates = if (usesFinishSnr) "FINISH_SNR" else "REFERENCE_SNR"
+            val details = "path=$path coordinates=$coordinates snr=${metadata.mgcSharpenTuningSnr} " +
+                "resample=$resampleScale guideDownsample=${if (guided) finishResolution.downsampleFactor else 1} " +
+                "slider=$sharpeningValue profileScale=${sharpenTuning.strengthScale} " +
+                "finishScale=$finishScale strength=$effectiveStrength halo=$haloSuppression"
+            PLog.i(TAG, "RAW finish sharpen $details")
+            DngCaptureDiagnostics.put("finish.sharpen", details)
+        }
+        if (bypass) {
             renderSharpenPass(metadata, 0f, inputTextureId)
             return
         }
-        val haloSuppression = metadata.mgcSharpenAttenuationScale?.also { attenuation ->
-            check(attenuation.isFinite() && attenuation >= 0f) {
-                "MGC sharpen halo bound is invalid: $attenuation"
-            }
-        } ?: 1f
         val snr = checkNotNull(metadata.mgcSharpenTuningSnr) { "MGC finish tuning was not prepared" }
-        check(snr.isFinite() && snr >= 0f) { "MGC sharpen reference SNR is invalid: $snr" }
+        check(snr.isFinite() && snr >= 0f) { "MGC sharpen tuning SNR is invalid: $snr" }
         check(inputTextureId == combinedTextureId) { "MGC sharpen requires the encoded combined output" }
         stackCompletionTimeline?.awaitPending(
             syncPoint = "RAW_SHARPEN_INPUT", checkGlError = ::checkGlError,
@@ -7639,7 +7726,7 @@ class RawDemosaicProcessor {
             snr = snr,
             curveStrength = curveStrength,
             haloSuppression = haloSuppression,
-            tuning = metadata.resolvedPhotonImagingTuning.sharpen,
+            tuning = sharpenTuning,
         )
     }
 

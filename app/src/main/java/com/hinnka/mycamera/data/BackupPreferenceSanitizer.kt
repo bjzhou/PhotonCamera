@@ -9,6 +9,7 @@ import com.google.gson.JsonParser
 import com.hinnka.mycamera.camera.MultiFrameConfig
 import com.hinnka.mycamera.data.PreferenceKeys as K
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
+import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import java.io.File
 import java.io.FileInputStream
@@ -221,13 +222,17 @@ internal object BackupPreferenceSanitizer {
         val source = sourceValues[key]?.takeIf(Value::hasString)?.let { RawTuningConfiguration.parseStored(it.string) }
         val target = targetValues[key]?.takeIf(Value::hasString)?.let { RawTuningConfiguration.parseStored(it.string) }
         if (source == null && target == null) return 0
-        val portable = source?.common ?: readLegacyPortableRawTuning(sourceValues)
-        val restored = (target ?: readLegacyTargetRawTuning(targetValues)).edit(null) { local ->
+        val portable = (source?.common ?: readLegacyPortableRawTuning(sourceValues))
+            .withLegacyRawOutputSettings(sourceValues)
+        val restored = (target ?: readLegacyTargetRawTuning(targetValues)).edit(null) { common ->
+            val local = common.withLegacyRawOutputSettings(targetValues)
             local.copy(
                 hdrPlusFrameCount = portable.hdrPlusFrameCount ?: local.hdrPlusFrameCount,
                 rawMaxNoiseReduction = portable.rawMaxNoiseReduction ?: local.rawMaxNoiseReduction,
                 rawMaxChromaNoiseReduction = portable.rawMaxChromaNoiseReduction ?: local.rawMaxChromaNoiseReduction,
                 rawMaxSharpening = portable.rawMaxSharpening ?: local.rawMaxSharpening,
+                rawOutputUpscaleMode = portable.rawOutputUpscaleMode ?: local.rawOutputUpscaleMode,
+                rawMaxOutputScale = portable.rawMaxOutputScale ?: local.rawMaxOutputScale,
                 ultraHighResolutionFrameCount = portable.ultraHighResolutionFrameCount ?: local.ultraHighResolutionFrameCount,
                 ultraHighResolutionNoiseReduction = portable.ultraHighResolutionNoiseReduction ?: local.ultraHighResolutionNoiseReduction,
                 ultraHighResolutionChromaNoiseReduction = portable.ultraHighResolutionChromaNoiseReduction
@@ -236,8 +241,19 @@ internal object BackupPreferenceSanitizer {
             )
         }
         restoredBuilder.putPreferences(key, Value.newBuilder().setString(restored.toJson()).build())
+        restoredBuilder.removePreferences(K.RAW_OUTPUT_UPSCALE_MODE.name)
+        restoredBuilder.removePreferences(K.RAW_MAX_OUTPUT_SCALE.name)
+        restoredBuilder.removePreferences(K.LEGACY_RAW_SUPER_RESOLUTION_SCALE.name)
         return if (source != null) 1 else 0
     }
+
+    private fun RawTuningOverride.withLegacyRawOutputSettings(values: Map<String, Value>): RawTuningOverride = copy(
+        rawOutputUpscaleMode = rawOutputUpscaleMode ?: values[K.RAW_OUTPUT_UPSCALE_MODE.name]
+            ?.takeIf(Value::hasString)?.string?.let(RawOutputUpscaleMode::fromName),
+        rawMaxOutputScale = rawMaxOutputScale ?: (values[K.RAW_MAX_OUTPUT_SCALE.name]?.takeIf(Value::hasFloat)
+            ?: values[K.LEGACY_RAW_SUPER_RESOLUTION_SCALE.name]?.takeIf(Value::hasFloat))
+            ?.float?.let(MultiFrameConfig::normalizeOutputScale),
+    )
 
     private fun readLegacyPortableRawTuning(values: Map<String, Value>): RawTuningOverride = RawTuningOverride(
         hdrPlusFrameCount = values[K.HDR_PLUS_FRAME_COUNT.name]?.takeIf(Value::hasInteger)?.integer

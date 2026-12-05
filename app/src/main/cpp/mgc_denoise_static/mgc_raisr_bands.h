@@ -61,6 +61,15 @@ extern "C" int photon_mgc_raisr_upscale_rgba8(const float* input, int width, int
     uint8_t* output, int core_left, int core_top, int core_width, int core_height,
     float resample_rate);
 
+struct UpscaleTuning {
+    float refine_strength_at_2x = 15.0f;
+    float polysharp_max_strength = 1.0f;
+};
+
+int UpscaleRgba8(const float* input, int width, int height, uint8_t* output, int core_left,
+                 int core_top, int core_width, int core_height, float resample_rate,
+                 UpscaleTuning tuning);
+
 // Core rows one band may cover at this width without leaving the budget, never
 // fewer than kMinimumBandCoreRows. At any real frame width the budget is the
 // binding constraint; the floor only takes over past ~21.4k columns, where it
@@ -74,7 +83,7 @@ inline int BandCoreRows(int width) {
 template <typename Source, typename Sink>
 int RunBands(const Source& source, const Sink& sink, int width, int height, int core_left,
              int core_top, int core_width, int core_height, int band_core_rows,
-             float resample_rate) {
+             float resample_rate, UpscaleTuning tuning = {}) {
     if (width <= 0 || height <= 0 || core_width <= 0 || core_height <= 0 || core_left < 0 ||
         core_top < 0 || core_left + core_width > width || core_top + core_height > height) {
         return -1;
@@ -109,8 +118,8 @@ int RunBands(const Source& source, const Sink& sink, int width, int height, int 
             source.Fill(band_top, band_height, band.data());
         });
         const int status = Measure(&Timing::chain, [&] {
-            return photon_mgc_raisr_upscale_rgba8(band.data(), width, band_height,
-                result.data(), core_left, top - band_top, core_width, rows, resample_rate);
+            return UpscaleRgba8(band.data(), width, band_height, result.data(), core_left,
+                top - band_top, core_width, rows, resample_rate, tuning);
         });
         if (status != 0) {
             return status;

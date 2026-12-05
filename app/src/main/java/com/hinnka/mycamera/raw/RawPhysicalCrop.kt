@@ -53,19 +53,34 @@ data class RawPhysicalCrop(
                 activeSourceBounds.height().toFloat(),
         )
 
-    fun rebase(metadata: RawMetadata): RawMetadata = metadata.copy(
-        width = width,
-        height = height,
-        lensShadingMap = cropLensShadingMap(
-            source = metadata.lensShadingMap,
-            mapWidth = metadata.lensShadingMapWidth,
-            mapHeight = metadata.lensShadingMapHeight,
-        ),
-        lensShadingMapGrid = null,
-        afRegions = null,
-        activeArray = outputBounds,
-        defaultCrop = outputBounds,
-    )
+    internal val samplingArea: PhotonPgtmSamplingArea
+        get() = PhotonPgtmSamplingArea(
+            originH = (sourceBounds.left - activeSourceBounds.left).toDouble() / activeSourceBounds.width(),
+            originV = (sourceBounds.top - activeSourceBounds.top).toDouble() / activeSourceBounds.height(),
+            extentH = width.toDouble() / activeSourceBounds.width(),
+            extentV = height.toDouble() / activeSourceBounds.height(),
+        )
+
+    fun rebase(metadata: RawMetadata): RawMetadata {
+        val area = samplingArea
+        val faces = DngQualcommAdrcPgtm.facesInSamplingArea(metadata.faceRects, area)
+        return metadata.copy(
+            width = width,
+            height = height,
+            lensShadingMap = cropLensShadingMap(
+                source = metadata.lensShadingMap,
+                mapWidth = metadata.lensShadingMapWidth,
+                mapHeight = metadata.lensShadingMapHeight,
+            ),
+            lensShadingMapGrid = null,
+            afRegions = null,
+            faceRects = faces,
+            sceneHasFace = faces.isNotEmpty(),
+            exposureMetering = metadata.exposureMetering.inSamplingArea(area),
+            activeArray = outputBounds,
+            defaultCrop = outputBounds,
+        )
+    }
 
     fun cropLensShadingMap(
         source: FloatArray?,

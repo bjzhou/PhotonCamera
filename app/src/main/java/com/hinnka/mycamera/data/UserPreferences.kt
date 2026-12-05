@@ -247,8 +247,9 @@ class UserPreferences internal constructor(
         RawTuningProfileManager.DEFAULT_PROFILE_ID,
     )
     internal var rawTuningConfiguration: RawTuningConfiguration by stored({ p ->
-        p[K.RAW_TUNING_CONFIGURATION]?.let(RawTuningConfiguration::parseStored)
+        val configuration = p[K.RAW_TUNING_CONFIGURATION]?.let(RawTuningConfiguration::parseStored)
             ?: migrateLegacyRawTuning(p)
+        configuration.withLegacyRawOutputTuning(p)
     }) { p, v ->
         val remapped = v.remapLensIds(iszLensIdAliases.legacyIszIdRemaps())
         if (remapped.isEmpty) p.remove(K.RAW_TUNING_CONFIGURATION)
@@ -511,20 +512,13 @@ class UserPreferences internal constructor(
         )
     }) { p, v -> p[K.ML_AE_MAX_HDR_RATIO] = RawSceneExposureMath.normalizeConfiguredMaxHdrRatio(v) }
     /** RAWmax 输出放大算法。RAISR 自带放大倍率，选中时把输出倍率锁定到该倍率。 */
-    var rawOutputUpscaleMode: RawOutputUpscaleMode by stored({ p ->
-        RawOutputUpscaleMode.fromName(p[K.RAW_OUTPUT_UPSCALE_MODE])
-    }) { p, v ->
-        p[K.RAW_OUTPUT_UPSCALE_MODE] = v.name
-        v.pinnedOutputScale?.let { p[K.RAW_MAX_OUTPUT_SCALE] = it }
+    var rawOutputUpscaleMode: RawOutputUpscaleMode by commonRawTuning(RawTuningSettings::rawOutputUpscaleMode) { value ->
+        copy(rawOutputUpscaleMode = value)
     }
     /** RAWmax 输出倍率。 */
-    var rawMaxOutputScale: Float by stored({ p ->
-        rawOutputUpscaleMode.resolveOutputScale(
-            (p[K.RAW_MAX_OUTPUT_SCALE] ?: p[K.LEGACY_RAW_SUPER_RESOLUTION_SCALE])?.let {
-                MultiFrameConfig.normalizeOutputScale(outputScale = it, fallback = MultiFrameConfig.DEFAULT_SUPER_RESOLUTION_SCALE)
-            } ?: MultiFrameConfig.DEFAULT_SUPER_RESOLUTION_SCALE
-        )
-    }) { p, v -> p[K.RAW_MAX_OUTPUT_SCALE] = rawOutputUpscaleMode.resolveOutputScale(v) }
+    var rawMaxOutputScale: Float by commonRawTuning(RawTuningSettings::rawMaxOutputScale) { value ->
+        copy(rawMaxOutputScale = MultiFrameConfig.normalizeOutputScale(value))
+    }
     /** RAW 色彩标定矩阵来源。 */
     var rawColorCalibrationMode: RawColorCalibrationMode by stored({ p ->
         RawColorCalibrationMode.fromName(p[K.RAW_COLOR_CALIBRATION_MODE])
@@ -864,9 +858,18 @@ private fun <T> commonRawTuning(
 internal fun hasLegacyRawTuningKeys(preferences: Preferences): Boolean =
     legacyRawTuningKeys.any { it in preferences }
 
+internal fun hasLegacyRawOutputTuningKeys(preferences: Preferences): Boolean =
+    legacyRawOutputTuningKeys.any { it in preferences }
+
 internal fun MutablePreferences.removeLegacyRawTuningKeys() {
     legacyRawTuningKeys.forEach { remove(it) }
 }
+
+private val legacyRawOutputTuningKeys = listOf<Preferences.Key<*>>(
+    K.RAW_OUTPUT_UPSCALE_MODE,
+    K.RAW_MAX_OUTPUT_SCALE,
+    K.LEGACY_RAW_SUPER_RESOLUTION_SCALE,
+)
 
 private val legacyRawTuningKeys = listOf<Preferences.Key<*>>(
     K.RAW_NOISE_PROFILE_ID_KEY,
@@ -879,7 +882,17 @@ private val legacyRawTuningKeys = listOf<Preferences.Key<*>>(
     K.ULTRA_HIGH_RESOLUTION_NOISE_REDUCTION,
     K.ULTRA_HIGH_RESOLUTION_CHROMA_NOISE_REDUCTION,
     K.ULTRA_HIGH_RESOLUTION_SHARPENING,
-)
+) + legacyRawOutputTuningKeys
+
+private fun RawTuningConfiguration.withLegacyRawOutputTuning(preferences: Preferences): RawTuningConfiguration {
+    val mode = common.rawOutputUpscaleMode
+        ?: preferences[K.RAW_OUTPUT_UPSCALE_MODE]?.let(RawOutputUpscaleMode::fromName)
+    val scale = common.rawMaxOutputScale
+        ?: (preferences[K.RAW_MAX_OUTPUT_SCALE] ?: preferences[K.LEGACY_RAW_SUPER_RESOLUTION_SCALE])
+            ?.let(MultiFrameConfig::normalizeOutputScale)
+    if (mode == common.rawOutputUpscaleMode && scale == common.rawMaxOutputScale) return this
+    return edit(null) { it.copy(rawOutputUpscaleMode = mode, rawMaxOutputScale = scale) }
+}
 
 private fun migrateLegacyRawTuning(preferences: Preferences): RawTuningConfiguration {
     val common = RawTuningConfiguration.empty.edit(null) {

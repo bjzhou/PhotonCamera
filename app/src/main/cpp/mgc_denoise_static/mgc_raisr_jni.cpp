@@ -250,7 +250,9 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_hinnka_mycamera_raw_MgcRaisrUpscale_nativeUpscaleBitmap(JNIEnv* env, jclass,
                                                                 jobject source,
                                                                 jobject destination,
-                                                                jfloat resample_rate) {
+                                                                jfloat resample_rate,
+                                                                jfloat refine_strength_at_2x,
+                                                                jfloat polysharp_max_strength) {
     NativeTiming timing("bitmap");
     timing.rate = resample_rate;
     LockedBitmap source_bitmap;
@@ -279,7 +281,8 @@ Java_com_hinnka_mycamera_raw_MgcRaisrUpscale_nativeUpscaleBitmap(JNIEnv* env, jc
     const int status = photon_raisr::RunBands(
         BitmapSource(source_bitmap.bytes(), source_bitmap.stride(), width, source_bitmap.format()),
         ArgbSink(destination_bitmap.mutable_bytes(), destination_bitmap.stride()), width, height, 0,
-        0, width, height, photon_raisr::BandCoreRows(width), resample_rate);
+        0, width, height, photon_raisr::BandCoreRows(width), resample_rate,
+        {refine_strength_at_2x, polysharp_max_strength});
     timing.status = status;
     if (status != 0) {
         __android_log_print(ANDROID_LOG_ERROR, kTag, "banded upscale failed: %d", status);
@@ -295,7 +298,7 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_hinnka_mycamera_raw_MgcRaisrUpscale_nativeUpscaleTile(
     JNIEnv* env, jclass, jobject source, jint tile_width, jint tile_height, jint core_left,
     jint core_top, jint core_width, jint core_height, jobject destination,
-    jfloat resample_rate) {
+    jfloat resample_rate, jfloat refine_strength_at_2x, jfloat polysharp_max_strength) {
     NativeTiming timing("tile");
     timing.width = core_width;
     timing.height = core_height;
@@ -340,7 +343,8 @@ Java_com_hinnka_mycamera_raw_MgcRaisrUpscale_nativeUpscaleTile(
         TileSource(pixels, tile_width, region_width, left, top),
         ArgbSink(destination_bitmap.mutable_bytes(), destination_bitmap.stride()), region_width,
         region_height, core_left - left, core_top - top, core_width, core_height,
-        photon_raisr::BandCoreRows(region_width), resample_rate);
+        photon_raisr::BandCoreRows(region_width), resample_rate,
+        {refine_strength_at_2x, polysharp_max_strength});
     timing.status = status;
     if (status != 0) {
         __android_log_print(ANDROID_LOG_ERROR, kTag, "banded tile upscale failed: %d", status);

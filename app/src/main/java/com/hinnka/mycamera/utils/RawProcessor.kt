@@ -11,11 +11,13 @@ import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.CaptureInfo
 import com.hinnka.mycamera.model.SafeImage
 import com.hinnka.mycamera.processor.GpuLinearRgbSource
+import com.hinnka.mycamera.processor.PhotonImagingProfile
 import com.hinnka.mycamera.raw.DngProfileGainTableMap
 import com.hinnka.mycamera.raw.DngBaselineExposure
 import com.hinnka.mycamera.raw.DngSdkColorSpec
 import com.hinnka.mycamera.raw.DngProfileToneCurve
 import com.hinnka.mycamera.raw.RawCfaCorrection
+import com.hinnka.mycamera.raw.RawCaptureCfaMeter
 import com.hinnka.mycamera.raw.RawColorCalibrationPolicy
 import com.hinnka.mycamera.raw.RawDefaultCropOverride
 import com.hinnka.mycamera.raw.RawDngProfilePreparation
@@ -672,6 +674,8 @@ object RawProcessor {
         physicalRawCrop: RawPhysicalCrop? = null,
         /** [DngNoiseProfile] of merged pixels; null for the single-frame Camera2 model. */
         noiseProfile: FloatArray? = null,
+        captureCfaMeter: RawCaptureCfaMeter? = null,
+        imagingTuning: PhotonImagingProfile? = null,
     ): RawDngProfilePreparation? {
         if (!captureExposureCompensationEv.isFinite()) {
             PLog.e(
@@ -727,6 +731,7 @@ object RawProcessor {
             postRawSensitivityBoost = 1f,
             baselineExposure = sourceBaselineExposureEv,
             shadowScale = 1f,
+            photonImagingTuning = imagingTuning,
             defaultCrop = defaultCrop,
             exposureCompensation = captureExposureCompensationEv,
             frameCount = 1,
@@ -773,9 +778,10 @@ object RawProcessor {
                 height = height,
                 rowStride = inputRowStrideBytes,
                 samplesPerPixel = inputSamplesPerPixel,
-                metadata = captureProfileMetadata.copy(profileGainTableMap = null),
+                metadata = captureProfileMetadata.copy(profileGainTableMap = null, captureCfaMeter = captureCfaMeter),
                 meteringRenderPlan = meteringRenderPlan,
                 gpuLinearRgbSource = gpuLinearRgbSource,
+                captureFrameNumber = captureResult.frameNumber,
             )
         )
         val finalBaselineExposureEv = DngBaselineExposure.sanitize(sourceBaselineExposureEv)

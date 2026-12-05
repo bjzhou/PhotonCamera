@@ -61,6 +61,8 @@ private data class AdrcReplayManifest(
     val maxLinearIntensity: Float?,
     val frameCount: Int,
     val faceRects: List<FloatArray>,
+    val aeMeteringPlan: RawExposureMeteringPlan?,
+    val baseCfaMeter: AdrcReplayCfaMeter?,
     val colorCorrectionMatrix: FloatArray?,
     val whiteBalanceGains: FloatArray?,
     val cameraWhite: FloatArray?,
@@ -73,9 +75,18 @@ private data class AdrcReplayManifest(
     val linearInputHeight: Int?,
 ) {
     companion object {
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
     }
 }
+
+private data class AdrcReplayCfaMeter(
+    val file: String,
+    val frameNumber: Long?,
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val iso: Int,
+    val shutterSpeedNs: Long,
+)
 
 /**
  * Records capture-time RAW DNG, aligned viewfinder preview, rendered SDR JPEG, and the exact
@@ -97,6 +108,8 @@ internal object RawAdrcReplayCapture {
         val rendererBaselineExposureEv: Float,
         val maxLinearIntensity: Float,
         val statsBounds: Rect?,
+        val aeMeteringPlan: RawExposureMeteringPlan,
+        val captureCfaMeter: RawCaptureCfaMeter?,
         val colorCorrectionMatrix: FloatArray,
         val diagnostics: DngQualcommAdrcPgtm.Diagnostics,
         val pgtmSize: IntArray,
@@ -118,9 +131,11 @@ internal object RawAdrcReplayCapture {
         rendererBaselineExposureEv: Float,
         maxLinearIntensity: Float,
         statsBounds: Rect?,
+        aeMeteringPlan: RawExposureMeteringPlan,
         colorCorrectionMatrix: FloatArray,
         diagnostics: DngQualcommAdrcPgtm.Diagnostics,
         map: DngProfileGainTableMap,
+        captureCfaMeter: RawCaptureCfaMeter? = null,
     ) {
         if (!isEnabled()) return
         latestPreparedSnapshot.set(
@@ -132,6 +147,8 @@ internal object RawAdrcReplayCapture {
                 rendererBaselineExposureEv = rendererBaselineExposureEv,
                 maxLinearIntensity = maxLinearIntensity,
                 statsBounds = statsBounds?.let(::Rect),
+                aeMeteringPlan = aeMeteringPlan,
+                captureCfaMeter = captureCfaMeter,
                 colorCorrectionMatrix = colorCorrectionMatrix.copyOf(),
                 diagnostics = diagnostics,
                 pgtmSize = intArrayOf(map.mapPointsH, map.mapPointsV, map.mapPointsN),
@@ -169,6 +186,8 @@ internal object RawAdrcReplayCapture {
             val vfName = alignedViewfinderPng?.let { "viewfinder.png" }
             val sdrName = sdrJpegFile?.takeIf { it.exists() && it.length() > 0L }?.let { "capture_sdr.jpg" }
             val linearName = snapshot?.let { "linear_input_${it.inputWidth}x${it.inputHeight}.f32le" }
+            val cfaMeter = snapshot?.captureCfaMeter
+            val cfaName = cfaMeter?.let { "base_cfa_meter_rgb_64x64.f32le" }
 
             val effectiveRawMeta = snapshot?.metadata ?: rawMetadata
             val exposureMode = RawAdaptiveExposureMode.resolve(
@@ -204,6 +223,17 @@ internal object RawAdrcReplayCapture {
                 frameCount = effectiveRawMeta.frameCount,
                 faceRects = effectiveRawMeta.faceRects.map { r ->
                     floatArrayOf(r.left, r.top, r.right, r.bottom)
+                },
+                aeMeteringPlan = snapshot?.aeMeteringPlan,
+                baseCfaMeter = cfaMeter?.let { source ->
+                    AdrcReplayCfaMeter(
+                        file = checkNotNull(cfaName),
+                        frameNumber = source.frameNumber,
+                        sourceWidth = source.width,
+                        sourceHeight = source.height,
+                        iso = source.metadata.iso,
+                        shutterSpeedNs = source.metadata.shutterSpeed,
+                    )
                 },
                 colorCorrectionMatrix = snapshot?.colorCorrectionMatrix
                     ?: effectiveRawMeta.colorCorrectionMatrix,
@@ -252,6 +282,14 @@ internal object RawAdrcReplayCapture {
                     val bytes = ByteBuffer.allocate(snapshot.linearRgba.size * Float.SIZE_BYTES)
                         .order(ByteOrder.LITTLE_ENDIAN)
                     bytes.asFloatBuffer().put(snapshot.linearRgba)
+                    archive.write(bytes.array())
+                    archive.closeEntry()
+                }
+                if (cfaMeter != null && cfaName != null) {
+                    archive.putNextEntry(ZipEntry(cfaName))
+                    val bytes = ByteBuffer.allocate(cfaMeter.linearRgb.size * Float.SIZE_BYTES)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                    bytes.asFloatBuffer().put(cfaMeter.linearRgb)
                     archive.write(bytes.array())
                     archive.closeEntry()
                 }

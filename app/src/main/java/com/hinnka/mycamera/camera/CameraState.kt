@@ -333,6 +333,8 @@ data class CameraState(
     // 非空表示用户拖出了独立测光点；为空时测光遵循所选模式和对焦点。
     val meteringPoint: Pair<Float, Float>? = null,
     val supportsPointMetering: Boolean = false,
+    val supportsManualSensorExposure: Boolean = false,
+    val rawAdaptiveMeteringEnabled: Boolean = false,
     val focusPointSource: FocusPointSource = FocusPointSource.MANUAL,
     val isFocusLocked: Boolean = false,
     val isFocusing: Boolean = false,
@@ -423,6 +425,11 @@ data class CameraState(
 ) {
     val effectiveMeteringMode: MeteringMode
         get() = if (meteringPoint != null) MeteringMode.SPOT else meteringMode
+
+    val canSetMeteringPoint: Boolean
+        get() = supportsPointMetering ||
+            (isRawCaptureEnabled && rawAdaptiveMeteringEnabled) ||
+            (supportsManualSensorExposure && !isAutoExposure && (isIsoAuto || isShutterSpeedAuto))
 
     val isRawCaptureEnabled: Boolean
         get() = captureMode == CaptureMode.PHOTO && (ultraHighResolutionEnabled || (useRaw && isRawSupported))

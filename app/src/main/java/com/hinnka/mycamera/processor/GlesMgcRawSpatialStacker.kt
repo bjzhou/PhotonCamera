@@ -484,6 +484,9 @@ internal class GlesMgcRawSpatialStacker(
         size = PIXEL_DIFFERENCE_KERNEL_SIZE,
         sigma = PIXEL_DIFFERENCE_SMOOTH_SIGMA,
     )
+    private val usesV25SharpenTuning = imagingTuning.sharpen.v25Nodes != null
+    private val requiresSpatialOutputNoise =
+        MultiFrameConfig.ENABLE_MGC_SPATIAL_DEFAULT_DENOISE || usesV25SharpenTuning
     private val alignmentPlan = MgcRawLkPyramidPlan(
         width, height,
         if (processorPipeline == MgcRawProcessorPipeline.SPATIAL) {
@@ -677,11 +680,10 @@ internal class GlesMgcRawSpatialStacker(
                 image = images.first(),
                 frameCount = frames.size,
             )
-            val finishRawSharpenAttenuationScale =
-                MgcSabreResolve.demosaicExposureRatio(
-                    desiredExposureProduct = frames.first().desiredExposureProduct,
-                    actualExposureProduct = frames.first().exposureProduct,
-                )
+            val demosaicExposureRatio = MgcSabreResolve.demosaicExposureRatio(
+                desiredExposureProduct = frames.first().desiredExposureProduct,
+                actualExposureProduct = frames.first().exposureProduct,
+            )
             val perFrameCamera2Profiles = resolvedNoiseModels.count {
                 it.source == RawNoiseModelSource.CAMERA2_PER_FRAME
             }
@@ -1397,7 +1399,7 @@ internal class GlesMgcRawSpatialStacker(
             val spatialNoiseFrameCount =
                 1 + (if (bentoAccepted) 1 else 0) + temporalMergeCount
             if (outputMode == MgcSpatialOutputMode.RGB ||
-                (MultiFrameConfig.ENABLE_MGC_SPATIAL_DEFAULT_DENOISE &&
+                (requiresSpatialOutputNoise &&
                     !referenceOnly && spatialNoiseFrameCount > 1)
             ) {
                 strengthCapture = createStrengthCapture(
@@ -1791,13 +1793,13 @@ internal class GlesMgcRawSpatialStacker(
                 )
                 val rgbMergeStartNs = System.nanoTime()
                 val rgbOutput = renderSpatialRgbMerge(
-                    queueNoiseSignal = MultiFrameConfig.ENABLE_MGC_SPATIAL_DEFAULT_DENOISE &&
+                    queueNoiseSignal = requiresSpatialOutputNoise &&
                         !referenceOnly && spatialNoiseFrameCount > 1,
                     frames = rgbMergeFrames,
                     images = images,
                     outputExposureScale = outputExposure.normalizationScale,
                     ultrashortWeight = rgbUltrashortWeight,
-                    mergeSharpness = finishRawSharpenAttenuationScale,
+                    mergeSharpness = demosaicExposureRatio,
                     capture = mergeCapture,
                 )
                 cpuOutput = rgbOutput.cpuBuffer
@@ -1831,7 +1833,7 @@ internal class GlesMgcRawSpatialStacker(
             val strengthResolveStartNs = System.nanoTime()
             val spatialDenoiseEnabled =
                 MultiFrameConfig.ENABLE_MGC_SPATIAL_DEFAULT_DENOISE && !referenceOnly
-            val spatialNoiseModel = if (spatialDenoiseEnabled) {
+            val spatialNoiseModel = if (requiresSpatialOutputNoise && !referenceOnly) {
                 if (spatialNoiseFrameCount == 1) {
                     createIdentitySpatialNoiseModel(referenceCalibration)
                 } else {
@@ -1841,7 +1843,7 @@ internal class GlesMgcRawSpatialStacker(
                     resolveSpatialNoise(readback)
                 }
             } else {
-                null
+                if (usesV25SharpenTuning) createIdentitySpatialNoiseModel(referenceCalibration) else null
             }
             if (queuedStrengthReadback != null) {
                 PLog.i(
@@ -1850,7 +1852,7 @@ internal class GlesMgcRawSpatialStacker(
                         "took=${(System.nanoTime() - strengthResolveStartNs) / 1_000_000L}ms",
                 )
             }
-            val denoiseModel = if (spatialNoiseModel != null) {
+            val denoiseModel = if (spatialDenoiseEnabled && spatialNoiseModel != null) {
                 when (outputMode) {
                     MgcSpatialOutputMode.BAYER ->
                         MgcSpatialDenoiseModel.fromBayerDiagnostics(
@@ -1929,6 +1931,13 @@ internal class GlesMgcRawSpatialStacker(
                     mergedFrames,
                 )
             }
+            val finishRawSharpenSnr = if (usesV25SharpenTuning) {
+                checkNotNull(propagatedOutputSnr) {
+                    "MGC Spatial sharpen requires a finite FinishRaw SNR"
+                }
+            } else {
+                bayerKernelTuning.referenceSnr
+            }
             val resultLabel = when {
                 exportedRgbTexture != 0 -> "${gpuLinearRgbStorage.name}_GPU"
                 exportedBayerTexture != 0 -> "BAYER16_GPU"
@@ -1941,6 +1950,7 @@ internal class GlesMgcRawSpatialStacker(
                     "output=${outputWidth}x$outputHeight " +
                     "referenceSnr=${bayerKernelTuning.referenceSnr} " +
                     "finishRawDenoiseSnr=$finishRawDenoiseSnr " +
+                    "finishRawSharpenSnr=$finishRawSharpenSnr " +
                     "finishRawDenoiseSnrSource=${if (propagatedOutputSnr != null) {
                         "spatial-output-noise-model"
                     } else {
@@ -1998,8 +2008,8 @@ internal class GlesMgcRawSpatialStacker(
                     ::mapSpatialStrengthToOutputCoordinates,
                 ),
                 mgcDenoiseTuningSnr = finishRawDenoiseSnr,
-                mgcSharpenTuningSnr = bayerKernelTuning.referenceSnr,
-                mgcSharpenAttenuationScale = finishRawSharpenAttenuationScale,
+                mgcSharpenTuningSnr = finishRawSharpenSnr,
+                mgcSharpenAttenuationScale = demosaicExposureRatio.takeUnless { usesV25SharpenTuning },
                 mgcSpatialReferenceOnlyDiagnostic = referenceOnly,
             )
             returned = true
@@ -2504,8 +2514,10 @@ internal class GlesMgcRawSpatialStacker(
                 mgcDenoiseShotNoise = mergedNoiseModel.shot,
                 mgcDenoiseCorrelation = mergedNoiseModel.correlation,
                 mgcDenoiseTuningSnr = finishRawDenoiseSnr,
-                mgcSharpenTuningSnr = kernelTuning.referenceSnr,
-                mgcSharpenAttenuationScale = sabreResolveParameters.demosaicExposureRatio,
+                mgcSharpenTuningSnr = if (usesV25SharpenTuning) finishRawDenoiseSnr
+                    else kernelTuning.referenceSnr,
+                mgcSharpenAttenuationScale = sabreResolveParameters.demosaicExposureRatio
+                    .takeUnless { usesV25SharpenTuning },
             )
             returned = true
             result
@@ -2595,12 +2607,16 @@ internal class GlesMgcRawSpatialStacker(
             val read = RawNoiseModel.bayerNoiseModelToRgb(referenceCalibration.read)
             val shot = RawNoiseModel.bayerNoiseModelToRgb(referenceCalibration.shot)
             val snr = referenceSignal / sqrt(max(read[1] + shot[1] * referenceSignal, 1.0e-10f))
-            val sharpenVariance = noiseVarianceAtSignal(
-                signal = referenceSignal,
-                shotNoise = referenceCalibration.shot,
-                readNoise = referenceCalibration.read,
-            )
-            val sharpenSnr = referenceSnrForVariance(referenceSignal, sharpenVariance)
+            val sharpenSnr = if (usesV25SharpenTuning) {
+                MgcSpatialMergeTuning.outputNoiseModelSnr(referenceSignal, read[1], shot[1]) ?: 0f
+            } else {
+                val variance = noiseVarianceAtSignal(
+                    signal = referenceSignal,
+                    shotNoise = referenceCalibration.shot,
+                    readNoise = referenceCalibration.read,
+                )
+                referenceSnrForVariance(referenceSignal, variance)
+            }
             val admitted = buildList {
                 for (frame in frames.drop(1)) {
                     val gain = (referenceExposure / frame.exposureProduct).toFloat()
@@ -2742,7 +2758,7 @@ internal class GlesMgcRawSpatialStacker(
             PLog.i(
                 SABRE_TAG,
                 "Quad Bayer RGB gather output=${width}x$height CFA=$cfaPattern " +
-                    "merged=$mergedFrameCount/${frames.size} snr=$snr sharpenReferenceSnr=$sharpenSnr",
+                    "merged=$mergedFrameCount/${frames.size} snr=$snr sharpenTuningSnr=$sharpenSnr",
             )
             returned = true
             return result
@@ -3849,7 +3865,7 @@ internal class GlesMgcRawSpatialStacker(
             GlesMgcSpatialRgbMergeShaders.packFixed16,
             "mgc_spatial_rgb_fixed16",
         )
-        if (MultiFrameConfig.ENABLE_MGC_SPATIAL_DEFAULT_DENOISE) {
+        if (requiresSpatialOutputNoise) {
             spatialNoiseSignalProgram = linkProgram(
                 GlesMgcSpatialSignalShaders.downsample, "mgc_spatial_noise_signal",
             )

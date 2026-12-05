@@ -1,6 +1,8 @@
 package com.hinnka.mycamera.raw
 
 import com.hinnka.mycamera.camera.MultiFrameConfig
+import com.hinnka.mycamera.processor.PhotonSuperResolutionTuning
+import com.hinnka.mycamera.processor.samplePhotonResampleCurve
 import kotlin.math.roundToInt
 
 /** Final display sampling grid. RAW, denoise and sharpen always keep their native grid. */
@@ -14,6 +16,7 @@ internal class RawOutputGeometry(
     private val referenceWidth: Int = sourceBounds.width,
     private val referenceHeight: Int = sourceBounds.height,
     val upscaleMode: RawOutputUpscaleMode = RawOutputUpscaleMode.DEFAULT,
+    val superResolutionTuning: PhotonSuperResolutionTuning = PhotonSuperResolutionTuning(),
 ) {
     init {
         require(rotation in setOf(0, 90, 180, 270))
@@ -38,6 +41,20 @@ internal class RawOutputGeometry(
     val resample = width != nativeWidth || height != nativeHeight
     /** MGC RAISR replaces the Lanczos-3 resample whenever both are eligible. */
     val raisrUpsample = upscaleMode.usesRaisr(outputScale) && resample
+    val useV25Lanczos = resample && !raisrUpsample && width >= nativeWidth && height >= nativeHeight
+    val lanczosSharpenStrength = if (useV25Lanczos) {
+        val zoom = maxOf(width.toFloat() / nativeWidth, height.toFloat() / nativeHeight)
+        // V25 FinishShot snaps near-unity zoom to the 1x tuning knot.
+        val tuningZoom = if (zoom < 1.1f) 1f else zoom
+        superResolutionTuning.lanczosSharpenByZoom.samplePhotonResampleCurve(tuningZoom)
+    } else {
+        0f
+    }
+    val resampleSupport = when {
+        !resample -> 0
+        lanczosSharpenStrength > 0f -> 4
+        else -> 3
+    }
     val fullRegion = RawTileRect(0, 0, width, height)
 
     /**
@@ -50,7 +67,10 @@ internal class RawOutputGeometry(
      * squashed landscape).
      */
     fun nativeGrid(): RawOutputGeometry =
-        RawOutputGeometry(sourceBounds, rotation, 1f, referenceWidth, referenceHeight)
+        RawOutputGeometry(
+            sourceBounds, rotation, 1f, referenceWidth, referenceHeight,
+            superResolutionTuning = superResolutionTuning,
+        )
 
     /** Round shared edges once on the global grid, never resize each tile independently. */
     fun scaleRegion(region: RawTileRect) = RawTileRect(

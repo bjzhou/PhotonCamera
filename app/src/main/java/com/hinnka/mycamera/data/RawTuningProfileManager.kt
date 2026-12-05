@@ -109,14 +109,10 @@ class RawTuningProfileManager(context: Context) {
         profileId: String,
         activeProfileId: String,
         activeConfiguration: RawTuningConfiguration,
-    ): String? {
-        if (profileId == DEFAULT_PROFILE_ID) {
-            return RawTuningConfiguration.bundled.toExportJson()
-        }
-        if (profileId == activeProfileId) {
-            return activeConfiguration.toExportJson()
-        }
-        return loadConfiguration(profileId)?.toExportJson()
+    ): String? = when (profileId) {
+        activeProfileId -> activeConfiguration.toExportJson()
+        DEFAULT_PROFILE_ID -> RawTuningConfiguration.bundled.toExportJson()
+        else -> loadConfiguration(profileId)?.toExportJson()
     }
 
     fun renameProfile(profileId: String, newName: String): Boolean {

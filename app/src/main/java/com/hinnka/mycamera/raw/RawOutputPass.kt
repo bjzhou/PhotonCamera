@@ -6,7 +6,7 @@ import android.opengl.Matrix
 import com.hinnka.mycamera.processor.GlesLanczosResampling
 import com.hinnka.mycamera.utils.PLog
 
-/** Crops/rotates finalized color; optional Lanczos-3 scaling runs after GuidedUpsample/sharpen. */
+/** Crops, rotates and resamples finalized color after GuidedUpsample and sharpening. */
 internal class RawOutputPass(
     private val quad: RawFullscreenQuad,
 ) {
@@ -31,6 +31,9 @@ internal class RawOutputPass(
     data class Output(val textureId: Int, val width: Int, val height: Int)
 
     private var program = 0
+    private var lanczosTexture = 0
+    private var lanczosTableWidth = 1
+    private var lanczosTableGeometry: RawOutputGeometry? = null
 
     fun initialize(): Boolean = getOrCreateProgram() != 0
 
@@ -99,6 +102,7 @@ internal class RawOutputPass(
             GLES30.glGetUniformLocation(activeProgram, "uNativeGrid"),
             if (input.geometry != null && !input.geometry.resample) 1 else 0,
         )
+        bindLanczos(activeProgram, input)
         quad.draw(activeProgram)
         RawGlesProgram.logErrors("RawOutputPass.render")
         return Output(input.targetTextureId, input.targetWidth, input.targetHeight)
@@ -123,9 +127,63 @@ internal class RawOutputPass(
         bindHdrBase(activeProgram, null, textureId)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uResample"), 0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uNativeGrid"), 1)
+        bindLanczos(activeProgram, null)
         quad.draw(activeProgram)
         RawGlesProgram.logErrors("RawOutputPass.copy")
         return Output(targetTextureId, width, height)
+    }
+
+    private fun bindLanczos(program: Int, input: Input?) {
+        val geometry = input?.geometry
+        val enabled = geometry?.useV25Lanczos == true
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLanczosQ6"), if (enabled) 1 else 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        if (lanczosTexture == 0) {
+            val textures = IntArray(1)
+            GLES30.glGenTextures(1, textures, 0)
+            lanczosTexture = textures[0]
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, lanczosTexture)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+            if (!enabled) {
+                // The active integer sampler requires a complete texture even on the copy path.
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0)
+                GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA32I, 1, 1, 0,
+                    GLES30.GL_RGBA_INTEGER, GLES30.GL_INT, null)
+            }
+        } else {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, lanczosTexture)
+        }
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLanczosTable"), 2)
+        if (input == null || geometry == null || !enabled) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            return
+        }
+        if (lanczosTableGeometry !== geometry) {
+            val table = RawLanczosCoefficients(geometry)
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0)
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA32I, table.width, table.height, 0,
+                GLES30.GL_RGBA_INTEGER, GLES30.GL_INT, table.texels)
+            lanczosTableWidth = table.width
+            lanczosTableGeometry = geometry
+        }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        val source = geometry.sourceBounds
+        val region = input.outputRegion ?: geometry.fullRegion
+        GLES30.glUniform2i(
+            GLES30.glGetUniformLocation(program, "uLanczosCropOrigin"),
+            source.left - input.sourceOriginX, source.top - input.sourceOriginY,
+        )
+        GLES30.glUniform4i(
+            GLES30.glGetUniformLocation(program, "uLanczosOutput"),
+            region.left, region.top, geometry.width, geometry.height,
+        )
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLanczosRotation"), geometry.rotation)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLanczosTableWidth"), lanczosTableWidth)
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(program, "uLanczosTapPairs"),
+            if (geometry.lanczosSharpenStrength > 0f) 4 else 3,
+        )
     }
 
     private fun bindHdrBase(program: Int, sdrBaseTextureId: Int?, sourceTextureId: Int) {
@@ -144,6 +202,11 @@ internal class RawOutputPass(
             GLES30.glDeleteProgram(program)
             program = 0
         }
+        if (lanczosTexture != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(lanczosTexture), 0)
+            lanczosTexture = 0
+            lanczosTableGeometry = null
+        }
     }
 
     private fun getOrCreateProgram(): Int {
@@ -159,6 +222,7 @@ internal class RawOutputPass(
             precision highp float;
             precision highp int;
             precision highp sampler2D;
+            precision highp isampler2D;
 
             in vec2 vTexCoord;
             out vec4 fragColor;
@@ -168,6 +232,13 @@ internal class RawOutputPass(
             uniform int uApplyHdrGain;
             uniform int uResample;
             uniform int uNativeGrid;
+            uniform isampler2D uLanczosTable;
+            uniform int uLanczosQ6;
+            uniform ivec2 uLanczosCropOrigin;
+            uniform ivec4 uLanczosOutput;
+            uniform int uLanczosRotation;
+            uniform int uLanczosTableWidth;
+            uniform int uLanczosTapPairs;
 
             vec3 lanczosSource(ivec2 p) {
                 ivec2 size = textureSize(uTexture, 0);
@@ -177,6 +248,47 @@ internal class RawOutputPass(
             }
 
             ${GlesLanczosResampling.sampleRgb.prependIndent("            ")}
+
+            ivec3 lanczosTaps(int index) {
+                ivec2 p = ivec2(index % uLanczosTableWidth, index / uLanczosTableWidth);
+                return texelFetch(uLanczosTable, p, 0).xyz;
+            }
+
+            ivec2 lanczosWeights(ivec2 packedWeights, int shift) {
+                return (((packedWeights >> shift) & ivec2(255)) ^ ivec2(128)) - ivec2(128);
+            }
+
+            vec3 sampleV25Output() {
+                // Address one global coefficient table for full-frame and tiled output alike.
+                ivec2 p = ivec2(gl_FragCoord.xy) + uLanczosOutput.xy;
+                ivec2 dimensions = uLanczosOutput.zw;
+                if (uLanczosRotation == 90) {
+                    p = ivec2(p.y, dimensions.x - 1 - p.x);
+                    dimensions = dimensions.yx;
+                } else if (uLanczosRotation == 180) {
+                    p = dimensions - ivec2(1) - p;
+                } else if (uLanczosRotation == 270) {
+                    p = ivec2(dimensions.y - 1 - p.y, p.x);
+                    dimensions = dimensions.yx;
+                }
+                ivec3 horizontal = lanczosTaps(p.x);
+                ivec3 vertical = lanczosTaps(dimensions.x + p.y);
+                ivec2 firstTap = uLanczosCropOrigin + ivec2(horizontal.x, vertical.x);
+                vec3 total = vec3(0.0);
+                for (int y = 0; y < 2 * uLanczosTapPairs; ++y) {
+                    ivec2 wy = lanczosWeights(vertical.yz, (y / 2) * 8);
+                    int weightY = (y & 1) == 0 ? wy.x : wy.y;
+                    vec3 row = vec3(0.0);
+                    for (int pair = 0; pair < uLanczosTapPairs; ++pair) {
+                        ivec2 wx = lanczosWeights(horizontal.yz, pair * 8);
+                        ivec2 q = firstTap + ivec2(2 * pair, y);
+                        row += lanczosSource(q) * float(wx.x);
+                        row += lanczosSource(q + ivec2(1, 0)) * float(wx.y);
+                    }
+                    total += row * float(weightY);
+                }
+                return total * (1.0 / 4096.0);
+            }
 
             vec3 srgbToLinear(vec3 color) {
                 return mix(
@@ -198,9 +310,10 @@ internal class RawOutputPass(
                 }
                 float hdrGain = source.r;
                 if (uResample != 0) {
-                    sdr = clamp(sampleLanczosRgb(
-                        vTexCoord * vec2(textureSize(uTexture, 0)) - vec2(0.5)
-                    ), 0.0, 1.0);
+                    ivec2 size = textureSize(uTexture, 0);
+                    vec3 scaled = uLanczosQ6 != 0 ? sampleV25Output() :
+                        sampleLanczosRgb(vTexCoord * vec2(size) - vec2(0.5));
+                    sdr = clamp(scaled, 0.0, 1.0);
                     source = vec4(sdr, 1.0);
                 }
                 if (uApplyHdrGain != 0) {

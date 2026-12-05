@@ -129,9 +129,9 @@ data class RawStackResult(
      * Stored as a linear SNR for diagnostics and RAW rendering metadata.
      */
     val mgcDenoiseTuningSnr: Float? = null,
-    /** Reference-frame SNR using Camera2 noise for final sharpening in both presets. */
+    /** FinishRaw input SNR for V25, or reference-frame SNR for a legacy sharpening curve. */
     val mgcSharpenTuningSnr: Float? = null,
-    /** MGC-derived attenuation applied to the final sharpen kernel. */
+    /** Capture-dependent halo bound retained by legacy sharpening curves. */
     val mgcSharpenAttenuationScale: Float? = null,
     /**
      * True only for the debug reference-only isolation path. This state is process-local and is
@@ -297,6 +297,8 @@ object MultiFrameStacker {
         gpuLinearRgbStorage: GpuLinearRgbStorage = GpuLinearRgbStorage.RGBA16UI,
         enableHdrFusion: Boolean = true,
         imagingTuning: PhotonImagingProfile = PhotonCoreImagingTuning.defaultProfile,
+        /** Borrows the selected CFA before merge owns and closes its image. False aborts the merge. */
+        prepareBaseFrame: ((RawStackFrame) -> Boolean)? = null,
     ): RawStackResult? {
         if (frames.isEmpty()) return null
         val images = frames.map { it.image }
@@ -346,6 +348,7 @@ object MultiFrameStacker {
             useCurrentGlContext = useCurrentGlContext,
             exportGpuLinearRgbSource = exportGpuLinearRgbSource,
             gpuLinearRgbStorage = gpuLinearRgbStorage,
+            prepareBaseFrame = prepareBaseFrame,
         ).processFrames(frames)
     }
 

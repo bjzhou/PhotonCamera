@@ -153,6 +153,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
         val rendererBaselineExposureEv: Float,
         val hdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
         val hdrNetExposureOverride: Pair<Float, Float>? = null,
+        val captureCfaMeter: RawCaptureCfaMeter? = null,
         val colorCorrectionMatrix: FloatArray,
         val warpRectilinear: FloatArray? = null,
         val installProfileGainTableTexture: (DngProfileGainTableMap, Int) -> Unit,
@@ -219,6 +220,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
         samplingArea: PhotonPgtmSamplingArea,
         sourceBounds: Rect,
     ): Output? {
+        val meteringPlan = meteringPlan(input, samplingArea, sourceBounds)
         val prepared = hdrNet.prepare(
             context = input.context,
             profileTexture = captureInputTexture,
@@ -231,6 +233,8 @@ internal class DngPhotonProfileGainTableAlgorithm {
             profileAlphaHasPeak = true,
             boxedSourceWidth = sourceBounds.width(),
             boxedSourceHeight = sourceBounds.height(),
+            meteringPlan = meteringPlan,
+            captureCfaMeter = input.captureCfaMeter,
         ) ?: return null
         val baked = hdrNetExport.bake(hdrNet, prepared, input.rendererBaselineExposureEv, samplingArea)
             ?: return null
@@ -242,7 +246,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
             PLog.i(
                 TAG,
                 "HDRNET_PGTM physicalShortGain=${plan.sourceToShortGain} " +
-                    "hdrRatio=${plan.hdrRatio} pointsN=${plan.pointCount} GPU",
+                    "hdrRatio=${plan.hdrRatio} pointsN=${plan.pointCount} GPU aeMetering=$meteringPlan",
             )
             return Output(baked.map, plan.hdrRatio, plan.sourceToShortGain)
         } finally {
@@ -259,18 +263,25 @@ internal class DngPhotonProfileGainTableAlgorithm {
     ): Output? {
         val rendererBaselineGain = DngBaselineExposure.exactGain(input.rendererBaselineExposureEv)
         val sourceBaselineGain = DngBaselineExposure.exactGain(input.metadata.baselineExposure)
+        val meteringPlan = meteringPlan(input, samplingArea, sourceBounds)
         val exposure = qualcommExposure ?: RawHdrNetExposureGl(input.context, includePortrait = false)
             .also { qualcommExposure = it }
-        val exposureTexture = exposure.prepare(
-            profileTexture = captureInputTexture,
-            width = CAPTURE_INPUT_WIDTH,
-            height = CAPTURE_INPUT_HEIGHT,
-            profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
-            metadata = input.metadata,
-            maxHdrRatio = input.hdrNetMaxRatio,
-            boxedSourceWidth = sourceBounds.width(),
-            boxedSourceHeight = sourceBounds.height(),
-        )
+        val captureCfaMeter = input.captureCfaMeter
+        val exposureTexture = if (captureCfaMeter != null) {
+            exposure.prepareCaptureCfa(captureCfaMeter, input.metadata, input.hdrNetMaxRatio, meteringPlan)
+        } else {
+            exposure.prepare(
+                profileTexture = captureInputTexture,
+                width = CAPTURE_INPUT_WIDTH,
+                height = CAPTURE_INPUT_HEIGHT,
+                profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
+                metadata = input.metadata,
+                maxHdrRatio = input.hdrNetMaxRatio,
+                boxedSourceWidth = sourceBounds.width(),
+                boxedSourceHeight = sourceBounds.height(),
+                meteringPlan = meteringPlan,
+            )
+        }
         if (exposureTexture == 0) return null
         val faces = DngQualcommAdrcPgtm.facesInSamplingArea(input.metadata.faceRects, samplingArea)
         if (!qualcommStats.prepareCapture(
@@ -301,7 +312,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
         try {
             val map = DngQualcommAdrcPgtm.map(layout, rendererBaselineGain, samplingArea, baked.gains) ?: return null
             val diag = DngQualcommAdrcPgtm.diagnostics(baked.diagnostics) ?: return null
-            recordQualcommReplay(input, stage3Bounds, colorMatrix, maxLinearIntensity, diag, map)
+            recordQualcommReplay(input, stage3Bounds, meteringPlan, colorMatrix, maxLinearIntensity, diag, map)
             PLog.i(
                 TAG,
                 "QUALCOMM_ADRC_PGTM shortGain=${diag.shortGain} longGain=${diag.longGain} " +
@@ -311,13 +322,28 @@ internal class DngPhotonProfileGainTableAlgorithm {
                     "drEv=${diag.sceneDynamicRangeEv} logAvg=${diag.weightedLogAvgLuma} " +
                     "p05=${diag.lumaP05} p992=${diag.lumaP992} " +
                     "maxLinear=$maxLinearIntensity pointsN=${map.mapPointsN} " +
-                    "faces=${input.metadata.faceRects.size}",
+                    "faces=${input.metadata.faceRects.size} aeMetering=$meteringPlan",
             )
             input.installProfileGainTableTexture(map, baked.textureId)
             installed = true
             return Output(map = map)
         } finally {
             if (!installed) GLES30.glDeleteTextures(1, intArrayOf(baked.textureId), 0)
+        }
+    }
+
+    private fun meteringPlan(
+        input: Input,
+        samplingArea: PhotonPgtmSamplingArea,
+        sourceBounds: Rect,
+    ): RawExposureMeteringPlan {
+        val tuning = input.metadata.resolvedPhotonImagingTuning.exposureMetering
+        val source = input.captureCfaMeter
+        return if (source != null) {
+            source.metadata.exposureMetering.resolve(source.width, source.height, tuning)
+        } else {
+            input.metadata.exposureMetering.inSamplingArea(samplingArea)
+                .resolve(sourceBounds.width(), sourceBounds.height(), tuning)
         }
     }
 
@@ -418,6 +444,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
     private fun recordQualcommReplay(
         input: Input,
         statsBounds: Rect,
+        meteringPlan: RawExposureMeteringPlan,
         colorCorrectionMatrix: FloatArray,
         maxLinearIntensity: Float,
         diagnostics: DngQualcommAdrcPgtm.Diagnostics,
@@ -432,7 +459,8 @@ internal class DngPhotonProfileGainTableAlgorithm {
                 buffer.asFloatBuffer().get(linearRgba)
                 RawAdrcReplayCapture.recordPreparedAdrcInput(
                     linearRgba, width, height, input.metadata, input.rendererBaselineExposureEv,
-                    maxLinearIntensity, statsBounds, colorCorrectionMatrix, diagnostics, map,
+                    maxLinearIntensity, statsBounds, meteringPlan, colorCorrectionMatrix, diagnostics, map,
+                    captureCfaMeter = input.captureCfaMeter,
                 )
             }
         } catch (error: RuntimeException) {

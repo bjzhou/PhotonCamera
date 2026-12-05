@@ -330,9 +330,9 @@ fun CameraPreviewGL(
 
                         glSurfaceView.setBaselineParams(baselineColorRecipeParams)
 
-                        glSurfaceView.setMeteringPoint((meteringPoint ?: focusPoint)?.takeIf {
+                        glSurfaceView.setMeteringPoint((meteringPoint ?: focusPoint?.takeIf {
                             focusPointSource == FocusPointSource.MANUAL
-                        }?.let {
+                        })?.let {
                             android.graphics.PointF(
                                 it.first,
                                 it.second

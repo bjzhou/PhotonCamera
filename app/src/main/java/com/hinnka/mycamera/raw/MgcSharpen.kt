@@ -14,17 +14,17 @@ internal class MgcSharpen {
         height: Int,
         snr: Float,
         curveStrength: Float,
-        haloSuppression: Float,
+        haloSuppression: Float?,
         tuning: PhotonSharpenTuning,
     ) {
         require(width > 0 && height > 0 && snr.isFinite() && snr >= 0f)
-        require(haloSuppression.isFinite() && haloSuppression >= 0f)
         val curves = MgcSharpenCurveBuilder.build(snr, tuning, curveStrength)
+        val kernel = GlesMgcSharpen.KernelUniforms(curves, haloSuppression)
         if (guided.isPrepared) {
-            guided.render(sourceTexture, targetTexture, width, height, haloSuppression, curves.contrastDeltas)
+            guided.render(sourceTexture, targetTexture, width, height, kernel)
             return
         }
-        sharpen.render(sourceTexture, targetTexture, width, height, curves.contrastDeltas, haloSuppression)
+        sharpen.render(sourceTexture, targetTexture, width, height, kernel)
     }
 
     fun releaseBuffers() {

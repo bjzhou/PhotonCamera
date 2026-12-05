@@ -1395,7 +1395,7 @@ fun CameraScreen(
                             colorRecipeParams = previewRecipeParams,
                             focusPoint = state.focusPoint,
                             meteringPoint = state.meteringPoint,
-                            canMoveMeteringPoint = state.supportsPointMetering &&
+                            canMoveMeteringPoint = state.canSetMeteringPoint &&
                                 !state.isCapturing && activePanel == ActivePanel.NONE,
                             onMeteringPointMove = viewModel::moveMeteringPoint,
                             onFocusPointMove = viewModel::moveFocusPoint,

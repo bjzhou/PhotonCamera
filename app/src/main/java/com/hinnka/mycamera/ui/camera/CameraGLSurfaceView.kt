@@ -17,6 +17,7 @@ import com.hinnka.mycamera.lut.LutRenderer
 import com.hinnka.mycamera.lut.RawThumbnailSnapshot
 import com.hinnka.mycamera.raw.RawEnginePreviewSettings
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
+import com.hinnka.mycamera.processor.PhotonExposureMeteringTuning
 import com.hinnka.mycamera.preview.EyeFocusPreviewFrame
 import com.hinnka.mycamera.preview.EyeFocusProcessingTiming
 import com.hinnka.mycamera.lut.PreviewCaptureSource
@@ -282,8 +283,12 @@ class CameraGLSurfaceView @JvmOverloads constructor(
         }
     }
 
-    fun setAdaptivePreviewMode(mode: RawAdaptiveExposureMode, maxHdrRatio: Float) {
-        renderer.setAdaptivePreviewMode(mode, maxHdrRatio)
+    fun setAdaptivePreviewMode(
+        mode: RawAdaptiveExposureMode,
+        maxHdrRatio: Float,
+        meteringTuning: PhotonExposureMeteringTuning,
+    ) {
+        renderer.setAdaptivePreviewMode(mode, maxHdrRatio, meteringTuning)
         requestRender()
     }
 

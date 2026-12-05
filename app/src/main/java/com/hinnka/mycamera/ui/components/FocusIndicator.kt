@@ -11,8 +11,10 @@ import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -54,8 +56,10 @@ fun FocusIndicator(
     focusSuccess: Boolean?,
     modifier: Modifier = Modifier
 ) {
-    var visible by remember { mutableStateOf(position != null) }
     val isSeparated = source == FocusPointSource.MANUAL && meteringPosition != null
+    val isMeteringOnly = isSeparated && position == null
+    val hasIndicator = position != null || isSeparated
+    var visible by remember { mutableStateOf(hasIndicator) }
     val currentFocusPosition by rememberUpdatedState(position)
     val currentIsSeparated by rememberUpdatedState(isSeparated)
     val currentMeteringPosition by rememberUpdatedState(meteringPosition ?: position)
@@ -101,8 +105,8 @@ fun FocusIndicator(
         else -> if (source == FocusPointSource.EYE) Color(0xFF64D8FF) else Color.White
     }
 
-    LaunchedEffect(position) {
-        if (position != null) {
+    LaunchedEffect(hasIndicator) {
+        if (hasIndicator) {
             visible = true
         } else {
             delay(200)
@@ -117,8 +121,8 @@ fun FocusIndicator(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             Canvas(
                 modifier = Modifier.fillMaxSize()
-                    .pointerInput(canMoveMeteringPoint, source, position != null) {
-                        if (!canMoveMeteringPoint || source != FocusPointSource.MANUAL || position == null) {
+                    .pointerInput(canMoveMeteringPoint, source, hasIndicator) {
+                        if (!canMoveMeteringPoint || source != FocusPointSource.MANUAL || !hasIndicator) {
                             return@pointerInput
                         }
                         val hitRadius = 24.dp.toPx()
@@ -129,19 +133,20 @@ fun FocusIndicator(
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val point = currentMeteringPosition ?: return@awaitEachGesture
-                            val focus = currentFocusPosition ?: return@awaitEachGesture
                             val meteringCenter = Offset(point.first * size.width, point.second * size.height)
-                            val focusCenter = Offset(focus.first * size.width, focus.second * size.height)
+                            val focusCenter = currentFocusPosition?.let { focus ->
+                                Offset(focus.first * size.width, focus.second * size.height)
+                            }
                             val meteringDistance = (down.position - meteringCenter).getDistance()
-                            val focusDelta = down.position - focusCenter
+                            val focusDelta = focusCenter?.let { down.position - it }
                             val hitsMetering = meteringDistance <= hitRadius
-                            val hitsFocus = currentIsSeparated &&
+                            val hitsFocus = currentIsSeparated && focusDelta != null &&
                                 abs(focusDelta.x) <= focusHitHalfSize && abs(focusDelta.y) <= focusHitHalfSize
                             if (!hitsMetering && !hitsFocus) return@awaitEachGesture
                             // 命中范围重叠时优先圈本身，其余选择较近的标记；一次手势只拖动一个目标。
                             val draggingFocus = hitsFocus && (!hitsMetering ||
-                                (meteringDistance > circleRadius && focusDelta.getDistance() < meteringDistance))
-                            val center = if (draggingFocus) focusCenter else meteringCenter
+                                (meteringDistance > circleRadius && checkNotNull(focusDelta).getDistance() < meteringDistance))
+                            val center = if (draggingFocus) checkNotNull(focusCenter) else meteringCenter
                             // 只在越过拖动阈值后消费事件，保留原有点按与长按锁焦。
                             val start = awaitTouchSlopOrCancellation(down.id) { change, _ ->
                                 if (currentEvent.changes.count { it.pressed } == 1) change.consume()
@@ -170,7 +175,8 @@ fun FocusIndicator(
                                     lastFocusAspectRatio = width / height
                                     currentOnFocusPointMove(normalized.x, normalized.y, width / height, false)
                                 } else {
-                                    val distanceToFocus = (target - focusCenter).getDistance()
+                                    val distanceToFocus = focusCenter?.let { (target - it).getDistance() }
+                                        ?: Float.POSITIVE_INFINITY
                                     if (separatedDuringDrag && distanceToFocus <= mergeRadius) {
                                         mergedDuringDrag = true
                                         currentOnMeteringPointMerge()
@@ -207,61 +213,17 @@ fun FocusIndicator(
 
                 val drawColor = color.copy(alpha = alpha)
 
-                // 左上角
-                drawLine(
-                    color = drawColor,
-                    start = Offset(x - halfSize, y - halfSize),
-                    end = Offset(x - halfSize + cornerLength, y - halfSize),
-                    strokeWidth = strokeWidth
-                )
-                drawLine(
-                    color = drawColor,
-                    start = Offset(x - halfSize, y - halfSize),
-                    end = Offset(x - halfSize, y - halfSize + cornerLength),
-                    strokeWidth = strokeWidth
-                )
-
-                // 右上角
-                drawLine(
-                    color = drawColor,
-                    start = Offset(x + halfSize, y - halfSize),
-                    end = Offset(x + halfSize - cornerLength, y - halfSize),
-                    strokeWidth = strokeWidth
-                )
-                drawLine(
-                    color = drawColor,
-                    start = Offset(x + halfSize, y - halfSize),
-                    end = Offset(x + halfSize, y - halfSize + cornerLength),
-                    strokeWidth = strokeWidth
-                )
-
-                // 左下角
-                drawLine(
-                    color = drawColor,
-                    start = Offset(x - halfSize, y + halfSize),
-                    end = Offset(x - halfSize + cornerLength, y + halfSize),
-                    strokeWidth = strokeWidth
-                )
-                drawLine(
-                    color = drawColor,
-                    start = Offset(x - halfSize, y + halfSize),
-                    end = Offset(x - halfSize, y + halfSize - cornerLength),
-                    strokeWidth = strokeWidth
-                )
-
-                // 右下角
-                drawLine(
-                    color = drawColor,
-                    start = Offset(x + halfSize, y + halfSize),
-                    end = Offset(x + halfSize - cornerLength, y + halfSize),
-                    strokeWidth = strokeWidth
-                )
-                drawLine(
-                    color = drawColor,
-                    start = Offset(x + halfSize, y + halfSize),
-                    end = Offset(x + halfSize, y + halfSize - cornerLength),
-                    strokeWidth = strokeWidth
-                )
+                if (position != null) {
+                    fun drawCorner(horizontal: Float, vertical: Float) {
+                        val corner = Offset(x + horizontal * halfSize, y + vertical * halfSize)
+                        drawLine(drawColor, corner, corner - Offset(horizontal * cornerLength, 0f), strokeWidth)
+                        drawLine(drawColor, corner, corner - Offset(0f, vertical * cornerLength), strokeWidth)
+                    }
+                    drawCorner(-1f, -1f)
+                    drawCorner(1f, -1f)
+                    drawCorner(-1f, 1f)
+                    drawCorner(1f, 1f)
+                }
 
                 if (source == FocusPointSource.MANUAL && (canMoveMeteringPoint || isSeparated)) {
                     val point = meteringPosition ?: displayPosition
@@ -283,15 +245,43 @@ fun FocusIndicator(
                                 top.coerceIn(0f, (size.height - height).coerceAtLeast(0f)),
                             )
                         }
-                        drawText(
-                            focusLabel,
-                            topLeft = labelTopLeft(Offset(x, y), halfSize, focusLabel.size.width, focusLabel.size.height),
-                        )
+                        if (position != null) {
+                            drawText(
+                                focusLabel,
+                                topLeft = labelTopLeft(Offset(x, y), halfSize, focusLabel.size.width, focusLabel.size.height),
+                            )
+                        }
                         drawText(
                             meteringLabel,
                             topLeft = labelTopLeft(center, radius, meteringLabel.size.width, meteringLabel.size.height),
                         )
                     }
+                }
+            }
+
+            if (isMeteringOnly && canMoveMeteringPoint) {
+                val buttonSize = 32.dp
+                val buttonSizePx = with(density) { buttonSize.toPx() }
+                val gap = with(density) { 13.dp.toPx() }
+                val widthPx = constraints.maxWidth.toFloat()
+                val heightPx = constraints.maxHeight.toFloat()
+                val centerX = meteringPosition.first * widthPx
+                val centerY = meteringPosition.second * heightPx
+                val right = centerX + gap
+                val left = if (right + buttonSizePx <= widthPx) right else centerX - gap - buttonSizePx
+                IconButton(
+                    onClick = currentOnMeteringPointMerge,
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                left.coerceIn(0f, (widthPx - buttonSizePx).coerceAtLeast(0f)).roundToInt(),
+                                (centerY - buttonSizePx / 2f)
+                                    .coerceIn(0f, (heightPx - buttonSizePx).coerceAtLeast(0f)).roundToInt(),
+                            )
+                        }
+                        .size(buttonSize),
+                ) {
+                    Icon(Icons.Filled.Close, stringResource(R.string.cancel), tint = Color.White)
                 }
             }
 

@@ -4,7 +4,10 @@ import kotlin.math.ceil
 import kotlin.math.log2
 
 /** V25 FinishShot -> CreateProcessRawParams resolution policy, independent of sharpening SNR. */
-internal class MgcFinishResolution private constructor(val log2Downsample: Int) {
+internal class MgcFinishResolution private constructor(
+    val log2Downsample: Int,
+    val resampleScale: Float,
+) {
     val downsampleFactor = 1 shl log2Downsample
     val needsGuidedUpsample = downsampleFactor > 1
     // GuidedUpsample's regression coefficients use a further 2x grid.
@@ -28,7 +31,6 @@ internal class MgcFinishResolution private constructor(val log2Downsample: Int) 
                 if (ceil(log2(4f / scale)) > 1f) 2 else 1
             // These are the V25 BoxDownsample/GuidedUpsample specializations we carry.
             require(level in 0..2)
-            return MgcFinishResolution(level)
-        }
-    }
+            return MgcFinishResolution(level, scale)
+        }    }
 }

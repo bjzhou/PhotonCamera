@@ -9,11 +9,25 @@
     "raw_max_noise_reduction": 1,
     "raw_max_chroma_noise_reduction": 1,
     "raw_max_sharpening": 1,
+    // LANCZOS3 supports output scales from 1 to 2. MGC_RAISR always outputs at 2x.
+    "raw_output_upscale_mode": "LANCZOS3",
+    "raw_max_output_scale": 1,
     "ultra_high_resolution_frame_count": 12,
     "ultra_high_resolution_noise_reduction": 1,
     "ultra_high_resolution_chroma_noise_reduction": 1,
     "ultra_high_resolution_sharpening": 1,
     "imaging": {
+      // Weights used to estimate scene brightness for RAW adaptive exposure.
+      "exposure_metering": {
+        "center_weight": 16,
+        "spot_weight": 25,
+        "spot_size_fraction": 0.1225,
+        "highlight_weight": 2,
+        "highlight_luma_strength": 0.9,
+        "face_short_weight": 63,
+        "face_long_weight": 115,
+        "face_max_weight_fraction": 0.35
+      },
       // Sabre curves use the effective SNR of the reference frame.
       "sabre_kernel": {
         "snr_reference_frame_count": 12,
@@ -136,67 +150,45 @@
           "cosine_offset": -1
         }
       },
-      // Effective contrast gains on the native reference-frame SNR nodes.
       "sharpen": {
-        "fine": {
-          "2": {
-            "low_contrast_input": 0.006,
-            "low_contrast_gain": 2.5,
-            "main_contrast_gain": 1.5,
-            "high_contrast_gain": 3
+        "strength_scale": 1,
+        "snr_curve": {
+          "5": {
+            "fine": { "contrast_gain": 1.6, "detail_contrast": 0.05 },
+            "middle": { "contrast_gain": 1.2, "detail_contrast": 0.03 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
           },
-          "8": {
-            "low_contrast_input": 0.001,
-            "low_contrast_gain": 2.8,
-            "main_contrast_gain": 1.6,
-            "high_contrast_gain": 3.2
+          "10": {
+            "fine": { "contrast_gain": 1.8, "detail_contrast": 0.05 },
+            "middle": { "contrast_gain": 1.4, "detail_contrast": 0.03 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
           },
-          "16": {
-            "low_contrast_input": 0,
-            "low_contrast_gain": 2.2,
-            "main_contrast_gain": 2.2,
-            "high_contrast_gain": 3.5
+          "20": {
+            "fine": { "contrast_gain": 2.5, "detail_contrast": 0.05 },
+            "middle": { "contrast_gain": 0.6, "detail_contrast": 0.03 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
+          },
+          "40": {
+            "fine": { "contrast_gain": 3.5, "detail_contrast": 0.02 },
+            "middle": { "contrast_gain": 0.6, "detail_contrast": 0.02 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
+          },
+          "80": {
+            "fine": { "contrast_gain": 2.8, "detail_contrast": 0.02 },
+            "middle": { "contrast_gain": 0.6, "detail_contrast": 0.02 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
           }
         },
-        "middle": {
-          "2": {
-            "low_contrast_input": 0.002,
-            "low_contrast_gain": 2,
-            "main_contrast_gain": 1.2,
-            "high_contrast_gain": 3
-          },
-          "8": {
-            "low_contrast_input": 0.0005,
-            "low_contrast_gain": 2.2,
-            "main_contrast_gain": 1.4,
-            "high_contrast_gain": 3
-          },
-          "16": {
-            "low_contrast_input": 0.0001,
-            "low_contrast_gain": 0.66,
-            "main_contrast_gain": 0.6,
-            "high_contrast_gain": 2.5
-          }
-        },
-        "coarse": {
-          "2": {
-            "low_contrast_input": 0,
-            "low_contrast_gain": 1,
-            "main_contrast_gain": 1,
-            "high_contrast_gain": 1
-          },
-          "8": {
-            "low_contrast_input": 0,
-            "low_contrast_gain": 1,
-            "main_contrast_gain": 1,
-            "high_contrast_gain": 1
-          },
-          "16": {
-            "low_contrast_input": 0,
-            "low_contrast_gain": 1,
-            "main_contrast_gain": 1,
-            "high_contrast_gain": 1
-          }
+        "strength_scale_by_resample": { "1": 1, "2": 0.9, "4": 0.7 },
+        "halo_attenuation": 0.15,
+        "halo_max_resample": 2
+      },
+      "super_resolution": {
+        // Lanczos sharpening uses the zoom of the Lanczos resample.
+        "lanczos_sharpen_by_zoom": { "1": 0, "2": 0.02, "4": 0.06 },
+        "raisr": {
+          "refine_strength_at_2x": 15,
+          "polysharp_max_strength": 1
         }
       }
     }

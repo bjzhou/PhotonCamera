@@ -30,7 +30,7 @@ enum class PhotonSensorSizeGroup(val key: String) {
     }
 }
 
-/** Source of truth for the RAW fusion, reconstruction, denoise and sharpening presets. */
+/** Source of truth for RAW exposure, fusion, reconstruction, denoise and sharpening presets. */
 object PhotonCoreImagingTuning {
     const val DEFAULT_CAPTURE_NOISE_PROFILE_ID = RawNoiseProfileManager.LGV50_PROFILE_ID
 
@@ -40,7 +40,7 @@ object PhotonCoreImagingTuning {
             sabreResolve = PhotonSabreResolveTuning(),
             noiseModel = PhotonNoiseModelTuning(stackDenoiseNoiseSource = PhotonStackDenoiseNoiseSource.PROPAGATED),
             denoise = PhotonDenoiseTuning(rawMax = photonRawMaxDenoise()),
-            sharpen = photonSharpenTuning(),
+            sharpen = photonV25SharpenTuning(),
         )
     }
 }
@@ -51,7 +51,45 @@ data class PhotonImagingProfile(
     val noiseModel: PhotonNoiseModelTuning,
     val denoise: PhotonDenoiseTuning,
     val sharpen: PhotonSharpenTuning,
+    val superResolution: PhotonSuperResolutionTuning = PhotonSuperResolutionTuning(),
+    val exposureMetering: PhotonExposureMeteringTuning = PhotonExposureMeteringTuning(),
 )
+
+/** Spatial and luminance weighting for the RAW adaptive-exposure statistics. */
+data class PhotonExposureMeteringTuning(
+    val centerWeight: Float = 16f,
+    val spotWeight: Float = 25f,
+    val spotSizeFraction: Float = 0.1225f,
+    val highlightWeight: Float = 2f,
+    val highlightLumaStrength: Float = 0.9f,
+    val faceShortWeight: Float = 63f,
+    val faceLongWeight: Float = 115f,
+    val faceMaxWeightFraction: Float = 0.35f,
+) {
+    init {
+        require(centerWeight in 1f..250f)
+        require(spotWeight in 0f..250f)
+        require(spotSizeFraction.isFinite() && spotSizeFraction > 0f && spotSizeFraction <= 1f)
+        require(highlightWeight in 1f..250f)
+        require(highlightLumaStrength in 0f..1f)
+        require(faceShortWeight in 0f..250f)
+        require(faceLongWeight in 0f..250f)
+        require(faceMaxWeightFraction in 0f..1f)
+    }
+}
+
+/** Final output upsampler tuning. RAISR uses the fixed V25 2x model. */
+data class PhotonSuperResolutionTuning(
+    val lanczosSharpenByZoom: List<Pair<Float, Float>> = listOf(1f to 0f, 2f to 0.02f, 4f to 0.06f),
+    val raisrRefineStrengthAt2x: Float = 15f,
+    val raisrPolysharpMaxStrength: Float = 1f,
+) {
+    init {
+        requirePhotonResampleCurve(lanczosSharpenByZoom, 0f..0.2f)
+        require(raisrRefineStrengthAt2x in 0f..120f)
+        require(raisrPolysharpMaxStrength in 0f..1f)
+    }
+}
 
 enum class PhotonStackDenoiseNoiseSource { OBSERVED, PROPAGATED }
 
@@ -273,9 +311,8 @@ private fun requireSabreSnrCurve(points: List<Pair<Float, Float>>) {
 }
 
 /**
- * Shared absolute input contrast knots for every sharpening profile and all three bands.
- * This is the union of the resampled source breakpoints. The GPU extrapolates with slope 1
- * beyond the last response point.
+ * Shared absolute input contrast knots used by imported legacy sharpening profiles.
+ * The GPU also uses this count for each native curve's knot buffer.
  */
 internal val photonSharpenContrastKnots = listOf(
     0f, 0.0001f, 0.0002f, 0.0005f, 0.001f, 0.0015f, 0.00433333f, 0.008f,
@@ -286,17 +323,98 @@ internal val photonSharpenContrastKnots = listOf(
     require(knots.zipWithNext().all { (low, high) -> high.isFinite() && low < high })
 }
 
-/** Effective sharpening response at the shared linear reference-frame SNR nodes. */
+/** Sharpening defaults use FinishRaw SNR. Imported legacy responses use reference-frame SNR. */
 data class PhotonSharpenTuning(
     val nodes: List<PhotonSharpenSnrNode>,
     val strengthScale: Float = 1f,
+    val v25Nodes: List<PhotonV25SharpenSnrNode>? = null,
+    val strengthScaleByResample: List<Pair<Float, Float>> = listOf(1f to 1f, 2f to 0.9f, 4f to 0.7f),
+    val haloAttenuation: Float = 0.15f,
+    val haloMaxResample: Float = 2f,
 ) {
     init {
-        require(nodes.map(PhotonSharpenSnrNode::snr) == photonDetailSnrNodes) {
-            "Sharpen tuning must use the shared reference SNR nodes"
+        if (v25Nodes == null) {
+            require(nodes.map(PhotonSharpenSnrNode::snr) == photonDetailSnrNodes) {
+                "Legacy sharpen tuning must use the shared reference SNR nodes"
+            }
+        } else {
+            require(nodes.isEmpty() && v25Nodes.map(PhotonV25SharpenSnrNode::snr) == photonV25SharpenSnrNodes)
         }
         require(strengthScale.isFinite() && strengthScale >= 0f)
+        requirePhotonResampleCurve(strengthScaleByResample, 0f..1f)
+        require(haloAttenuation in 0f..1f)
+        require(haloMaxResample.isFinite() && haloMaxResample >= 1f)
     }
+}
+
+private fun requirePhotonResampleCurve(points: List<Pair<Float, Float>>, range: ClosedFloatingPointRange<Float>) {
+    require(points.map { it.first } == listOf(1f, 2f, 4f) && points.all { it.second in range })
+}
+
+internal fun List<Pair<Float, Float>>.samplePhotonResampleCurve(scale: Float): Float {
+    val upperIndex = indexOfFirst { it.first >= scale }
+    if (upperIndex == 0) return first().second
+    if (upperIndex < 0) return last().second
+    val (lowerScale, lowerValue) = this[upperIndex - 1]
+    val (upperScale, upperValue) = this[upperIndex]
+    val fraction = (scale - lowerScale) / (upperScale - lowerScale)
+    return lowerValue * (1f - fraction) + upperValue * fraction
+}
+
+/** Native V25 response at one FinishRaw SNR knot, ordered fine to coarse. */
+data class PhotonV25SharpenSnrNode(val snr: Float, val bands: List<PhotonV25SharpenBand>) {
+    init {
+        require(snr.isFinite() && snr >= 0f)
+        require(bands.size == 3)
+    }
+}
+
+/** In sharpen_default.binarypb, the legibility knot is zero and the taper span and retention are 1. */
+data class PhotonV25SharpenBand(val contrastGain: Float, val detailContrast: Float) {
+    init {
+        require(contrastGain.isFinite() && contrastGain >= 0f)
+        require(detailContrast.isFinite() && detailContrast > 0f)
+    }
+
+    private val taperInput = detailContrast + 1f
+    private val detailOutput = contrastGain * detailContrast
+    private val taperOutput = detailOutput - detailContrast + taperInput
+
+    // The two native (0, 0) knots coincide. The following four distinct knots preserve the response.
+    internal val inputKnots = listOf(0f, detailContrast, taperInput, taperInput + 1f)
+    internal val outputKnots = listOf(0f, detailOutput, taperOutput, taperOutput + 1f)
+}
+
+internal val photonV25SharpenSnrNodes = listOf(5f, 10f, 20f, 40f, 80f)
+
+private fun photonV25SharpenTuning(): PhotonSharpenTuning {
+    val fine = listOf(
+        PhotonV25SharpenBand(1.6f, 0.05f),
+        PhotonV25SharpenBand(2.5f, 0.05f),
+        PhotonV25SharpenBand(3.2f, 0.05f),
+        PhotonV25SharpenBand(5.2f, 0.02f),
+        PhotonV25SharpenBand(4.7f, 0.02f),
+    )
+    val middle = listOf(
+        PhotonV25SharpenBand(1.8f, 0.03f),
+        PhotonV25SharpenBand(2.2f, 0.03f),
+        PhotonV25SharpenBand(2.6f, 0.03f),
+        PhotonV25SharpenBand(2.1f, 0.02f),
+        PhotonV25SharpenBand(2.1f, 0.02f),
+    )
+    val coarse = listOf(
+        PhotonV25SharpenBand(1.2f, 0.02f),
+        PhotonV25SharpenBand(1.3f, 0.02f),
+        PhotonV25SharpenBand(1.4f, 0.02f),
+        PhotonV25SharpenBand(1.4f, 0.02f),
+        PhotonV25SharpenBand(1.4f, 0.02f),
+    )
+    return PhotonSharpenTuning(
+        nodes = emptyList(),
+        v25Nodes = photonV25SharpenSnrNodes.mapIndexed { index, snr ->
+            PhotonV25SharpenSnrNode(snr, listOf(fine[index], middle[index], coarse[index]))
+        },
+    )
 }
 
 /** Signed output minus input contrast for the three bands at each shared contrast knot. */
@@ -324,25 +442,28 @@ data class PhotonSharpenSnrNode(
     }
 }
 
-internal val photonNativeSharpenBands = listOf(
+/** The previously bundled source curves used to complete partial imports of the old format. */
+internal val photonLegacySharpenBands = listOf(
     listOf(
-        PhotonSharpenPoint(0.006f, 2.5f),
-        PhotonSharpenPoint(0.001f, 2.8f),
-        PhotonSharpenPoint(0.0002f, 5.2f),
+        PhotonSharpenPoint(lowInput = 0.006f, mainGain = 1.5f, lowGain = 2.5f, highGain = 3f),
+        PhotonSharpenPoint(lowInput = 0.001f, mainGain = 1.6f, lowGain = 2.8f, highGain = 3.2f),
+        PhotonSharpenPoint(lowInput = 0f, mainGain = 2.2f, lowGain = 2.2f, highGain = 3.5f),
     ),
     listOf(
-        PhotonSharpenPoint(0.002f, 1.8f),
-        PhotonSharpenPoint(0.0005f, 2.1f),
-        PhotonSharpenPoint(0.0001f, 2.1f),
+        PhotonSharpenPoint(lowInput = 0.002f, mainGain = 1.2f, lowGain = 2f, highGain = 3f),
+        PhotonSharpenPoint(lowInput = 0.0005f, mainGain = 1.4f, lowGain = 2.2f, highGain = 3f),
+        PhotonSharpenPoint(lowInput = 0.0001f, mainGain = 0.6f, lowGain = 0.66f, highGain = 2.5f),
     ),
     listOf(
-        PhotonSharpenPoint(0.002f, 1.2f),
-        PhotonSharpenPoint(0.0005f, 1.4f),
-        PhotonSharpenPoint(0.0002f, 1.4f),
+        PhotonSharpenPoint(lowInput = 0f, mainGain = 1f, lowGain = 1f, highGain = 1f),
+        PhotonSharpenPoint(lowInput = 0f, mainGain = 1f, lowGain = 1f, highGain = 1f),
+        PhotonSharpenPoint(lowInput = 0f, mainGain = 1f, lowGain = 1f, highGain = 1f),
     ),
 )
 
-internal fun photonSharpenTuning(points: List<List<PhotonSharpenPoint>> = photonNativeSharpenBands): PhotonSharpenTuning {
+internal fun photonLegacySharpenTuning(
+    points: List<List<PhotonSharpenPoint>> = photonLegacySharpenBands,
+): PhotonSharpenTuning {
     val (fineBand, middleBand, coarseBand) = points.map { (low, middle, high) ->
         PhotonSharpenBand(low, middle, high)
     }

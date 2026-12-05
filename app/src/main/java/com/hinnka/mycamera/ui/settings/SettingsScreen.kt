@@ -2383,7 +2383,7 @@ fun SettingsScreen(
                             ),
                             value = rawMaxOutputScaleUi,
                             valueRange = MultiFrameConfig.MIN_OUTPUT_SCALE..MultiFrameConfig.MAX_OUTPUT_SCALE,
-                            resetValue = MultiFrameConfig.DEFAULT_SUPER_RESOLUTION_SCALE,
+                            resetValue = proRawTuningResetValues.requestedRawMaxOutputScale,
                             onResetValue = { scale ->
                                 rawMaxOutputScaleUi = scale
                                 viewModel.setRawMaxOutputScale(scale)

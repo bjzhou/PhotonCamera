@@ -33,7 +33,8 @@ internal class UltraHighResolutionPreferencesMigration : DataMigration<Preferenc
 
 internal class RawTuningPreferencesMigration : DataMigration<Preferences> {
     override suspend fun shouldMigrate(currentData: Preferences): Boolean =
-        K.RAW_TUNING_CONFIGURATION !in currentData && hasLegacyRawTuningKeys(currentData)
+        hasLegacyRawOutputTuningKeys(currentData) ||
+            (K.RAW_TUNING_CONFIGURATION !in currentData && hasLegacyRawTuningKeys(currentData))
 
     override suspend fun migrate(currentData: Preferences): Preferences {
         val configuration = UserPreferences(currentData).rawTuningConfiguration

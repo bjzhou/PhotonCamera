@@ -258,7 +258,7 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
             layout(std430, binding=0) readonly buffer Constants { vec4 weights[]; };
             layout(std430, binding=1) readonly buffer InputFeatures { vec4 inputFeatures[]; };
             layout(std430, binding=2) writeonly buffer OutputFeatures { vec4 outputFeatures[]; };
-            layout(std430, binding=3) readonly buffer Scene { float logSceneBrightness; };
+            layout(std430, binding=3) readonly buffer Scene { vec2 logSceneBrightness; };
             uniform highp sampler2D uMetering;
             uniform int uWeights[$headCount];
             uniform ivec2 uLayer;
@@ -276,7 +276,7 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
                 for (int group = 0; group < 4; ++group) activation[group] = weights[w + group];
                 if (type == 0) {
                     vec3 linear = texelFetch(uMetering, p, 0).rgb;
-                    vec4 point = vec4(log(linear + 1e-6), logSceneBrightness);
+                    vec4 point = vec4(log(linear + 1e-6), logSceneBrightness[role == 1 ? 1 : 0]);
                     for (int row = 0; row < 16; ++row) {
                         activation[row / 4][row % 4] += dot(point, weights[w + 4 + row]);
                     }

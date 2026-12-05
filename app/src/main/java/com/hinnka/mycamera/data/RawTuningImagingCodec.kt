@@ -8,6 +8,7 @@ import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
 import com.hinnka.mycamera.processor.PhotonDenoiseFrequencyResponse
 import com.hinnka.mycamera.processor.PhotonDenoisePoint
 import com.hinnka.mycamera.processor.PhotonDenoiseTuning
+import com.hinnka.mycamera.processor.PhotonExposureMeteringTuning
 import com.hinnka.mycamera.processor.PhotonImagingProfile
 import com.hinnka.mycamera.processor.PhotonNoiseModelTuning
 import com.hinnka.mycamera.processor.PhotonRawMaxDenoiseTuning
@@ -18,10 +19,13 @@ import com.hinnka.mycamera.processor.PhotonSharpenPoint
 import com.hinnka.mycamera.processor.PhotonSharpenSnrNode
 import com.hinnka.mycamera.processor.PhotonSharpenTuning
 import com.hinnka.mycamera.processor.PhotonStackDenoiseNoiseSource
+import com.hinnka.mycamera.processor.PhotonSuperResolutionTuning
+import com.hinnka.mycamera.processor.PhotonV25SharpenSnrNode
 import com.hinnka.mycamera.processor.photonDetailSnrNodes
-import com.hinnka.mycamera.processor.photonNativeSharpenBands
+import com.hinnka.mycamera.processor.photonLegacySharpenBands
+import com.hinnka.mycamera.processor.photonLegacySharpenTuning
 import com.hinnka.mycamera.processor.photonSharpenContrastKnots
-import com.hinnka.mycamera.processor.photonSharpenTuning
+import com.hinnka.mycamera.processor.photonV25SharpenSnrNodes
 import com.hinnka.mycamera.raw.MgcSharpenCurveBuilder
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import java.util.TreeMap
@@ -32,7 +36,9 @@ internal object RawTuningImagingCodec {
     private val positive = Float.MIN_VALUE..Float.MAX_VALUE
     private val finite = -Float.MAX_VALUE..Float.MAX_VALUE
     private val unit = 0f..1f
-    private val sections = arrayOf("sabre_kernel", "sabre_resolve", "noise_model", "denoise", "sharpen")
+    private val sections = arrayOf(
+        "sabre_kernel", "sabre_resolve", "noise_model", "denoise", "sharpen", "super_resolution", "exposure_metering",
+    )
     private val coverageFields = arrayOf("full_demosaic_frame_coverage", "full_accumulated_rgb_frame_coverage")
     private val denoiseCurves = arrayOf("sabre_luma", "spatial_luma", "chroma")
     private val denoiseFields = arrayOf("strength", "revert_factor", "outlier_distance")
@@ -40,6 +46,8 @@ internal object RawTuningImagingCodec {
     private val sharpenSourceNodes = listOf("2", "8", "16")
     private val sharpenGainFields = arrayOf("low_contrast_gain", "main_contrast_gain", "high_contrast_gain")
     private const val SHARPEN_DELTAS = "contrast_delta_by_reference_snr"
+    private const val SHARPEN = "snr_curve"
+    private val legacySharpenCurveFields = sharpenBands + SHARPEN_DELTAS
 
     fun parse(json: String): PhotonImagingProfile {
         val document = canonicalDenoiseSnrKeys(parseRawTuningObject(json))
@@ -53,7 +61,7 @@ internal object RawTuningImagingCodec {
         val canonicalBase = canonicalDenoiseSnrKeys(withoutOverriddenSharpenDeltas(base, patch))
         val canonicalPatch = canonicalDenoiseSnrKeys(patch)
         val candidate = overlay(canonicalBase, canonicalPatch)
-        if (accepts(candidate)) return candidate
+        if (accepts(candidate)) return selectSharpenCurveSchema(canonicalBase, canonicalPatch, candidate)
 
         val baseIsValid = accepts(canonicalBase)
         val result = if (baseIsValid) canonicalBase.deepCopy() else JsonObject()
@@ -62,7 +70,33 @@ internal object RawTuningImagingCodec {
         }
         val inheritedDenoise = decode(result).denoise.rawMax
         mergeFields(result, result, canonicalPatch, emptyList(), inheritedDenoise)
-        return result
+        return selectSharpenCurveSchema(canonicalBase, canonicalPatch, result)
+    }
+
+    /** The last scope with a valid curve takes precedence. Scalar controls inherit across schemas. */
+    private fun selectSharpenCurveSchema(base: JsonObject, patch: JsonObject, merged: JsonObject): JsonObject {
+        val source = patch["sharpen"] as? JsonObject ?: return merged
+        val previous = base["sharpen"] as? JsonObject
+        val sharpen = merged.obj("sharpen") ?: return merged
+        if (!sharpen[SHARPEN].hasCurveValues() || legacySharpenCurveFields.none { sharpen[it].hasCurveValues() }) {
+            return merged
+        }
+        val overridesLegacy = legacySharpenCurveFields.any { key ->
+            source[key].hasCurveValues() && sharpen[key].hasCurveValues() &&
+                (sharpen[key] != previous?.get(key) || source[key] == sharpen[key])
+        }
+        if (overridesLegacy) {
+            sharpen.remove(SHARPEN)
+        } else if (source[SHARPEN].hasCurveValues()) {
+            legacySharpenCurveFields.forEach(sharpen::remove)
+        }
+        return merged
+    }
+
+    private fun JsonElement?.hasCurveValues(): Boolean = when (this) {
+        null -> false
+        is JsonObject -> entrySet().any { (_, value) -> value.hasCurveValues() }
+        else -> true
     }
 
     private fun withoutOverriddenSharpenDeltas(base: JsonObject, patch: JsonObject): JsonObject {
@@ -225,6 +259,30 @@ internal object RawTuningImagingCodec {
                 ?: stock.noiseModel,
             denoise = document.obj("denoise")?.let { decodeDenoise(it, stock.denoise) } ?: stock.denoise,
             sharpen = document.obj("sharpen")?.let(::decodeSharpen) ?: stock.sharpen,
+            superResolution = document.obj("super_resolution")?.let { decodeSuperResolution(it, stock.superResolution) }
+                ?: stock.superResolution,
+            exposureMetering = document.obj("exposure_metering")?.let { decodeExposureMetering(it, stock.exposureMetering) }
+                ?: stock.exposureMetering,
+        )
+    }
+
+    private fun decodeExposureMetering(
+        json: JsonObject,
+        stock: PhotonExposureMeteringTuning,
+    ): PhotonExposureMeteringTuning {
+        json.requireKeys(
+            "center_weight", "spot_weight", "spot_size_fraction", "highlight_weight", "highlight_luma_strength",
+            "face_short_weight", "face_long_weight", "face_max_weight_fraction",
+        )
+        return stock.copy(
+            centerWeight = json.number("center_weight", 1f..250f) ?: stock.centerWeight,
+            spotWeight = json.number("spot_weight", 0f..250f) ?: stock.spotWeight,
+            spotSizeFraction = json.number("spot_size_fraction", Float.MIN_VALUE..1f) ?: stock.spotSizeFraction,
+            highlightWeight = json.number("highlight_weight", 1f..250f) ?: stock.highlightWeight,
+            highlightLumaStrength = json.number("highlight_luma_strength", unit) ?: stock.highlightLumaStrength,
+            faceShortWeight = json.number("face_short_weight", 0f..250f) ?: stock.faceShortWeight,
+            faceLongWeight = json.number("face_long_weight", 0f..250f) ?: stock.faceLongWeight,
+            faceMaxWeightFraction = json.number("face_max_weight_fraction", unit) ?: stock.faceMaxWeightFraction,
         )
     }
 
@@ -338,47 +396,107 @@ internal object RawTuningImagingCodec {
     }
 
     private fun decodeSharpen(json: JsonObject): PhotonSharpenTuning {
-        json.requireKeys(*sharpenBands.toTypedArray(), SHARPEN_DELTAS, "strength_scale")
-        val sourceTuning = if (sharpenBands.any(json::has)) decodeSharpenSource(json)
-        else PhotonCoreImagingTuning.defaultProfile.sharpen
-        val strengthScale = json.number("strength_scale", nonnegative) ?: sourceTuning.strengthScale
-        val direct = json.obj(SHARPEN_DELTAS)
-        direct?.requireKeys(*photonDetailSnrNodes.map { it.toInt().toString() }.toTypedArray())
-        val baseTuning = if (direct == null) sourceTuning else PhotonSharpenTuning(sourceTuning.nodes.map { stock ->
-            val row = direct.obj(stock.snr.toInt().toString()) ?: return@map stock
+        json.requireKeys(
+            *legacySharpenCurveFields.toTypedArray(), SHARPEN, "strength_scale", "strength_scale_by_resample",
+            "halo_attenuation", "halo_max_resample",
+        )
+        val stock = PhotonCoreImagingTuning.defaultProfile.sharpen
+        val configured = stock.copy(
+            strengthScale = json.number("strength_scale", nonnegative) ?: stock.strengthScale,
+            v25Nodes = decodeV25Sharpen(json.obj(SHARPEN), requireNotNull(stock.v25Nodes)),
+            strengthScaleByResample = json.resampleCurve("strength_scale_by_resample", stock.strengthScaleByResample, unit),
+            haloAttenuation = json.number("halo_attenuation", unit) ?: stock.haloAttenuation,
+            haloMaxResample = json.number("halo_max_resample", 1f..Float.MAX_VALUE) ?: stock.haloMaxResample,
+        )
+        val direct = json.obj(SHARPEN_DELTAS)?.also { rows ->
+            rows.requireKeys(*photonDetailSnrNodes.map { it.toInt().toString() }.toTypedArray())
+        }?.takeIf { rows -> rows.entrySet().any { (_, row) -> row.asJsonObject.size() > 0 } }
+        val source = decodeSharpenSource(json)
+        if (source == null && direct == null) return validateSharpen(configured, photonV25SharpenSnrNodes)
+        // Validate both authored curves while merging an import over a profile with another schema.
+        if (json[SHARPEN].hasCurveValues()) validateSharpen(configured, photonV25SharpenSnrNodes)
+
+        val legacyNodes = (source ?: photonLegacySharpenTuning()).nodes
+        val nodes = if (direct == null) legacyNodes else legacyNodes.map { node ->
+            val row = direct.obj(node.snr.toInt().toString()) ?: return@map node
             row.requireKeys(*sharpenBands.toTypedArray())
             val values = sharpenBands.mapIndexed { index, band ->
-                val deltas = row[band]?.asJsonArray ?: return@mapIndexed stock[index]
+                val deltas = row[band]?.asJsonArray ?: return@mapIndexed node[index]
                 require(deltas.size() == photonSharpenContrastKnots.size)
                 deltas.map { rawTuningNumber(it, finite) }
             }
-            PhotonSharpenSnrNode(stock.snr, values[0], values[1], values[2])
-        })
-        val tuning = baseTuning.copy(strengthScale = strengthScale)
-        for (snr in photonDetailSnrNodes) {
+            PhotonSharpenSnrNode(node.snr, values[0], values[1], values[2])
+        }
+        return validateSharpen(configured.copy(nodes = nodes, v25Nodes = null), photonDetailSnrNodes)
+    }
+
+    private fun validateSharpen(tuning: PhotonSharpenTuning, snrNodes: List<Float>): PhotonSharpenTuning {
+        for (snr in snrNodes) {
             MgcSharpenCurveBuilder.build(snr, tuning, RawSharpeningDefaults.valueRange.endInclusive)
         }
         return tuning
     }
 
-    private fun decodeSharpenSource(json: JsonObject): PhotonSharpenTuning =
-        photonSharpenTuning(sharpenBands.mapIndexed { bandIndex, band ->
+    private fun decodeV25Sharpen(rows: JsonObject?, stock: List<PhotonV25SharpenSnrNode>): List<PhotonV25SharpenSnrNode> {
+        if (rows == null) return stock
+        rows.requireKeys(*photonV25SharpenSnrNodes.map { it.toInt().toString() }.toTypedArray())
+        return stock.map { node ->
+            val row = rows.obj(node.snr.toInt().toString()) ?: return@map node
+            row.requireKeys(*sharpenBands.toTypedArray())
+            val bands = node.bands.mapIndexed { index, band ->
+                val source = row.obj(sharpenBands[index]) ?: return@mapIndexed band
+                source.requireKeys("contrast_gain", "detail_contrast")
+                band.copy(
+                    contrastGain = source.number("contrast_gain", nonnegative) ?: band.contrastGain,
+                    detailContrast = source.number("detail_contrast", positive) ?: band.detailContrast,
+                )
+            }
+            node.copy(bands = bands)
+        }
+    }
+
+    private fun decodeSuperResolution(json: JsonObject, stock: PhotonSuperResolutionTuning): PhotonSuperResolutionTuning {
+        json.requireKeys("lanczos_sharpen_by_zoom", "raisr")
+        val raisr = json.obj("raisr")?.apply { requireKeys("refine_strength_at_2x", "polysharp_max_strength") }
+        return stock.copy(
+            lanczosSharpenByZoom = json.resampleCurve("lanczos_sharpen_by_zoom", stock.lanczosSharpenByZoom, 0f..0.2f),
+            raisrRefineStrengthAt2x = raisr?.number("refine_strength_at_2x", 0f..120f) ?: stock.raisrRefineStrengthAt2x,
+            raisrPolysharpMaxStrength = raisr?.number("polysharp_max_strength", unit) ?: stock.raisrPolysharpMaxStrength,
+        )
+    }
+
+    private fun JsonObject.resampleCurve(
+        key: String,
+        stock: List<Pair<Float, Float>>,
+        range: ClosedFloatingPointRange<Float>,
+    ): List<Pair<Float, Float>> {
+        val points = obj(key) ?: return stock
+        points.requireKeys(*stock.map { it.first.toInt().toString() }.toTypedArray())
+        return stock.map { (scale, value) -> scale to (points.number(scale.toInt().toString(), range) ?: value) }
+    }
+
+    private fun decodeSharpenSource(json: JsonObject): PhotonSharpenTuning? {
+        var hasOverrides = false
+        val points = sharpenBands.mapIndexed { bandIndex, band ->
             val source = json.obj(band)
             source?.requireKeys(*sharpenSourceNodes.toTypedArray())
             sharpenSourceNodes.mapIndexed { pointIndex, snr ->
-                val stock = photonNativeSharpenBands[bandIndex][pointIndex]
+                val stock = photonLegacySharpenBands[bandIndex][pointIndex]
                 source?.obj(snr)?.let {
                     it.requireKeys("low_contrast_input", *sharpenGainFields)
+                    hasOverrides = hasOverrides || it.size() > 0
                     PhotonSharpenPoint(
                         lowInput = it.number("low_contrast_input", 0f..0.02f)
                             ?.also { input -> require(input < 0.02f) } ?: stock.lowInput,
                         mainGain = it.number("main_contrast_gain", nonnegative) ?: stock.mainGain,
-                        lowGain = it.number("low_contrast_gain", nonnegative),
-                        highGain = it.number("high_contrast_gain", nonnegative),
+                        lowGain = it.number("low_contrast_gain", nonnegative) ?: stock.lowGain,
+                        highGain = it.number("high_contrast_gain", nonnegative) ?: stock.highGain,
                     )
                 } ?: stock
             }
-        })
+        }
+        return if (hasOverrides) photonLegacySharpenTuning(points) else null
+    }
 
     private fun JsonObject.curve(name: String, range: ClosedFloatingPointRange<Float>) =
         obj(name)?.entrySet()?.map { (key, value) ->

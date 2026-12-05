@@ -23,10 +23,8 @@ internal class GlesMgcSharpen {
     private var level2Framebuffer = 0
     private var outputFramebuffer = 0
 
-    fun render(source: Int, target: Int, width: Int, height: Int, contrastDeltas: FloatArray, attenuation: Float) {
+    fun render(source: Int, target: Int, width: Int, height: Int, uniforms: KernelUniforms) {
         require(width > 0 && height > 0 && source != 0 && target != 0)
-        require(attenuation.isFinite() && attenuation >= 0f)
-        val uniforms = KernelUniforms(contrastDeltas, attenuation)
         ensurePrograms()
         ensurePlanes(width, height)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, outputFramebuffer)
@@ -145,26 +143,32 @@ internal class GlesMgcSharpen {
     }
 
     /**
-     * The shared input contrast knots, per-band corrections and overshoot scales of the kernel.
-     * A response uniform stores the input knot followed by the three effective contrast deltas.
+     * The input contrast knots, per-band corrections and overshoot scales of the kernel.
      */
-    class KernelUniforms(contrastDeltas: FloatArray, attenuation: Float) {
-        private val responses = FloatArray(4 * photonSharpenContrastKnots.size)
+    class KernelUniforms(curves: MgcSharpenCurveBuilder.Selection, attenuation: Float?) {
+        private val inputs = FloatArray(3 * photonSharpenContrastKnots.size)
+        private val deltas = FloatArray(inputs.size)
         private val slopes = FloatArray(3 * photonSharpenContrastKnots.lastIndex)
-        private val lowerScale = 1f - attenuation
-        private val upperScale = 1f + attenuation
+        private val limitsHalo = attenuation != null
+        private val lowerScale = 1f - (attenuation ?: 0f)
+        private val upperScale = 1f + (attenuation ?: 0f)
 
         init {
-            val knots = photonSharpenContrastKnots
-            require(contrastDeltas.size == 3 * knots.size)
-            for (point in knots.indices) {
-                responses[4 * point] = knots[point]
+            require(attenuation == null || attenuation.isFinite() && attenuation >= 0f)
+            val knotCount = photonSharpenContrastKnots.size
+            require(curves.inputKnots.size == inputs.size && curves.contrastDeltas.size == deltas.size)
+            for (point in 0 until knotCount) {
                 for (band in 0..2) {
-                    val index = 3 * point + band
-                    val delta = contrastDeltas[index]
-                    responses[4 * point + band + 1] = delta
-                    if (point < knots.lastIndex) {
-                        slopes[index] = (contrastDeltas[index + 3] - delta) / (knots[point + 1] - knots[point])
+                    val index = band * knotCount + point
+                    val packed = 3 * point + band
+                    val input = curves.inputKnots[index]
+                    val delta = curves.contrastDeltas[index]
+                    inputs[packed] = input
+                    deltas[packed] = delta
+                    if (point + 1 < knotCount) {
+                        val interval = curves.inputKnots[index + 1] - input
+                        check(interval > 0f) { "Non-increasing sharpen curve at band=$band point=$point" }
+                        slopes[packed] = (curves.contrastDeltas[index + 1] - delta) / interval
                     }
                 }
             }
@@ -173,8 +177,10 @@ internal class GlesMgcSharpen {
         /** Sets the [GlesMgcSharpenShaders.kernel] uniforms of the current [program]. */
         fun bind(program: Int) {
             fun location(name: String) = GLES30.glGetUniformLocation(program, name)
-            GLES30.glUniform4fv(location("uSharpenResponse[0]"), responses.size / 4, responses, 0)
+            GLES30.glUniform3fv(location("uSharpenInput[0]"), inputs.size / 3, inputs, 0)
+            GLES30.glUniform3fv(location("uSharpenDelta[0]"), deltas.size / 3, deltas, 0)
             GLES30.glUniform3fv(location("uSharpenSlope[0]"), slopes.size / 3, slopes, 0)
+            GLES30.glUniform1i(location("uLimitSharpenHalo"), if (limitsHalo) 1 else 0)
             GLES30.glUniform1f(location("uLowerScale"), lowerScale)
             GLES30.glUniform1f(location("uUpperScale"), upperScale)
         }

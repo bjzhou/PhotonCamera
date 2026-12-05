@@ -2,6 +2,8 @@ package com.hinnka.mycamera.raw
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import com.hinnka.mycamera.processor.PhotonCoreImagingTuning
+import com.hinnka.mycamera.processor.PhotonSuperResolutionTuning
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 
@@ -36,7 +38,11 @@ internal class MgcRaisrUpscale {
      * (RGBA_F16 as the GPU hands it back, or ARGB_8888); the native side owns
      * that conversion too. `source` stays untouched.
      */
-    fun upscale(source: Bitmap, resampleRate: Float): Bitmap? {
+    fun upscale(
+        source: Bitmap,
+        resampleRate: Float,
+        tuning: PhotonSuperResolutionTuning = PhotonCoreImagingTuning.defaultProfile.superResolution,
+    ): Bitmap? {
         val width = source.width
         val height = source.height
         if (width <= 0 || height <= 0) {
@@ -45,7 +51,9 @@ internal class MgcRaisrUpscale {
         val startNs = System.nanoTime()
         val output = createOutput(width * scale, height * scale) ?: return null
         val nativeStartNs = System.nanoTime()
-        val status = nativeUpscaleBitmap(source, output, resampleRate)
+        val status = nativeUpscaleBitmap(
+            source, output, resampleRate, tuning.raisrRefineStrengthAt2x, tuning.raisrPolysharpMaxStrength,
+        )
         logTiming("bitmap", width, height, status, startNs, nativeStartNs)
         if (status != 0) {
             PLog.e(TAG, "RAISR upscale failed status=$status input=${width}x$height")
@@ -74,6 +82,7 @@ internal class MgcRaisrUpscale {
         coreWidth: Int,
         coreHeight: Int,
         resampleRate: Float,
+        tuning: PhotonSuperResolutionTuning,
     ): Bitmap? {
         if (tileWidth <= 0 || tileHeight <= 0 || coreWidth <= 0 || coreHeight <= 0) {
             return null
@@ -91,6 +100,8 @@ internal class MgcRaisrUpscale {
             coreHeight,
             output,
             resampleRate,
+            tuning.raisrRefineStrengthAt2x,
+            tuning.raisrPolysharpMaxStrength,
         )
         logTiming("tile", coreWidth, coreHeight, status, startNs, nativeStartNs)
         if (status != 0) {
@@ -152,6 +163,8 @@ internal class MgcRaisrUpscale {
         source: Bitmap,
         destination: Bitmap,
         resampleRate: Float,
+        refineStrengthAt2x: Float,
+        polysharpMaxStrength: Float,
     ): Int
 
     private external fun nativeUpscaleTile(
@@ -164,6 +177,8 @@ internal class MgcRaisrUpscale {
         coreHeight: Int,
         destination: Bitmap,
         resampleRate: Float,
+        refineStrengthAt2x: Float,
+        polysharpMaxStrength: Float,
     ): Int
 
     companion object {

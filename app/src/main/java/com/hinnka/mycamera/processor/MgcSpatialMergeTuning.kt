@@ -34,7 +34,10 @@ internal object MgcSpatialMergeTuning {
             return null
         }
         val variance = greenReadVariance + greenShotNoiseFactor * signal
-        if (!variance.isFinite() || variance <= 0f) return null
+        if (!variance.isFinite()) return null
+        // V25 EstimateSnr returns zero when the measured variance is zero, including
+        // a black frame from a shot-only model.
+        if (variance == 0f) return 0f
         return (signal / sqrt(variance)).takeIf { it.isFinite() && it >= 0f }
     }
 
