@@ -258,11 +258,25 @@ class UserPreferences internal constructor(
         else p[K.RAW_TUNING_CONFIGURATION] = remapped.toJson()
     }
 
-    internal fun resetRawTuning() {
-        rawTuningProfileId = RawTuningProfileManager.DEFAULT_PROFILE_ID
-        rawTuningConfiguration = RawTuningConfiguration.empty
+    internal fun isRawTuningModified(baseline: RawTuningConfiguration): Boolean {
+        if (rawAdaptiveExposureModeOverride != null || rawShortExposureTargetEv != null || rawLongExposureTargetEv != null) {
+            return true
+        }
+        val aliases = iszLensIdAliases.legacyIszIdRemaps()
+        return !rawTuningConfiguration.remapLensIds(aliases).hasSameOverridesAs(baseline.remapLensIds(aliases))
+    }
+
+    internal fun applyRawTuningProfile(profileId: String, configuration: RawTuningConfiguration) {
+        rawTuningProfileId = profileId
+        rawTuningConfiguration = configuration
+        rawAdaptiveExposureModeOverride = null
+        rawShortExposureTargetEv = null
+        rawLongExposureTargetEv = null
         mutablePreferences().removeLegacyRawTuningKeys()
     }
+
+    internal fun resetRawTuning() =
+        applyRawTuningProfile(RawTuningProfileManager.DEFAULT_PROFILE_ID, RawTuningConfiguration.empty)
 
     var rawNoiseProfileId: String
         get() = rawTuningConfiguration.settingsForLens(null).rawNoiseProfileId
@@ -315,10 +329,8 @@ class UserPreferences internal constructor(
             hncsColorMatchingEnabled = p[K.RAW_HNCS_COLOR_MATCHING_KEY] ?: true,
             canonUseR5ColorMatrix = p[K.RAW_CANON_USE_R5_COLOR_MATRIX_KEY] ?: false,
             leicaUseM9ColorMatrix = p[K.RAW_LEICA_USE_M9_COLOR_MATRIX_KEY] ?: false,
-        ).withAdaptiveExposureMode(resolveRawAdaptiveExposureMode(p))
-    }) { p, value ->
-        val mode = resolveRawAdaptiveExposureMode(p)
-        val v = value.withAdaptiveExposureMode(mode)
+        ).withAdaptiveExposureMode(rawAdaptiveExposureModeForLens(null))
+    }) { p, v ->
         p[K.RAW_AGX_BLACK_RELATIVE_EXPOSURE_KEY] = v.agxBlackRelativeExposure
         p[K.RAW_AGX_WHITE_RELATIVE_EXPOSURE_KEY] = v.agxWhiteRelativeExposure
         p[K.RAW_AGX_TOE_KEY] = v.agxToe
@@ -335,11 +347,17 @@ class UserPreferences internal constructor(
         p[K.RAW_CANON_USE_R5_COLOR_MATRIX_KEY] = v.canonUseR5ColorMatrix
         p[K.RAW_LEICA_USE_M9_COLOR_MATRIX_KEY] = v.leicaUseM9ColorMatrix
     }
-    var rawAdaptiveExposureMode: RawAdaptiveExposureMode by stored({ p ->
-        resolveRawAdaptiveExposureMode(p)
+    var rawAdaptiveExposureModeOverride: RawAdaptiveExposureMode? by stored({ p ->
+        RawAdaptiveExposureMode.parsePersistedValue(p[K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY])
     }) { p, v ->
-        p[K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY] = v.persistedValue
+        p.put(K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY, v?.persistedValue)
     }
+    internal fun rawAdaptiveExposureModeForLens(
+        lensId: String?,
+        sensorSizeGroup: PhotonSensorSizeGroup? = null,
+    ): RawAdaptiveExposureMode = rawAdaptiveExposureModeOverride
+        ?: rawTuningConfiguration.settingsForLens(resolveIszCameraId(lensId), sensorSizeGroup).rawAdaptiveExposureMode
+
     /** 以下五项按 cameraId 存储 DNG 元数据校正。 */
     var rawBlackLevelModes: Map<String, String> by stored({ p -> parseMapString(p[K.RAW_BLACK_LEVEL_MODES_KEY]) }) { p, v ->
         p[K.RAW_BLACK_LEVEL_MODES_KEY] = serializeMapString(v)
@@ -811,10 +829,6 @@ private class JsonField<T : Any>(
         val preferences = thisRef.mutablePreferences()
         if (value == null) preferences.remove(key) else preferences[key] = encode(value)
     }
-}
-
-private fun resolveRawAdaptiveExposureMode(p: Preferences): RawAdaptiveExposureMode {
-    return RawAdaptiveExposureMode.fromPersistedValue(p[K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY])
 }
 
 private fun bool(key: String, default: Boolean): ReadWriteProperty<UserPreferences, Boolean> =

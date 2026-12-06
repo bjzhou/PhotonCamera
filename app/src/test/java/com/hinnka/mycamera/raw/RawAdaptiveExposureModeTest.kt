@@ -5,12 +5,13 @@ import org.junit.Test
 
 class RawAdaptiveExposureModeTest {
     @Test
-    fun resolveKeepsOffWhenBothAlgorithmsAreDisabled() {
+    fun resolveKeepsOffWhenAllAlgorithmsAreDisabled() {
         assertEquals(
             RawAdaptiveExposureMode.OFF,
             RawAdaptiveExposureMode.resolve(
                 usePhotonHdr = false,
-                useLegacyAutoExposure = false,
+                useQualcommAdrc = false,
+                useGoogleLtm = false,
             ),
         )
     }
@@ -18,30 +19,30 @@ class RawAdaptiveExposureModeTest {
     @Test
     fun resolveKeepsModesMutuallyExclusive() {
         assertEquals(
-            RawAdaptiveExposureMode.PHOTON_HDR,
+            RawAdaptiveExposureMode.GOOGLE_LTM,
             RawAdaptiveExposureMode.resolve(
                 usePhotonHdr = true,
-                useLegacyAutoExposure = true,
+                useQualcommAdrc = true,
+                useGoogleLtm = true,
             ),
         )
         assertEquals(
-            RawAdaptiveExposureMode.LEGACY_AUTO_EXPOSURE,
+            RawAdaptiveExposureMode.QUALCOMM_ADRC,
             RawAdaptiveExposureMode.resolve(
-                usePhotonHdr = false,
-                useLegacyAutoExposure = true,
+                usePhotonHdr = true,
+                useQualcommAdrc = true,
             ),
         )
     }
 
     @Test
-    fun persistedOffDoesNotEnableEitherAlgorithm() {
+    fun persistedModesRecognizeHdrNetAndOff() {
+        val hdrNet = RawAdaptiveExposureMode.HDR_NET
+        assertEquals("HDRNet", hdrNet.persistedValue)
+        assertEquals(hdrNet, RawAdaptiveExposureMode.fromPersistedValue("HDRNet"))
         assertEquals(
             RawAdaptiveExposureMode.OFF,
-            RawAdaptiveExposureMode.fromPersistedValue(
-                value = "OFF",
-                usePhotonHdr = false,
-                useLegacyAutoExposure = false,
-            ),
+            RawAdaptiveExposureMode.fromPersistedValue("OFF"),
         )
     }
 }

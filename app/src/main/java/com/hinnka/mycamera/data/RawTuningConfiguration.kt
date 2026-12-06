@@ -12,6 +12,7 @@ import com.hinnka.mycamera.camera.MultiFrameConfig
 import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.processor.PhotonImagingProfile
 import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
+import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
@@ -35,6 +36,7 @@ internal data class RawTuningOverride(
     val rawOutputUpscaleMode: RawOutputUpscaleMode? = null,
     val rawMaxOutputScale: Float? = null,
     val imaging: String? = null,
+    val rawAdaptiveExposureMode: RawAdaptiveExposureMode? = null,
 )
 
 internal data class RawTuningSettings(
@@ -49,6 +51,7 @@ internal data class RawTuningSettings(
     val ultraHighResolutionSharpening: Float,
     val rawOutputUpscaleMode: RawOutputUpscaleMode,
     val requestedRawMaxOutputScale: Float,
+    val rawAdaptiveExposureMode: RawAdaptiveExposureMode,
 ) {
     val rawMaxOutputScale: Float get() = rawOutputUpscaleMode.resolveOutputScale(requestedRawMaxOutputScale)
 }
@@ -100,10 +103,20 @@ internal class RawTuningConfiguration private constructor(
             ultraHighResolutionSharpening = values.firstNotNullOf { it.ultraHighResolutionSharpening },
             rawOutputUpscaleMode = values.firstNotNullOf { it.rawOutputUpscaleMode },
             requestedRawMaxOutputScale = values.firstNotNullOf { it.rawMaxOutputScale },
+            rawAdaptiveExposureMode = values.firstNotNullOf { it.rawAdaptiveExposureMode },
         )
     }
 
     val isEmpty: Boolean get() = common == RawTuningOverride() && lenses.isEmpty() && document == null
+
+    internal fun hasSameOverridesAs(other: RawTuningConfiguration): Boolean {
+        if (this === other) return true
+        if (!common.hasSameOverridesAs(other.common)) return false
+        val emptyScope = RawTuningOverride()
+        return (lenses.keys + other.lenses.keys).all { lensId ->
+            (lenses[lensId] ?: emptyScope).hasSameOverridesAs(other.lenses[lensId] ?: emptyScope)
+        }
+    }
 
     fun imagingForLens(
         lensId: String?,
@@ -210,6 +223,7 @@ internal class RawTuningConfiguration private constructor(
             rawOutputUpscaleMode = effective.rawOutputUpscaleMode,
             rawMaxOutputScale = effective.requestedRawMaxOutputScale,
             imaging = imagingForLens(null).json,
+            rawAdaptiveExposureMode = effective.rawAdaptiveExposureMode,
         )
         val exportedLenses = (currentBundled.lenses.keys + lenses.keys).associateWith { id ->
             mergeScope(currentBundled.lenses[id], lenses[id])
@@ -260,12 +274,14 @@ internal class RawTuningConfiguration private constructor(
         private const val MAX_FILE_BYTES = 1024 * 1024
         private const val ASSET = "raw_tuning.jsonc"
         private const val TAG = "RawTuningConfiguration"
+        private const val RAW_ADAPTIVE_EXPOSURE_MODE = "raw_adaptive_exposure_mode"
         private val scopeFields = setOf(
             "raw_noise_profile_id", "hdr_plus_frame_count",
             "raw_max_noise_reduction", "raw_max_chroma_noise_reduction", "raw_max_sharpening",
             "raw_output_upscale_mode", "raw_max_output_scale",
             "ultra_high_resolution_frame_count", "ultra_high_resolution_noise_reduction",
             "ultra_high_resolution_chroma_noise_reduction", "ultra_high_resolution_sharpening", "imaging",
+            RAW_ADAPTIVE_EXPOSURE_MODE,
         )
         private val gson = GsonBuilder().setPrettyPrinting().serializeNulls().create()
         private val fallback = RawTuningConfiguration(
@@ -281,6 +297,7 @@ internal class RawTuningConfiguration private constructor(
                 RawSharpeningDefaults.DEFAULT_STRENGTH,
                 rawOutputUpscaleMode = RawOutputUpscaleMode.DEFAULT,
                 rawMaxOutputScale = MultiFrameConfig.DEFAULT_SUPER_RESOLUTION_SCALE,
+                rawAdaptiveExposureMode = RawAdaptiveExposureMode.DEFAULT,
             ),
             emptyMap(),
         )
@@ -351,6 +368,9 @@ internal class RawTuningConfiguration private constructor(
         private fun decodeScope(scope: JsonObject): RawTuningOverride {
             return RawTuningOverride(
                 rawNoiseProfileId = readField { scope.text("raw_noise_profile_id")?.also(::requireIdentifier) },
+                rawAdaptiveExposureMode = readField {
+                    RawAdaptiveExposureMode.parsePersistedValue(scope.text(RAW_ADAPTIVE_EXPOSURE_MODE))
+                },
                 hdrPlusFrameCount = readField { scope.integer("hdr_plus_frame_count") }?.takeIf {
                     it in MultiFrameConfig.MIN_HDR_PLUS_FRAME_COUNT..MultiFrameConfig.MAX_FRAME_COUNT
                 },
@@ -400,6 +420,7 @@ internal class RawTuningConfiguration private constructor(
             // UI edits replace the known capture settings while leaving future fields in the document.
             scopeFields.forEach(::remove)
             scope.rawNoiseProfileId?.let { addProperty("raw_noise_profile_id", it) }
+            scope.rawAdaptiveExposureMode?.let { addProperty(RAW_ADAPTIVE_EXPOSURE_MODE, it.persistedValue) }
             scope.hdrPlusFrameCount?.let { addProperty("hdr_plus_frame_count", it) }
             scope.rawMaxNoiseReduction?.let { addProperty("raw_max_noise_reduction", it) }
             scope.rawMaxChromaNoiseReduction?.let { addProperty("raw_max_chroma_noise_reduction", it) }
@@ -450,9 +471,17 @@ internal class RawTuningConfiguration private constructor(
                     ?: base.ultraHighResolutionChromaNoiseReduction,
                 ultraHighResolutionSharpening = override.ultraHighResolutionSharpening ?: base.ultraHighResolutionSharpening,
                 imaging = mergedImaging,
+                rawAdaptiveExposureMode = override.rawAdaptiveExposureMode ?: base.rawAdaptiveExposureMode,
             )
         }
     }
+}
+
+private fun RawTuningOverride.hasSameOverridesAs(other: RawTuningOverride): Boolean {
+    if (imaging == other.imaging) return this == other
+    return copy(imaging = null) == other.copy(imaging = null) &&
+        (imaging?.let(::parseRawTuningObject) ?: JsonObject()) ==
+        (other.imaging?.let(::parseRawTuningObject) ?: JsonObject())
 }
 
 internal fun parseRawTuningObject(json: String): JsonObject = JsonReader(json.reader()).use { reader ->

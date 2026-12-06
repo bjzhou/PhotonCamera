@@ -965,11 +965,12 @@
     <string name="settings_raw_adaptive_exposure_mode">Dynamic Range Optimization</string>
     <string name="settings_raw_short_exposure_target_ev">Short exposure target EV</string>
     <string name="settings_raw_long_exposure_target_ev">Long exposure target EV</string>
-    <string name="settings_raw_exposure_target_ev_description">Overrides the matching RAW tuning value. Double-tap the slider to restore the tuning value.</string>
+    <string name="settings_raw_short_exposure_target_ev_description">Lower this value to reduce highlight clipping, or raise it to brighten highlights. Double-tap the slider to restore the RAW tuning value.</string>
+    <string name="settings_raw_long_exposure_target_ev_description">Raise this value to brighten midtones and shadows, or lower it to darken them. Double-tap the slider to restore the RAW tuning value.</string>
     <string name="settings_raw_exposure_target_ev_value" translatable="false">%+.1f EV</string>
     <string name="settings_raw_adaptive_exposure_mode_description">Adjusts exposure and local tones in the professional viewfinder and when developing RAW photos.</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
-    <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>
+    <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_adaptive_exposure_mode_google_ltm" translatable="false">Google LTM</string>
     <string name="settings_raw_agx_white_relative_exposure">AgX White Relative Exposure</string>
     <string name="settings_raw_agx_black_relative_exposure">AgX Black Relative Exposure</string>
@@ -1235,6 +1236,8 @@
     <string name="gallery">Gallery</string>
     <string name="settings_raw_max_default_sharpening">Default sharpening</string>
     <string name="settings_raw_tuning_title">Configuration File</string>
+    <string name="settings_raw_tuning_modified">Modified</string>
+    <string name="settings_raw_tuning_reapply">Reapply</string>
     <string name="settings_raw_tuning_scope">Editing scope</string>
     <string name="settings_raw_tuning_common">All cameras</string>
     <string name="settings_raw_tuning_sensor_small">Small sensor (small)</string>

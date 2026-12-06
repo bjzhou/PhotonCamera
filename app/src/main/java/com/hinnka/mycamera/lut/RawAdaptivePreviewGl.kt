@@ -95,7 +95,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
                 context, frame.textureId, width, height, frame.profileToLinearSrgb, exposureTexture, rendererBaselineGain,
                 previewGrid = GOOGLE_LTM_PREVIEW_GRID,
             )
-            RawAdaptiveExposureMode.PHOTON_HDR -> {
+            RawAdaptiveExposureMode.HDR_NET -> {
                 val solution = hdrNet.prepare(context, frame.textureId, width, height, exposureTexture) ?: return 0
                 hdrNet.render(solution, frame.textureId, width, height, rendererBaselineGain)
             }

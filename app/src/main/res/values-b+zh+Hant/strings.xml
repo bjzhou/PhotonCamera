@@ -934,10 +934,13 @@
     <string name="settings_raw_adaptive_exposure_mode">動態範圍最佳化</string>
     <string name="settings_raw_short_exposure_target_ev">短曝光目標 EV</string>
     <string name="settings_raw_long_exposure_target_ev">長曝光目標 EV</string>
-    <string name="settings_raw_exposure_target_ev_description">覆蓋對應的 RAW tuning 值。雙擊滑桿以恢復調校值。</string>
+    <string name="settings_raw_short_exposure_target_ev_description">調低可減少亮部過曝，保留更多高光細節。調高可讓高光更亮。雙擊滑桿以恢復調校值。</string>
+    <string name="settings_raw_long_exposure_target_ev_description">調高可提亮中間調和暗部，調低可壓暗這些區域。雙擊滑桿以恢復調校值。</string>
+    <string name="settings_raw_tuning_modified">已修改</string>
+    <string name="settings_raw_tuning_reapply">重新套用</string>
     <string name="settings_raw_adaptive_exposure_mode_description">用於專業模式即時預覽與 RAW 相片顯影的曝光及局部色調處理。</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">高通 ADRC</string>
-    <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>
+    <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_agx_white_relative_exposure">AgX 白色相對曝光</string>
     <string name="settings_raw_agx_black_relative_exposure">AgX 黑色相對曝光</string>
     <string name="settings_raw_agx_shoulder">AgX 肩部</string>

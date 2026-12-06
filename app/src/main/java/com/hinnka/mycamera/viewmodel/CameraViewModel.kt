@@ -1219,12 +1219,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun resolveCaptureRawToneMappingParameters(
-        userPrefs: UserPreferences?
+        userPrefs: UserPreferences?,
+        cameraId: String?,
+        sensorSizeGroup: PhotonSensorSizeGroup?,
     ): RawToneMappingParameters {
-        val base = userPrefs?.rawToneMappingParameters ?: RawToneMappingParameters.DEFAULT
-        val mode = userPrefs?.rawAdaptiveExposureMode
-            ?: com.hinnka.mycamera.raw.RawAdaptiveExposureMode.DEFAULT
-        return base.withAdaptiveExposureMode(mode)
+        val prefs = userPrefs ?: return RawToneMappingParameters.DEFAULT
+        return prefs.rawToneMappingParameters.withAdaptiveExposureMode(
+            prefs.rawAdaptiveExposureModeForLens(cameraId, sensorSizeGroup),
+        )
     }
 
     fun savePreset(preset: com.hinnka.mycamera.model.CameraPreset) {
@@ -1525,6 +1527,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         listOf(RawTuningProfileManager.BUILT_IN_DEFAULT_PROFILE),
     )
         private set
+    val rawTuningProfileModified: StateFlow<Boolean> = combine(
+        userPreferencesRepository.flow { it.rawTuningProfileId },
+        contentRepository.availableRawTuningProfiles,
+    ) { selectedId, profiles ->
+        val effectiveId = selectedId.takeIf { id -> profiles.any { it.id == id } }
+            ?: RawTuningProfileManager.DEFAULT_PROFILE_ID
+        selectedId to effectiveId
+    }.distinctUntilChanged().mapLatest { (selectedId, effectiveId) ->
+        val baseline = withContext(Dispatchers.IO) {
+            contentRepository.rawTuningProfileManager.loadConfiguration(effectiveId)
+        }
+        selectedId to baseline
+    }.combine(userPreferencesRepository.userPreferences) { (selectedId, baseline), prefs ->
+        baseline != null && selectedId == prefs.rawTuningProfileId && prefs.isRawTuningModified(baseline)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), false)
     val jpgMultiFrameDenoiseOutputScale: StateFlow<Float> = userPreferencesRepository.userPreferences
         .map { MultiFrameConfig.normalizeOutputScale(it.jpgMultiFrameDenoiseOutputScale) }
         .stateIn(
@@ -1600,14 +1617,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             value?.let { view ->
                 val prefs = userPreferencesRepository.current
                 val camera = state.value
+                val sensorSizeGroup = camera.getCurrentCameraInfo()?.sensorSizeGroup
                 val meteringTuning = prefs.rawExposureTargetOverrides.applyTo(
-                    prefs.rawTuningConfiguration.imagingForLens(
-                        camera.currentCameraId,
-                        camera.getCurrentCameraInfo()?.sensorSizeGroup,
-                    ).profile.exposureMetering,
+                    prefs.rawTuningConfiguration.imagingForLens(camera.currentCameraId, sensorSizeGroup)
+                        .profile.exposureMetering,
                 )
                 view.setPreviewRawChannel(cameraController.previewRawChannel)
-                view.setAdaptivePreviewMode(prefs.rawAdaptiveExposureMode, prefs.mlAeMaxHdrRatio, meteringTuning)
+                view.setAdaptivePreviewMode(
+                    prefs.rawAdaptiveExposureModeForLens(camera.currentCameraId, sensorSizeGroup),
+                    prefs.mlAeMaxHdrRatio,
+                    meteringTuning,
+                )
             }
         }
     var isEyeFocusBusy by mutableStateOf(false)
@@ -2100,7 +2120,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val meteringTuning = prefs.rawExposureTargetOverrides.applyTo(
                     prefs.rawTuningConfiguration.imagingForLens(cameraId, sensorGroup).profile.exposureMetering,
                 )
-                Triple(prefs.rawAdaptiveExposureMode, prefs.mlAeMaxHdrRatio, meteringTuning)
+                Triple(prefs.rawAdaptiveExposureModeForLens(cameraId, sensorGroup), prefs.mlAeMaxHdrRatio, meteringTuning)
             }
                 .distinctUntilChanged()
                 .collect { (mode, maxHdrRatio, meteringTuning) ->
@@ -2116,10 +2136,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 state.map { camera ->
                     val isLinearRawCapture = camera.isRawMaxEnabled &&
                         camera.hdrPlusMergeMode.outputMode == MgcSpatialOutputMode.RGB
-                    Triple(camera.currentCameraId, isLinearRawCapture, camera.isRawCaptureEnabled)
+                    Triple(
+                        camera.currentCameraId to camera.getCurrentCameraInfo()?.sensorSizeGroup,
+                        isLinearRawCapture,
+                        camera.isRawCaptureEnabled,
+                    )
                 }.distinctUntilChanged(),
-            ) { prefs, dcps, (lensId, isLinearRawCapture, rawCaptureEnabled) ->
+            ) { prefs, dcps, (lens, isLinearRawCapture, rawCaptureEnabled) ->
                 if (resolvePreviewBaselineTarget(prefs, rawCaptureEnabled) == null) null else {
+                    val (lensId, sensorSizeGroup) = lens
                     val film = resolveRawSpectralFilmSettings(prefs)
                     val engine = resolveCaptureRawRenderingEngine(prefs)
                     val dcpId = prefs.rawDcpIdForLens(lensId)
@@ -2128,7 +2153,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         dcp = dcps.firstOrNull { it.id == dcpId }
                             ?.takeIf { engine == RawRenderingEngine.AdobeCurve },
                         exposureEv = prefs.rawExposureCompensation,
-                        tone = resolveCaptureRawToneMappingParameters(prefs),
+                        tone = resolveCaptureRawToneMappingParameters(prefs, lensId, sensorSizeGroup),
                         hncsFilmCurve = prefs.rawHncsFilmCurveMode,
                         filmStock = requireNotNull(film.stock), filmPrint = requireNotNull(film.print), filmTuning = film.tuning,
                         fotufilmDocument = resolveRawFotufilmDocument(prefs)
@@ -2491,32 +2516,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectRawTuningProfile(profileId: String, onComplete: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            val currentPrefs = userPreferencesRepository.latest()
-            val availableIds = availableRawTuningProfiles.mapTo(mutableSetOf()) { it.id }
-            val effectiveCurrentId = currentPrefs.rawTuningProfileId
-                .takeIf { it in availableIds }
-                ?: RawTuningProfileManager.DEFAULT_PROFILE_ID
-            if (profileId == effectiveCurrentId) {
-                onComplete(true)
-                return@launch
-            }
-            val loadedConfig = withContext(Dispatchers.IO) {
-                if (profileId == RawTuningProfileManager.DEFAULT_PROFILE_ID) {
-                    RawTuningConfiguration.reloadBundled(getApplication<Application>().applicationContext)
-                    RawTuningConfiguration.empty
-                } else {
+            val success = try {
+                val configuration = withContext(Dispatchers.IO) {
+                    if (profileId == RawTuningProfileManager.DEFAULT_PROFILE_ID) {
+                        RawTuningConfiguration.reloadBundled(getApplication<Application>().applicationContext)
+                    }
                     contentRepository.rawTuningProfileManager.loadConfiguration(profileId)
                 }
+                if (configuration != null) {
+                    userPreferencesRepository.update { applyRawTuningProfile(profileId, configuration) }
+                }
+                configuration != null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                PLog.w(TAG, "Failed to apply RAW tuning profile $profileId", error)
+                false
             }
-            if (loadedConfig == null) {
-                onComplete(false)
-                return@launch
-            }
-            userPreferencesRepository.update {
-                rawTuningProfileId = profileId
-                rawTuningConfiguration = loadedConfig
-            }
-            onComplete(true)
+            onComplete(success)
         }
     }
 
@@ -2540,8 +2557,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (results.isNotEmpty()) {
                 val latest = results.last()
                 userPreferencesRepository.update {
-                    rawTuningProfileId = latest.profile.id
-                    rawTuningConfiguration = latest.configuration
+                    applyRawTuningProfile(latest.profile.id, latest.configuration)
                 }
                 contentRepository.refreshRawTuningProfiles()
             }
@@ -2574,8 +2590,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 userPreferencesRepository.update {
                     if (rawTuningProfileId == profileId) {
                         RawTuningConfiguration.reloadBundled(getApplication<Application>().applicationContext)
-                        rawTuningProfileId = RawTuningProfileManager.DEFAULT_PROFILE_ID
-                        rawTuningConfiguration = RawTuningConfiguration.empty
+                        resetRawTuning()
                     }
                 }
                 contentRepository.refreshRawTuningProfiles()
@@ -2887,7 +2902,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             settings.preferences.mirrorFrontCamera
         val aperture = if (settings.state.isVirtualApertureEnabled) settings.state.virtualAperture else null
 
-        val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(userPrefs)
+        val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
+            userPrefs, currentCameraId, settings.sensorSizeGroup,
+        )
         val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
             hasEmbeddedGainmap = false,
             userPrefs = userPrefs,
@@ -4406,7 +4423,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         camera = cameraSource,
                         lensId = lensId,
                         filmTunings = prefs.rawSpectralFilmTuningsByStock.toMap(),
-                        tone = prefs.rawToneMappingParameters,
+                        tone = resolveCaptureRawToneMappingParameters(
+                            prefs, lensId, cameraState.getCurrentCameraInfo()?.sensorSizeGroup,
+                        ),
                         raw = raw,
                         displayRotation = thumbnailRotation,
                     )
@@ -5419,7 +5438,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 null
             }
-            val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(userPrefs)
+            val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
+                userPrefs, currentCameraId, settings.sensorSizeGroup,
+            )
             val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
                 hasEmbeddedGainmap = false,
                 userPrefs = userPrefs,
@@ -5627,7 +5648,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraId = currentCameraId,
                 rawBlackBorderCrop = currentRawBlackBorderCrop(),
                 rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
-                rawToneMappingParameters = resolveCaptureRawToneMappingParameters(userPrefs),
+                rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
+                    userPrefs, currentCameraId, captureState.getCurrentCameraInfo()?.sensorSizeGroup,
+                ),
                 spectralFilmStock = spectralFilmSettings.stock,
                 spectralFilmPrint = spectralFilmSettings.print,
                 spectralFilmParameters = spectralFilmSettings.tuning.encodeParameters(),
@@ -5843,7 +5866,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 null
             }
-            val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(userPrefs)
+            val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
+                userPrefs, currentCameraId, settings.sensorSizeGroup,
+            )
             val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
                 hasEmbeddedGainmap = false,
                 userPrefs = userPrefs,
@@ -6182,7 +6207,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             null
         }
-        val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(userPrefs)
+        val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
+            userPrefs, currentCameraId, settings.sensorSizeGroup,
+        )
         val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
             hasEmbeddedGainmap = false,
             userPrefs = userPrefs,

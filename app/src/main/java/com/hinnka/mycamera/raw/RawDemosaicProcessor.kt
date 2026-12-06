@@ -2087,7 +2087,7 @@ class RawDemosaicProcessor {
                 rawRenderingEngine = RawRenderingEngine.AdobeCurve,
                 rawToneMappingParameters = RawToneMappingParameters.DEFAULT.withProfileToneMapMode(
                     RawProfileToneMapMode.Default
-                ).withPhotonHdr(false),
+                ).withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF),
                 rawBlackBorderCrop = rawBlackBorderCrop,
                 captureHdrNetMaxRatio = hdrNetMaxRatio,
                 captureExposureTargetOverrides = targetOverrides,
@@ -3166,20 +3166,20 @@ class RawDemosaicProcessor {
             selectedEmbeddedProfileIsActive -> selectedProfileGainTableMap
             else -> null
         }
-        PLog.i(TAG, "RAW_PHOTON_HDR requested=$photonHdrRequested " +
+        PLog.i(TAG, "RAW_HDRNET requested=$photonHdrRequested " +
             "qualcommAdrc=$qualcommAdrcRequested " +
             "googleLtm=$googleLtmRequested regenerateGoogleLtm=$regenerateGoogleLtmPgtm " +
             "regenerate=$regeneratePhotonPgtm regenerateQualcomm=$regenerateQualcommAdrcPgtm " +
             "trigger=$photonPgtmRegenerationTrigger " +
             "reusablePhotonPgtm=$hasReusablePhotonPgtm " +
             "activeMap=${when {
-                regeneratePhotonPgtm -> "generate-photon"
+                regeneratePhotonPgtm -> "generate-hdrnet"
                 regenerateQualcommAdrcPgtm -> "generate-qualcomm-adrc"
                 regenerateGoogleLtmPgtm -> "generate-google-ltm"
                 embeddedProfileGainTableMap == null -> "none"
                 googleLtmRequested -> "google-ltm"
                 qualcommAdrcRequested -> "qualcomm-adrc"
-                photonHdrRequested -> "photon"
+                photonHdrRequested -> "hdrnet"
                 else -> "selected-native-profile"
             }}")
         if (embeddedDngProfiles.isNotEmpty() || sourceProfileGainTableMap != null) {
@@ -3193,7 +3193,7 @@ class RawDemosaicProcessor {
                         regeneratePhotonPgtm ->
                             "regenerate-hdrnet:$photonPgtmRegenerationTrigger"
                         embeddedProfileGainTableMap == null -> "none"
-                        photonHdrRequested -> "photon-hdr"
+                        photonHdrRequested -> "hdrnet"
                         else -> "selected-profile"
                     }}"
             )
@@ -3509,7 +3509,7 @@ class RawDemosaicProcessor {
             } ?: 0
             if (captureProfilePass) {
                 val capturePgtmMode = when (captureExposureMode) {
-                    RawAdaptiveExposureMode.PHOTON_HDR -> DngPhotonProfileGainTableAlgorithm.Mode.HDR_NET
+                    RawAdaptiveExposureMode.HDR_NET -> DngPhotonProfileGainTableAlgorithm.Mode.HDR_NET
                     RawAdaptiveExposureMode.QUALCOMM_ADRC -> DngPhotonProfileGainTableAlgorithm.Mode.QUALCOMM_ADRC
                     RawAdaptiveExposureMode.GOOGLE_LTM -> DngPhotonProfileGainTableAlgorithm.Mode.GOOGLE_LTM
                     RawAdaptiveExposureMode.OFF -> null

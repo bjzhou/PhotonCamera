@@ -2,6 +2,8 @@
 
 内置 [raw_tuning.jsonc](../app/src/main/assets/raw_tuning.jsonc) 定义 RAW 的通用拍摄设置和成像参数。专业模式的 RAW 设置可以选择通用范围或一个镜头，也可以导入和导出当前 JSONC。帧数、噪声模型、合成亮度降噪、合成色度降噪和锐化滑杆写入所选范围的同一份配置。专业模式的超分算法和倍率写入 `common`，JSONC 也支持按传感器分组或镜头覆写。超高清设置使用对应的 `ultra_high_resolution_*` 字段。
 
+修改配置中的参数，或在设置里覆盖动态范围优化模式、短曝光和长曝光目标 EV 后，当前配置会显示「已修改」。点击该配置旁的「重新应用」可恢复原始配置值，并清除这些设置覆盖。
+
 单帧显影使用应用内部的固定降噪曲线。相册里每张照片的亮度、色度降噪滑杆应用到该基准上。RAWmax 和超高清在帧数为 1 时也使用单帧降噪基准。[单帧降噪基准](../app/src/main/java/com/hinnka/mycamera/raw/RawDenoiseDefaults.kt)
 
 ## 文件格式
@@ -22,6 +24,7 @@ JSONC 支持 `//` 行注释、`/* ... */` 块注释和尾随逗号。导入文�
   "version": 1,
   "common": {
     // 通用拍摄设置
+    "raw_adaptive_exposure_mode": "GOOGLE_LTM",
     "raw_noise_profile_id": "builtin_noise_lgv50_imx363",
     "hdr_plus_frame_count": 20,
     "raw_max_noise_reduction": 1,
@@ -55,6 +58,8 @@ JSONC 支持 `//` 行注释、`/* ... */` 块注释和尾随逗号。导入文�
 `imaging` 可覆写 RAW 自适应曝光的测光参数、Sabre 协方差、Resolve 覆盖量、合并噪声、各层降噪、锐化及超分辨率参数。字段名和取值见内置文件。曲线对象的键为其实际坐标，例如 SNR 或帧数。降噪金字塔的五个值依次从细到粗。锐化默认使用 MGC V25 在 FinishRaw SNR 5 / 10 / 20 / 40 / 80 的三频段曲线，也可导入采用参考帧 SNR 的自定义锐化曲线。[锐化配置与迁移](photon-sharpen-tuning.md#配置曲线)
 
 ## RAW 自适应曝光测光
+
+`raw_adaptive_exposure_mode` 选择动态范围优化模式，默认 `GOOGLE_LTM`。可选值还有 `HDRNet`、`QUALCOMM_ADRC` 和 `OFF`。该字段支持通用、传感器分组和镜头配置。设置中尚未手动选择模式时，取景和成片使用当前镜头的调校值。手动选择的模式优先于调校值。
 
 `imaging.exposure_metering` 调整各 RAW 自适应曝光模式共用的测光。各字段按镜头、传感器尺寸组和通用配置继承。RAW 预览按所选镜头读取配置，成片使用按下快门时解析的配置。
 

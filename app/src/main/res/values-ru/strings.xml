@@ -947,10 +947,13 @@
     <string name="settings_raw_adaptive_exposure_mode">Оптимизация динамического диапазона</string>
     <string name="settings_raw_short_exposure_target_ev">Целевое EV короткой экспозиции</string>
     <string name="settings_raw_long_exposure_target_ev">Целевое EV длинной экспозиции</string>
-    <string name="settings_raw_exposure_target_ev_description">Переопределяет соответствующее значение настройки RAW. Дважды коснитесь ползунка, чтобы восстановить значение настройки.</string>
+    <string name="settings_raw_short_exposure_target_ev_description">Уменьшите значение, чтобы сохранить детали в светлых участках. Увеличьте его, чтобы сделать эти участки ярче. Дважды коснитесь ползунка, чтобы восстановить значение настройки RAW.</string>
+    <string name="settings_raw_long_exposure_target_ev_description">Увеличьте значение, чтобы осветлить полутона и тени, или уменьшите, чтобы затемнить их. Дважды коснитесь ползунка, чтобы восстановить значение настройки RAW.</string>
+    <string name="settings_raw_tuning_modified">Изменено</string>
+    <string name="settings_raw_tuning_reapply">Применить заново</string>
     <string name="settings_raw_adaptive_exposure_mode_description">Регулирует экспозицию и локальные тона в видоискателе профессионального режима и при обработке RAW.</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
-    <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>
+    <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_agx_white_relative_exposure">Относительная экспозиция белого (AgX)</string>
     <string name="settings_raw_agx_black_relative_exposure">Относительная экспозиция чёрного (AgX)</string>
     <string name="settings_raw_agx_shoulder">Плечо кривой AgX</string>

@@ -130,6 +130,7 @@ internal fun RawTuningSlider(
 @Composable
 internal fun RawTuningProfileSelector(
     selectedProfileId: String,
+    selectedProfileModified: Boolean,
     availableProfiles: List<RawTuningProfileInfo>,
     onSelectProfile: (profileId: String, onComplete: (Boolean) -> Unit) -> Unit,
     onImportProfiles: (
@@ -241,13 +242,26 @@ internal fun RawTuningProfileSelector(
                 fontSize = 16.sp,
             )
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = selectedName,
-                color = Color.White.copy(alpha = 0.6f),
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = selectedName,
+                    color = Color.White.copy(alpha = 0.6f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (selectedProfileModified) {
+                    Text(
+                        text = stringResource(R.string.settings_raw_tuning_modified),
+                        color = AccentColor,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.width(16.dp))
         Icon(
@@ -300,13 +314,19 @@ internal fun RawTuningProfileSelector(
                 ) {
                     items(profiles, key = { it.id }) { profile ->
                         val isSelected = profile.id == effectiveSelectedId
+                        val isModified = isSelected && selectedProfileModified
                         RawTuningProfileRow(
                             profile = profile,
                             displayName = rawTuningProfileDisplayName(profile),
                             isSelected = isSelected,
+                            isModified = isModified,
                             enabled = !busy,
                             onSelect = {
                                 if (busy) return@RawTuningProfileRow
+                                if (isSelected && !isModified) {
+                                    showSheet = false
+                                    return@RawTuningProfileRow
+                                }
                                 busy = true
                                 onSelectProfile(profile.id) { success ->
                                     busy = false
@@ -436,6 +456,7 @@ private fun RawTuningProfileRow(
     profile: RawTuningProfileInfo,
     displayName: String,
     isSelected: Boolean,
+    isModified: Boolean,
     enabled: Boolean,
     onSelect: () -> Unit,
     onExport: () -> Unit,
@@ -452,7 +473,7 @@ private fun RawTuningProfileRow(
                 if (isSelected) AccentColor.copy(alpha = 0.15f)
                 else Color.White.copy(alpha = 0.04f),
             )
-            .clickable(enabled = enabled, onClick = onSelect)
+            .then(if (isModified) Modifier else Modifier.clickable(enabled = enabled, onClick = onSelect))
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -476,10 +497,30 @@ private fun RawTuningProfileRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (isModified) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.settings_raw_tuning_modified),
+                    color = AccentColor,
+                    fontSize = 12.sp,
+                )
+            }
         }
         Spacer(modifier = Modifier.width(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (isSelected) {
+            if (isModified) {
+                TextButton(
+                    enabled = enabled,
+                    onClick = onSelect,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_raw_tuning_reapply),
+                        color = AccentColor.copy(alpha = if (enabled) 1f else 0.4f),
+                        fontSize = 13.sp,
+                    )
+                }
+            } else if (isSelected) {
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = null,

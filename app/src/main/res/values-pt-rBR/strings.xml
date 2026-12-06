@@ -300,7 +300,10 @@
     <string name="settings_raw_adaptive_exposure_mode">Otimização da faixa dinâmica</string>
     <string name="settings_raw_short_exposure_target_ev">EV alvo da exposição curta</string>
     <string name="settings_raw_long_exposure_target_ev">EV alvo da exposição longa</string>
-    <string name="settings_raw_exposure_target_ev_description">Substitui o valor correspondente do ajuste RAW. Toque duas vezes no controle deslizante para restaurar o valor do ajuste.</string>
+    <string name="settings_raw_short_exposure_target_ev_description">Reduza este valor para preservar os detalhes nas áreas claras. Aumente-o para clarear essas áreas. Toque duas vezes no controle deslizante para restaurar o valor do ajuste RAW.</string>
+    <string name="settings_raw_long_exposure_target_ev_description">Aumente este valor para clarear os tons médios e as sombras ou reduza-o para escurecê-los. Toque duas vezes no controle deslizante para restaurar o valor do ajuste RAW.</string>
+    <string name="settings_raw_tuning_modified">Modificado</string>
+    <string name="settings_raw_tuning_reapply">Reaplicar</string>
     <string name="settings_dro_off">Desativado</string>
     <string name="settings_dro_dr100">DR100</string>
     <string name="settings_dro_dr200">DR200</string>

@@ -68,7 +68,7 @@ RAW 编辑面板按照片保存所选模式。手动开启时优先复用与所�
 用户选择的非 Photon 原生 DNG profile 所含 PGTM 仍遵守其 profile 选择策略，不冒充 HDRNet。
 
 - `RAW_CAMERA_WORKING_SPACE`：打印共享空间、实际前置矩阵和返回 Camera RGB 的矩阵，以及旁路状态。
-- `RAW_PHOTON_HDR`：打印 requested、regenerate 与 activeMap。关闭且没有选择原生 PGTM 时应为 `false/false/none`。
+- `RAW_HDRNET`：打印 requested、regenerate 与 activeMap。关闭且没有选择原生 PGTM 时应为 `false/false/none`。
 - Lumix 日志的 `photoStyleCoordinateSource`、`photoStyleCoordinate`、`photoStyleHighWeight` 专指 PhotoStyle 原版双表混合；
   `calibration=ColorMatrix` 与 `target` 记录目标矩阵的来源。
 

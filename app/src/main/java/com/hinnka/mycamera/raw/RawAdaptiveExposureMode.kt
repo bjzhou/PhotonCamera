@@ -5,21 +5,21 @@ package com.hinnka.mycamera.raw
  *
  * The adaptive modes share GPU exposure metering and apply their own tone mapping.
  * [QUALCOMM_ADRC] applies scene-linear TMC12 and multi-scale Guided Filter LTM.
- * [PHOTON_HDR] is the default and applies HDRNet bilateral tone mapping.
- * [GOOGLE_LTM] applies synthetic-exposure fusion and shadow level matching.
+ * [HDR_NET] applies HDRNet bilateral tone mapping.
+ * [GOOGLE_LTM] is the default and applies synthetic-exposure fusion and shadow level matching.
  * [OFF] disables adaptive exposure and local tone mapping.
  */
 enum class RawAdaptiveExposureMode(val persistedValue: String) {
     QUALCOMM_ADRC("QUALCOMM_ADRC"),
-    PHOTON_HDR("PHOTON_HDR"),
+    HDR_NET("HDRNet"),
     GOOGLE_LTM("GOOGLE_LTM"),
     OFF("OFF");
 
     val usesQualcommAdrc: Boolean
         get() = this == QUALCOMM_ADRC
 
-    val usesPhotonHdr: Boolean
-        get() = this == PHOTON_HDR
+    val usesHdrNet: Boolean
+        get() = this == HDR_NET
 
     val usesGoogleLtm: Boolean
         get() = this == GOOGLE_LTM
@@ -28,7 +28,7 @@ enum class RawAdaptiveExposureMode(val persistedValue: String) {
         get() = this != OFF
 
     companion object {
-        val DEFAULT: RawAdaptiveExposureMode = PHOTON_HDR
+        val DEFAULT: RawAdaptiveExposureMode = GOOGLE_LTM
 
         fun resolve(
             usePhotonHdr: Boolean,
@@ -38,7 +38,7 @@ enum class RawAdaptiveExposureMode(val persistedValue: String) {
             return when {
                 useGoogleLtm -> GOOGLE_LTM
                 useQualcommAdrc -> QUALCOMM_ADRC
-                usePhotonHdr -> PHOTON_HDR
+                usePhotonHdr -> HDR_NET
                 else -> OFF
             }
         }
@@ -46,16 +46,16 @@ enum class RawAdaptiveExposureMode(val persistedValue: String) {
         fun fromPersistedValue(
             value: String?,
             fallback: RawAdaptiveExposureMode = DEFAULT,
-        ): RawAdaptiveExposureMode {
-            if (value == null) return fallback
+        ): RawAdaptiveExposureMode = parsePersistedValue(value) ?: fallback
+
+        fun parsePersistedValue(value: String?): RawAdaptiveExposureMode? {
+            if (value == null) return null
             return when {
                 value.equals(GOOGLE_LTM.persistedValue, ignoreCase = true) -> GOOGLE_LTM
                 value.equals(QUALCOMM_ADRC.persistedValue, ignoreCase = true) -> QUALCOMM_ADRC
-                value.equals(PHOTON_HDR.persistedValue, ignoreCase = true) ||
-                    value.equals("HDRNET", ignoreCase = true) ||
-                    value.equals("HDR_NET", ignoreCase = true) -> PHOTON_HDR
+                value.equals(HDR_NET.persistedValue, ignoreCase = true) -> HDR_NET
                 value.equals(OFF.persistedValue, ignoreCase = true) -> OFF
-                else -> fallback
+                else -> null
             }
         }
     }

@@ -32,6 +32,8 @@
     "raw_output_upscale_mode": "LANCZOS3",
     // Lanczos-3 output width and height multiplier, [1, 2]. 1 is native size. RAISR retains this setting for when you switch back to Lanczos-3.
     "raw_max_output_scale": 1,
+    // Dynamic range optimization. Choose "GOOGLE_LTM", "HDRNet", "QUALCOMM_ADRC", or "OFF".
+    "raw_adaptive_exposure_mode": "GOOGLE_LTM",
     // Ultra-high-resolution capture frame count, integer [1, 20]. A count of 1 uses single-frame development.
     "ultra_high_resolution_frame_count": 12,
     // Ultra-high-resolution merged luma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.

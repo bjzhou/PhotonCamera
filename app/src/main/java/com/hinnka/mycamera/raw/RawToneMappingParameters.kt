@@ -9,7 +9,7 @@ data class RawToneMappingParameters(
     val filmicWhiteRelativeExposure: Float = FILMIC_WHITE_RELATIVE_EXPOSURE_DEFAULT,
     val useProfileToneMap: Boolean = true,
     val useOppoMasterToneMap: Boolean = false,
-    val usePhotonHdr: Boolean = RawAdaptiveExposureMode.DEFAULT.usesPhotonHdr,
+    val usePhotonHdr: Boolean = RawAdaptiveExposureMode.DEFAULT.usesHdrNet,
     val useQualcommAdrc: Boolean = RawAdaptiveExposureMode.DEFAULT.usesQualcommAdrc,
     val lumixPhotoStyle: LumixPhotoStyle = LumixPhotoStyle.Standard,
     val canonPictureStyle: CanonPictureStyle = CanonPictureStyle.Standard,
@@ -20,7 +20,7 @@ data class RawToneMappingParameters(
     val canonUseR5ColorMatrix: Boolean = false,
     /** Use M9 sensor calibration directly instead of the capture device calibration. */
     val leicaUseM9ColorMatrix: Boolean = false,
-    val useGoogleLtm: Boolean = false,
+    val useGoogleLtm: Boolean = RawAdaptiveExposureMode.DEFAULT.usesGoogleLtm && !usePhotonHdr && !useQualcommAdrc,
 ) {
     val adaptiveExposureMode: RawAdaptiveExposureMode
         get() = RawAdaptiveExposureMode.resolve(usePhotonHdr, useQualcommAdrc, useGoogleLtm)
@@ -82,7 +82,7 @@ data class RawToneMappingParameters(
             agxShoulder = agxShoulder.coerceIn(AGX_SHOULDER_MIN, AGX_SHOULDER_MAX),
             filmicBlackRelativeExposure = minOf(blackFilmic, whiteFilmic - MIN_DYNAMIC_RANGE_EV),
             filmicWhiteRelativeExposure = maxOf(whiteFilmic, blackFilmic + MIN_DYNAMIC_RANGE_EV),
-            usePhotonHdr = adaptiveExposureMode.usesPhotonHdr,
+            usePhotonHdr = adaptiveExposureMode.usesHdrNet,
             useQualcommAdrc = adaptiveExposureMode.usesQualcommAdrc,
         )
     }
@@ -111,7 +111,7 @@ data class RawToneMappingParameters(
 
     fun withAdaptiveExposureMode(mode: RawAdaptiveExposureMode): RawToneMappingParameters {
         return copy(
-            usePhotonHdr = mode.usesPhotonHdr,
+            usePhotonHdr = mode.usesHdrNet,
             useQualcommAdrc = mode.usesQualcommAdrc,
             useGoogleLtm = mode.usesGoogleLtm,
         ).normalized()

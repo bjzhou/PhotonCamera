@@ -227,6 +227,7 @@ internal object BackupPreferenceSanitizer {
         val restored = (target ?: readLegacyTargetRawTuning(targetValues)).edit(null) { common ->
             val local = common.withLegacyRawOutputSettings(targetValues)
             local.copy(
+                rawAdaptiveExposureMode = portable.rawAdaptiveExposureMode ?: local.rawAdaptiveExposureMode,
                 hdrPlusFrameCount = portable.hdrPlusFrameCount ?: local.hdrPlusFrameCount,
                 rawMaxNoiseReduction = portable.rawMaxNoiseReduction ?: local.rawMaxNoiseReduction,
                 rawMaxChromaNoiseReduction = portable.rawMaxChromaNoiseReduction ?: local.rawMaxChromaNoiseReduction,

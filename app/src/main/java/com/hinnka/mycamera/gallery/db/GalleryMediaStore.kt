@@ -407,10 +407,9 @@ object GalleryMediaStore {
     }
 
     private fun GalleryMediaEntity.toMetadata(): MediaMetadata {
-        val isGoogleLtmMode = rawAutoExposureMode
-            ?.equals(RawAdaptiveExposureMode.GOOGLE_LTM.persistedValue, true) == true
-        val isQualcommAdrcMode = rawAutoExposureMode
-            ?.equals(RawAdaptiveExposureMode.QUALCOMM_ADRC.persistedValue, true) == true
+        val rawExposureMode = RawAdaptiveExposureMode.parsePersistedValue(rawAutoExposureMode)
+        val isGoogleLtmMode = rawExposureMode == RawAdaptiveExposureMode.GOOGLE_LTM
+        val isQualcommAdrcMode = rawExposureMode == RawAdaptiveExposureMode.QUALCOMM_ADRC
         val resolvedRawAutoExposure = false
         return MediaMetadata(
             version = version.takeIf { it > 0 } ?: MediaMetadata().version,
@@ -465,7 +464,8 @@ object GalleryMediaStore {
                 leicaUseM9ColorMatrix = rawLeicaUseM9ColorMatrix,
                 useGoogleLtm = isGoogleLtmMode,
                 useQualcommAdrc = isQualcommAdrcMode,
-                usePhotonHdr = !isGoogleLtmMode && !isQualcommAdrcMode && (rawPhotonHdr || legacyPhotonToneMap)
+                usePhotonHdr = !isGoogleLtmMode && !isQualcommAdrcMode &&
+                    (rawExposureMode == RawAdaptiveExposureMode.HDR_NET || rawPhotonHdr || legacyPhotonToneMap)
             ).normalized(),
             frameId = frameId,
             width = width,

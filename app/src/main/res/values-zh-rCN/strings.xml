@@ -955,10 +955,11 @@
     <string name="settings_raw_adaptive_exposure_mode">动态范围优化</string>
     <string name="settings_raw_short_exposure_target_ev">短曝光目标 EV</string>
     <string name="settings_raw_long_exposure_target_ev">长曝光目标 EV</string>
-    <string name="settings_raw_exposure_target_ev_description">覆盖对应的 RAW tuning 值。双击滑块恢复调校值。</string>
+    <string name="settings_raw_short_exposure_target_ev_description">调低可减少亮部过曝，保留更多高光细节。调高可让高光更亮。双击滑块恢复调校值。</string>
+    <string name="settings_raw_long_exposure_target_ev_description">调高可提亮中间调和暗部，调低可压暗这些区域。双击滑块恢复调校值。</string>
     <string name="settings_raw_adaptive_exposure_mode_description">用于专业模式实时预览和 RAW 成片的曝光与局部影调处理。</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">高通 ADRC</string>
-    <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>
+    <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_agx_white_relative_exposure">AgX 白色相对曝光</string>
     <string name="settings_raw_agx_black_relative_exposure">AgX 黑色相对曝光</string>
     <string name="settings_raw_agx_shoulder">AgX 肩部</string>
@@ -1206,6 +1207,8 @@
     <string name="gallery">相册</string>
     <string name="settings_raw_max_default_sharpening">默认锐化</string>
     <string name="settings_raw_tuning_title">配置文件</string>
+    <string name="settings_raw_tuning_modified">已修改</string>
+    <string name="settings_raw_tuning_reapply">重新应用</string>
     <string name="settings_raw_tuning_scope">调参范围</string>
     <string name="settings_raw_tuning_common">通用</string>
     <string name="settings_raw_tuning_sensor_small">小底传感器 (small)</string>

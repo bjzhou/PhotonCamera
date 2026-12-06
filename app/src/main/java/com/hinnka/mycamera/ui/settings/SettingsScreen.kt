@@ -380,7 +380,6 @@ fun SettingsScreen(
     val hdrPlusBracketExposureEnabled by preferenceValue { it.hdrPlusBracketExposureEnabled }
     val hdrPlusLongFrameExposureEv by preferenceValue { it.hdrPlusLongFrameExposureEv }
     val hdrPlusShortFrameExposureEv by preferenceValue { it.hdrPlusShortFrameExposureEv }
-    var rawAdaptiveExposureMode by rememberPreference(UserPreferences::rawAdaptiveExposureMode)
     val mlAeMaxHdrRatio by preferenceValue { it.mlAeMaxHdrRatio }
     val rawShortExposureTargetEv by preferenceValue { it.rawShortExposureTargetEv }
     val rawLongExposureTargetEv by preferenceValue { it.rawLongExposureTargetEv }
@@ -2120,12 +2119,14 @@ fun SettingsScreen(
                 }
 
                 SettingsPage.PROFESSIONAL_MODE -> {
+                    val rawTuningProfileModified by viewModel.rawTuningProfileModified.collectAsState()
                     SettingsSection(
                         title = stringResource(R.string.settings_raw_tuning_title),
                         showTitle = false,
                     ) {
                         RawTuningProfileSelector(
                             selectedProfileId = rawTuningProfileId,
+                            selectedProfileModified = rawTuningProfileModified,
                             availableProfiles = availableRawTuningProfiles,
                             onSelectProfile = viewModel::selectRawTuningProfile,
                             onImportProfiles = viewModel::importRawTuningProfiles,
@@ -2273,24 +2274,28 @@ fun SettingsScreen(
                             color = Color.White.copy(alpha = 0.1f),
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
+                        val effectiveExposureMode = userPreferences.rawAdaptiveExposureModeForLens(
+                            state.currentCameraId, state.getCurrentCameraInfo()?.sensorSizeGroup,
+                        )
                         QualityLevelSetting(
                             title = stringResource(R.string.settings_raw_adaptive_exposure_mode),
                             description = stringResource(R.string.settings_raw_adaptive_exposure_mode_description),
                             levels = listOf(
-                                RawAdaptiveExposureMode.PHOTON_HDR to
-                                    stringResource(R.string.settings_raw_adaptive_exposure_mode_photon_hdr),
+                                RawAdaptiveExposureMode.HDR_NET to
+                                    stringResource(R.string.settings_raw_adaptive_exposure_mode_hdrnet),
                                 RawAdaptiveExposureMode.QUALCOMM_ADRC to
                                     stringResource(R.string.settings_raw_adaptive_exposure_mode_qualcomm_adrc),
                                 RawAdaptiveExposureMode.GOOGLE_LTM to
                                     stringResource(R.string.settings_raw_adaptive_exposure_mode_google_ltm),
-                                RawAdaptiveExposureMode.OFF to
-                                    stringResource(R.string.video_option_off),
+                                RawAdaptiveExposureMode.OFF to stringResource(R.string.video_option_off),
                             ),
-                            currentLevel = rawAdaptiveExposureMode,
-                            onLevelSelected = { rawAdaptiveExposureMode = it },
+                            currentLevel = effectiveExposureMode,
+                            onLevelSelected = { mode ->
+                                preferencesRepository.updateAsync { rawAdaptiveExposureModeOverride = mode }
+                            },
                         )
 
-                        if (rawAdaptiveExposureMode != RawAdaptiveExposureMode.OFF) {
+                        if (effectiveExposureMode != RawAdaptiveExposureMode.OFF) {
                             HorizontalDivider(
                                 color = Color.White.copy(alpha = 0.1f),
                                 modifier = Modifier.padding(vertical = 12.dp)
@@ -2306,7 +2311,6 @@ fun SettingsScreen(
                                 resetValue = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
                                 valueTextFormatter = { String.format(Locale.getDefault(), "%.1f×", it) },
                             )
-                            val targetEvDescription = stringResource(R.string.settings_raw_exposure_target_ev_description)
                             val targetEvFormat = stringResource(R.string.settings_raw_exposure_target_ev_value)
                             val targetTuning = rawTuningConfiguration.imagingForLens(
                                 state.currentCameraId,
@@ -2318,7 +2322,7 @@ fun SettingsScreen(
                             var longEvUi by remember(effectiveLongEv) { mutableStateOf(effectiveLongEv) }
                             SliderSettingItem(
                                 title = stringResource(R.string.settings_raw_short_exposure_target_ev),
-                                description = targetEvDescription,
+                                description = stringResource(R.string.settings_raw_short_exposure_target_ev_description),
                                 value = shortEvUi,
                                 valueRange = RawExposureTargetOverrides.EV_RANGE,
                                 onValueChange = { shortEvUi = (it * 10f).roundToInt() / 10f },
@@ -2335,7 +2339,7 @@ fun SettingsScreen(
                             )
                             SliderSettingItem(
                                 title = stringResource(R.string.settings_raw_long_exposure_target_ev),
-                                description = targetEvDescription,
+                                description = stringResource(R.string.settings_raw_long_exposure_target_ev_description),
                                 value = longEvUi,
                                 valueRange = RawExposureTargetOverrides.EV_RANGE,
                                 onValueChange = { longEvUi = (it * 10f).roundToInt() / 10f },

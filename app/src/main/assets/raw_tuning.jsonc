@@ -12,6 +12,7 @@
     // LANCZOS3 supports output scales from 1 to 2. MGC_RAISR always outputs at 2x.
     "raw_output_upscale_mode": "LANCZOS3",
     "raw_max_output_scale": 1,
+    "raw_adaptive_exposure_mode": "GOOGLE_LTM",
     "ultra_high_resolution_frame_count": 12,
     "ultra_high_resolution_noise_reduction": 1,
     "ultra_high_resolution_chroma_noise_reduction": 1,

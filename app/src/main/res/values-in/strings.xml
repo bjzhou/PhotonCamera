@@ -299,7 +299,10 @@
     <string name="settings_raw_adaptive_exposure_mode">Pengoptimalan rentang dinamis</string>
     <string name="settings_raw_short_exposure_target_ev">EV target eksposur singkat</string>
     <string name="settings_raw_long_exposure_target_ev">EV target eksposur panjang</string>
-    <string name="settings_raw_exposure_target_ev_description">Menggantikan nilai penyesuaian RAW yang sesuai. Ketuk dua kali penggeser untuk memulihkan nilai penyesuaian.</string>
+    <string name="settings_raw_short_exposure_target_ev_description">Turunkan nilai untuk menjaga detail sorotan. Naikkan untuk mencerahkan sorotan. Ketuk dua kali penggeser untuk mengembalikan nilai penyesuaian RAW.</string>
+    <string name="settings_raw_long_exposure_target_ev_description">Naikkan nilai untuk mencerahkan nada tengah dan bayangan. Turunkan untuk menggelapkannya. Ketuk dua kali penggeser untuk mengembalikan nilai penyesuaian RAW.</string>
+    <string name="settings_raw_tuning_modified">Diubah</string>
+    <string name="settings_raw_tuning_reapply">Terapkan ulang</string>
     <string name="settings_dro_off">Mati</string>
     <string name="settings_dro_dr100">DR100</string>
     <string name="settings_dro_dr200">DR200</string>

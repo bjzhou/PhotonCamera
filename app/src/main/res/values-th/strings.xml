@@ -684,10 +684,13 @@
     <string name="settings_raw_adaptive_exposure_mode">การเพิ่มประสิทธิภาพช่วงไดนามิก</string>
     <string name="settings_raw_short_exposure_target_ev">EV เป้าหมายสำหรับการรับแสงสั้น</string>
     <string name="settings_raw_long_exposure_target_ev">EV เป้าหมายสำหรับการรับแสงยาว</string>
-    <string name="settings_raw_exposure_target_ev_description">ใช้แทนค่าปรับแต่ง RAW ที่สอดคล้องกัน แตะแถบเลื่อนสองครั้งเพื่อคืนค่าปรับแต่ง</string>
+    <string name="settings_raw_short_exposure_target_ev_description">ลดค่าเพื่อรักษารายละเอียดในส่วนสว่าง เพิ่มค่าเพื่อให้ส่วนสว่างมีความสว่างมากขึ้น แตะแถบเลื่อนสองครั้งเพื่อคืนค่าการปรับแต่ง RAW</string>
+    <string name="settings_raw_long_exposure_target_ev_description">เพิ่มค่าเพื่อให้โทนกลางและส่วนมืดสว่างขึ้น ลดค่าเพื่อให้บริเวณเหล่านี้มืดลง แตะแถบเลื่อนสองครั้งเพื่อคืนค่าการปรับแต่ง RAW</string>
+    <string name="settings_raw_tuning_modified">แก้ไขแล้ว</string>
+    <string name="settings_raw_tuning_reapply">นำไปใช้อีกครั้ง</string>
     <string name="settings_raw_adaptive_exposure_mode_description">ปรับการรับแสงและโทนเฉพาะส่วนในการแสดงตัวอย่างสดของโหมดมืออาชีพและการประมวลผลภาพ RAW</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
-    <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>
+    <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_min_shutter_speed">ความเร็วชัตเตอร์ขั้นต่ำ</string>
     <string name="settings_raw_min_shutter_speed_description">เมื่อตั้งทั้งความเร็วชัตเตอร์และ ISO เป็นอัตโนมัติ กล้องจะปรับ ISO เพื่อให้ความเร็วชัตเตอร์ใกล้เคียงกับค่านี้</string>
     <string name="settings_raw_dro">การเพิ่มประสิทธิภาพช่วงไดนามิก</string>
