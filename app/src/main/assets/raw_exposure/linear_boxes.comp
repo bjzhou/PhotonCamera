@@ -1,0 +1,51 @@
+#version 310 es
+#ifdef GL_EXT_gpu_shader5
+#extension GL_EXT_gpu_shader5 : enable
+#define PRECISE_ARITHMETIC precise
+#else
+#define PRECISE_ARITHMETIC
+#endif
+precision highp float;
+precision highp int;
+layout(local_size_x=8, local_size_y=8) in;
+
+struct MeterBox {
+    vec4 rgb;
+    uvec4 counts;
+};
+layout(std430, binding=0) writeonly buffer Boxes { MeterBox boxes[]; };
+layout(std430, binding=2) readonly buffer Reciprocal { float inverseCount[]; };
+
+uniform highp sampler2D uSource;
+uniform ivec2 uOrigin;
+uniform ivec2 uCropSize;
+uniform ivec2 uBoxSize;
+uniform float uSignalScale;
+
+ivec2 boxEdge(ivec2 box) {
+    return min(uCropSize, (box * uCropSize + uBoxSize / 2) / uBoxSize);
+}
+
+void main() {
+    ivec2 box = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(box, uBoxSize))) return;
+    ivec2 start = boxEdge(box);
+    ivec2 end = boxEdge(box + 1);
+    PRECISE_ARITHMETIC vec3 sum = vec3(0.0);
+    uint clipped = 0u;
+    for (int y = start.y; y < end.y; ++y) {
+        for (int x = start.x; x < end.x; ++x) {
+            // The texture and metering window both start at the top sensor row.
+            vec3 rgb = texelFetch(uSource, uOrigin + ivec2(x, y), 0).rgb;
+            sum += rgb;
+            clipped += uint(any(greaterThanEqual(rgb, vec3(1.0))));
+        }
+    }
+    ivec2 extent = end - start;
+    int count = extent.x * extent.y;
+    PRECISE_ARITHMETIC float scalePerPixel = inverseCount[max(count, 1)] * uSignalScale;
+    PRECISE_ARITHMETIC vec3 signal = sum * scalePerPixel;
+    int index = box.y * uBoxSize.x + box.x;
+    boxes[index].rgb = vec4(signal, 0.0);
+    boxes[index].counts = uvec4(clipped, uint(count), 0u, 0u);
+}

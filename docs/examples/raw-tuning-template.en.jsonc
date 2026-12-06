@@ -43,7 +43,7 @@
 
     // Image-processing settings. A camera or sensor group can override individual sections and fields.
     "imaging": {
-      // Metering weights used to estimate scene brightness for RAW adaptive exposure.
+      // Metering weights and short/long target offsets for RAW adaptive exposure.
       "exposure_metering": {
         // Peak center-weighted metering weight relative to the background, [1, 250]. 1 gives equal weight.
         "center_weight": 16,
@@ -55,12 +55,14 @@
         "highlight_weight": 2,
         // Luminance-weighting strength for highlight metering, [0, 1]. 0 weights equally and 1 weights by squared linear luminance.
         "highlight_luma_strength": 0.9,
-        // Face weighting coefficient for short-exposure metering, [0, 250]. 0 disables face weighting for this exposure.
-        "face_short_weight": 63,
-        // Face weighting coefficient for long-exposure metering, [0, 250]. 0 disables face weighting for this exposure.
-        "face_long_weight": 115,
-        // Upper limit on the fraction of an exposure's metering weight contributed by extra face weighting, [0, 1]. 0 disables it.
-        "face_max_weight_fraction": 0.35
+        // Face share of short-exposure metering, [0, 1]. 0 uses the selected metering region and 1 uses the face.
+        "face_short_fraction": 0.35,
+        // Face share of long-exposure metering, [0, 1]. 0 uses the selected metering region and 1 uses the face.
+        "face_long_fraction": 0.35,
+        // Offset for the short-exposure target, [-3, 3] EV. An explicit setting overrides this value. Reset the setting to inherit it.
+        "short_exposure_target_ev": 0,
+        // Offset for the long-exposure target, [-3, 3] EV. An explicit setting overrides this value. Reset the setting to inherit it.
+        "long_exposure_target_ev": 0.3
       },
 
       // Covariance kernel for Sabre merging. Effective SNR = reference-frame SNR × sqrt(stack frame count / snr_reference_frame_count).

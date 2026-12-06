@@ -950,6 +950,9 @@
     <string name="settings_raw_photon_hdr">Optimización de rango dinámico</string>
     <string name="settings_raw_photon_hdr_edit_description">Optimiza el rango dinámico de este RAW importado con HDRNet. Está desactivado de forma predeterminada.</string>
     <string name="settings_raw_adaptive_exposure_mode">Optimización de rango dinámico</string>
+    <string name="settings_raw_short_exposure_target_ev">EV objetivo de exposición corta</string>
+    <string name="settings_raw_long_exposure_target_ev">EV objetivo de exposición larga</string>
+    <string name="settings_raw_exposure_target_ev_description">Anula el valor correspondiente del ajuste RAW. Toca dos veces el control deslizante para restaurar el valor del ajuste.</string>
     <string name="settings_raw_adaptive_exposure_mode_description">Ajusta la exposición y los tonos locales en el visor del modo profesional y durante el revelado RAW.</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>

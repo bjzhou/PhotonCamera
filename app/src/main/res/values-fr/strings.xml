@@ -1140,6 +1140,9 @@
     <string name="settings_raw_photon_hdr">Optimisation de la plage dynamique</string>
     <string name="settings_raw_photon_hdr_edit_description">Applique l\'optimisation de plage dynamique HDRNet à ce RAW importé. Désactivé par défaut.</string>
     <string name="settings_raw_adaptive_exposure_mode">Optimisation de la plage dynamique</string>
+    <string name="settings_raw_short_exposure_target_ev">EV cible de la pose courte</string>
+    <string name="settings_raw_long_exposure_target_ev">EV cible de la pose longue</string>
+    <string name="settings_raw_exposure_target_ev_description">Remplace la valeur du réglage RAW correspondant. Touchez deux fois le curseur pour rétablir cette valeur.</string>
     <string name="settings_raw_adaptive_exposure_mode_description">Ajuste l\'exposition et les tons locaux dans le viseur du mode professionnel et lors du développement RAW.</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>

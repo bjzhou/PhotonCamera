@@ -1,0 +1,41 @@
+#version 310 es
+precision highp float;
+precision highp int;
+
+layout(local_size_x=1) in;
+layout(std430, binding=0) readonly buffer InputRecords { uint records[]; };
+layout(std430, binding=3) writeonly buffer CandidateRange {
+    int first;
+    int end;
+};
+uniform int uCount;
+uniform int uMode;
+uniform int uQueryRecord;
+uniform int uTableFirst;
+
+float sceneAt(int index) {
+    return uintBitsToFloat(records[22 * (index + uTableFirst) + 1]);
+}
+
+void main() {
+    float scene = uintBitsToFloat(records[22 * uQueryRecord + 1]);
+    float range = uMode == 0 ? 2.5 : 2.0;
+    float minimum = scene - range;
+    float maximum = scene + range;
+    int low = 0;
+    int high = uCount;
+    while (low < high) {
+        int mid = (low + high) / 2;
+        if (sceneAt(mid) < minimum) low = mid + 1;
+        else high = mid;
+    }
+    int start = low;
+    high = uCount;
+    while (low < high) {
+        int mid = (low + high) / 2;
+        if (sceneAt(mid) <= maximum) low = mid + 1;
+        else high = mid;
+    }
+    first = start;
+    end = low;
+}

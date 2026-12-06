@@ -1,5 +1,6 @@
 package com.hinnka.mycamera.processor
 
+import com.hinnka.mycamera.raw.RawExposureTargetOverrides
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
 
 internal val photonDetailSnrNodes = listOf(4f, 8f, 16f, 32f, 48f, 64f)
@@ -55,16 +56,17 @@ data class PhotonImagingProfile(
     val exposureMetering: PhotonExposureMeteringTuning = PhotonExposureMeteringTuning(),
 )
 
-/** Spatial and luminance weighting for the RAW adaptive-exposure statistics. */
+/** Metering weights and per-lens target offsets for RAW adaptive exposure. */
 data class PhotonExposureMeteringTuning(
     val centerWeight: Float = 16f,
     val spotWeight: Float = 25f,
     val spotSizeFraction: Float = 0.1225f,
     val highlightWeight: Float = 2f,
     val highlightLumaStrength: Float = 0.9f,
-    val faceShortWeight: Float = 63f,
-    val faceLongWeight: Float = 115f,
-    val faceMaxWeightFraction: Float = 0.35f,
+    val faceShortFraction: Float = 0.35f,
+    val faceLongFraction: Float = 0.35f,
+    val shortExposureTargetEv: Float = 0f,
+    val longExposureTargetEv: Float = 0f,
 ) {
     init {
         require(centerWeight in 1f..250f)
@@ -72,9 +74,10 @@ data class PhotonExposureMeteringTuning(
         require(spotSizeFraction.isFinite() && spotSizeFraction > 0f && spotSizeFraction <= 1f)
         require(highlightWeight in 1f..250f)
         require(highlightLumaStrength in 0f..1f)
-        require(faceShortWeight in 0f..250f)
-        require(faceLongWeight in 0f..250f)
-        require(faceMaxWeightFraction in 0f..1f)
+        require(faceShortFraction in 0f..1f)
+        require(faceLongFraction in 0f..1f)
+        require(shortExposureTargetEv in RawExposureTargetOverrides.EV_RANGE)
+        require(longExposureTargetEv in RawExposureTargetOverrides.EV_RANGE)
     }
 }
 

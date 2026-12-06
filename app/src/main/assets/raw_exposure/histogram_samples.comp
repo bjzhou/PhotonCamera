@@ -1,0 +1,70 @@
+#version 310 es
+#ifdef GL_EXT_gpu_shader5
+#extension GL_EXT_gpu_shader5 : enable
+#define EXACT precise
+#else
+#define EXACT
+#endif
+precision highp float;
+precision highp int;
+
+layout(local_size_x=128) in;
+struct CalibratedCell { uvec4 bright; uvec4 dark; };
+layout(std430, binding=0) writeonly buffer Prepared { uvec4 samples[]; };
+layout(std430, binding=1) readonly buffer Calibration { uint stats[8]; CalibratedCell cells[]; };
+uniform int uWidth;
+uniform int uHeight;
+
+float logCode(uint code) {
+    uint bits = floatBitsToUint(float(code) + 10.0);
+    float m = uintBitsToFloat((bits & 0x807fffffu) | 0x3f800000u);
+    int exponent = int((bits >> 23) & 255u) - 128;
+    EXACT float value = uintBitsToFloat(0xbdaa9696u);
+    value = value * m + uintBitsToFloat(0x3f29efa2u);
+    value = value * m + uintBitsToFloat(0xc00ba0fcu);
+    value = value * m + uintBitsToFloat(0x4084bb17u);
+    value = value * m + uintBitsToFloat(0xbfc5f8cdu);
+    return (value + float(exponent)) * uintBitsToFloat(0x3f317218u);
+}
+
+uint codeBin(float logValue) {
+    float low = uintBitsToFloat(0x401362c5u);
+    float step = uintBitsToFloat(0x41fd0244u);
+    return uint(clamp(int((logValue - low) * step), 0, 255));
+}
+
+uvec3 mergedAt(int x, int y) {
+    int index = clamp(x, 0, uWidth - 1) + clamp(y, 0, uHeight - 1) * uWidth;
+    uvec4 lit = cells[index].bright;
+    uvec3 dim = cells[index].dark.xyz;
+    return (lit.w * lit.xyz + (256u - lit.w) * dim + 128u) >> 8;
+}
+
+uvec3 blurredX(int x, int y) {
+    return (mergedAt(x - 1, y) + 2u * mergedAt(x, y) + mergedAt(x + 1, y) + 2u) >> 2;
+}
+
+uint maxChannel(uvec3 value) {
+    return max(value.x, max(value.y, value.z));
+}
+
+uint lumaChannel(uvec3 value) {
+    return (77u * value.x + 150u * value.y + 29u * value.z) >> 8;
+}
+
+void main() {
+    int index = int(gl_GlobalInvocationID.x);
+    if (index >= uWidth * uHeight) return;
+    int x = index % uWidth;
+    int y = index / uWidth;
+    uvec4 lit = cells[index].bright;
+    uvec3 dim = cells[index].dark.xyz;
+    uvec3 blurred = (blurredX(x, y - 1) + 2u * blurredX(x, y) + blurredX(x, y + 1) + 1u) >> 2;
+    vec4 channels = vec4(logCode(maxChannel(lit.xyz)), logCode(maxChannel(dim)),
+                         logCode(lumaChannel(lit.xyz)), logCode(lumaChannel(dim)));
+    float blur = logCode(maxChannel(blurred));
+    uint bins = codeBin(channels.x) | (codeBin(channels.y) << 8) |
+                (codeBin(channels.z) << 16) | (codeBin(channels.w) << 24);
+    samples[2 * index] = floatBitsToUint(channels);
+    samples[2 * index + 1] = uvec4(floatBitsToUint(blur), lit.w, bins, codeBin(blur));
+}

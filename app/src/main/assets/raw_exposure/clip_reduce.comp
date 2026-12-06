@@ -1,0 +1,27 @@
+#version 310 es
+precision highp float;
+precision highp int;
+
+layout(local_size_x = 128) in;
+struct BayerBox { vec4 rgb; uvec4 counts; };
+layout(std430, binding = 0) readonly buffer Boxes { BayerBox boxes[]; };
+layout(std430, binding = 1) writeonly buffer Calibration { uint stats[8]; };
+uniform int uBoxCount;
+shared uvec2 groupTotals[128];
+
+/* DIVIDE_NORMAL */
+
+void main() {
+    int lane = int(gl_LocalInvocationID.x);
+    uvec2 total = uvec2(0u);
+    for (int i = lane; i < uBoxCount; i += 128) total += boxes[i].counts.xy;
+    groupTotals[lane] = total;
+    for (int width = 64; width > 0; width >>= 1) {
+        barrier();
+        if (lane < width) groupTotals[lane] += groupTotals[lane + width];
+    }
+    if (lane == 0) {
+        uvec2 counts = groupTotals[0];
+        stats[4] = floatBitsToUint(divideNormal(float(counts.x), float(counts.y)));
+    }
+}

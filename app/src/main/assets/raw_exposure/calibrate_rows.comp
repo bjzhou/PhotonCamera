@@ -1,0 +1,68 @@
+#version 310 es
+#ifdef GL_EXT_gpu_shader5
+#extension GL_EXT_gpu_shader5 : enable
+#define EXACT precise
+#else
+#define EXACT
+#endif
+precision highp float;
+precision highp int;
+
+layout(local_size_x = 64) in;
+struct SplitCell { vec4 brightMask; vec4 dark; };
+layout(std430, binding = 0) readonly buffer SplitCells { SplitCell splitCells[]; };
+layout(std430, binding = 1) readonly buffer LensGrid { vec4 lensGrid[]; };
+layout(std430, binding = 2) writeonly buffer ShadedCells { SplitCell shadedCells[]; };
+layout(std430, binding = 3) writeonly buffer RowSums { vec4 rowSums[]; };
+uniform ivec2 uGridSize;
+uniform vec3 uBlack;
+uniform vec2 uHalfCell;
+uniform int uWidth;
+uniform vec4 uLensArea;  // origin and extent in the active RAW array
+
+shared vec3 squares[64];
+
+vec3 lensGain(ivec2 pixel) {
+    EXACT vec2 samplePosition = uHalfCell + (uHalfCell + uHalfCell) * vec2(pixel);
+    EXACT vec2 activePosition = uLensArea.xy + samplePosition * uLensArea.zw;
+    EXACT vec2 gridPosition = activePosition * vec2(uGridSize - 1);
+    ivec2 start = clamp(ivec2(gridPosition), ivec2(0), uGridSize - 1);
+    ivec2 end = min(start + 1, uGridSize - 1);
+    EXACT vec2 fraction = gridPosition - vec2(start);
+    EXACT vec2 complement = 1.0 - fraction;
+    EXACT vec4 top = lensGrid[start.y * uGridSize.x + start.x] * complement.x
+                   + lensGrid[start.y * uGridSize.x + end.x] * fraction.x;
+    EXACT vec4 bottom = lensGrid[end.y * uGridSize.x + start.x] * complement.x
+                      + lensGrid[end.y * uGridSize.x + end.x] * fraction.x;
+    EXACT vec4 channels = top * complement.y + bottom * fraction.y;
+    EXACT float green = (channels.g + channels.b) * 0.5;
+    return vec3(channels.r, green, channels.a);
+}
+
+void main() {
+    int x = int(gl_LocalInvocationID.x);
+    int y = int(gl_WorkGroupID.x);
+    if (x < uWidth) {
+        int index = y * uWidth + x;
+        vec4 sourceBright = splitCells[index].brightMask;
+        vec3 sourceDark = splitCells[index].dark.rgb;
+        vec3 gain = lensGain(ivec2(x, y));
+        EXACT vec3 mean = (sourceBright.rgb + sourceDark) * 0.5;
+        bvec3 useCommon = bvec3(sourceDark.r <= uBlack.r && sourceBright.r <= uBlack.r + uBlack.r,
+                                sourceDark.g <= uBlack.g && sourceBright.g <= uBlack.g + uBlack.g,
+                                sourceDark.b <= uBlack.b && sourceBright.b <= uBlack.b + uBlack.b);
+        EXACT vec3 bright = max((mix(sourceBright.rgb, mean, useCommon) - uBlack) * gain, 0.0);
+        EXACT vec3 dark = max((mix(sourceDark, mean, useCommon) - uBlack) * gain, 0.0);
+        shadedCells[index].brightMask = vec4(bright, sourceBright.a);
+        shadedCells[index].dark = vec4(dark, 0.0);
+        EXACT vec3 blended = (bright * sourceBright.a + dark * (255.0 - sourceBright.a))
+                           * uintBitsToFloat(0x3b808081u);
+        squares[x] = blended * blended;
+    }
+    barrier();
+    if (x == 0) {
+        EXACT vec3 sum = vec3(0.0);
+        for (int column = 0; column < uWidth; ++column) sum += squares[column];
+        rowSums[y] = vec4(sum, 0.0);
+    }
+}

@@ -300,6 +300,9 @@
     <string name="refresh_failed">미리보기 새로고침 실패</string>
     <string name="settings_dro_mode">RAW 동적 범위 최적화 도구 (DRO)</string>
     <string name="settings_raw_adaptive_exposure_mode">동적 범위 최적화</string>
+    <string name="settings_raw_short_exposure_target_ev">짧은 노출 목표 EV</string>
+    <string name="settings_raw_long_exposure_target_ev">긴 노출 목표 EV</string>
+    <string name="settings_raw_exposure_target_ev_description">해당 RAW 튜닝 값을 덮어씁니다. 슬라이더를 두 번 탭하면 튜닝 값으로 돌아갑니다.</string>
     <string name="settings_dro_off">꺼짐</string>
     <string name="settings_dro_dr100">DR100</string>
     <string name="settings_dro_dr200">DR200</string>

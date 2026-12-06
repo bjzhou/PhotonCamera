@@ -297,6 +297,9 @@
     <string name="refresh_failed">Vorschau konnte nicht aktualisiert werden</string>
     <string name="settings_dro_mode">RAW Dynamic Range Optimizer (DRO)</string>
     <string name="settings_raw_adaptive_exposure_mode">Dynamikbereichsoptimierung</string>
+    <string name="settings_raw_short_exposure_target_ev">EV-Ziel für kurze Belichtung</string>
+    <string name="settings_raw_long_exposure_target_ev">EV-Ziel für lange Belichtung</string>
+    <string name="settings_raw_exposure_target_ev_description">Überschreibt den entsprechenden RAW-Abstimmungswert. Zweimal auf den Regler tippen, um den Abstimmungswert wiederherzustellen.</string>
     <string name="settings_dro_off">Aus</string>
     <string name="settings_dro_dr100">DR100</string>
     <string name="settings_dro_dr200">DR200</string>

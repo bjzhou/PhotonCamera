@@ -968,6 +968,10 @@
     <string name="settings_raw_photon_hdr">Dynamic Range Optimization</string>
     <string name="settings_raw_photon_hdr_edit_description">Apply HDRNet dynamic range optimization to this imported RAW. Off by default.</string>
     <string name="settings_raw_adaptive_exposure_mode">Dynamic Range Optimization</string>
+    <string name="settings_raw_short_exposure_target_ev">Short exposure target EV</string>
+    <string name="settings_raw_long_exposure_target_ev">Long exposure target EV</string>
+    <string name="settings_raw_exposure_target_ev_description">Overrides the matching RAW tuning value. Double-tap the slider to restore the tuning value.</string>
+    <string name="settings_raw_exposure_target_ev_value" translatable="false">%+.1f EV</string>
     <string name="settings_raw_adaptive_exposure_mode_description">Adjusts exposure and local tones in the professional viewfinder and when developing RAW photos.</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>

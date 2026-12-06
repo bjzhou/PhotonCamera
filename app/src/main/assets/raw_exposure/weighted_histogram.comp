@@ -1,0 +1,75 @@
+#version 310 es
+#ifdef GL_EXT_gpu_shader5
+#extension GL_EXT_gpu_shader5 : enable
+#define EXACT precise
+#else
+#define EXACT
+#endif
+precision highp float;
+precision highp int;
+
+layout(local_size_x=128) in;
+layout(std430, binding=0) readonly buffer Prepared { uvec4 samples[]; };
+layout(std430, binding=1) readonly buffer SpatialAndMatch { uint matchWords[16]; vec4 weights[]; };
+layout(std430, binding=2) writeonly buffer Histograms { uvec4 bins[]; };
+uniform int uCellCount;
+shared vec4 orderedSums[256];
+shared uvec4 channelBatch[128];
+shared uvec4 cellBatch[128];
+shared float spatialBatch[128];
+
+/* QUERY_FLOAT */
+
+void recordVote(uint bin, float value, float weight) {
+    EXACT vec4 sum = orderedSums[bin] + vec4(value * weight, value, weight, 1.0);
+    orderedSums[bin] = sum;
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    int distribution = int(gl_WorkGroupID.y);
+    int head = distribution / 3;
+    int kind = distribution % 3;
+    orderedSums[lane] = vec4(0.0);
+    orderedSums[lane + 128u] = vec4(0.0);
+    barrier();
+    // Fetch a contiguous set of cells together. Each distribution's accumulator is
+    // still updated by one lane in native cell order, including zero-weight votes.
+    for (int batch = 0; batch < uCellCount; batch += 128) {
+        int cell = batch + int(lane);
+        if (cell < uCellCount) {
+            cellBatch[lane] = samples[2 * cell + 1];
+            spatialBatch[lane] = weights[cell][head];
+            if (kind != 2) channelBatch[lane] = samples[2 * cell];
+        }
+        barrier();
+        if (lane == 0u) {
+            int available = min(uCellCount - batch, 128);
+            for (int index = 0; index < available; ++index) {
+                uvec4 aux = cellBatch[index];
+                float spatial = spatialBatch[index];
+                if (kind == 2) {
+                    recordVote(aux.w, uintBitsToFloat(aux.x), spatial);
+                } else {
+                    uvec4 channel = channelBatch[index];
+                    uint brightBin = (aux.z >> uint(kind * 16)) & 255u;
+                    uint darkBin = (aux.z >> uint(kind * 16 + 8)) & 255u;
+                    float lit = uintBitsToFloat(channel[kind * 2]);
+                    float dim = uintBitsToFloat(channel[kind * 2 + 1]);
+                    recordVote(brightBin, lit, spatial * float(aux.y));
+                    recordVote(darkBin, dim, spatial * float(255u - aux.y));
+                }
+            }
+        }
+        barrier();
+    }
+    for (uint bin = lane; bin < 256u; bin += 128u) {
+        vec4 sums = orderedSums[bin];
+        uvec4 record = uvec4(0u);
+        if (sums.z > 0.0) {
+            record = uvec4(floatBitsToUint(vec3(divideNormal(sums.x, sums.z),
+                                                divideNormal(sums.y, sums.w), sums.z)), uint(sums.w));
+        }
+        bins[distribution * 256 + int(bin)] = record;
+    }
+}

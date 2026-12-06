@@ -682,6 +682,9 @@
     <string name="settings_raw_auto_exposure">การเปิดรับแสงอัตโนมัติ</string>
     <string name="settings_raw_auto_exposure_description">การวัดแสงอัตโนมัติและการประยุกต์ใช้การชดเชยแสงกับข้อมูลเชิงเส้น RAW ขณะกำลังพัฒนา</string>
     <string name="settings_raw_adaptive_exposure_mode">การเพิ่มประสิทธิภาพช่วงไดนามิก</string>
+    <string name="settings_raw_short_exposure_target_ev">EV เป้าหมายสำหรับการรับแสงสั้น</string>
+    <string name="settings_raw_long_exposure_target_ev">EV เป้าหมายสำหรับการรับแสงยาว</string>
+    <string name="settings_raw_exposure_target_ev_description">ใช้แทนค่าปรับแต่ง RAW ที่สอดคล้องกัน แตะแถบเลื่อนสองครั้งเพื่อคืนค่าปรับแต่ง</string>
     <string name="settings_raw_adaptive_exposure_mode_description">ปรับการรับแสงและโทนเฉพาะส่วนในการแสดงตัวอย่างสดของโหมดมืออาชีพและการประมวลผลภาพ RAW</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>

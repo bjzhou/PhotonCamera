@@ -297,6 +297,9 @@
     <string name="refresh_failed">Gagal menyegarkan pratinjau</string>
     <string name="settings_dro_mode">Pengoptimal Rentang Dinamis RAW (DRO)</string>
     <string name="settings_raw_adaptive_exposure_mode">Pengoptimalan rentang dinamis</string>
+    <string name="settings_raw_short_exposure_target_ev">EV target eksposur singkat</string>
+    <string name="settings_raw_long_exposure_target_ev">EV target eksposur panjang</string>
+    <string name="settings_raw_exposure_target_ev_description">Menggantikan nilai penyesuaian RAW yang sesuai. Ketuk dua kali penggeser untuk memulihkan nilai penyesuaian.</string>
     <string name="settings_dro_off">Mati</string>
     <string name="settings_dro_dr100">DR100</string>
     <string name="settings_dro_dr200">DR200</string>

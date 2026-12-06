@@ -21,6 +21,8 @@ import kotlin.math.roundToInt
 
 /** Develops preview-size, un-white-balanced camera RGB from a matched Camera2 RAW frame. */
 internal class RawPreviewDemosaicGl {
+    data class BayerTexture(val textureId: Int, val packingShift: Int, val packedXOffset: Int)
+
     data class Frame(
         val textureId: Int,
         val width: Int,
@@ -28,6 +30,7 @@ internal class RawPreviewDemosaicGl {
         val metadata: RawMetadata,
         val crop: RawPhysicalCrop,
         val faceSamplingArea: PhotonPgtmSamplingArea?,
+        val bayer: BayerTexture,
     )
 
     private data class CropKey(
@@ -168,7 +171,8 @@ internal class RawPreviewDemosaicGl {
             )
             checkGl("demosaic")
             val faceSamplingArea = crop.samplingArea.takeIf { metadata.faceRects.isNotEmpty() }
-            return Frame(output.id, previewWidth, previewHeight, metadata, crop, faceSamplingArea)
+            return Frame(output.id, previewWidth, previewHeight, metadata, crop, faceSamplingArea,
+                BayerTexture(inputTexture.id, groupShift, packedXOffset))
         } catch (error: IllegalStateException) {
             PLog.w(TAG, "RAW preview frame unavailable: ${error.message}")
             return null

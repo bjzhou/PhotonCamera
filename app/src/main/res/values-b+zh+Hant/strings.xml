@@ -937,6 +937,9 @@
     <string name="settings_raw_photon_hdr">動態範圍最佳化</string>
     <string name="settings_raw_photon_hdr_edit_description">為目前匯入的 RAW 套用 HDRNet 動態範圍最佳化，預設關閉。</string>
     <string name="settings_raw_adaptive_exposure_mode">動態範圍最佳化</string>
+    <string name="settings_raw_short_exposure_target_ev">短曝光目標 EV</string>
+    <string name="settings_raw_long_exposure_target_ev">長曝光目標 EV</string>
+    <string name="settings_raw_exposure_target_ev_description">覆蓋對應的 RAW tuning 值。雙擊滑桿以恢復調校值。</string>
     <string name="settings_raw_adaptive_exposure_mode_description">用於專業模式即時預覽與 RAW 相片顯影的曝光及局部色調處理。</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">高通 ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>

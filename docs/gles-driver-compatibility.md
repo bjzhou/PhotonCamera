@@ -12,6 +12,7 @@
 | GLSL `#version` 位置 | 已确认，Mali | 动态与多行字符串源码必须让 `#version` 从第一个字节开始，前面不得有换行 |
 | Graphics GLSL ES 版本 | 已确认 | 同一 program 的 vertex/fragment `#version` 必须一致 |
 | SSBO binding | 跨驱动约束 | 查询上限；不同 program 复用低编号槽位 |
+| 间接 compute 调度参数 | 已在 ANGLE Vulkan 复现 | 调度参数与该次 dispatch 写入的 SSBO 使用独立 buffer |
 | PBO 热路径回读 | 已确认存在驱动差异 | 优先 compute 打包到 SSBO，超限或编译失败时回退 framebuffer readback |
 | Float PBO 上传 RGBA16F | 已确认，Adreno | 优先 SSBO → write-only image；目标使用 immutable RGBA16F，保留 pixel unpack 回退 |
 | `readonly` SSBO 实参 | 已确认，Mali | SSBO 元素先复制到局部变量，再传给用户函数 |
@@ -31,6 +32,14 @@
 | IMG/PowerVR `imageSize` | 研究线索，项目未复现 | 只做对照验证，复现前不建立全局兼容分支 |
 
 ## 全局基线
+
+### 间接 compute 调度参数
+
+在 ANGLE Vulkan 的 NVIDIA 和 SwiftShader 后端，`glDispatchComputeIndirect` 的参数与
+着色器写入的候选分数共用 buffer 会触发 `!usesBufferForWrite(*buffer)` 断言。两段使用
+不同字节范围且已有 command 和 SSBO barrier，仍可复现。拆开参数和分数能通过 Bayer
+样本回放，但两套后端在一张 Linear RAW DNG 的首次间接调度仍触发同一断言。RAW AE
+现在按候选表大小直接调度，着色器只评估 GPU 选出的索引范围。
 
 ### 全分辨率坐标的整数转浮点精度
 

@@ -27,6 +27,7 @@ import com.hinnka.mycamera.processor.photonLegacySharpenTuning
 import com.hinnka.mycamera.processor.photonSharpenContrastKnots
 import com.hinnka.mycamera.processor.photonV25SharpenSnrNodes
 import com.hinnka.mycamera.raw.MgcSharpenCurveBuilder
+import com.hinnka.mycamera.raw.RawExposureTargetOverrides
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import java.util.TreeMap
 
@@ -48,9 +49,15 @@ internal object RawTuningImagingCodec {
     private const val SHARPEN_DELTAS = "contrast_delta_by_reference_snr"
     private const val SHARPEN = "snr_curve"
     private val legacySharpenCurveFields = sharpenBands + SHARPEN_DELTAS
+    private const val EXPOSURE_METERING = "exposure_metering"
+    private const val FACE_SHORT_FRACTION = "face_short_fraction"
+    private const val FACE_LONG_FRACTION = "face_long_fraction"
+    private const val LEGACY_FACE_CAP = "face_max_weight_fraction"
+    private const val LEGACY_FACE_SHORT_WEIGHT = "face_short_weight"
+    private const val LEGACY_FACE_LONG_WEIGHT = "face_long_weight"
 
     fun parse(json: String): PhotonImagingProfile {
-        val document = canonicalDenoiseSnrKeys(parseRawTuningObject(json))
+        val document = canonicalDocument(parseRawTuningObject(json))
         val saved = runCatching { decode(document) }.getOrNull()
         if (saved != null) return saved
         val defaults = RawTuningConfiguration.bundled.common.imaging?.let(::parseRawTuningObject) ?: JsonObject()
@@ -58,8 +65,8 @@ internal object RawTuningImagingCodec {
     }
 
     fun merge(base: JsonObject, patch: JsonObject): JsonObject {
-        val canonicalBase = canonicalDenoiseSnrKeys(withoutOverriddenSharpenDeltas(base, patch))
-        val canonicalPatch = canonicalDenoiseSnrKeys(patch)
+        val canonicalBase = canonicalDocument(withoutOverriddenSharpenDeltas(base, patch))
+        val canonicalPatch = canonicalDocument(patch, inherited = canonicalBase)
         val candidate = overlay(canonicalBase, canonicalPatch)
         if (accepts(candidate)) return selectSharpenCurveSchema(canonicalBase, canonicalPatch, candidate)
 
@@ -71,6 +78,36 @@ internal object RawTuningImagingCodec {
         val inheritedDenoise = decode(result).denoise.rawMax
         mergeFields(result, result, canonicalPatch, emptyList(), inheritedDenoise)
         return selectSharpenCurveSchema(canonicalBase, canonicalPatch, result)
+    }
+
+    private fun canonicalDocument(document: JsonObject, inherited: JsonObject? = null): JsonObject {
+        val result = canonicalDenoiseSnrKeys(document)
+        val exposure = result[EXPOSURE_METERING] as? JsonObject ?: return result
+        val hasLegacyFields = exposure.has(LEGACY_FACE_CAP) ||
+            exposure.has(LEGACY_FACE_SHORT_WEIGHT) || exposure.has(LEGACY_FACE_LONG_WEIGHT)
+        if (!hasLegacyFields) return result
+
+        val previous = inherited?.get(EXPOSURE_METERING) as? JsonObject
+        val cap = runCatching { exposure.number(LEGACY_FACE_CAP, unit) }.getOrNull()
+        val stock = PhotonExposureMeteringTuning()
+        fun migrate(fractionKey: String, weightKey: String, stockWeight: Float, stockFraction: Float) {
+            val weight = runCatching { exposure.number(weightKey, 0f..250f) }.getOrNull()
+            exposure.remove(weightKey)
+            if (exposure.has(fractionKey)) return
+            val inheritedFraction = runCatching { previous?.number(fractionKey, unit) }.getOrNull() ?: stockFraction
+            val fraction = when {
+                weight != null -> (cap ?: inheritedFraction) * (weight / stockWeight).coerceAtMost(1f)
+                cap != null -> if (inheritedFraction > 0f) cap else 0f
+                else -> return
+            }
+            exposure.addProperty(fractionKey, fraction)
+        }
+
+        // Convert each scope before overlay so a legacy lens setting can override modern defaults.
+        migrate(FACE_SHORT_FRACTION, LEGACY_FACE_SHORT_WEIGHT, 63f, stock.faceShortFraction)
+        migrate(FACE_LONG_FRACTION, LEGACY_FACE_LONG_WEIGHT, 115f, stock.faceLongFraction)
+        exposure.remove(LEGACY_FACE_CAP)
+        return result
     }
 
     /** The last scope with a valid curve takes precedence. Scalar controls inherit across schemas. */
@@ -261,7 +298,7 @@ internal object RawTuningImagingCodec {
             sharpen = document.obj("sharpen")?.let(::decodeSharpen) ?: stock.sharpen,
             superResolution = document.obj("super_resolution")?.let { decodeSuperResolution(it, stock.superResolution) }
                 ?: stock.superResolution,
-            exposureMetering = document.obj("exposure_metering")?.let { decodeExposureMetering(it, stock.exposureMetering) }
+            exposureMetering = document.obj(EXPOSURE_METERING)?.let { decodeExposureMetering(it, stock.exposureMetering) }
                 ?: stock.exposureMetering,
         )
     }
@@ -272,7 +309,7 @@ internal object RawTuningImagingCodec {
     ): PhotonExposureMeteringTuning {
         json.requireKeys(
             "center_weight", "spot_weight", "spot_size_fraction", "highlight_weight", "highlight_luma_strength",
-            "face_short_weight", "face_long_weight", "face_max_weight_fraction",
+            FACE_SHORT_FRACTION, FACE_LONG_FRACTION, "short_exposure_target_ev", "long_exposure_target_ev",
         )
         return stock.copy(
             centerWeight = json.number("center_weight", 1f..250f) ?: stock.centerWeight,
@@ -280,9 +317,12 @@ internal object RawTuningImagingCodec {
             spotSizeFraction = json.number("spot_size_fraction", Float.MIN_VALUE..1f) ?: stock.spotSizeFraction,
             highlightWeight = json.number("highlight_weight", 1f..250f) ?: stock.highlightWeight,
             highlightLumaStrength = json.number("highlight_luma_strength", unit) ?: stock.highlightLumaStrength,
-            faceShortWeight = json.number("face_short_weight", 0f..250f) ?: stock.faceShortWeight,
-            faceLongWeight = json.number("face_long_weight", 0f..250f) ?: stock.faceLongWeight,
-            faceMaxWeightFraction = json.number("face_max_weight_fraction", unit) ?: stock.faceMaxWeightFraction,
+            faceShortFraction = json.number(FACE_SHORT_FRACTION, unit) ?: stock.faceShortFraction,
+            faceLongFraction = json.number(FACE_LONG_FRACTION, unit) ?: stock.faceLongFraction,
+            shortExposureTargetEv = json.number("short_exposure_target_ev", RawExposureTargetOverrides.EV_RANGE)
+                ?: stock.shortExposureTargetEv,
+            longExposureTargetEv = json.number("long_exposure_target_ev", RawExposureTargetOverrides.EV_RANGE)
+                ?: stock.longExposureTargetEv,
         )
     }
 

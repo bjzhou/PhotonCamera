@@ -1664,8 +1664,9 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         val source = rawPreviewDemosaic.render(
             raw,
             streamAspectRatio = stabilizationAspect,
-        ) ?: return
-        currentRawPreview = RawPreview(source, raw.sessionGeneration, raw.cameraId, raw.timestampNs, matrix)
+        )
+        // The Bayer texture is reused at upload, including when development of the new frame fails.
+        currentRawPreview = source?.let { RawPreview(it, raw.sessionGeneration, raw.cameraId, raw.timestampNs, matrix) }
     }
 
     private fun developRawPreview(stabilize: Boolean) {
@@ -1678,10 +1679,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         val adaptedTexture = adaptivePreview.prepare(
             timestampNs = input.timestampNs,
             frame = prepared,
-            width = source.width,
-            height = source.height,
-            metadata = metadata,
-            faceSamplingArea = source.faceSamplingArea,
+            source = source,
             mode = selection.mode,
             streamId = input.sessionGeneration,
             cameraId = input.cameraId,
@@ -1689,6 +1687,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             meteringPlan = metadata.exposureMetering.inSamplingArea(source.crop.samplingArea)
                 .resolve(source.crop.width, source.crop.height, selection.meteringTuning),
         )
+        if (selection.mode != RawAdaptiveExposureMode.OFF && adaptedTexture == 0) return
         val gainRevision = if (adaptedTexture != 0) adaptivePreview.outputRevision else 0L
         val texture = if (lastDevelopedRawInput === prepared && lastDevelopedRawGainRevision == gainRevision) {
             lastDevelopedRawTexture

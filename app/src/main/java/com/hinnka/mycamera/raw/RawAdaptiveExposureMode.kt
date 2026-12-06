@@ -3,7 +3,7 @@ package com.hinnka.mycamera.raw
 /**
  * The mutually exclusive capture/development modes for adaptive RAW exposure handling.
  *
- * The adaptive modes share Fast Moments exposure metering.
+ * The adaptive modes share GPU exposure metering and apply their own tone mapping.
  * [QUALCOMM_ADRC] applies scene-linear TMC12 and multi-scale Guided Filter LTM.
  * [PHOTON_HDR] is the default and applies HDRNet bilateral tone mapping.
  * [GOOGLE_LTM] applies synthetic-exposure fusion and shadow level matching.

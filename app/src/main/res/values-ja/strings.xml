@@ -832,6 +832,9 @@
     <string name="settings_raw_photon_hdr">ダイナミックレンジ最適化</string>
     <string name="settings_raw_photon_hdr_edit_description">読み込んだDNGにHDRNetのダイナミックレンジ最適化を適用</string>
     <string name="settings_raw_adaptive_exposure_mode">ダイナミックレンジ最適化</string>
+    <string name="settings_raw_short_exposure_target_ev">短時間露光の目標 EV</string>
+    <string name="settings_raw_long_exposure_target_ev">長時間露光の目標 EV</string>
+    <string name="settings_raw_exposure_target_ev_description">対応する RAW チューニング値を上書きします。スライダーをダブルタップすると、チューニング値に戻ります。</string>
     <string name="settings_raw_adaptive_exposure_mode_description">プロモードのライブプレビューと RAW 現像で、露出と局所的な階調を調整します。</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_photon_hdr">HDRNet</string>

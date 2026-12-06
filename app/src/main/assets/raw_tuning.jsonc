@@ -17,16 +17,17 @@
     "ultra_high_resolution_chroma_noise_reduction": 1,
     "ultra_high_resolution_sharpening": 1,
     "imaging": {
-      // Weights used to estimate scene brightness for RAW adaptive exposure.
+      // Metering weights and short/long target offsets for RAW adaptive exposure.
       "exposure_metering": {
         "center_weight": 16,
         "spot_weight": 25,
         "spot_size_fraction": 0.1225,
         "highlight_weight": 2,
         "highlight_luma_strength": 0.9,
-        "face_short_weight": 63,
-        "face_long_weight": 115,
-        "face_max_weight_fraction": 0.35
+        "face_short_fraction": 0.35,
+        "face_long_fraction": 0.35,
+        "short_exposure_target_ev": 0,
+        "long_exposure_target_ev": 0.3
       },
       // Sabre curves use the effective SNR of the reference frame.
       "sabre_kernel": {

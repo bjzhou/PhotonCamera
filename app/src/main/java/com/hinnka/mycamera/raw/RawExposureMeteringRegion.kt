@@ -67,7 +67,12 @@ data class RawExposureMeteringContext internal constructor(
         )
     }
 
-    internal fun resolve(width: Int, height: Int, tuning: PhotonExposureMeteringTuning): RawExposureMeteringPlan {
+    internal fun resolve(
+        width: Int,
+        height: Int,
+        tuning: PhotonExposureMeteringTuning,
+        targetOverrides: RawExposureTargetOverrides? = null,
+    ): RawExposureMeteringPlan {
         val activeEye = eye?.takeIf { (x, y) -> x in 0f..1f && y in 0f..1f }
         val eyeTargetUnavailable = target == RawMeteringTarget.EYE && activeEye == null
         val resolvedTarget = when {
@@ -105,15 +110,20 @@ data class RawExposureMeteringContext internal constructor(
             MeteringMode.AVERAGE -> activeEye?.let { RawExposureMeteringWindow(it, 0.5f, 0.5f) }
         }
         // The eye moves the metering window and identifies its subject. Keep the same face weighting for that subject.
-        val meteredFaces = if (activeEye != null) {
-            val (x, y) = activeEye
-            faces.asSequence()
-                .filter { x in it.left..it.right && y in it.top..it.bottom }
-                .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
-                ?.let(::listOf)
-                .orEmpty()
-        } else faces
-        return RawExposureMeteringPlan(mode, resolvedTarget, local, meteredFaces, aspect, verticalAspect, tuning)
+        val meteredFaces = when {
+            tuning.faceShortFraction <= 0f && tuning.faceLongFraction <= 0f -> emptyList()
+            activeEye == null -> faces
+            else -> {
+                val (x, y) = activeEye
+                faces.asSequence()
+                    .filter { x in it.left..it.right && y in it.top..it.bottom }
+                    .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
+                    ?.let(::listOf)
+                    .orEmpty()
+            }
+        }
+        val effectiveTuning = targetOverrides?.applyTo(tuning) ?: tuning
+        return RawExposureMeteringPlan(mode, resolvedTarget, local, meteredFaces, effectiveTuning)
     }
 }
 
@@ -124,7 +134,5 @@ internal data class RawExposureMeteringPlan(
     val target: RawMeteringTarget,
     val local: RawExposureMeteringWindow?,
     val faces: List<RawExposureMeteringRegion>,
-    val aspectX: Float,
-    val aspectY: Float,
     val tuning: PhotonExposureMeteringTuning,
 )
