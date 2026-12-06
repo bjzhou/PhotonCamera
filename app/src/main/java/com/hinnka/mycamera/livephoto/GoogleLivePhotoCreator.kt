@@ -96,12 +96,11 @@ class GoogleLivePhotoCreator : LivePhotoCreator {
             <x:xmpmeta xmlns:x="adobe:ns:meta/">
                 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
                     <rdf:Description
-                        xmlns:Camera="http://ns.google.com/photos/1.0/camera/"
+                        rdf:about=""
                         xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
                         xmlns:OpCamera="http://ns.oppo.com/photo/1.0/camera/"
-                        Camera:MotionPhoto="1"
-                        Camera:MotionPhotoVersion="1"
-                        Camera:MotionPhotoPresentationTimestampUs="$presentationTimestampUs"
+                        xmlns:Container="http://ns.google.com/photos/1.0/container/"
+                        xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
                         GCamera:MotionPhoto="1"
                         GCamera:MotionPhotoVersion="1"
                         GCamera:MotionPhotoPresentationTimestampUs="$presentationTimestampUs"
@@ -111,10 +110,7 @@ class GoogleLivePhotoCreator : LivePhotoCreator {
                         OpCamera:MotionPhotoPrimaryPresentationTimestampUs="$presentationTimestampUs"
                         OpCamera:MotionPhotoOwner="PhotonCamera"
                         OpCamera:OLivePhotoVersion="1"
-                        OpCamera:VideoLength="$videoLength"/>
-                    <rdf:Description
-                        xmlns:Container="http://ns.google.com/photos/1.0/container/"
-                        xmlns:Item="http://ns.google.com/photos/1.0/container/item/">
+                        OpCamera:VideoLength="$videoLength">
                         <Container:Directory>
                             <rdf:Seq>
                                 <rdf:li rdf:parseType="Resource">

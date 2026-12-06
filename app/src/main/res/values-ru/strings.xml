@@ -316,6 +316,9 @@
     <string name="settings_ml_ae_max_hdr_ratio_description">Ограничивает отношение длинной экспозиции к короткой при балансировке целевых экспозиций, рассчитанных моделью.</string>
     <string name="settings_use_live_photo">Живое фото</string>
     <string name="settings_use_live_photo_description">Вместе с фото записывается короткий видеоролик, который оживляет снимок.</string>
+    <string name="settings_live_photo_format">Формат живого фото</string>
+    <string name="settings_live_photo_format_auto">Авто (формат устройства)</string>
+    <string name="settings_live_photo_format_google">Google Motion Photo</string>
     <string name="settings_develop_animation">Анимация проявки</string>
     <string name="settings_develop_animation_description">Показывать анимацию после съёмки.</string>
     <string name="settings_develop_animation_style">Стиль анимации</string>

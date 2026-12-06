@@ -117,6 +117,9 @@
     <string name="grid_style_golden_spiral">黄金螺旋</string>
     <string name="settings_use_live_photo">ライブフォト</string>
     <string name="settings_use_live_photo_description">写真と一緒に短い動画を撮影し、動きのあるライブフォト効果を作成します。</string>
+    <string name="settings_live_photo_format">ライブフォト形式</string>
+    <string name="settings_live_photo_format_auto">自動（端末の形式）</string>
+    <string name="settings_live_photo_format_google">Google モーションフォト</string>
     <string name="settings_develop_animation_description">撮影後に写真アニメーションを表示します。</string>
     <string name="settings_develop_animation_style">アニメーションスタイル</string>
     <string name="settings_develop_animation_style_description">選択したフレームでフィルム現像または写真プリントの効果を選択します。</string>

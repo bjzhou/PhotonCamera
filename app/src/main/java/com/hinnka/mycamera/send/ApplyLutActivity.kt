@@ -59,7 +59,6 @@ import com.hinnka.mycamera.data.UserPreferencesRepository
 import com.hinnka.mycamera.gallery.ExifWriter
 import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.gallery.MediaMetadata
-import com.hinnka.mycamera.livephoto.GoogleLivePhotoCreator
 import com.hinnka.mycamera.livephoto.MotionPhotoWriter
 import com.hinnka.mycamera.livephoto.VivoLivePhotoCreator
 import com.hinnka.mycamera.lut.LutInfo
@@ -347,19 +346,18 @@ class ApplyLutActivity : AppCompatActivity() {
                 videoFile.exists() -> {
                     val tempMotionPhotoFile = File(cacheDir, "temp_motion_${System.nanoTime()}.jpg")
                     try {
-                        val creator = if (Build.MANUFACTURER.lowercase().contains("vivo")) {
-                            GoogleLivePhotoCreator()
-                        } else {
-                            null
-                        }
+                        val creator = MotionPhotoWriter.getCreator(
+                            this,
+                            userPreferencesRepository.latest().livePhotoFormat,
+                            allowSeparateVideo = false,
+                        )
                         val latestMetadata = GalleryManager.loadMetadata(this, photoId) ?: metadata
                         val success = MotionPhotoWriter.write(
                             tempExportFile.absolutePath,
                             videoFile.absolutePath,
                             tempMotionPhotoFile.absolutePath,
                             latestMetadata.presentationTimestampUs ?: 0L,
-                            this,
-                            creator
+                            livePhotoCreator = creator,
                         )
                         val outputFile = if (success) tempMotionPhotoFile else tempExportFile
                         contentResolver.openOutputStream(uri, "wt")?.use { outputStream ->

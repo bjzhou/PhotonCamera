@@ -111,6 +111,9 @@
     <string name="grid_style_golden_spiral">Spiral Emas</string>
     <string name="settings_use_live_photo">Foto Live</string>
     <string name="settings_use_live_photo_description">Tangkap klip video pendek bersama foto Anda untuk efek foto live yang dinamis.</string>
+    <string name="settings_live_photo_format">Format Foto Live</string>
+    <string name="settings_live_photo_format_auto">Otomatis (format perangkat)</string>
+    <string name="settings_live_photo_format_google">Google Motion Photo</string>
     <string name="settings_develop_animation_description">Tampilkan animasi foto setelah mengambil gambar.</string>
     <string name="settings_develop_animation_style">Gaya animasi</string>
     <string name="settings_develop_animation_style_description">Pilih efek pengembangan film atau cetak foto dengan bingkai yang dipilih.</string>

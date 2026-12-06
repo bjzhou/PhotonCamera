@@ -33,7 +33,9 @@ import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
 import com.hinnka.mycamera.hdr.SourceKind
 import com.hinnka.mycamera.hdr.UltraHdrWriter
 import com.hinnka.mycamera.hdr.UnifiedGainmapProducer
+import com.hinnka.mycamera.livephoto.GoogleLivePhotoCreator
 import com.hinnka.mycamera.livephoto.MotionPhotoWriter
+import com.hinnka.mycamera.livephoto.VivoLivePhotoCreator
 import com.hinnka.mycamera.lut.BaselineColorCorrectionTarget
 import com.hinnka.mycamera.lut.ChromaDenoiseDefaults
 import com.hinnka.mycamera.lut.applyEffectsToVideoFile
@@ -2215,7 +2217,13 @@ object GalleryManager {
                         fallbackFile = tempExportFile,
                     )
                 } else if (isLivePhoto) {
+                    val preferences = exportPreferences ?: ContentRepository.getInstance(context)
+                        .userPreferencesRepository.latest()
+                    val creator = MotionPhotoWriter.getCreator(context, preferences.livePhotoFormat)
                     val tempMotionPhotoFile = File(context.cacheDir, "temp_motion_${System.nanoTime()}.jpg")
+                    val tempMotionVideoFile = if (creator is VivoLivePhotoCreator) {
+                        File(context.cacheDir, "${tempMotionPhotoFile.nameWithoutExtension}.mp4")
+                    } else null
                     var tempProcessedVideoFile: File? = null
                     try {
                         PLog.d(
@@ -2266,7 +2274,7 @@ object GalleryManager {
                             finalVideoPath,
                             tempMotionPhotoFile.absolutePath,
                             latestMetadata.presentationTimestampUs ?: 0L,
-                            context
+                            livePhotoCreator = creator,
                         )
 
                         PLog.d(TAG, "MotionPhotoWriter result: $success")
@@ -2282,41 +2290,36 @@ object GalleryManager {
                             context = context,
                             destination = exportDestination,
                             collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                            displayName = filename,
+                            displayName = if (success && creator is GoogleLivePhotoCreator) {
+                                "$baseFilename.${UUID.randomUUID().toString().take(8)}_MP.jpg"
+                            } else {
+                                filename
+                            },
                             mimeType = "image/jpeg",
                             sourceFile = photoExportFile,
                             dateTaken = date,
                         )
 
-                        if (exportedPhotoUri != null && Build.MANUFACTURER.lowercase().contains("vivo")) {
-                            val videoFilename = filename.replace(".jpg", ".mp4")
-                            val tempMotionVideoFile = File(tempMotionPhotoFile.absolutePath.replace(".jpg", ".mp4"))
-                            try {
-                                if (tempMotionVideoFile.exists()) {
-                                    exportFileToConfiguredPhotoStorage(
-                                        context = context,
-                                        destination = exportDestination,
-                                        collectionUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                        displayName = videoFilename,
-                                        mimeType = "video/mp4",
-                                        sourceFile = tempMotionVideoFile,
-                                        dateTaken = date,
-                                    )?.let { videoUri ->
-                                        updateMetadata(context, id) { current ->
-                                            current.copy(
-                                                exportedUris = current.exportedUris + videoUri.toString()
-                                            )
-                                        }
-                                    }
+                        if (success && exportedPhotoUri != null && tempMotionVideoFile?.exists() == true) {
+                            exportFileToConfiguredPhotoStorage(
+                                context = context,
+                                destination = exportDestination,
+                                collectionUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                displayName = "$baseFilename.mp4",
+                                mimeType = "video/mp4",
+                                sourceFile = tempMotionVideoFile,
+                                dateTaken = date,
+                            )?.let { videoUri ->
+                                updateMetadata(context, id) { current ->
+                                    current.copy(exportedUris = current.exportedUris + videoUri.toString())
                                 }
-                            } finally {
-                                tempMotionVideoFile.delete()
                             }
                         }
 
                         exportedPhotoUri
                     } finally {
                         tempMotionPhotoFile.delete()
+                        tempMotionVideoFile?.delete()
                         tempProcessedVideoFile?.delete()
                     }
                 } else {

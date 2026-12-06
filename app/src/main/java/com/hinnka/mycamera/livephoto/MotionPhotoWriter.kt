@@ -44,12 +44,19 @@ object MotionPhotoWriter {
     /**
      * 获取适合当前设备的创建器
      */
-    fun getCreator(context: Context? = null): LivePhotoCreator {
+    fun getCreator(
+        context: Context? = null,
+        format: LivePhotoFormat = LivePhotoFormat.AUTO,
+        allowSeparateVideo: Boolean = true,
+    ): LivePhotoCreator {
         val manufacturer = Build.MANUFACTURER.lowercase()
+        if (format == LivePhotoFormat.GOOGLE && LivePhotoFormat.isSelectionSupported(manufacturer)) {
+            return GoogleLivePhotoCreator()
+        }
         return when {
             manufacturer.contains("oppo") || manufacturer.contains("realme") || manufacturer.contains("oneplus") -> 
                 OppoLivePhotoCreator()
-            manufacturer.contains("vivo") && context != null -> 
+            manufacturer.contains("vivo") && context != null && allowSeparateVideo ->
                 VivoLivePhotoCreator(context)
             manufacturer.contains("huawei") || manufacturer.contains("honor") ->
                 LegacyLivePhotoCreator()

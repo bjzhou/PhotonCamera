@@ -310,6 +310,9 @@
     <string name="settings_ml_ae_max_hdr_ratio_description">在平衡模型计算的曝光目标时，限制长曝光与短曝光的比值。</string>
     <string name="settings_use_live_photo">动态照片 (Live Photo)</string>
     <string name="settings_use_live_photo_description">在拍照时同时录制一段短视频，让照片动起来。</string>
+    <string name="settings_live_photo_format">动态照片格式</string>
+    <string name="settings_live_photo_format_auto">自动（适配当前设备）</string>
+    <string name="settings_live_photo_format_google">Google 通用格式</string>
     <string name="settings_develop_animation">显影动画</string>
     <string name="settings_develop_animation_description">拍摄后显示照片动画。</string>
     <string name="settings_develop_animation_style">动画样式</string>

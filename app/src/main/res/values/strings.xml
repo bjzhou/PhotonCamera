@@ -331,6 +331,9 @@
     <string name="settings_ml_ae_max_hdr_ratio_description">Limits the long-to-short exposure ratio when balancing the exposure targets calculated by the model.</string>
     <string name="settings_use_live_photo">Live Photo</string>
     <string name="settings_use_live_photo_description">Capture a short video clip along with your photo for a dynamic live photo effect.</string>
+    <string name="settings_live_photo_format">Live Photo format</string>
+    <string name="settings_live_photo_format_auto">Auto (device format)</string>
+    <string name="settings_live_photo_format_google">Google Motion Photo</string>
     <string name="settings_develop_animation">Develop Animation</string>
     <string name="settings_develop_animation_description">Show a photo animation after capture.</string>
     <string name="settings_develop_animation_style">Animation style</string>

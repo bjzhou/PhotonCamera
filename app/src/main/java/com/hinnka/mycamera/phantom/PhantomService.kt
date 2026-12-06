@@ -97,7 +97,7 @@ import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.gallery.GalleryManager.loadMetadata
 import com.hinnka.mycamera.gallery.GalleryManager.saveMetadata
 import com.hinnka.mycamera.gallery.PhotoColorRecipeEdits
-import com.hinnka.mycamera.livephoto.GoogleLivePhotoCreator
+import com.hinnka.mycamera.livephoto.LivePhotoFormat
 import com.hinnka.mycamera.livephoto.MotionPhotoWriter
 import com.hinnka.mycamera.livephoto.VivoLivePhotoCreator
 import com.hinnka.mycamera.model.ColorRecipeParams
@@ -701,11 +701,11 @@ class PhantomService(val context: Context) : LifecycleOwner, SavedStateRegistryO
                 val tempMotionPhotoFile = File(context.cacheDir, "temp_motion_${System.nanoTime()}.jpg")
                 try {
 
-                    val creator = if (Build.MANUFACTURER.lowercase().contains("vivo") && videoFile.exists()) {
-                        // Vivo Live Photo 照片中没有内嵌视频文件，存在视频文件说明非 Vivo Live Photo
-                        // 而是 Google Live Photo，需要特殊处理
-                        GoogleLivePhotoCreator()
-                    } else null
+                    val creator = MotionPhotoWriter.getCreator(
+                        context,
+                        preferences?.livePhotoFormat ?: LivePhotoFormat.AUTO,
+                        allowSeparateVideo = false,
+                    )
 
                     // 重新从磁盘加载最新元数据，以获取可能刚写回的 presentationTimestampUs
                     val latestMetadata = GalleryManager.loadMetadata(context, photoId) ?: updatedMetadata
@@ -714,8 +714,7 @@ class PhantomService(val context: Context) : LifecycleOwner, SavedStateRegistryO
                         videoFile.absolutePath,
                         tempMotionPhotoFile.absolutePath,
                         latestMetadata.presentationTimestampUs ?: 0L,
-                        context,
-                        creator
+                        livePhotoCreator = creator,
                     )
 
                     newSize = if (success) tempMotionPhotoFile.length() else tempExportFile.length()

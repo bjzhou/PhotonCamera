@@ -214,6 +214,9 @@
     <string name="settings_multiple_exposure_count_description">จำนวนภาพที่ใช้ในการจัดองค์ประกอบภาพขั้นสุดท้าย ค่าเริ่มต้นคือ 2 รูปภาพ ซึ่งใกล้เคียงกับขั้นตอนการทำงานแบบ Double Exposure แบบคลาสสิกมากกว่า</string>
     <string name="settings_use_live_photo">ภาพเคลื่อนไหว (Live Photo)</string>
     <string name="settings_use_live_photo_description">บันทึกวิดีโอคลิปสั้นๆ พร้อมกับรูปภาพของคุณเพื่อให้ได้เอฟเฟกต์ภาพเคลื่อนไหวที่สมจริง</string>
+    <string name="settings_live_photo_format">รูปแบบ Live Photo</string>
+    <string name="settings_live_photo_format_auto">อัตโนมัติ (รูปแบบของอุปกรณ์)</string>
+    <string name="settings_live_photo_format_google">Google Motion Photo</string>
     <string name="settings_develop_animation">พัฒนาแอนิเมชั่น</string>
     <string name="settings_develop_animation_description">แสดงแอนิเมชั่นภาพถ่ายหลังจากถ่ายภาพ</string>
     <string name="settings_develop_animation_style">รูปแบบแอนิเมชั่น</string>

@@ -316,6 +316,9 @@
     <string name="settings_ml_ae_max_hdr_ratio_description">Limita la relación entre la exposición larga y la corta al equilibrar las exposiciones objetivo calculadas por el modelo.</string>
     <string name="settings_use_live_photo">Foto en movimiento</string>
     <string name="settings_use_live_photo_description">Graba un vídeo corto junto a la foto para darle movimiento.</string>
+    <string name="settings_live_photo_format">Formato de foto en movimiento</string>
+    <string name="settings_live_photo_format_auto">Automático (formato del dispositivo)</string>
+    <string name="settings_live_photo_format_google">Google Motion Photo</string>
     <string name="settings_develop_animation">Animación de revelado</string>
     <string name="settings_develop_animation_description">Muestra una animación después de tomar la foto.</string>
     <string name="settings_develop_animation_style">Estilo de animación</string>

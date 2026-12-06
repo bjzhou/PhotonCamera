@@ -152,6 +152,7 @@ import com.hinnka.mycamera.frame.FrameInfo
 import com.hinnka.mycamera.gallery.PhotoSavePath
 import com.hinnka.mycamera.gallery.HeicExportEncoder
 import com.hinnka.mycamera.gallery.Jpeg444ExportEncoder
+import com.hinnka.mycamera.livephoto.LivePhotoFormat
 import com.hinnka.mycamera.ml.DepthModelDownloadState
 import com.hinnka.mycamera.ml.DepthModelManager
 import com.hinnka.mycamera.ml.HfModelSource
@@ -1545,6 +1546,24 @@ fun SettingsScreen(
                                 description = stringResource(R.string.settings_use_jpeg_444_export_description),
                                 checked = useJpeg444Export,
                                 onCheckedChange = { preferencesRepository.updateAsync { this.useJpeg444Export = it } }
+                            )
+                        }
+
+                        if (LivePhotoFormat.isSelectionSupported()) {
+                            var livePhotoFormat by rememberPreference(UserPreferences::livePhotoFormat)
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                            QualityLevelSetting(
+                                title = stringResource(R.string.settings_live_photo_format),
+                                description = null,
+                                levels = listOf(
+                                    LivePhotoFormat.AUTO to stringResource(R.string.settings_live_photo_format_auto),
+                                    LivePhotoFormat.GOOGLE to stringResource(R.string.settings_live_photo_format_google),
+                                ),
+                                currentLevel = livePhotoFormat,
+                                onLevelSelected = { livePhotoFormat = it },
                             )
                         }
 

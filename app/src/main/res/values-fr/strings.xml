@@ -102,6 +102,9 @@
     <string name="grid_style_golden_spiral">Spirale d’or</string>
     <string name="settings_use_live_photo">Live Photo</string>
     <string name="settings_use_live_photo_description">Capturez un court clip vidéo avec votre photo pour un effet Live Photo dynamique.</string>
+    <string name="settings_live_photo_format">Format Live Photo</string>
+    <string name="settings_live_photo_format_auto">Automatique (format de l’appareil)</string>
+    <string name="settings_live_photo_format_google">Google Motion Photo</string>
     <string name="settings_develop_animation_description">Afficher une animation photo après la prise de vue.</string>
     <string name="settings_develop_animation_style">Style d’animation</string>
     <string name="settings_develop_animation_style_description">Choisissez un effet de développement de film ou d’impression photo avec le cadre sélectionné.</string>
