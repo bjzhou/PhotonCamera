@@ -1794,16 +1794,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 contentRepository.recordLutCapture(settings.lutId)
                 val shotSettings = settings
                 shotSettings.state = photo.state
-                if (photo.state.isLivePhotoEnabled) {
+                photo.livePhotoCapture?.let { capture ->
                     val primaryFrame = photo.frames.firstOrNull { frame ->
                         val role = frame.frameMetadata?.multiFrameCaptureRole
                             ?: (frame.captureResult?.request?.operationTag as? MultiFrameCaptureRole)
                         role == null || role == MultiFrameCaptureRole.BASE
                     } ?: photo.frames.first()
                     shotSettings.livePhotoVideo = CompletableDeferred<Pair<File, Long>?>().also { deferred ->
-                        cameraController.recordLivePhotoVideo(
+                        livePhotoRecorder.recordVideo(
+                            capture,
                             (photo.rawZslAnchorTimestampNs ?: primaryFrame.image.timestamp) / 1_000L,
-                            primaryFrame.captureInfo.livePhotoVideoStartTimestampUs,
                         ) { file, timestamp ->
                             deferred.complete(if (file.name == "error") null else file to timestamp)
                         }
@@ -2022,10 +2022,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 // 同步 Live Photo 设置到相机控制器
                 cameraController.setUseLivePhoto(shouldEnableLivePhoto(it))
             }
-        }
-
-        cameraController.onLivePhotoVideoCaptured = { file, timestamp ->
-            // Global listener still available for other UI needs if any
         }
 
         // 设置快门音效和震动回调

@@ -250,7 +250,6 @@ class Camera2Controller(private val context: Context) {
     private var isMultiFrameTorchCaptureActive = false
     private var isContinuousBurstTorchActive = false
     private var previewModifiedForCapture = false
-    private var livePhotoVideoStartTimestampUs: Long? = null
     @Volatile
     private var isCaptureFocusFrozen = false
     // ---------------------
@@ -755,7 +754,7 @@ class Camera2Controller(private val context: Context) {
         var sequenceCompleted = false
         var failed = false
         var delivered = false
-        var livePhotoStartTimestampUs: Long? = null
+        var livePhotoCapture: LivePhotoRecorder.Capture? = null
         var rawZslAnchorTimestampNs: Long? = null
         var cachedAnchorInfo: CaptureInfo? = null
         var animationCaptureResult: TotalCaptureResult? = null
@@ -961,6 +960,8 @@ class Camera2Controller(private val context: Context) {
     ) {
         if (shot.failed || shot.delivered) return
         shot.failed = true
+        shot.livePhotoCapture?.let(livePhotoRecorder::cancelCapture)
+        shot.livePhotoCapture = null
         clearPhotoCaptureProgress(shot)
         if (shot.ultraHighResolutionAttempt != null && shot.sequenceCompleted) {
             _state.update { it.copy(isCapturing = false) }
@@ -1031,7 +1032,7 @@ class Camera2Controller(private val context: Context) {
             _state.update {
                 it.copy(isCapturing = waitingForUltraImage, hdrBracketCapturing = false, hdrBracketFrameCount = 0)
             }
-            resetPreviewAfterCapture(keepLivePhotoCapture = successful && !shot.failed)
+            resetPreviewAfterCapture()
         }
         if (!shot.failed) {
             if (!shot.continuousBurst) {
@@ -1110,10 +1111,15 @@ class Camera2Controller(private val context: Context) {
             _state.update { it.copy(isCapturing = false) }
         }
         if (shot.continuousBurst) return
-        val photo = CapturedPhoto(shot.id, shot.state, shot.frames.values.toList(), shot.rawZslAnchorTimestampNs)
+        val capture = shot.livePhotoCapture
+        shot.livePhotoCapture = null
+        val photo = CapturedPhoto(
+            shot.id, shot.state, shot.frames.values.toList(), shot.rawZslAnchorTimestampNs, capture,
+        )
         shot.frames.clear()
         val callback = onPhotoCaptureReady
         if (callback == null) {
+            capture?.let(livePhotoRecorder::cancelCapture)
             photo.frames.forEach { it.image.close() }
             onPhotoCaptureFailed?.invoke(shot.id)
             deliverNextPhotoCaptureIfReady()
@@ -1125,6 +1131,9 @@ class Camera2Controller(private val context: Context) {
             photo.frames.forEach { it.image.close() }
             onPhotoCaptureFailed?.invoke(shot.id)
             PLog.e(TAG, "Photo capture callback failed: id=${shot.id}", e)
+        } finally {
+            // The callback claims the capture synchronously when it starts the export.
+            capture?.let(livePhotoRecorder::cancelCapture)
         }
         deliverNextPhotoCaptureIfReady()
     }
@@ -1153,7 +1162,6 @@ class Camera2Controller(private val context: Context) {
         if (shot.inspectRawIspCcm && session === captureSession && _state.value.previewFirstFrameTimestampNs != null) {
             shot.previewColorResult = latestEnginePreviewResult
         }
-        shot.livePhotoStartTimestampUs = livePhotoVideoStartTimestampUs
         val captureSurface = shot.reader.surface
         // Sum the actual request plan so HDR frames with different exposures contribute
         // their own duration. Keep one timeline for the entire photo, including frame gaps.
@@ -1472,9 +1480,6 @@ class Camera2Controller(private val context: Context) {
 
     // 快门音效播放回调
     var onPlayShutterSound: (() -> Unit)? = null
-
-    // Live Photo 录制状态
-    var onLivePhotoVideoCaptured: ((java.io.File, Long) -> Unit)? = null
 
     // 相机错误回调（供上层处理错误恢复）
     // errorCode: CameraDevice 的错误代码或自定义错误码
@@ -2587,7 +2592,6 @@ class Camera2Controller(private val context: Context) {
         }
         previewSessionGeneration++
         previewUpdateScheduled.set(false)
-        livePhotoVideoStartTimestampUs = null
         clearPrecaptureTracking()
         clearMultiFrameTorchWarmupTracking()
         isMultiFrameTorchCaptureActive = false
@@ -8689,10 +8693,10 @@ class Camera2Controller(private val context: Context) {
         val reader = imageReader ?: return
         if (captureSession == null) return
         val cachedFrames = ArrayDeque(takeRawZslFrames(state, reader, shutterElapsedNs))
-        val cachedLivePhotoStart = if (state.isLivePhotoEnabled) {
+        val cachedLivePhotoCapture = if (state.isLivePhotoEnabled) {
             cachedFrames.peekLast()?.let { livePhotoRecorder.snapshotAt(it.timestampNs / 1_000L) }
         } else null
-        if (state.isLivePhotoEnabled && cachedLivePhotoStart == null) {
+        if (state.isLivePhotoEnabled && cachedLivePhotoCapture == null) {
             cachedFrames.forEach(RawZslFrameCache.Frame::close)
             cachedFrames.clear()
         }
@@ -8700,11 +8704,11 @@ class Camera2Controller(private val context: Context) {
         val shot = reservePhotoCapture(state, reader, cachedFrames = cachedFrames)
         if (shot == null) {
             cachedFrames.forEach(RawZslFrameCache.Frame::close)
-            cachedLivePhotoStart?.let(livePhotoRecorder::cancelCapture)
+            cachedLivePhotoCapture?.let(livePhotoRecorder::cancelCapture)
             return
         }
         activePhotoCapture = shot
-        livePhotoVideoStartTimestampUs = cachedLivePhotoStart
+        shot.livePhotoCapture = cachedLivePhotoCapture
         _state.update { it.copy(isCapturing = true, photoCaptureProgress = null) }
         try {
             onAccepted?.invoke(shot.id)
@@ -8717,8 +8721,8 @@ class Camera2Controller(private val context: Context) {
         }
 
         try {
-            if (state.isLivePhotoEnabled && cachedLivePhotoStart == null) {
-                snapshotLivePhoto()
+            if (state.isLivePhotoEnabled && cachedLivePhotoCapture == null) {
+                shot.livePhotoCapture = livePhotoRecorder.snapshot()
             }
 
             if (!state.isLivePhotoEnabled) {
@@ -8729,7 +8733,6 @@ class Camera2Controller(private val context: Context) {
             val anchor = cachedFrames.peekLast()
             if (anchor != null) {
                 rawZslCache.discardThrough(anchor.timestampNs)
-                shot.livePhotoStartTimestampUs = cachedLivePhotoStart
                 shot.rawZslAnchorTimestampNs = anchor.timestampNs
                 while (!shot.failed) {
                     val frame = cachedFrames.pollFirst() ?: break
@@ -9599,7 +9602,7 @@ class Camera2Controller(private val context: Context) {
         }
     }
 
-    private fun resetPreviewAfterCapture(keepLivePhotoCapture: Boolean = false) {
+    private fun resetPreviewAfterCapture() {
         pendingContinuousBurstCapture?.let {
             failPhotoCapture(it, "continuous burst preparation cancelled")
         }
@@ -9608,10 +9611,6 @@ class Camera2Controller(private val context: Context) {
             failPhotoCapture(shot, "capture preparation cancelled")
             activePhotoCapture = null
             _state.update { it.copy(isCapturing = false, hdrBracketCapturing = false, hdrBracketFrameCount = 0) }
-        }
-        if (!keepLivePhotoCapture) {
-            livePhotoVideoStartTimestampUs?.let(livePhotoRecorder::cancelCapture)
-            livePhotoVideoStartTimestampUs = null
         }
         val needsPreviewRestore =
             previewModifiedForCapture ||
@@ -10149,7 +10148,6 @@ class Camera2Controller(private val context: Context) {
                 exposureCompensationStep = shot.exposureCompensationStep,
             ).copy(
                 opticalCameraId = effectivePhysicalCameraId ?: shot.opticalCameraId,
-                livePhotoVideoStartTimestampUs = shot.livePhotoStartTimestampUs,
                 isUltraHighResolutionRaw = ultraAttempt != null,
                 ultraHighResolutionCfaMode = ultraAttempt?.profile?.cfaMode,
                 useDynamicRawWhiteLevel = ultraAttempt?.profile?.useDynamicRawWhiteLevel == true,
@@ -10296,28 +10294,6 @@ class Camera2Controller(private val context: Context) {
     }
 
     /**
-     * 执行 Live Photo 快照（在按下快门时尽早调用，以确定“之前”的时间范围）
-     */
-    fun snapshotLivePhoto() {
-        livePhotoVideoStartTimestampUs = livePhotoRecorder.snapshot()
-    }
-
-    /**
-     * 开始后台录制导出视频（在获得照片精确时间戳后调用）
-     * @param timestampUs 精确的拍照瞬间时间戳（纳秒/1000）
-     */
-    fun recordLivePhotoVideo(
-        timestampUs: Long? = null,
-        captureStartTimestampUs: Long? = null,
-        onCaptured: ((java.io.File, Long) -> Unit)? = null,
-    ) {
-        livePhotoRecorder.recordVideo(timestampUs, captureStartTimestampUs) { file, timestamp ->
-            onCaptured?.invoke(file, timestamp)
-            onLivePhotoVideoCaptured?.invoke(file, timestamp)
-        }
-    }
-
-    /**
      * 启动连拍
      */
     fun startBurstCapture(onAccepted: (() -> Unit)? = null) {
@@ -10350,7 +10326,6 @@ class Camera2Controller(private val context: Context) {
             return
         }
         if (isStartingNewBurst) {
-            livePhotoVideoStartTimestampUs = null
             PLog.d(TAG, "Start Burst Capture")
             _state.update { it.copy(burstCapturing = true, isCapturing = true) }
             burstCapturing = true

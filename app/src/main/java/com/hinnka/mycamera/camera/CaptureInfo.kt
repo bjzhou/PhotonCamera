@@ -38,8 +38,6 @@ data class CaptureInfo(
     
     // 时间
     val captureTime: Long = System.currentTimeMillis(),
-    // Earliest retained Live Photo keyframe, kept until the asynchronous video export.
-    val livePhotoVideoStartTimestampUs: Long? = null,
     
     // GPS（可选）
     val latitude: Double? = null,
