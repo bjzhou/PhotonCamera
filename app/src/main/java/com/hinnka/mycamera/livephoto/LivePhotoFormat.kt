@@ -1,6 +1,7 @@
 package com.hinnka.mycamera.livephoto
 
 import android.os.Build
+import com.hinnka.mycamera.utils.DeviceUtil
 
 enum class LivePhotoFormat {
     AUTO,
@@ -8,7 +9,8 @@ enum class LivePhotoFormat {
 
     companion object {
         fun isSelectionSupported(manufacturer: String = Build.MANUFACTURER): Boolean =
-            manufacturer.contains("vivo", ignoreCase = true) ||
+            DeviceUtil.isOplusFamily ||
+                manufacturer.contains("vivo", ignoreCase = true) ||
                 manufacturer.contains("huawei", ignoreCase = true) ||
                 manufacturer.contains("honor", ignoreCase = true)
     }

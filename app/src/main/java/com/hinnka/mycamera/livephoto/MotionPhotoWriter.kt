@@ -2,6 +2,7 @@ package com.hinnka.mycamera.livephoto
 
 import android.content.Context
 import android.os.Build
+import com.hinnka.mycamera.utils.DeviceUtil
 import com.hinnka.mycamera.utils.PLog
 import java.io.File
 import java.io.FileInputStream
@@ -54,8 +55,7 @@ object MotionPhotoWriter {
             return GoogleLivePhotoCreator()
         }
         return when {
-            manufacturer.contains("oppo") || manufacturer.contains("realme") || manufacturer.contains("oneplus") -> 
-                OppoLivePhotoCreator()
+            DeviceUtil.isOplusFamily -> OppoLivePhotoCreator()
             manufacturer.contains("vivo") && context != null && allowSeparateVideo ->
                 VivoLivePhotoCreator(context)
             manufacturer.contains("huawei") || manufacturer.contains("honor") ->
