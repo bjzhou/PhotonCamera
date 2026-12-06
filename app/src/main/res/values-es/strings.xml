@@ -292,11 +292,6 @@
     <string name="settings_raw_output_upscale_mode_description">Selecciona el algoritmo de superresolución del modo profesional. Solo se puede usar un método de ampliación a la vez: RAISR o Lanczos-3.</string>
     <string name="settings_raw_output_upscale_mode_lanczos">Lanczos-3</string>
     <string name="settings_raw_output_upscale_mode_raisr">RAISR</string>
-    <string name="settings_raw_color_calibration_mode">Calibración de color</string>
-    <string name="settings_raw_color_calibration_mode_description">Elige la matriz de color. El modo automático ignora las matrices provisionales que indica la cámara. El ajuste DNG predeterminado da prioridad a ForwardMatrix y no comprueba si es provisional. La corrección integrada siempre usa la matriz de la aplicación.</string>
-    <string name="settings_raw_color_calibration_mode_auto">Auto</string>
-    <string name="settings_raw_color_calibration_mode_dng_default">DNG predeterminado</string>
-    <string name="settings_raw_color_calibration_mode_built_in">Corrección integrada</string>
     <string name="settings_raw_max_output_scale_description_raisr">RAISR solo amplía a 2×. La escala de salida se mantiene fija mientras esté seleccionado.</string>
     <string name="settings_multi_frame_denoise_frame_count">Fotogramas para reducir el ruido</string>
     <string name="settings_multi_frame_denoise_frame_count_description">Determina cuántos fotogramas se usan para reducir el ruido en el modo foto. Usar más fotogramas reduce el ruido, pero tarda más.</string>

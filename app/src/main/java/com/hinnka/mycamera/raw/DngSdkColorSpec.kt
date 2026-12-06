@@ -355,8 +355,7 @@ internal object DngSdkColorSpec {
 
     /**
      * The FM/CameraCalibration part of dng_color_spec::FindXYZtoCamera_SingleOrDual.
-     * Adobe's full profile validator requires CM; this extension accepts FM-only data
-     * with an independently supplied scene white, without inventing a ColorMatrix.
+     * Forward-only profiles use the first available calibration when scene white is absent.
      */
     private fun forwardOnlyMatrices(profile: DcpProfile, whiteXy: FloatArray?): Pair<FloatArray, FloatArray>? {
         val first = profile.forwardMatrix1.validMatrixOrNull()?.let(::normalizeForwardMatrix)
@@ -367,9 +366,8 @@ internal object DngSdkColorSpec {
         val dual = temp1 > 0f && temp2 > 0f && abs(temp1 - temp2) >= EPSILON &&
             ((first != null && second != null) ||
                 (profile.cameraCalibration1 != null && profile.cameraCalibration2 != null))
-        val weight = if (dual) {
-            hueSatWeightForWhite(profile.calibrationIlluminant1, profile.calibrationIlluminant2,
-                whiteXy ?: return null)
+        val weight = if (dual && whiteXy != null) {
+            hueSatWeightForWhite(profile.calibrationIlluminant1, profile.calibrationIlluminant2, whiteXy)
         } else if (first == null) 0f else 1f
         val forward = interpolateOptionalMatrix(first, second, weight) ?: return null
         val calibration = interpolateMatrix(profile.cameraCalibration1.validMatrixOrIdentity(),

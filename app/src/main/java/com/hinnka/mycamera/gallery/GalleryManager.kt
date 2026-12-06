@@ -6359,8 +6359,7 @@ object GalleryManager {
             .userPreferences
             .firstOrNull()
             ?.rawToneMappingParameters
-            ?.normalized()
-            ?: rawToneMappingParameters.normalized()
+            ?: rawToneMappingParameters
         val embeddedProfiles = if (isDng) {
             DngEmbeddedProfile.readAllFrom(dngFile)
         } else {
@@ -6383,22 +6382,12 @@ object GalleryManager {
             .filter { it.hasProfileGainTableMap || it.profile?.toneCurve?.isValid == true }
             .sortedBy { it.id != DngEmbeddedProfile.PRIMARY_PROFILE_ID }
             .firstOrNull()
-        val importedAdaptiveToneMapping = when {
-            embeddedPhotonProfile?.isGoogleLtm == true ->
-                globalToneMappingParameters.withAdaptiveExposureMode(RawAdaptiveExposureMode.GOOGLE_LTM)
-            embeddedPhotonProfile?.isQualcommAdrc == true ->
-                globalToneMappingParameters.withAdaptiveExposureMode(RawAdaptiveExposureMode.QUALCOMM_ADRC)
-            embeddedPhotonProfile != null -> globalToneMappingParameters.withPhotonHdr(true)
-            // Keep the camera's local tone map together with its profile curve and exposure.
-            // A global ADRC setting would otherwise rebuild the map when the DNG is opened.
-            embeddedProfile?.hasProfileGainTableMap == true ->
-                globalToneMappingParameters.withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF)
-            else -> globalToneMappingParameters.withPhotonHdr(false)
-        }
+        val importedToneMappingDefaults = globalToneMappingParameters
+            .withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF)
         val importedToneMappingParameters = if (embeddedProfile != null) {
-            importedAdaptiveToneMapping.withProfileToneMapMode(RawProfileToneMapMode.Profile)
+            importedToneMappingDefaults.withProfileToneMapMode(RawProfileToneMapMode.Profile)
         } else {
-            importedAdaptiveToneMapping
+            importedToneMappingDefaults
         }
         PLog.d(
             TAG,
@@ -6407,11 +6396,7 @@ object GalleryManager {
                 "embeddedProfile=${embeddedProfile?.profileName ?: "none"} " +
                 "embeddedPhotonPgtm=${embeddedPhotonProfile?.id ?: "none"} " +
                 "adaptiveExposure=${importedToneMappingParameters.adaptiveExposureMode} " +
-                "dng=$isDng activation=${when {
-                    embeddedPhotonProfile != null -> "embedded-photon-pgtm"
-                    embeddedProfile != null -> "embedded-profile"
-                    else -> "manual-only"
-                }}"
+                "dng=$isDng"
         )
         return copy(
             rawEmbeddedDngProfileId = embeddedProfile?.id,

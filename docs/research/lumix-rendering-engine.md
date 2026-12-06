@@ -16,10 +16,10 @@ ColorMatrix 是 Adobe 提供的传感器标定，不宣称它就是松下原厂 
 
 ## 空间与矩阵方向
 
-源相机到共享 ProPhoto 的矩阵为 `M_source`，包含当前白平衡。源标定优先使用
-ColorMatrix，并保留 AnalogBalance/CameraCalibration；仅 ForwardMatrix 的源 RAW
-沿用有独立 AsShotWhiteXY 才启用的规则。Camera2 使用固定物理相机 ColorMatrix，
-不使用每帧 CaptureResult 的创意 CCM。
+源相机到共享 ProPhoto 的矩阵为 `M_source`，包含当前白平衡。Camera2 源标定依次使用
+标准逐帧 CCM、OPPO CCM、ForwardMatrix 和 ColorMatrix。导入 DNG 优先使用其
+ForwardMatrix，并保留 AnalogBalance/CameraCalibration。只有 ForwardMatrix 时，
+使用 AsShotNeutral 进行白平衡。有独立 AsShotWhiteXY 时可以插值双光源矩阵。
 
 目标矩阵 `B_target` 把白平衡后的 S9 RGB 映射为 ProPhoto。它由当前照片白点下插值的
 ColorMatrix、目标 CameraWhite、D50 色适应及 XYZ→ProPhoto 组成；反向矩阵直接进入
@@ -60,11 +60,10 @@ Lumix 枚举的 `workingColorSpace=SRGB` 描述输出调整接口，不描述 Ph
 
 V-Log 选择保留平坦的代码值显示；这里的 sRGB 解码/编码是宿主接口的运输约定，不意味着 V-Log 是 sRGB 传递函数，也没有把其原色转换为 sRGB。
 
-## 导入 RAW 的 HDRNet 与日志
+## 导入 RAW 的动态范围优化与日志
 
-导入 DNG 含名为 `Photon HDR` 且有效的 PGTM 时，自动开启“动态范围优化”并复用拍摄时的映射。
-其他新导入 RAW（包括 RW2、DNG 及其他 LibRaw 格式）的 HDRNet PGTM 默认关闭，不继承拍摄全局的开启状态。
-RAW 编辑面板的“动态范围优化”开关按照片持久化：开启时优先复用有效的 Photon PGTM，缺失时生成，关闭后不再使用它。
+所有新导入 RAW 的“动态范围优化”默认为关闭，包括内嵌 Photon PGTM 的 DNG。
+RAW 编辑面板按照片保存所选模式。手动开启时优先复用与所选模式匹配的有效内嵌映射，缺失时重新生成。
 普通编辑引起的预览刷新遵守相同复用策略；用户点击工具栏刷新按钮时，若动态范围优化开启，则显式重新生成 PGTM。
 用户选择的非 Photon 原生 DNG profile 所含 PGTM 仍遵守其 profile 选择策略，不冒充 HDRNet。
 

@@ -477,8 +477,8 @@ data class RawMetadata(
             }
 
             // 5. 同一次拍摄的色彩和白点计算使用同一套校准矩阵。
-            val cameraCalibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult)
-                .toRawCalibration()
+            val selectedCalibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult)
+            val cameraCalibration = selectedCalibration.toRawCalibration()
             val colorCorrectionMatrix = computeCCM(cameraCalibration, whiteBalanceGains, colorSpace)
             val camera2ColorCorrectionGains = wbGains
                 ?.let { gains ->
@@ -490,12 +490,7 @@ data class RawMetadata(
                     }
                 }
                 ?.copyOf(4)
-            val camera2ColorCorrectionTransform = captureResult
-                .readMetadataOrNull(CaptureResult.COLOR_CORRECTION_TRANSFORM)
-                ?.let(::extractCCM)
-                ?.takeIf { matrix ->
-                    matrix.size == 9 && matrix.all(Float::isFinite)
-                }
+            val camera2ColorCorrectionTransform = selectedCalibration.ispTransform
             val camera2ColorCorrectionMode = captureResult
                 .get(CaptureResult.COLOR_CORRECTION_MODE)
             val cameraWhite = computeCameraWhite(cameraCalibration, whiteBalanceGains)

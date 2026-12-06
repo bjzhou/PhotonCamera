@@ -5,7 +5,6 @@ import com.hinnka.mycamera.camera.readMetadataOrNull
 import com.hinnka.mycamera.utils.DeviceUtil
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
 
 internal object OplusIspColorTransform {
     private val key by lazy { CaptureResult.Key("com.oplus.custom.ccm", ByteArray::class.java) }
@@ -26,10 +25,6 @@ internal object OplusIspColorTransform {
         if (bytes.size < MATRIX_BYTES) return null
         // Four header bytes followed by a row-major 3x3 matrix of little-endian float32s.
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val matrix = FloatArray(9) { buffer.getFloat(COEFFICIENT_OFFSET + it * Float.SIZE_BYTES) }
-        return matrix.takeIf {
-            it.all { value -> value.isFinite() && abs(value) <= 8f } &&
-                it[0] >= 0.8f && it[4] >= 0.8f && it[8] >= 0.8f
-        }
+        return FloatArray(9) { buffer.getFloat(COEFFICIENT_OFFSET + it * Float.SIZE_BYTES) }
     }
 }

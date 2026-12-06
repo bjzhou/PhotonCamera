@@ -72,21 +72,16 @@ internal class EquivalentCameraCalibration(private val target: EquivalentCameraT
             )
         }
 
-        /** Use the physical source calibration, retaining FM only for FM-only RAWs. */
+        /** Use the selected source calibration. */
         internal fun sourceToProPhoto(metadata: RawMetadata): FloatArray =
             sourceToWorking(metadata, ColorSpace.ProPhoto)
 
-        /** Physical ColorMatrix path; ForwardMatrix only for FM-only sources. */
         internal fun sourceToWorking(metadata: RawMetadata, colorSpace: ColorSpace): FloatArray {
             val calibration = requireNotNull(metadata.cameraCalibration) {
                 "Equivalent camera rendering requires source calibration"
             }
-            val profile = calibration.toDcpProfile().let {
-                if (calibration.isForwardOnly) it
-                else it.copy(forwardMatrix1 = null, forwardMatrix2 = null)
-            }
             return requireNotNull(DngSdkColorSpec.computeCameraToWorkingMatrix(
-                profile, metadata, colorSpace,
+                calibration.toDcpProfile(), metadata, colorSpace,
             )) { "Unable to map source calibration to linear $colorSpace" }
         }
 

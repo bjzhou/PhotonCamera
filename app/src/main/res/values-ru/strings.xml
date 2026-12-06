@@ -292,11 +292,6 @@
     <string name="settings_raw_output_upscale_mode_description">Выберите алгоритм повышения разрешения в профессиональном режиме. RAISR и Lanczos-3 используются по отдельности.</string>
     <string name="settings_raw_output_upscale_mode_lanczos">Lanczos-3</string>
     <string name="settings_raw_output_upscale_mode_raisr">RAISR</string>
-    <string name="settings_raw_color_calibration_mode">Калибровка цвета</string>
-    <string name="settings_raw_color_calibration_mode_description">Выберите цветовую матрицу. Автоматический режим пропускает матрицы-заглушки, полученные от камеры. Стандарт DNG отдаёт предпочтение ForwardMatrix без проверки на заглушки. Встроенная коррекция всегда использует матрицу приложения.</string>
-    <string name="settings_raw_color_calibration_mode_auto">Авто</string>
-    <string name="settings_raw_color_calibration_mode_dng_default">Стандарт DNG</string>
-    <string name="settings_raw_color_calibration_mode_built_in">Встроенная коррекция</string>
     <string name="settings_raw_max_output_scale_description_raisr">При выборе RAISR доступен только масштаб 2×.</string>
     <string name="settings_multi_frame_denoise_frame_count">Кадры для шумоподавления</string>
     <string name="settings_multi_frame_denoise_frame_count_description">Число кадров для многокадрового шумоподавления в фоторежиме. Чем больше кадров, тем меньше шума и дольше обработка.</string>

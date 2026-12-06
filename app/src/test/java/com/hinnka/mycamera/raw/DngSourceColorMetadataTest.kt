@@ -3,7 +3,6 @@ package com.hinnka.mycamera.raw
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DngSourceColorMetadataTest {
@@ -29,7 +28,11 @@ class DngSourceColorMetadataTest {
         assertArrayEquals(expected, actual, 0.000002f)
         val reversed = RawCameraCalibration(null, null, 21, 17, forwardMatrix1 = fm2, forwardMatrix2 = fm1)
         assertArrayEquals(result, DngSdkColorSpec.computeReferenceCameraToWorkingMatrix(reversed.toDcpProfile(), white, ColorSpace.ProPhoto)!!, 0.000002f)
-        assertNull(DngSdkColorSpec.computeReferenceCameraToWorkingMatrix(source.toDcpProfile(), null, ColorSpace.ProPhoto))
+        assertArrayEquals(
+            DngSdkColorSpec.multiplyMatrix3x3(workingFromPcs, normalized1),
+            DngSdkColorSpec.computeReferenceCameraToWorkingMatrix(source.toDcpProfile(), null, ColorSpace.ProPhoto)!!,
+            0.000002f,
+        )
     }
 
     @Test
