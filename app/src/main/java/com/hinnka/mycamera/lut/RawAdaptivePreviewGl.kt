@@ -1,6 +1,7 @@
 package com.hinnka.mycamera.lut
 
 import android.content.Context
+import android.util.Size
 import com.hinnka.mycamera.raw.DngBaselineExposure
 import com.hinnka.mycamera.raw.DngQualcommAdrcPgtm
 import com.hinnka.mycamera.raw.PhotonPgtmSamplingArea
@@ -99,6 +100,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
                 if (exposureTexture == 0) return 0
                 googleLtm.render(
                     context, frame.textureId, width, height, frame.profileToLinearSrgb, exposureTexture, rendererBaselineGain,
+                    previewGrid = GOOGLE_LTM_PREVIEW_GRID,
                 )
             }
             RawAdaptiveExposureMode.PHOTON_HDR -> {
@@ -148,5 +150,9 @@ internal class RawAdaptivePreviewGl(context: Context) {
         adrcStats.release()
         adrcTmc.release()
         adrcLtm.release()
+    }
+
+    private companion object {
+        val GOOGLE_LTM_PREVIEW_GRID = Size(256, 192)
     }
 }

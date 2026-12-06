@@ -247,10 +247,11 @@ internal class RawGoogleLtmFusionGl {
 
     private companion object {
         const val EXPOSURE_LIMIT = 11
+        const val TILE = GlesComputeWorkGroup.IMAGE_TILE_SIZE
         const val GLSL_HEADER = """#version 310 es
 precision highp float;
 precision highp int;
-layout(local_size_x=8, local_size_y=8) in;
+layout(local_size_x=$TILE, local_size_y=$TILE) in;
 """
         const val PACKED_EXPOSURE = """
 ivec2 decodeExposure(uint word) {
@@ -379,19 +380,38 @@ int coarse(ivec2 p, int e) {
     return result;
 }
 
+// An 8×8 fine tile expands four coarse cells per axis plus a one-cell halo.
+const int COARSE_TILE_STEP = $TILE / 2;
+const int COARSE_TILE_SIDE = COARSE_TILE_STEP + 2;
+const int COARSE_TILE_AREA = COARSE_TILE_SIDE * COARSE_TILE_SIDE;
+shared int coarseTile[EXPOSURE_LIMIT * COARSE_TILE_AREA];
+
+int tileSample(ivec2 p, int e) {
+    return coarseTile[e * COARSE_TILE_AREA + p.y * COARSE_TILE_SIDE + p.x];
+}
+
 void main() {
+    int n = exposureCount();
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy) * COARSE_TILE_STEP - 1;
+    for (int index = int(gl_LocalInvocationIndex); index < n * COARSE_TILE_AREA; index += $TILE * $TILE) {
+        int position = index % COARSE_TILE_AREA;
+        ivec2 q = tileOrigin + ivec2(position % COARSE_TILE_SIDE, position / COARSE_TILE_SIDE);
+        coarseTile[index] = coarse(q, index / COARSE_TILE_AREA);
+    }
+    // Edge lanes participate in loading the tile even when they have no fine output.
+    barrier();
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p, uFineSize))) return;
-    ivec2 center = p >> 1;
-    ivec2 neighbor = center + (p & 1) * 2 - 1;
+    ivec2 local = ivec2(gl_LocalInvocationID.xy);
+    ivec2 center = (local >> 1) + 1;
+    ivec2 neighbor = center + (local & 1) * 2 - 1;
     ivec4 c = ivec4(center, neighbor);
     float exposureScale = clamp(log2(max(texelFetch(uPlan, ivec2(0), 0).g, 1.0)) - 1.0, 0.0, 1.0);
     float fusionStrength = uSpatialStrength * exposureScale;
     float result = 0.0;
-    int n = exposureCount();
     for (int e = 0; e < n; e++) {
         ivec2 pair = decodeExposure(texelFetch(uFine, ivec3(p, e), 0).r);
-        int low = expandSamples(coarse(c.xy, e), coarse(c.zy, e), coarse(c.xw, e), coarse(c.zw, e));
+        int low = expandSamples(tileSample(c.xy, e), tileSample(c.zy, e), tileSample(c.xw, e), tileSample(c.zw, e));
         float band = float(pair.x - low);
         // The AOT fusion decreases dark-side detail amplification across synthetic exposures.
         float detailStrength = fusionStrength * (float(n - e) / float(n));

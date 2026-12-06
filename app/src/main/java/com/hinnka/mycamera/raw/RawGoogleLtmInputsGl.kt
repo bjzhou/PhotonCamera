@@ -3,10 +3,11 @@ package com.hinnka.mycamera.raw
 import android.graphics.Rect
 import android.opengl.GLES30
 import android.opengl.GLES31
+import android.util.Size
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.utils.PLog
 
-/** Prepares the quarter-resolution linear source, short exposure and shadow-match inputs. */
+/** Prepares the low-frequency linear source, short exposure and shadow-match inputs. */
 internal class RawGoogleLtmInputsGl {
     data class Prepared(
         val width: Int,
@@ -29,12 +30,14 @@ internal class RawGoogleLtmInputsGl {
         bounds: Rect,
         toLinearSrgb: FloatArray,
         exposureTexture: Int,
+        previewGrid: Size? = null,
     ): Prepared? {
         if (sourceTexture == 0 || bounds.isEmpty || exposureTexture == 0 ||
+            (previewGrid != null && (previewGrid.width <= 0 || previewGrid.height <= 0)) ||
             toLinearSrgb.size != 9 || !toLinearSrgb.all(Float::isFinite) || !initialize()
         ) return null
-        val width = (bounds.width() + DOWNSAMPLE - 1) / DOWNSAMPLE
-        val height = (bounds.height() + DOWNSAMPLE - 1) / DOWNSAMPLE
+        val width = previewGrid?.width ?: (bounds.width() + DOWNSAMPLE - 1) / DOWNSAMPLE
+        val height = previewGrid?.height ?: (bounds.height() + DOWNSAMPLE - 1) / DOWNSAMPLE
         val targets = ensureTargets(width, height) ?: return null
 
         GLES31.glUseProgram(program)
@@ -140,32 +143,7 @@ internal class RawGoogleLtmInputsGl {
             uniform ivec2 uSize;
             uniform mat3 uToLinearSrgb;
             ${RawGoogleLtmExposureShader.GLSL}
-
-            int decodeLtm0(int flexilinear) {
-                if (flexilinear <= 256) return (flexilinear + 64) >> 7;
-                int unit = 1 << (flexilinear >> 8);
-                return unit + ((unit * (flexilinear & 255) + 128) >> 8);
-            }
-
-            // First nearest inverse of BuildLtm0 on the nonnegative Q12 input domain.
-            int encodeFlexilinear(int code) {
-                if (code <= 2) return max(0, (code << 7) - 64);
-                int exponent = findMSB(code);
-                int unit = 1 << exponent;
-                int segmentStart = exponent << 8;
-                int upper = code == unit
-                    ? segmentStart - (256 >> exponent)
-                    : segmentStart + (((code - unit) * 256 + unit - 129) >> exponent);
-                int lower = upper - 1;
-                return code - decodeLtm0(lower) <= decodeLtm0(upper) - code ? lower : upper;
-            }
-
-            // PrepForShadowLevelMatching decodes the same flexilinear input to unsigned Q14.
-            int decodeShort(int flexilinear) {
-                if (flexilinear <= 256) return (flexilinear + 16) >> 5;
-                int unit = 1 << ((flexilinear + 512) >> 8);
-                return unit + ((unit * (flexilinear & 255) + 128) >> 8);
-            }
+            ${RawGoogleLtmShortCodeShader.GLSL}
 
             uint roundShiftEven(uint value, uint shift) {
                 uint halfStep = 1u << (shift - 1u);
@@ -189,7 +167,8 @@ internal class RawGoogleLtmInputsGl {
                 if (any(greaterThanEqual(p, uSize))) return;
                 ivec2 extent = uBounds.zw - uBounds.xy;
                 ivec2 first = uBounds.xy + (p * extent) / uSize;
-                ivec2 end = uBounds.xy + ((p + 1) * extent) / uSize;
+                // A preview grid axis larger than the source repeats the texel of an empty bin.
+                ivec2 end = min(uBounds.zw, max(first + 1, uBounds.xy + ((p + 1) * extent) / uSize));
                 vec3 sum = vec3(0.0);
                 for (int y = first.y; y < end.y; ++y) {
                     for (int x = first.x; x < end.x; ++x) {
@@ -206,14 +185,54 @@ internal class RawGoogleLtmInputsGl {
                 ivec3 flex = ivec3(encodeFlexilinear(code.r), encodeFlexilinear(code.g), encodeFlexilinear(code.b));
                 ivec3 ltm0 = ivec3(decodeLtm0(flex.r), decodeLtm0(flex.g), decodeLtm0(flex.b));
                 ivec3 shortLinear = ivec3(decodeShort(flex.r), decodeShort(flex.g), decodeShort(flex.b));
-                int peak = max(max(shortLinear.r, shortLinear.g), shortLinear.b);
+                int peakCode = max(code.r, max(code.g, code.b));
+                int peakFlex = max(flex.r, max(flex.g, flex.b));
+                int shortIndex = peakCode <= ${RawGoogleLtmShortCodeShader.DIRECT_INDEX_LAST}
+                    ? peakCode : peakFlex - ${RawGoogleLtmShortCodeShader.FLEX_INDEX_OFFSET};
                 float linearLuma = dot(linear, vec3(0.2126, 0.7152, 0.0722));
                 imageStore(uLinearLuma, p, vec4(linearLuma, 0.0, 0.0, 1.0));
                 imageStore(uShort, p, vec4(roundShortToHalf(shortRgb.r), roundShortToHalf(shortRgb.g),
                     roundShortToHalf(shortRgb.b), 1.0));
                 imageStore(uLtm0, p, vec4(vec3(ltm0), 1.0));
-                imageStore(uShortLinear, p, vec4(vec3(shortLinear), float(peak)));
+                imageStore(uShortLinear, p, vec4(vec3(shortLinear), float(shortIndex)));
             }
         """.trimIndent()
     }
+}
+
+/** The exact Q12 inverse produces 1281 distinct unsigned Q14 short codes through flexilinear. */
+internal object RawGoogleLtmShortCodeShader {
+    // Up to Q12 512 the inverse can skip flex codes. Above it the reachable flex codes
+    // are contiguous, so storing the offset flex code gives a dense, reversible index.
+    const val DIRECT_INDEX_LAST = 512
+    const val FLEX_INDEX_OFFSET = 1792
+    const val INDEX_LAST = 3072 - FLEX_INDEX_OFFSET
+
+    val GLSL = """
+        int decodeLtm0(int flexilinear) {
+            if (flexilinear <= 256) return (flexilinear + 64) >> 7;
+            int unit = 1 << (flexilinear >> 8);
+            return unit + ((unit * (flexilinear & 255) + 128) >> 8);
+        }
+
+        // First nearest inverse of BuildLtm0 on the nonnegative Q12 input domain.
+        int encodeFlexilinear(int code) {
+            if (code <= 2) return max(0, (code << 7) - 64);
+            int exponent = findMSB(code | 1);
+            int unit = 1 << exponent;
+            int segmentStart = exponent << 8;
+            int upper = code == unit
+                ? segmentStart - (256 >> exponent)
+                : segmentStart + (((code - unit) * 256 + unit - 129) >> exponent);
+            int lower = upper - 1;
+            return code - decodeLtm0(lower) <= decodeLtm0(upper) - code ? lower : upper;
+        }
+
+        // PrepForShadowLevelMatching decodes the same flexilinear input to unsigned Q14.
+        int decodeShort(int flexilinear) {
+            if (flexilinear <= 256) return (flexilinear + 16) >> 5;
+            int unit = 1 << ((flexilinear + 512) >> 8);
+            return unit + ((unit * (flexilinear & 255) + 128) >> 8);
+        }
+    """.trimIndent()
 }

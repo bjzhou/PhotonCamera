@@ -11,25 +11,20 @@ internal class RawGoogleLtmShadowGl {
     private var mask: Program? = null
     private var boost: Program? = null
     private var accumulate: Program? = null
-    private var solve: Program? = null
-    private var apply: Program? = null
+    private var solver: Program? = null
     private var initializationFailed = false
     private var maxStorageBytes = 0L
     private var maxTextureSize = 0
     private var maxGroupsX = 0
-    private var maxGroupsY = 0
     private val buffers = IntArray(3)
     private var partialCapacity = 0
-    private var texture = 0
-    private var textureWidth = 0
-    private var textureHeight = 0
 
     /**
      * LTM0 and LTM1 contain signed Q12 RGB codes. Short contains unsigned Q14 RGB codes and
-     * the maximum code in alpha. Exposure has the short and long gains in R and B.
-     * Output is normalized Q12 RGB with alpha zero if the exposure or match is invalid.
+     * the maximum code's compact lookup index in alpha. Exposure has the short and long gains
+     * in R and B. Returns the owned SSBO with blend, rolloff, digital gain and match status.
      */
-    fun render(
+    fun solve(
         ltm0Texture: Int,
         shortLinearTexture: Int,
         ltm1Texture: Int,
@@ -53,13 +48,12 @@ internal class RawGoogleLtmShadowGl {
             PLog.e(TAG, "Google LTM shadow grid ${width}x$height exceeds GLES storage limits")
             return 0
         }
-        val imageGroupsX = GlesComputeWorkGroup.imageGroupCount(width)
-        val imageGroupsY = GlesComputeWorkGroup.imageGroupCount(height)
-        if (maxOf(partials, imageGroupsX) > maxGroupsX || imageGroupsY > maxGroupsY) {
+        val lookupGroups = GlesComputeWorkGroup.linearGroupCount(LOOKUP_CODES)
+        if (maxOf(partials, lookupGroups) > maxGroupsX) {
             PLog.e(TAG, "Google LTM shadow grid ${width}x$height exceeds GLES dispatch limits")
             return 0
         }
-        if (!ensureStorage(width, height, partials)) return 0
+        if (!ensurePartials(partials)) return 0
 
         // Every pass overwrites its output. The SSBO barrier also orders prior-frame readers
         // against the reused buffers. The input textures were produced by compute shaders.
@@ -73,7 +67,7 @@ internal class RawGoogleLtmShadowGl {
         val tables = checkNotNull(lookup)
         GLES31.glUseProgram(tables.id)
         bindTexture(3, exposureTexture, tables.exposure)
-        dispatch(GlesComputeWorkGroup.linearGroupCount(Q14_CODES))
+        dispatch(lookupGroups)
 
         val first = checkNotNull(mask)
         GLES31.glUseProgram(first.id)
@@ -95,24 +89,11 @@ internal class RawGoogleLtmShadowGl {
         GLES31.glUniform2i(weighted.size, width, height)
         dispatch(partials)
 
-        val match = checkNotNull(solve)
+        val match = checkNotNull(solver)
         GLES31.glUseProgram(match.id)
         GLES31.glUniform1i(match.partials, partials)
         dispatch(1)
 
-        val output = checkNotNull(apply)
-        GLES31.glUseProgram(output.id)
-        GLES31.glUniform1i(output.ltm0, 0)
-        GLES31.glUniform1i(output.short, 1)
-        GLES31.glUniform1i(output.ltm1, 2)
-        GLES31.glUniform2i(output.size, width, height)
-        GLES31.glBindImageTexture(0, texture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
-        GLES31.glDispatchCompute(imageGroupsX, imageGroupsY, 1)
-        GLES31.glMemoryBarrier(
-            GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
-                GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
-        )
-        GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
         for (unit in 3 downTo 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
@@ -121,7 +102,7 @@ internal class RawGoogleLtmShadowGl {
             GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, 0)
         }
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
-        return if (checkGl("dispatch")) texture else 0
+        return if (checkGl("dispatch")) buffers[PARAMETERS_BINDING] else 0
     }
 
     fun release() {
@@ -129,23 +110,20 @@ internal class RawGoogleLtmShadowGl {
         mask?.let { GLES31.glDeleteProgram(it.id) }
         boost?.let { GLES31.glDeleteProgram(it.id) }
         accumulate?.let { GLES31.glDeleteProgram(it.id) }
-        solve?.let { GLES31.glDeleteProgram(it.id) }
-        apply?.let { GLES31.glDeleteProgram(it.id) }
+        solver?.let { GLES31.glDeleteProgram(it.id) }
         lookup = null
         mask = null
         boost = null
         accumulate = null
-        solve = null
-        apply = null
+        solver = null
         GLES31.glDeleteBuffers(buffers.size, buffers, 0)
         buffers.fill(0)
-        deleteTexture()
         partialCapacity = 0
         initializationFailed = false
     }
 
     private fun initialize(): Boolean {
-        if (apply != null) return true
+        if (solver != null) return true
         if (initializationFailed) return false
 
         val limit = IntArray(1)
@@ -156,68 +134,38 @@ internal class RawGoogleLtmShadowGl {
         val storageLimit = LongArray(1)
         GLES30.glGetInteger64v(GLES31.GL_MAX_SHADER_STORAGE_BLOCK_SIZE, storageLimit, 0)
         maxStorageBytes = storageLimit[0]
-        if (maxStorageBytes < Q14_CODES * VEC4_BYTES) return disable("lookup table exceeds SSBO limit")
-        GLES31.glGetIntegerv(GLES31.GL_MAX_COMPUTE_IMAGE_UNIFORMS, limit, 0)
-        if (limit[0] < 1) return disable("requires one compute image binding")
+        if (maxStorageBytes < LOOKUP_CODES * VEC4_BYTES) return disable("lookup table exceeds SSBO limit")
         GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, limit, 0)
         maxTextureSize = limit[0]
         GLES31.glGetIntegeri_v(GLES31.GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, limit, 0)
         maxGroupsX = limit[0]
-        GLES31.glGetIntegeri_v(GLES31.GL_MAX_COMPUTE_WORK_GROUP_COUNT, 1, limit, 0)
-        maxGroupsY = limit[0]
 
         lookup = compile(LOOKUP_SHADER, "GoogleLtmShadowLookup") ?: return disable("lookup shader")
         mask = compile(MASK_SHADER, "GoogleLtmShadowMask") ?: return disable("mask shader")
         boost = compile(BOOST_SHADER, "GoogleLtmShadowBoost") ?: return disable("boost shader")
         accumulate = compile(ACCUMULATE_SHADER, "GoogleLtmShadowAccumulate")
             ?: return disable("weighted accumulation shader")
-        solve = compile(SOLVE_SHADER, "GoogleLtmShadowSolve") ?: return disable("solve shader")
-        apply = compile(APPLY_SHADER, "GoogleLtmShadowApply") ?: return disable("apply shader")
+        solver = compile(SOLVE_SHADER, "GoogleLtmShadowSolve") ?: return disable("solve shader")
         GLES31.glGenBuffers(buffers.size, buffers, 0)
         if (buffers.any { it == 0 }) return disable("cannot create shadow buffers")
-        allocateBuffer(0, Q14_CODES * VEC4_BYTES)
-        allocateBuffer(2, VEC4_BYTES)
+        allocateBuffer(0, LOOKUP_CODES * VEC4_BYTES)
+        allocateBuffer(PARAMETERS_BINDING, VEC4_BYTES)
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
         return checkGl("initialization") || disable("cannot initialize shadow resources")
     }
 
-    private fun ensureStorage(width: Int, height: Int, partials: Int): Boolean {
-        if (partials <= partialCapacity && width == textureWidth && height == textureHeight) return true
-
-        if (partials > partialCapacity) allocateBuffer(1, partials * VEC4_BYTES)
+    private fun ensurePartials(partials: Int): Boolean {
+        if (partials <= partialCapacity) return true
+        allocateBuffer(1, partials * VEC4_BYTES)
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
-        if (width != textureWidth || height != textureHeight) {
-            deleteTexture()
-            val name = IntArray(1)
-            GLES30.glGenTextures(1, name, 0)
-            texture = name[0]
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-            GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGBA32F, width, height)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
-        }
-        if (!checkGl("RGBA32F output and SSBO allocation") || texture == 0) {
-            deleteTexture()
-            return false
-        }
-        partialCapacity = maxOf(partialCapacity, partials)
-        textureWidth = width
-        textureHeight = height
+        if (!checkGl("partials allocation")) return false
+        partialCapacity = partials
         return true
     }
 
     private fun allocateBuffer(binding: Int, bytes: Int) {
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, buffers[binding])
         GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, bytes, null, GLES30.GL_DYNAMIC_COPY)
-    }
-
-    private fun deleteTexture() {
-        if (texture != 0) GLES30.glDeleteTextures(1, intArrayOf(texture), 0)
-        texture = 0
-        textureWidth = 0
-        textureHeight = 0
     }
 
     private fun disable(message: String): Boolean {
@@ -266,10 +214,10 @@ internal class RawGoogleLtmShadowGl {
     private companion object {
         const val TAG = "RawGoogleLtmShadowGl"
         const val LANES = GlesComputeWorkGroup.LINEAR_SIZE
-        const val TILE = GlesComputeWorkGroup.IMAGE_TILE_SIZE
         const val PIXELS_PER_LANE = 4
         const val VEC4_BYTES = 4 * Float.SIZE_BYTES
-        const val Q14_CODES = 16385
+        const val LOOKUP_CODES = 4096
+        const val PARAMETERS_BINDING = 2
         const val LINEAR_HEADER = """#version 310 es
             precision highp float;
             precision highp int;
@@ -304,33 +252,39 @@ internal class RawGoogleLtmShadowGl {
             }
         """
 
-        // The Q14 target depends on the current AE ratio. Both Q12 branches use the same gamma.
-        // Evaluating these functions over their code domains bounds scratch size for capture grids.
+        // Store target terms only for the reachable short Q14 codes. The same buffer carries
+        // the full Q12 gamma table in its last component.
         val LOOKUP_SHADER = (LINEAR_HEADER + """
             layout(std430, binding=0) writeonly buffer Lookup { vec4 terms[]; };
             layout(std430, binding=2) writeonly buffer Parameters { vec4 parameters; };
             uniform highp sampler2D uExposure;
             ${RawGoogleLtmExposureShader.GLSL}
+            ${RawGoogleLtmShortCodeShader.GLSL}
 
             void main() {
                 uint code = gl_GlobalInvocationID.x;
-                if (code >= ${Q14_CODES}u) return;
+                if (code >= ${LOOKUP_CODES}u) return;
                 vec2 gains = texelFetch(uExposure, ivec2(0), 0).rb;
                 float ratio = ltmExposureRatio(gains);
                 bool valid = ratio > 0.0;
                 if (code == 0u) parameters = vec4(0.0, 0.0, 0.0, valid ? 1.0 : 0.0);
                 if (!valid) return;
 
-                float target = max(float(code) * ratio * 0.0000610500647, 0.0);
-                float maskTarget = clamp(target, 0.01, 1.0);
-                float encoded = pow(maskTarget, 0.35);
-                float triangle = min((1.0 - abs(encoded + encoded - 1.0)) * 1.25, 1.0);
-                float smoothMask = triangle * triangle * (3.0 - triangle - triangle);
-                float weight = clamp(pow(smoothMask, 2.85700011), 0.0, 1.0);
-                float gamma = code <= 4095u
-                    ? pow(clamp(float(code) * 0.000244200259, 0.0, 1.0), 0.454545438)
-                    : 0.0;
-                terms[code] = vec4(pow(target, 0.454545438), maskTarget, weight, gamma);
+                vec3 shortTerms = vec3(0.0);
+                if (code <= ${RawGoogleLtmShortCodeShader.INDEX_LAST}u) {
+                    int index = int(code);
+                    int flex = index <= ${RawGoogleLtmShortCodeShader.DIRECT_INDEX_LAST}
+                        ? encodeFlexilinear(index) : index + ${RawGoogleLtmShortCodeShader.FLEX_INDEX_OFFSET};
+                    float target = max(float(decodeShort(flex)) * ratio * 0.0000610500647, 0.0);
+                    float maskTarget = clamp(target, 0.01, 1.0);
+                    float encoded = pow(maskTarget, 0.35);
+                    float triangle = min((1.0 - abs(encoded + encoded - 1.0)) * 1.25, 1.0);
+                    float smoothMask = triangle * triangle * (3.0 - triangle - triangle);
+                    float weight = clamp(pow(smoothMask, 2.85700011), 0.0, 1.0);
+                    shortTerms = vec3(pow(target, 0.454545438), maskTarget, weight);
+                }
+                float gamma = pow(clamp(float(code) * 0.000244200259, 0.0, 1.0), 0.454545438);
+                terms[code] = vec4(shortTerms, gamma);
             }
         """).trimIndent()
 
@@ -352,9 +306,10 @@ internal class RawGoogleLtmShadowGl {
                         uint i = base + step * ${LANES}u;
                         if (i >= count) break;
                         ivec2 p = ivec2(int(i % uint(uSize.x)), int(i / uint(uSize.x)));
-                        uint code = uint(clamp(texelFetch(uShort, p, 0).a, 0.0, float($Q14_CODES - 1)));
-                        vec4 target = terms[code];
-                        sum += vec4(target.yz, code > 0u ? 1.0 : 0.0, 0.0);
+                        uint shortIndex = uint(clamp(texelFetch(uShort, p, 0).a,
+                            0.0, ${RawGoogleLtmShortCodeShader.INDEX_LAST}.0));
+                        vec4 target = terms[shortIndex];
+                        sum += vec4(target.yz, shortIndex > 0u ? 1.0 : 0.0, 0.0);
                     }
                     sum.w = 1.0;
                 }
@@ -404,10 +359,11 @@ internal class RawGoogleLtmShadowGl {
                         uint i = base + step * ${LANES}u;
                         if (i >= count) break;
                         ivec2 p = ivec2(int(i % uint(uSize.x)), int(i / uint(uSize.x)));
-                        uint shortCode = uint(clamp(texelFetch(uShort, p, 0).a, 0.0, float($Q14_CODES - 1)));
+                        uint shortIndex = uint(clamp(texelFetch(uShort, p, 0).a,
+                            0.0, ${RawGoogleLtmShortCodeShader.INDEX_LAST}.0));
                         uint ltm0 = uint(clamp(maxRgb(texelFetch(uLtm0, p, 0).rgb), 0.0, 4095.0));
                         uint ltm1 = uint(clamp(maxRgb(texelFetch(uLtm1, p, 0).rgb), 0.0, 4095.0));
-                        vec4 target = terms[shortCode];
+                        vec4 target = terms[shortIndex];
                         float maskCode = floor(target.z * 65535.0 + 0.5);
                         float weight = min(maskCode + matchSetup.x, 65535.0) * 0.0000152590219 + 1e-6;
                         vec3 encoded = vec3(target.x, terms[ltm0].w, terms[ltm1].w);
@@ -458,51 +414,5 @@ internal class RawGoogleLtmShadowGl {
                 parameters = vec4(interpolant, rolloff, digital, 1.0);
             }
         """).trimIndent()
-
-        val APPLY_SHADER = """
-            #version 310 es
-            precision highp float;
-            precision highp int;
-            layout(local_size_x=$TILE, local_size_y=$TILE) in;
-            layout(rgba32f, binding=0) writeonly uniform highp image2D uOutput;
-            layout(std430, binding=2) readonly buffer Parameters { vec4 parameters; };
-            uniform highp sampler2D uLtm0;
-            uniform highp sampler2D uShort;
-            uniform highp sampler2D uLtm1;
-            uniform ivec2 uSize;
-            $MAX_RGB
-
-            void main() {
-                ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-                if (any(greaterThanEqual(p, uSize))) return;
-                vec4 match = parameters;
-                if (match.w != 1.0) {
-                    imageStore(uOutput, p, vec4(0.0, 0.0, 0.0, match.w == 2.0 ? 1.0 : 0.0));
-                    return;
-                }
-
-                // ApplySlm in the active no-Bento finish mode geometrically blends the two
-                // tone-mapped images, then uses the short RGB reference to protect highlights.
-                const float epsilon = 1e-7;
-                vec3 ltm0 = clamp(texelFetch(uLtm0, p, 0).rgb * 0.000244200259, 0.0, 1.0);
-                vec3 ltm1 = clamp(texelFetch(uLtm1, p, 0).rgb * 0.000244200259, 0.0, 1.0);
-                vec3 a = ltm0 + epsilon;
-                vec3 blended = clamp(a * pow((ltm1 + epsilon) / a, vec3(match.x)),
-                    epsilon, 1.0 + epsilon) - epsilon;
-                float peak = maxRgb(blended);
-                vec3 processed = blended * match.z;
-                if (match.y * match.z >= 1.0) {
-                    float shoulder = 1.0 - peak;
-                    float rolloff = 1.0 + (match.y - 1.0) * shoulder * shoulder;
-                    float gain = (epsilon + peak * match.z * rolloff) / (peak + epsilon);
-                    processed = clamp(blended * gain, 0.0, 1.0);
-                }
-                vec3 shortRgb = texelFetch(uShort, p, 0).rgb * 0.0000610500647;
-                float weight = clamp(4.0 * maxRgb(shortRgb) - 1.0, 0.0, 1.0);
-                vec3 anchored = mix(processed, max(processed, shortRgb), weight);
-                vec3 q12 = floor(clamp(anchored, 0.0, 1.0) * 4095.0 + 0.5) / 4095.0;
-                imageStore(uOutput, p, vec4(q12, 1.0));
-            }
-        """.trimIndent()
     }
 }

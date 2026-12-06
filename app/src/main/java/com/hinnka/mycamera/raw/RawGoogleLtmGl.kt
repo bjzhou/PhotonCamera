@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Rect
 import android.opengl.GLES30
 import android.opengl.GLES31
+import android.util.Size
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
@@ -51,10 +52,12 @@ internal class RawGoogleLtmGl {
         toLinearSrgb: FloatArray,
         exposureTexture: Int,
         baselineGain: Float,
+        previewGrid: Size,
     ): Int {
         return try {
             val grid = calculate(
                 context, profileTexture, Rect(0, 0, width, height), toLinearSrgb, exposureTexture, baselineGain,
+                previewGrid,
             ) ?: return 0
             if (applyProgram == 0) applyProgram = RawGlesProgram.compileCompute(APPLY_SHADER, "GOOGLE_LTM_APPLY")
             if (applyProgram == 0 || !output.ensure(width, height, GLES30.GL_RGBA16F)) return 0
@@ -114,29 +117,38 @@ internal class RawGoogleLtmGl {
         matrix: FloatArray,
         exposure: Int,
         baselineGain: Float,
+        previewGrid: Size? = null,
     ): Gain? {
         if (source == 0 || exposure == 0 || bounds.isEmpty || !baselineGain.isFinite() || baselineGain <= 0f ||
             matrix.size != 9 || !matrix.all(Float::isFinite)
         ) return null
         if (gainProgram == 0) gainProgram = RawGlesProgram.compileCompute(GAIN_SHADER, "GOOGLE_LTM_GAIN")
         if (gainProgram == 0 || !ensureOutputCurve()) return null
-        val input = inputs.prepare(source, bounds, matrix, exposure) ?: return null
+        val input = inputs.prepare(source, bounds, matrix, exposure, previewGrid) ?: return null
         val plan = planner.prepare(context, exposure) ?: return null
         val fused = fusion.render(input.shortTexture, input.width, input.height, plan.curves, plan.parameters)
         if (fused == 0) return null
-        val matched = shadow.render(
+        val matchBuffer = shadow.solve(
             input.ltm0Texture, input.shortLinearTexture, fused, exposure, input.width, input.height,
         )
-        if (matched == 0 || !gain.ensure(input.width, input.height, GLES30.GL_RGBA32F)) return null
+        if (matchBuffer == 0 || !gain.ensure(input.width, input.height, GLES30.GL_RGBA32F)) return null
 
         GLES31.glUseProgram(gainProgram)
         bind(gainProgram, "uSourceLuma", 0, input.sourceLumaTexture)
-        bind(gainProgram, "uMatched", 1, matched)
-        bind(gainProgram, "uOutputCurve", 2, curve.id)
-        bind(gainProgram, "uExposure", 3, exposure)
+        bind(gainProgram, "uLtm0", 1, input.ltm0Texture)
+        bind(gainProgram, "uShort", 2, input.shortLinearTexture)
+        bind(gainProgram, "uLtm1", 3, fused)
+        bind(gainProgram, "uOutputCurve", 4, curve.id)
+        bind(gainProgram, "uExposure", 5, exposure)
+        GLES31.glUniform2i(uniform(gainProgram, "uSize"), input.width, input.height)
         GLES31.glUniform1i(uniform(gainProgram, "uCurveLast"), MgcOutputCurve.samples().lastIndex)
         GLES31.glUniform1f(uniform(gainProgram, "uBaselineGain"), baselineGain)
-        dispatch(gain.id, GLES30.GL_RGBA32F, input.width, input.height)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, matchBuffer)
+        try {
+            dispatch(gain.id, GLES30.GL_RGBA32F, input.width, input.height)
+        } finally {
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
+        }
         if (!checkGl("gain grid")) return null
         return Gain(gain.id, input.width, input.height)
     }
@@ -181,10 +193,14 @@ internal class RawGoogleLtmGl {
             precision highp int;
             layout(local_size_x=$TILE, local_size_y=$TILE) in;
             layout(rgba32f, binding=0) writeonly uniform highp image2D uOutput;
+            layout(std430, binding=0) readonly buffer ShadowMatch { vec4 parameters; };
             uniform highp sampler2D uSourceLuma;
-            uniform highp sampler2D uMatched;
+            uniform highp sampler2D uLtm0;
+            uniform highp sampler2D uShort;
+            uniform highp sampler2D uLtm1;
             uniform highp sampler2D uOutputCurve;
             uniform highp sampler2D uExposure;
+            uniform ivec2 uSize;
             uniform int uCurveLast;
             uniform float uBaselineGain;
             ${RawGoogleLtmExposureShader.GLSL}
@@ -193,22 +209,52 @@ internal class RawGoogleLtmGl {
                 return texelFetch(uOutputCurve, ivec2(index % $CURVE_WIDTH, index / $CURVE_WIDTH), 0).r;
             }
 
+            float maxRgb(vec3 value) {
+                return max(value.r, max(value.g, value.b));
+            }
+
+            vec3 shadowMatchedRgb(ivec2 p, vec4 match) {
+                // Geometrically blend the tone-mapped images and anchor their highlights to the short image.
+                const float epsilon = 1e-7;
+                vec3 ltm0 = clamp(texelFetch(uLtm0, p, 0).rgb * 0.000244200259, 0.0, 1.0);
+                vec3 ltm1 = clamp(texelFetch(uLtm1, p, 0).rgb * 0.000244200259, 0.0, 1.0);
+                vec3 a = ltm0 + epsilon;
+                vec3 blended = clamp(a * pow((ltm1 + epsilon) / a, vec3(match.x)),
+                    epsilon, 1.0 + epsilon) - epsilon;
+                float peak = maxRgb(blended);
+                vec3 processed = blended * match.z;
+                if (match.y * match.z >= 1.0) {
+                    float shoulder = 1.0 - peak;
+                    float rolloff = 1.0 + (match.y - 1.0) * shoulder * shoulder;
+                    float gain = (epsilon + peak * match.z * rolloff) / (peak + epsilon);
+                    processed = clamp(blended * gain, 0.0, 1.0);
+                }
+                vec3 shortRgb = texelFetch(uShort, p, 0).rgb * 0.0000610500647;
+                float weight = clamp(4.0 * maxRgb(shortRgb) - 1.0, 0.0, 1.0);
+                vec3 anchored = mix(processed, max(processed, shortRgb), weight);
+                // Preserve the Q12 RGB quantization before computing the inverse-ACR3 luminance.
+                return floor(clamp(anchored, 0.0, 1.0) * 4095.0 + 0.5) / 4095.0;
+            }
+
             void main() {
                 ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-                if (any(greaterThanEqual(p, textureSize(uMatched, 0)))) return;
-                vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+                if (any(greaterThanEqual(p, uSize))) return;
+                vec4 match = parameters;
+                bool hasMatch = match.w == 1.0;
+                bool valid = hasMatch || match.w == 2.0;
                 float sourceLuma = texelFetch(uSourceLuma, p, 0).r;
-                vec4 target = texelFetch(uMatched, p, 0);
                 float gain = 1.0;
-                if (target.a == 1.0 && sourceLuma > 0.0) {
-                    float index = clamp(dot(target.rgb, weights), 0.0, 1.0) * float(uCurveLast);
+                if (valid && sourceLuma > 0.0) {
+                    vec3 target = hasMatch ? shadowMatchedRgb(p, match) : vec3(0.0);
+                    vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+                    float index = clamp(dot(target, weights), 0.0, 1.0) * float(uCurveLast);
                     int lower = min(int(index), uCurveLast - 1);
                     float y0 = curve(lower);
                     float y = y0 + (curve(lower + 1) - y0) * (index - float(lower));
                     gain = clamp(y / sourceLuma / uBaselineGain, 1.0 / 4096.0, 4096.0);
                 }
-                vec4 packedGain = vec4(gain, 0.0, 0.0, target.a);
-                if (all(equal(p, ivec2(0))) && target.a == 1.0) {
+                vec4 packedGain = vec4(gain, 0.0, 0.0, valid ? 1.0 : 0.0);
+                if (all(equal(p, ivec2(0))) && valid) {
                     vec4 ae = texelFetch(uExposure, ivec2(0), 0);
                     packedGain.gb = vec2(ae.r, ltmExposureRatio(ae.rb));
                 }
