@@ -1,6 +1,7 @@
 package com.hinnka.mycamera.lut
 
 import android.content.Context
+import android.graphics.RectF
 import android.util.Size
 import com.hinnka.mycamera.raw.DngBaselineExposure
 import com.hinnka.mycamera.raw.DngQualcommAdrcPgtm
@@ -12,6 +13,7 @@ import com.hinnka.mycamera.raw.RawGoogleLtmGl
 import com.hinnka.mycamera.raw.RawHdrNetExposureGl
 import com.hinnka.mycamera.raw.RawHdrNetGl
 import com.hinnka.mycamera.raw.RawMetadata
+import com.hinnka.mycamera.utils.PLog
 
 /** Applies adaptive tone mapping on the GL context that owns the current RAW frame. */
 internal class RawAdaptivePreviewGl(context: Context) {
@@ -41,7 +43,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
     var outputRevision = 0L
         private set
 
-    /** Returns the calibrated, tone-mapped profile texture for this exact input frame. */
+    /** Returns the tone-mapped RAW preview. The profile stores sensor rows bottom to top. */
     fun prepare(
         timestampNs: Long,
         frame: RawForwardPreviewEngineGl.PreparedFrame,
@@ -76,11 +78,13 @@ internal class RawAdaptivePreviewGl(context: Context) {
                 val exposureTexture = adrcExposure.prepare(
                     frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
                     meteringPlan = meteringPlan,
+                    flipSourceRows = true,
                 )
                 if (exposureTexture == 0) return 0
-                val faceRects = faceSamplingArea?.let {
+                val croppedFaces = faceSamplingArea?.let {
                     DngQualcommAdrcPgtm.facesInSamplingArea(metadata.faceRects, it)
                 } ?: metadata.faceRects
+                val faceRects = croppedFaces.map { RectF(it.left, 1f - it.bottom, it.right, 1f - it.top) }
                 if (!adrcStats.prepare(
                         frame.textureId, width, height, rendererBaselineGain,
                         frame.profileToLinearSrgb, exposureTexture, faceRects,
@@ -96,6 +100,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
                 val exposureTexture = googleLtmExposure.prepare(
                     frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
                     meteringPlan = meteringPlan,
+                    flipSourceRows = true,
                 )
                 if (exposureTexture == 0) return 0
                 googleLtm.render(
@@ -107,12 +112,23 @@ internal class RawAdaptivePreviewGl(context: Context) {
                 val solution = hdrNet.prepare(
                     context, frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
                     meteringPlan = meteringPlan,
+                    flipSourceRows = true,
                 ) ?: return 0
                 hdrNet.render(solution, frame.textureId, width, height, rendererBaselineGain)
             }
             RawAdaptiveExposureMode.OFF -> 0
         }
         if (output == 0) return 0
+        val previousPlan = renderedMeteringPlan
+        if (previousPlan == null || previousPlan.mode != meteringPlan.mode || previousPlan.target != meteringPlan.target ||
+            (previousPlan.local == null) != (meteringPlan.local == null)
+        ) {
+            PLog.d(
+                "RawAdaptivePreview",
+                "RAW preview metering camera=$cameraId exposure=$mode mode=${meteringPlan.mode} " +
+                    "target=${meteringPlan.target} center=${meteringPlan.local?.center} faces=${meteringPlan.faces.size}",
+            )
+        }
         renderedTimestampNs = timestampNs
         renderedFrame = frame
         renderedMeteringPlan = meteringPlan

@@ -67,7 +67,9 @@ fun CameraPreviewGL(
     isFocusLocked: Boolean = false,
     isFocusing: Boolean,
     focusSuccess: Boolean?,
-    meteringMode: MeteringMode = MeteringMode.SYSTEM_DEFAULT,
+    previewMeteringPoint: Pair<Float, Float>?,
+    previewMeteringMode: MeteringMode,
+    previewMeteringUsesEye: Boolean,
     onSurfaceTextureReady: (SurfaceTexture) -> Unit,
     onSurfaceDestroyed: (SurfaceTexture?) -> Unit,
     onTap: (Float, Float, Int, Int) -> Unit,
@@ -330,15 +332,11 @@ fun CameraPreviewGL(
 
                         glSurfaceView.setBaselineParams(baselineColorRecipeParams)
 
-                        glSurfaceView.setMeteringPoint((meteringPoint ?: focusPoint?.takeIf {
-                            focusPointSource == FocusPointSource.MANUAL
-                        })?.let {
-                            android.graphics.PointF(
-                                it.first,
-                                it.second
-                            )
-                        })
-                        glSurfaceView.setMeteringMode(meteringMode)
+                        glSurfaceView.setPreviewMetering(
+                            previewMeteringPoint,
+                            previewMeteringMode,
+                            previewMeteringUsesEye,
+                        )
                         glSurfaceView.setLivePhotoRecorder(
                             livePhotoRecorder.takeIf { captureMode == CaptureMode.PHOTO }
                         )

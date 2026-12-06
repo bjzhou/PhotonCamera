@@ -68,30 +68,52 @@ data class RawExposureMeteringContext internal constructor(
     }
 
     internal fun resolve(width: Int, height: Int, tuning: PhotonExposureMeteringTuning): RawExposureMeteringPlan {
-        val point = center ?: (0.5f to 0.5f)
+        val activeEye = eye?.takeIf { (x, y) -> x in 0f..1f && y in 0f..1f }
+        val eyeTargetUnavailable = target == RawMeteringTarget.EYE && activeEye == null
+        val resolvedTarget = when {
+            activeEye != null -> RawMeteringTarget.EYE
+            !eyeTargetUnavailable -> target
+            mode == MeteringMode.CENTER_WEIGHTED || mode == MeteringMode.SPOT -> RawMeteringTarget.CENTER
+            else -> RawMeteringTarget.DEFAULT
+        }
+        val hasExplicitTarget = resolvedTarget == RawMeteringTarget.TOUCH || resolvedTarget == RawMeteringTarget.INDEPENDENT
+        val localPoint = activeEye ?: center.takeUnless { eyeTargetUnavailable }
+        val point = localPoint ?: (0.5f to 0.5f)
         val aspect = width.toFloat() / minOf(width, height).coerceAtLeast(1)
         val verticalAspect = height.toFloat() / minOf(width, height).coerceAtLeast(1)
-        val regionWidth = region?.let { (it.right - it.left) * 0.5f } ?: 0.2f
-        val regionHeight = region?.let { (it.bottom - it.top) * 0.5f } ?: 0.2f
+        val localRegion = region.takeUnless { eyeTargetUnavailable }
+        val regionWidth = localRegion?.let { (it.right - it.left) * 0.5f } ?: 0.2f
+        val regionHeight = localRegion?.let { (it.bottom - it.top) * 0.5f } ?: 0.2f
         val local = when (mode) {
             MeteringMode.SPOT -> {
                 val halfSide = tuning.spotSizeFraction * 0.5f
-                RawExposureMeteringWindow(point, halfSide / aspect, halfSide / verticalAspect)
+                RawExposureMeteringWindow(
+                    point,
+                    (halfSide / aspect).coerceAtLeast(java.lang.Float.MIN_NORMAL),
+                    (halfSide / verticalAspect).coerceAtLeast(java.lang.Float.MIN_NORMAL),
+                )
             }
             MeteringMode.CENTER_WEIGHTED -> RawExposureMeteringWindow(point, regionWidth, regionHeight)
-            MeteringMode.HIGHLIGHT_PRIORITY -> if (target == RawMeteringTarget.HIGHLIGHT && center != null) {
-                RawExposureMeteringWindow(point, regionWidth, regionHeight)
-            } else null
-            MeteringMode.SYSTEM_DEFAULT, MeteringMode.AVERAGE -> null
+            MeteringMode.HIGHLIGHT_PRIORITY -> localPoint
+                ?.takeIf {
+                    hasExplicitTarget || activeEye != null || resolvedTarget == RawMeteringTarget.HIGHLIGHT
+                }
+                ?.let { RawExposureMeteringWindow(it, regionWidth, regionHeight) }
+            MeteringMode.SYSTEM_DEFAULT -> localPoint
+                ?.takeIf { hasExplicitTarget || activeEye != null }
+                ?.let { RawExposureMeteringWindow(it, 0f, 0f) }
+            MeteringMode.AVERAGE -> activeEye?.let { RawExposureMeteringWindow(it, 0.5f, 0.5f) }
         }
-        val meteredFaces = if (mode == MeteringMode.SYSTEM_DEFAULT && target != RawMeteringTarget.TOUCH) {
-            val selected = eye?.let { (x, y) ->
-                faces.filter { x in it.left..it.right && y in it.top..it.bottom }
-                    .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
-            }
-            if (selected == null) faces else listOf(selected)
-        } else emptyList()
-        return RawExposureMeteringPlan(mode, target, local, meteredFaces, aspect, verticalAspect, tuning)
+        // The eye moves the metering window and identifies its subject. Keep the same face weighting for that subject.
+        val meteredFaces = if (activeEye != null) {
+            val (x, y) = activeEye
+            faces.asSequence()
+                .filter { x in it.left..it.right && y in it.top..it.bottom }
+                .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
+                ?.let(::listOf)
+                .orEmpty()
+        } else faces
+        return RawExposureMeteringPlan(mode, resolvedTarget, local, meteredFaces, aspect, verticalAspect, tuning)
     }
 }
 

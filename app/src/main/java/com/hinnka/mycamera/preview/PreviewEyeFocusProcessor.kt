@@ -1,7 +1,6 @@
 package com.hinnka.mycamera.preview
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.os.SystemClock
 import com.hinnka.mycamera.ml.BlazeFaceDetector
 import com.hinnka.mycamera.utils.PLog
@@ -21,6 +20,7 @@ class PreviewEyeFocusProcessor(context: Context) : Closeable {
         val x: Float,
         val y: Float,
         val confidence: Float,
+        val viewportAspectRatio: Float,
     )
 
     private data class FaceCandidate(
@@ -139,7 +139,7 @@ class PreviewEyeFocusProcessor(context: Context) : Closeable {
         try {
             inferenceExecutor.execute {
                 submitBitmap(
-                    bitmap = frame.bitmap,
+                    frame = frame,
                     generation = generation,
                     detectEyeTarget = detectEyeTarget,
                     createFaceMask = createFaceMask,
@@ -160,11 +160,12 @@ class PreviewEyeFocusProcessor(context: Context) : Closeable {
     }
 
     private fun submitBitmap(
-        bitmap: Bitmap,
+        frame: EyeFocusPreviewFrame,
         generation: Int,
         detectEyeTarget: Boolean,
         createFaceMask: Boolean,
     ) {
+        val bitmap = frame.bitmap
         var frameFinished = false
         try {
             if (released.get()) return
@@ -181,6 +182,7 @@ class PreviewEyeFocusProcessor(context: Context) : Closeable {
                 detections = detections,
                 inputWidth = bitmap.width,
                 inputHeight = bitmap.height,
+                viewportAspectRatio = frame.viewportAspectRatio,
                 generation = generation,
                 eyeTargetRequested = detectEyeTarget,
                 faceMaskRequested = createFaceMask,
@@ -212,6 +214,7 @@ class PreviewEyeFocusProcessor(context: Context) : Closeable {
         detections: List<BlazeFaceDetector.Detection>,
         inputWidth: Int,
         inputHeight: Int,
+        viewportAspectRatio: Float,
         generation: Int,
         eyeTargetRequested: Boolean,
         faceMaskRequested: Boolean,
@@ -256,7 +259,7 @@ class PreviewEyeFocusProcessor(context: Context) : Closeable {
                     missingResultCount = 0
                     missingTargetSinceNanos = 0L
                     val previouslyConfirmed = hasConfirmedTarget
-                    val stabilizedTarget = stabilizeCandidateLocked(candidate)
+                    val stabilizedTarget = stabilizeCandidateLocked(candidate, viewportAspectRatio)
                     if (previouslyConfirmed && stableResultCount == 1) {
                         // 目标发生不连续跳变，先撤销旧目标，再重新确认新候选。
                         hasConfirmedTarget = false
@@ -426,7 +429,7 @@ class PreviewEyeFocusProcessor(context: Context) : Closeable {
             midpointYRatio in MIN_EYE_MIDPOINT_Y_RATIO..MAX_EYE_MIDPOINT_Y_RATIO
     }
 
-    private fun stabilizeCandidateLocked(candidate: FaceCandidate): EyeTarget? {
+    private fun stabilizeCandidateLocked(candidate: FaceCandidate, viewportAspectRatio: Float): EyeTarget? {
         val previousFaceX = lastFaceCenterX
         val previousFaceY = lastFaceCenterY
         val sameFace = previousFaceX != null && previousFaceY != null &&
@@ -469,6 +472,7 @@ class PreviewEyeFocusProcessor(context: Context) : Closeable {
             x = smoothedEyeX?.coerceIn(0f, 1f) ?: return null,
             y = smoothedEyeY?.coerceIn(0f, 1f) ?: return null,
             confidence = candidate.confidence,
+            viewportAspectRatio = viewportAspectRatio,
         )
     }
 

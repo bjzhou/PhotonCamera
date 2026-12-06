@@ -6,6 +6,7 @@ data class EyeFocusPreviewFrame(
     val bitmap: Bitmap,
     val sampleStartedAtNanos: Long,
     val captureDurationNanos: Long,
+    val viewportAspectRatio: Float,
 )
 
 data class EyeFocusProcessingTiming(

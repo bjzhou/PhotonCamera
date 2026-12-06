@@ -1404,7 +1404,9 @@ fun CameraScreen(
                             isFocusLocked = state.isFocusLocked,
                             isFocusing = state.isFocusing,
                             focusSuccess = state.focusSuccess,
-                            meteringMode = state.effectiveMeteringMode,
+                            previewMeteringPoint = state.previewMeteringPoint,
+                            previewMeteringMode = state.previewMeteringMode,
+                            previewMeteringUsesEye = state.previewMeteringUsesEye,
                             onSurfaceTextureReady = { surfaceTexture ->
                                 previewSurfaceTexture = surfaceTexture
                             },

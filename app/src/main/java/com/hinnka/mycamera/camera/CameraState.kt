@@ -332,6 +332,7 @@ data class CameraState(
     val focusPoint: Pair<Float, Float>? = null, // normalized coordinates (0-1)
     // 非空表示用户拖出了独立测光点；为空时测光遵循所选模式和对焦点。
     val meteringPoint: Pair<Float, Float>? = null,
+    val eyeMeteringPoint: Pair<Float, Float>? = null,
     val supportsPointMetering: Boolean = false,
     val supportsManualSensorExposure: Boolean = false,
     val rawAdaptiveMeteringEnabled: Boolean = false,
@@ -451,6 +452,15 @@ data class CameraState(
 
     val meteringReferencePoint: Pair<Float, Float>?
         get() = meteringPoint ?: focusPoint?.takeIf { focusPointSource == FocusPointSource.MANUAL }
+
+    val previewMeteringUsesEye: Boolean
+        get() = eyeMeteringPoint != null
+
+    val previewMeteringPoint: Pair<Float, Float>?
+        get() = eyeMeteringPoint ?: meteringReferencePoint
+
+    val previewMeteringMode: MeteringMode
+        get() = if (previewMeteringUsesEye) meteringMode else effectiveMeteringMode
 
     companion object {
         const val MAX_PHOTO_PREVIEW_SHUTTER_SPEED_NS = 1_000_000_000L / 15

@@ -2243,10 +2243,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 glSurfaceView?.let { view ->
                     view.setVideoLogProfile(currentState.videoConfig.logProfile)
-                    view.setMeteringPoint(currentState.meteringReferencePoint?.let { point ->
-                        android.graphics.PointF(point.first, point.second)
-                    })
-                    view.setMeteringMode(currentState.effectiveMeteringMode)
                     view.setAutoFocus(currentState.isAutoFocus)
                 }
             }
@@ -4526,7 +4522,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        cameraController.updateEyeFocusTarget(target.x, target.y)
+        cameraController.updateEyeFocusTarget(target.x, target.y, target.viewportAspectRatio)
         if (!cameraState.supportsPointAutoFocus) {
             return
         }
@@ -4549,6 +4545,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 normX = target.x,
                 normY = target.y,
                 source = FocusPointSource.EYE,
+                previewViewAspectRatio = target.viewportAspectRatio,
             )
         }
     }

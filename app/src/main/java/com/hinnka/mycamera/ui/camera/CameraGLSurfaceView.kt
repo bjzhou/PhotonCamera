@@ -4,7 +4,6 @@ import com.hinnka.mycamera.lut.SharedEisRgbFrameChannel
 import com.hinnka.mycamera.camera.PreviewYuvFrameChannel
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.PointF
 import android.graphics.SurfaceTexture
 import android.opengl.GLSurfaceView
 import android.util.AttributeSet
@@ -242,12 +241,8 @@ class CameraGLSurfaceView @JvmOverloads constructor(
         }
     }
 
-    fun setMeteringPoint(point: PointF?) {
-        renderer.meteringPoint = point
-    }
-
-    fun setMeteringMode(mode: MeteringMode) {
-        renderer.meteringMode = mode
+    fun setPreviewMetering(point: Pair<Float, Float>?, mode: MeteringMode, followsEye: Boolean) {
+        renderer.setPreviewMetering(point, mode, followsEye)
     }
 
     fun setMeteringEnabled(enabled: Boolean) {

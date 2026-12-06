@@ -22,13 +22,12 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
     private var faceBuffer = 0
     private var uploadedFaces: List<RawExposureMeteringRegion> = emptyList()
     private var meterUniforms = IntArray(0)
+    private var brightnessMeterUniform = -1
     private var brightnessExposureUniform = -1
     private var faceCapUniform = -1
-    private var brightnessMeteringUniforms = IntArray(0)
     private var finalExposureUniform = -1
     private var finalSourceBaselineGainUniform = -1
     private var compensationUniform = -1
-    private var finalMeteringModeUniform = -1
 
     /** Feeds the selected Bayer frame's calibrated box means into the same Fast Moments heads. */
     fun prepareCaptureCfa(
@@ -78,7 +77,8 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
 
     /**
      * Returns short gain, long/short ratio, long gain and portrait gain in a 1x1 RGBA32F texture.
-     * Regions are normalized to the metering bounds. Output gains are relative to the source RAW.
+     * Regions are normalized to the metering bounds in sensor row order. Set [flipSourceRows]
+     * when the profile texture has the bottom sensor row at texture row zero.
      */
     fun prepare(
         profileTexture: Int,
@@ -93,6 +93,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         meteringPlan: RawExposureMeteringPlan = metadata.exposureMetering.resolve(
             boxedSourceWidth, boxedSourceHeight, metadata.resolvedPhotonImagingTuning.exposureMetering,
         ),
+        flipSourceRows: Boolean = false,
     ): Int {
         if (profileTexture == 0 || width <= 0 || height <= 0 ||
             boxedSourceWidth <= 0 || boxedSourceHeight <= 0 ||
@@ -125,7 +126,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         val sourceBaselineGain = DngBaselineExposure.exactGain(metadata.baselineExposure)
         dispatchMeter(
             profileTexture, width, height, profileToLinearSrgb, left, top, right, bottom,
-            boxedSourceWidth, boxedSourceHeight, sourceBaselineGain, meteringPlan,
+            boxedSourceWidth, boxedSourceHeight, sourceBaselineGain, meteringPlan, flipSourceRows,
         )
 
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
@@ -133,8 +134,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
         GLES31.glBindSampler(0, 0)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, meterTexture)
-        GLES31.glUniform1i(brightnessMeteringUniforms[0], 0)
-        bindSpatialWeights(brightnessMeteringUniforms, 1, meteringPlan)
+        GLES31.glUniform1i(brightnessMeterUniform, 0)
         GLES31.glUniform1f(brightnessExposureUniform, exposureCoordinate)
         GLES31.glUniform1f(faceCapUniform, meteringPlan.tuning.faceMaxWeightFraction)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, sceneBrightness)
@@ -148,11 +148,10 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         if (heads == 0) return 0
 
         GLES31.glUseProgram(finalProgram)
-        GLES31.glUniform4f(
-            finalExposureUniform, currentTet, shotRange.minTetMs, shotRange.maxTetMs, shotRange.requestMinTetMs,
+        GLES31.glUniform3f(
+            finalExposureUniform, currentTet, shotRange.maxTetMs, shotRange.requestMinTetMs,
         )
         GLES31.glUniform1f(finalSourceBaselineGainUniform, sourceBaselineGain)
-        GLES31.glUniform1i(finalMeteringModeUniform, meteringPlan.mode.ordinal)
         GLES31.glUniform2f(
             compensationUniform, metadata.exposureCompensation,
             RawSceneExposureMath.normalizeConfiguredMaxHdrRatio(maxHdrRatio),
@@ -185,6 +184,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         boxedSourceHeight: Int,
         sourceBaselineGain: Float,
         meteringPlan: RawExposureMeteringPlan,
+        flipSourceRows: Boolean,
     ) {
         uploadFaces(meteringPlan.faces)
         GLES31.glMemoryBarrier(
@@ -207,6 +207,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         val tuning = meteringPlan.tuning
         GLES31.glUniform2f(meterUniforms[9], tuning.faceShortWeight, tuning.faceLongWeight)
         GLES31.glUniform2f(meterUniforms[10], meteringPlan.aspectX, meteringPlan.aspectY)
+        GLES31.glUniform1i(meterUniforms[11], if (flipSourceRows) 1 else 0)
         GLES31.glBindImageTexture(0, meterTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, partialBrightness)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, faceBuffer)
@@ -257,19 +258,16 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         if (meterProgram != 0 && brightnessProgram != 0 && finalProgram != 0) {
             meterUniforms = arrayOf(
                 "uProfile", "uBounds", "uProfileToSrgb", "uBoxGeometry", "uMeteringBaselineGain", "uFaceCount",
-                "uMeteringMode", "uLocalWindow", "uLocalWeights", "uFaceWeights", "uImageAspect",
+                "uMeteringMode", "uLocalWindow", "uLocalWeights", "uFaceWeights", "uImageAspect", "uFlipSourceRows",
             ).map {
                 GLES31.glGetUniformLocation(meterProgram, it)
             }.toIntArray()
-            brightnessMeteringUniforms = arrayOf("uMeter", "uMeteringMode", "uLocalWindow", "uLocalWeights").map {
-                GLES31.glGetUniformLocation(brightnessProgram, it)
-            }.toIntArray()
+            brightnessMeterUniform = GLES31.glGetUniformLocation(brightnessProgram, "uMeter")
             brightnessExposureUniform = GLES31.glGetUniformLocation(brightnessProgram, "uNormalizedExposure")
             faceCapUniform = GLES31.glGetUniformLocation(brightnessProgram, "uFaceMaxFraction")
             finalExposureUniform = GLES31.glGetUniformLocation(finalProgram, "uExposure")
             finalSourceBaselineGainUniform = GLES31.glGetUniformLocation(finalProgram, "uSourceBaselineGain")
             compensationUniform = GLES31.glGetUniformLocation(finalProgram, "uCompensationAndRatio")
-            finalMeteringModeUniform = GLES31.glGetUniformLocation(finalProgram, "uMeteringMode")
             val textures = IntArray(2)
             GLES31.glGenTextures(textures.size, textures, 0)
             meterTexture = textures[0]
@@ -283,7 +281,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             partialBrightness = buffers[0]
             sceneBrightness = buffers[1]
             faceBuffer = buffers[2]
-            allocateBuffer(partialBrightness, 64 * (2 * 4 + 2) * Float.SIZE_BYTES)
+            allocateBuffer(partialBrightness, METERING_STATISTICS_BYTES)
             allocateBuffer(sceneBrightness, 4 * Float.SIZE_BYTES)
             allocateBuffer(faceBuffer, FACE_FLOATS * Float.SIZE_BYTES)
             GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
@@ -360,6 +358,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
     private companion object {
         const val TAG = "RawHdrNetExposureGl"
         const val METER_SIZE = RawCaptureCfaMeter.SIDE
+        const val METERING_STATISTICS_BYTES = (64 * 3 * 4 + METER_SIZE * METER_SIZE * 2) * Float.SIZE_BYTES
         const val FACE_FLOATS = 5
         val IDENTITY_COLOR_MATRIX = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
 
@@ -368,8 +367,8 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             uniform vec4 uLocalWindow;
             uniform vec4 uLocalWeights;
 
-            vec2 radialWeight(ivec2 cell) {
-                vec2 centered = (2.0 * vec2(cell) - 63.0) / 63.0;
+            vec2 radialWeight(ivec2 cell, vec2 center) {
+                vec2 centered = (2.0 * vec2(cell) + 1.0 - 128.0 * center) / 63.0;
                 float radius = length(centered) * 0.7071067812;
                 return mix(vec2(1.0), vec2(0.36, 0.384),
                     clamp((vec2(radius) - 0.1) / vec2(0.7, 0.45), 0.0, 1.0));
@@ -389,22 +388,26 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 return brightness * (1.0 + (uLocalWeights.z - 1.0) * localFalloff(uv));
             }
 
-            float spotCoverage(ivec2 cell) {
-                vec2 low = uLocalWindow.xy - uLocalWindow.zw;
-                vec2 high = uLocalWindow.xy + uLocalWindow.zw;
-                vec2 overlap = max(min(high, (vec2(cell) + 1.0) / 64.0) - max(low, vec2(cell) / 64.0), 0.0);
-                return overlap.x * overlap.y * 4096.0;
+            float boxCoverage(ivec2 cell) {
+                vec2 low = vec2(cell) / 64.0 - uLocalWindow.xy;
+                vec2 high = (vec2(cell) + 1.0) / 64.0 - uLocalWindow.xy;
+                vec2 radius = uLocalWindow.zw;
+                vec2 overlap = max(min(high, radius) - max(low, -radius), 0.0);
+                vec2 fraction = (overlap / radius) * 0.5;
+                return fraction.x * fraction.y;
             }
 
             vec2 spatialWeight(ivec2 cell, vec2 uv, vec3 rgb) {
                 // MeteringMode order: system, center, spot, average, highlight.
-                if (uMeteringMode == 3) return vec2(1.0);
+                if (uMeteringMode == 3) {
+                    return vec2(uLocalWindow.z > 0.0 ? boxCoverage(cell) : 1.0);
+                }
                 if (uMeteringMode == 1) return vec2(1.0 + (uLocalWeights.x - 1.0) * localFalloff(uv));
                 if (uMeteringMode == 2) {
-                    return radialWeight(cell) * (1.0 + uLocalWeights.y * spotCoverage(cell));
+                    return vec2(boxCoverage(cell) * (1.0 + uLocalWeights.y * localFalloff(uv)));
                 }
                 if (uMeteringMode == 4) return vec2(highlightWeight(uv, rgb));
-                return radialWeight(cell);
+                return radialWeight(cell, uLocalWindow.xy);
             }
         """.trimIndent()
 
@@ -421,19 +424,21 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             uniform int uFaceCount;
             uniform vec2 uFaceWeights;
             uniform vec2 uImageAspect;
+            uniform bool uFlipSourceRows;
             layout(rgba32f, binding=0) writeonly uniform highp image2D uMeter;
             layout(std430, binding=0) writeonly buffer BrightnessTiles {
                 vec4 brightnessTiles[128];
-                vec2 referenceTiles[64];
+                vec4 referenceTiles[64];
+                vec2 shortWeights[4096];
             };
             layout(std430, binding=1) readonly buffer MeteringFaces { float faces[]; };
             shared vec4 sums[64];
             shared vec4 faceSums[64];
-            shared vec2 referenceSums[64];
+            shared vec4 referenceSums[64];
 
             $METERING_WEIGHTS_GLSL
 
-            vec2 faceExtraWeight(vec2 uv, vec2 baseWeight) {
+            vec2 faceExtraWeight(vec2 uv, vec2 radialReference) {
                 if (uFaceCount == 0) return vec2(0.0);
                 vec2 relativeToLongSide = uImageAspect / max(uImageAspect.x, uImageAspect.y);
                 vec2 multiplier = vec2(1.0);
@@ -453,7 +458,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                         (1.0 - offsetWeight) * 0.0064 / max(sideSquared, 0.0016));
                     multiplier = max(multiplier, amplitude * taper * confidence);
                 }
-                return baseWeight * (multiplier - 1.0);
+                return radialReference * (multiplier - 1.0);
             }
 
             void main() {
@@ -470,13 +475,14 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 vec3 sum = vec3(0.0);
                 int count = 0;
                 for (int y = first.y; y < last.y; ++y) {
+                    int sourceY = uFlipSourceRows ? uBounds.y + (uBounds.w - 1 - y) : y;
                     int rows = weighted ? (y + 1) * originalSize.y / reducedSize.y -
                         y * originalSize.y / reducedSize.y : 1;
                     for (int x = first.x; x < last.x; ++x) {
                         int columns = weighted ? (x + 1) * originalSize.x / reducedSize.x -
                             x * originalSize.x / reducedSize.x : 1;
                         int area = rows * columns;
-                        sum += texelFetch(uProfile, ivec2(x, y), 0).rgb * float(area);
+                        sum += texelFetch(uProfile, ivec2(x, sourceY), 0).rgb * float(area);
                         count += area;
                     }
                 }
@@ -488,22 +494,18 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 // Fast Moments samples RGB only. Alpha retains overrange for highlight metering.
                 imageStore(uMeter, cell, vec4(rgb, valid ? peak : -1.0));
                 int lane = int(gl_LocalInvocationIndex);
-                // Retain the spatial RGB input and weight the model's scene-brightness measurement.
                 float logSignal = log(max(max(rgb.r, rgb.g), rgb.b) + 10.0 / 32768.0);
                 vec2 uv = (vec2(cell) + 0.5) / 64.0;
-                vec2 weight = spatialWeight(cell, uv, rgb);
-                vec2 faceWeight = faceExtraWeight(uv, weight);
+                vec2 weight = valid ? spatialWeight(cell, uv, rgb) : vec2(0.0);
+                // The face distribution and its calibration are independent of the chosen metering area.
+                vec2 radialReference = valid && uFaceCount > 0 ? radialWeight(cell, vec2(0.5)) : vec2(0.0);
+                vec2 faceWeight = faceExtraWeight(uv, radialReference);
                 sums[lane] = vec4(weight * logSignal, weight);
                 faceSums[lane] = vec4(faceWeight * logSignal, faceWeight);
-                float referenceWeight = 0.0;
-                if (valid) {
-                    if (uMeteringMode == 2) referenceWeight = spotCoverage(cell);
-                    if (uMeteringMode == 1) referenceWeight = weight.y;
-                }
-                float luma = dot(linear, vec3(0.2126, 0.7152, 0.0722));
-                // The square-root mean retains more of the surround's contribution to long exposure.
-                float referenceSignal = uMeteringMode == 1 ? sqrt(luma) : luma;
-                referenceSums[lane] = vec2(referenceSignal * referenceWeight, referenceWeight);
+                // A square-root mean retains the influence of dark areas in a mixed-brightness range.
+                float referenceSignal = sqrt(dot(linear, vec3(0.2126, 0.7152, 0.0722)));
+                referenceSums[lane] = vec4(vec2(weight.y, faceWeight.y) * referenceSignal, radialReference);
+                shortWeights[cell.y * 64 + cell.x] = vec2(weight.x, faceWeight.x);
                 barrier();
                 for (int step = 32; step > 0; step /= 2) {
                     if (lane < step) {
@@ -532,7 +534,8 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             uniform float uFaceMaxFraction;
             layout(std430, binding=0) readonly buffer BrightnessTiles {
                 vec4 brightnessTiles[128];
-                vec2 referenceTiles[64];
+                vec4 referenceTiles[64];
+                vec2 shortWeights[4096];
             };
             layout(std430, binding=1) writeonly buffer Scene {
                 vec2 logSceneBrightness;
@@ -541,23 +544,20 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             };
             shared vec4 sums[64];
             shared vec4 faceSums[64];
-            shared vec2 referenceSums[64];
+            shared vec4 referenceSums[64];
             shared uint bins[256];
             shared int selectedBin;
             shared vec2 peakSums[64];
-
-            $METERING_WEIGHTS_GLSL
 
             int peakBin(float peak) {
                 // Monotonic companding keeps resolution near white and includes overrange values.
                 return min(int((1.0 - 1.0 / (1.0 + peak)) * 256.0), 255);
             }
 
-            uint peakWeight(ivec2 cell, vec4 sampleValue) {
-                if (sampleValue.a < 0.0) return 0u;
-                vec2 uv = (vec2(cell) + 0.5) / 64.0;
-                float weight = uMeteringMode == 2 ? spotCoverage(cell) : spatialWeight(cell, uv, sampleValue.rgb).x;
-                return weight > 0.0 ? max(1u, uint(round(weight * 256.0))) : 0u;
+            uint peakWeight(ivec2 cell, vec2 normalizedMix) {
+                vec2 weight = shortWeights[cell.y * 64 + cell.x];
+                // Normalize before quantizing so the full histogram fits in uint at any tuning.
+                return uint(round(dot(weight, normalizedMix) * 16777216.0));
             }
 
             void main() {
@@ -567,10 +567,37 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 referenceSums[lane] = referenceTiles[lane];
                 for (int bin = lane; bin < 256; bin += 64) bins[bin] = 0u;
                 barrier();
+                for (int step = 32; step > 0; step /= 2) {
+                    if (lane < step) {
+                        sums[lane] += sums[lane + step];
+                        faceSums[lane] += faceSums[lane + step];
+                        referenceSums[lane] += referenceSums[lane + step];
+                    }
+                    barrier();
+                }
+                vec2 baseWeight = sums[0].zw;
+                vec2 faceWeight = faceSums[0].zw;
+                vec4 reference = referenceSums[0];
+                vec2 faceFraction = min(vec2(uFaceMaxFraction), faceWeight / max(reference.zw + faceWeight, vec2(1e-20)));
+                vec2 baseFraction = (1.0 - faceFraction) * vec2(greaterThan(baseWeight, vec2(0.0)));
+                vec2 availableFraction = baseFraction + faceFraction;
+                vec2 faceMix = faceFraction / max(availableFraction, vec2(1e-20));
+                vec2 normalizedMix = vec2(1.0 - faceMix.x, faceMix.x) /
+                    max(vec2(baseWeight.x, faceWeight.x), vec2(1e-20));
+                if (lane == 0) {
+                    vec2 baseLog = sums[0].xy / max(baseWeight, vec2(1e-20));
+                    vec2 faceLog = faceSums[0].xy / max(faceWeight, vec2(1e-20));
+                    vec2 signal = max(exp(mix(baseLog, faceLog, faceMix)) - 10.0 / 32768.0, 0.0);
+                    signal *= vec2(greaterThan(availableFraction, vec2(0.0)));
+                    logSceneBrightness = log(signal / uNormalizedExposure + 1e-4);
+                    vec2 means = reference.xy / max(vec2(baseWeight.y, faceWeight.y), vec2(1e-20));
+                    float meanRootLuma = mix(means.x, means.y, faceMix.y);
+                    referenceLuma = availableFraction.y > 0.0 ? meanRootLuma * meanRootLuma : -1.0;
+                }
                 for (int row = 0; row < 64; ++row) {
                     ivec2 cell = ivec2(lane, row);
                     vec4 sampleValue = texelFetch(uMeter, cell, 0);
-                    uint weight = peakWeight(cell, sampleValue);
+                    uint weight = peakWeight(cell, normalizedMix);
                     if (weight > 0u) atomicAdd(bins[peakBin(sampleValue.a)], weight);
                 }
                 barrier();
@@ -594,7 +621,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                     ivec2 cell = ivec2(lane, row);
                     vec4 sampleValue = texelFetch(uMeter, cell, 0);
                     if (sampleValue.a >= 0.0 && peakBin(sampleValue.a) == selectedBin) {
-                        float weight = float(peakWeight(cell, sampleValue));
+                        float weight = float(peakWeight(cell, normalizedMix));
                         peakAndWeight += vec2(sampleValue.a * weight, weight);
                     }
                 }
@@ -603,24 +630,11 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 barrier();
                 for (int step = 32; step > 0; step /= 2) {
                     if (lane < step) {
-                        sums[lane] += sums[lane + step];
-                        faceSums[lane] += faceSums[lane + step];
-                        referenceSums[lane] += referenceSums[lane + step];
                         peakSums[lane] += peakSums[lane + step];
                     }
                     barrier();
                 }
                 if (lane == 0) {
-                    vec2 baseLog = sums[0].xy / max(sums[0].zw, vec2(1e-20));
-                    vec2 faceLog = faceSums[0].xy / max(faceSums[0].zw, vec2(1e-20));
-                    vec2 faceFraction = min(vec2(uFaceMaxFraction),
-                        faceSums[0].zw / max(sums[0].zw + faceSums[0].zw, vec2(1e-20)));
-                    vec2 signal = max(exp(mix(baseLog, faceLog, faceFraction)) - 10.0 / 32768.0, 0.0);
-                    logSceneBrightness = log(signal / uNormalizedExposure + 1e-4);
-                    vec2 reference = referenceSums[0];
-                    float meanReference = reference.y > 0.0 ? reference.x / reference.y : -1.0;
-                    referenceLuma = uMeteringMode == 1 && meanReference >= 0.0 ?
-                        meanReference * meanReference : meanReference;
                     vec2 peaks = peakSums[0];
                     highlightPeak = peaks.y > 0.0 ? peaks.x / peaks.y : -1.0;
                 }
@@ -640,10 +654,9 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 float highlightPeak;
             };
             layout(rgba32f, binding=0) writeonly uniform highp image2D uResult;
-            uniform vec4 uExposure;
+            uniform vec3 uExposure;
             uniform vec2 uCompensationAndRatio;
             uniform float uSourceBaselineGain;
-            uniform int uMeteringMode;
 
             void main() {
                 float current = uExposure.x;
@@ -654,31 +667,18 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 vec2 ideal = (exp(vec2(headLogit[0], headLogit[1])) - 1e-6) * current;
                 float idealShort = min(ideal.x, ideal.y);
             #endif
-                bool highlightPriority = uMeteringMode == 4 && highlightPeak >= 0.0;
-                bool meteredReference = referenceLuma >= 0.0 || highlightPriority;
-                // The Fast Moments range assumes a ZSL frame near its desired exposure.
-                // An explicit metering target can request less exposure than that frame.
-                float minimum = meteredReference ? uExposure.w : max(uExposure.w, uExposure.y / 1.1);
-                float maximum = uExposure.z;
+                float minimum = uExposure.z;
+                float maximum = uExposure.y;
                 float compensation = exp2(uCompensationAndRatio.x);
                 float maxRatio = uCompensationAndRatio.y;
-                // Spot and center use their measured reference as linear middle gray.
                 const float middleGray = 0.18;
                 const float highlightHeadroom = 0.90;
                 float requestedLong = referenceLuma >= 0.0 ?
                     current * (middleGray / max(referenceLuma, 1e-6)) : ideal.y;
                 float highlightTet = highlightPeak >= 0.0 ?
-                    clamp(current * (highlightHeadroom / max(highlightPeak, 1e-6)), uExposure.w, maximum) : maximum;
+                    clamp(current * (highlightHeadroom / max(highlightPeak, 1e-6)), minimum, maximum) : maximum;
                 float longTet = clamp(requestedLong * compensation, minimum, maximum);
-                if (highlightPriority) longTet = min(longTet, highlightTet);
                 float shortTet = clamp(idealShort * compensation, minimum, longTet);
-                if (!meteredReference) {
-                    float reduction = sqrt(max(longTet / (shortTet * maxRatio), 1.0));
-                    shortTet *= reduction;
-                    longTet /= reduction;
-                    float preserved = max(max(ideal.x, minimum), longTet / max(maxRatio, 24.0));
-                    shortTet = min(shortTet, preserved);
-                }
                 float portraitGain = 0.0;
             #if HEAD_COUNT == 3
                 float portraitTet = clamp(ideal.z * (longTet / ideal.y), minimum, maximum);

@@ -44,6 +44,7 @@ internal class RawHdrNetGl {
         boxedSourceHeight: Int = height,
         meteringPlan: RawExposureMeteringPlan? = null,
         captureCfaMeter: RawCaptureCfaMeter? = null,
+        flipSourceRows: Boolean = false,
     ): Prepared? {
         if (profileTexture == 0 || width <= 0 || height <= 0 ||
             (profileAlphaHasPeak && (width != INPUT_WIDTH || height != INPUT_HEIGHT))
@@ -68,6 +69,7 @@ internal class RawHdrNetGl {
                     meteringPlan = meteringPlan ?: metadata.exposureMetering.resolve(
                         boxedSourceWidth, boxedSourceHeight, metadata.resolvedPhotonImagingTuning.exposureMetering,
                     ),
+                    flipSourceRows = flipSourceRows,
                 )
             }
         }

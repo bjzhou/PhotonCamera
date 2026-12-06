@@ -129,6 +129,7 @@ class Camera2Controller(private val context: Context) {
         private const val FOCUS_LOCK_SETTLE_FRAMES = 5        // 对焦锁定后等待镜头稳定的帧数
         private const val SCENE_CHANGE_CONFIRM_FRAMES = 3     // 连续 N 帧检测到变化才确认
         private const val EYE_TARGET_RECENT_MS = 1_500L
+        private const val EYE_METERING_MOVE_THRESHOLD = 0.035f
         private const val AF_REGION_WIDTH_FRACTION = 0.10f
         private const val AF_REGION_HEIGHT_FRACTION = 0.10f
         private const val SPOT_AE_REGION_FRACTION = 0.06f
@@ -262,7 +263,17 @@ class Camera2Controller(private val context: Context) {
     private var captureSession: CameraCaptureSession? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
     private var previewRawMeteringRequest: RawMeteringRequest? = null
-    private var previewEyeFocusCenter: Pair<Float, Float>? = null
+
+    private data class PreviewEyeMeteringRequest(
+        val builder: CaptureRequest.Builder,
+        val scalerCrop: Rect?,
+        val zoomRatio: Float?,
+        val viewPoint: Pair<Float, Float>,
+        val viewAspectRatio: Float,
+        val mapping: PreviewMeteringMapping,
+    )
+
+    private var previewEyeMeteringRequest: PreviewEyeMeteringRequest? = null
     private var previewSessionGeneration: Long = 0L
     // Camera-thread state: only this configured input and its request epoch may feed EIS.
     private var activeStabilizationInput: StabilizationImageReader? = null
@@ -1680,7 +1691,7 @@ class Camera2Controller(private val context: Context) {
                         } else {
                             sceneChangeFrameCount++
                             if (sceneChangeFrameCount >= SCENE_CHANGE_CONFIRM_FRAMES) {
-                                restoreContinuousAf()
+                                restoreContinuousAf(preserveMeteringPoint = _state.value.focusPointSource == FocusPointSource.EYE)
                             }
                         }
                     } else {
@@ -2588,6 +2599,7 @@ class Camera2Controller(private val context: Context) {
                 hdrBracketCapturing = false,
                 hdrBracketFrameCount = 0,
                 previewFirstFrameTimestampNs = null,
+                eyeMeteringPoint = null,
             )
         }
         previewSessionGeneration++
@@ -2607,7 +2619,7 @@ class Camera2Controller(private val context: Context) {
         _enginePreviewSource.value = null
         previewRequestBuilder = null
         previewRawMeteringRequest = null
-        previewEyeFocusCenter = null
+        previewEyeMeteringRequest = null
         safeReleasePreviewSurface(reason)
         if (closeImageReader) {
             safeCloseImageReader(imageReader)
@@ -4651,6 +4663,7 @@ class Camera2Controller(private val context: Context) {
 
     private fun submitRegularPreviewRequest(session: CameraCaptureSession, builder: CaptureRequest.Builder) {
         clearUnavailableMeteringPoint()
+        refreshUnavailableEyeMetering()
         val request = buildRawMeteredRequest(builder)
         session.setRepeatingRequest(request, previewCallback, cameraHandler)
         if (rawPreviewReader != null) {
@@ -4672,8 +4685,27 @@ class Camera2Controller(private val context: Context) {
 
     private fun currentRawMeteringRequest(): RawMeteringRequest? {
         val metering = previewRawMeteringRequest ?: return null
-        val eyeCenter = previewEyeFocusCenter?.takeIf { isEyeTargetRecentlySeen() }
-        return if (eyeCenter == null) metering else metering.copy(eyeFocusActive = true, eyeCenter = eyeCenter)
+        val eyeMapping = currentEyeMeteringRequest()?.mapping ?: return metering
+        val active = eyeMapping.activeArray
+        val eyeCenter = (eyeMapping.centerX - active.left).toFloat() / active.width to
+            (eyeMapping.centerY - active.top).toFloat() / active.height
+        return metering.copy(eyeFocusActive = true, eyeCenter = eyeCenter)
+    }
+
+    private fun currentEyeMeteringRequest(): PreviewEyeMeteringRequest? {
+        val request = previewEyeMeteringRequest ?: return null
+        if (!isEyeTargetRecentlySeen() && !isCaptureFocusFrozen) return null
+        return request.takeIf {
+            request.builder === previewRequestBuilder &&
+                request.scalerCrop == request.builder.get(CaptureRequest.SCALER_CROP_REGION) &&
+                request.zoomRatio == request.builder.get(CaptureRequest.CONTROL_ZOOM_RATIO)
+        }
+    }
+
+    private fun refreshUnavailableEyeMetering() {
+        if (previewRawMeteringRequest?.target == RawMeteringTarget.EYE && currentEyeMeteringRequest() == null) {
+            applyMeteringRegions()
+        }
     }
 
     private fun fallbackFromRawPreview(
@@ -6930,7 +6962,10 @@ class Camera2Controller(private val context: Context) {
             highlightPointSmoothedX = (alpha * x + (1 - alpha) * highlightPointSmoothedX).toFloat()
             highlightPointSmoothedY = (alpha * y + (1 - alpha) * highlightPointSmoothedY).toFloat()
         }
-        if (_state.value.effectiveMeteringMode == MeteringMode.HIGHLIGHT_PRIORITY) {
+        val state = _state.value
+        if (state.effectiveMeteringMode == MeteringMode.HIGHLIGHT_PRIORITY &&
+            state.meteringReferencePoint == null && currentEyeMeteringRequest() == null
+        ) {
             // 计算当前平滑点与上次发送点的位移距离
             val dist = hypot(
                 highlightPointSmoothedX.toDouble() - lastSentHighlightPointX,
@@ -6940,53 +6975,60 @@ class Camera2Controller(private val context: Context) {
             // 只有位移超过 8% (0.08) 或者这是初始化后的第一帧，才更新测光区域并触发预览
             // 这样可以避免微小的坐标抖动导致 AE 系统频繁重算测光
             if (dist > 0.08 || lastSentHighlightPointX < 0) {
-                lastSentHighlightPointX = highlightPointSmoothedX
-                lastSentHighlightPointY = highlightPointSmoothedY
-
                 applyMeteringRegions()
                 updatePreview()
             }
         }
     }
 
-    /**
-     * 根据当前测光模式设置默认 AE 区域
-     *
-     * 系统默认模式清除自定义 AE 区域，由 Camera2/设备自行决定测光行为；
-     * 点测光和高光优先模式设置加权区域；
-     * 平均测光模式设置全画面 AE 区域。
-     */
+    /** 使用已确认的眼部位置更新当前模式的 AE 区域。 */
     private fun applyMeteringRegions(updateHardware: Boolean = true) {
         val builder = previewRequestBuilder ?: return
         val currentState = _state.value
-        val mode = currentState.effectiveMeteringMode
+        val eyeRequest = currentEyeMeteringRequest()
+        val eyeMapping = eyeRequest?.mapping
+        val eyePoint = eyeRequest?.viewPoint
+        if (currentState.eyeMeteringPoint != eyePoint) {
+            _state.update { it.copy(eyeMeteringPoint = eyePoint) }
+        }
+        val mode = if (eyeMapping != null) currentState.meteringMode else currentState.effectiveMeteringMode
+        val explicitPoint = currentState.meteringReferencePoint
         val target = when {
+            eyeMapping != null -> RawMeteringTarget.EYE
             currentState.meteringPoint != null -> RawMeteringTarget.INDEPENDENT
             mode == MeteringMode.AVERAGE -> RawMeteringTarget.CENTER
-            mode == MeteringMode.HIGHLIGHT_PRIORITY && highlightPointInitialized -> RawMeteringTarget.HIGHLIGHT
-            currentState.meteringReferencePoint != null -> RawMeteringTarget.TOUCH
+            explicitPoint != null -> RawMeteringTarget.TOUCH
             mode == MeteringMode.SYSTEM_DEFAULT -> RawMeteringTarget.DEFAULT
+            mode == MeteringMode.HIGHLIGHT_PRIORITY && highlightPointInitialized -> RawMeteringTarget.HIGHLIGHT
             else -> RawMeteringTarget.CENTER
         }
         previewRawMeteringRequest = RawMeteringRequest(mode, target)
-        if (mode == MeteringMode.SYSTEM_DEFAULT && updateHardware) {
+        if (mode == MeteringMode.SYSTEM_DEFAULT && target != RawMeteringTarget.EYE && updateHardware) {
             clearCustomAeRegions(builder)
         }
         if (target == RawMeteringTarget.DEFAULT) return
         try {
             val point = when (target) {
                 RawMeteringTarget.HIGHLIGHT -> highlightPointSmoothedX to highlightPointSmoothedY
-                RawMeteringTarget.TOUCH, RawMeteringTarget.INDEPENDENT -> currentState.meteringReferencePoint
+                RawMeteringTarget.TOUCH, RawMeteringTarget.INDEPENDENT -> explicitPoint
                 else -> null
             } ?: (0.5f to 0.5f)
-            val mapping = mapPreviewMeteringPoint(point.first, point.second, pointMeteringViewAspectRatio)
+            val mapping = eyeMapping
+                ?: mapPreviewMeteringPoint(point.first, point.second, pointMeteringViewAspectRatio)
                 ?: return
             val rect = when (mode) {
-                MeteringMode.AVERAGE -> mapping.visibleRegion
+                MeteringMode.AVERAGE -> if (target == RawMeteringTarget.EYE) {
+                    val visible = mapping.visibleRegion
+                    val left = mapping.centerX - visible.width / 2
+                    val top = mapping.centerY - visible.height / 2
+                    CameraCoordinateRect(left, top, left + visible.width, top + visible.height).intersect(visible)
+                } else mapping.visibleRegion
                 MeteringMode.SPOT -> PreviewMeteringMapper.buildCenteredRegion(mapping, SPOT_AE_REGION_FRACTION)
                 MeteringMode.CENTER_WEIGHTED -> PreviewMeteringMapper.buildCenteredRegion(mapping, CENTER_WEIGHTED_AE_REGION_FRACTION)
                 MeteringMode.HIGHLIGHT_PRIORITY -> PreviewMeteringMapper.buildCenteredRegion(mapping, HIGHLIGHT_AE_REGION_FRACTION)
-                MeteringMode.SYSTEM_DEFAULT -> null
+                MeteringMode.SYSTEM_DEFAULT -> if (target == RawMeteringTarget.EYE) {
+                    PreviewMeteringMapper.buildCenteredRegion(mapping, CENTER_WEIGHTED_AE_REGION_FRACTION)
+                } else null
             }
             val active = mapping.activeArray
             previewRawMeteringRequest = RawMeteringRequest(
@@ -7006,6 +7048,10 @@ class Camera2Controller(private val context: Context) {
                     CaptureRequest.CONTROL_AE_REGIONS,
                     arrayOf(MeteringRectangle(rect.toAndroidRect(), MeteringRectangle.METERING_WEIGHT_MAX)),
                 )
+            }
+            if (target == RawMeteringTarget.HIGHLIGHT) {
+                lastSentHighlightPointX = highlightPointSmoothedX
+                lastSentHighlightPointY = highlightPointSmoothedY
             }
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to apply metering regions", e)
@@ -7095,7 +7141,6 @@ class Camera2Controller(private val context: Context) {
 
     private fun clearCustomAfRegions(builder: CaptureRequest.Builder) {
         builder.set(CaptureRequest.CONTROL_AF_REGIONS, null)
-        if (builder === previewRequestBuilder) previewEyeFocusCenter = null
     }
 
     /**
@@ -7184,7 +7229,9 @@ class Camera2Controller(private val context: Context) {
                 zoomRatioRange = zoomRatioRange,
                 resetCropAtUnitZoom = true
             )
-            applyMeteringRegions(updateHardware = _state.value.meteringPoint != null)
+            val updateMeteringRegion = _state.value.meteringPoint != null ||
+                previewRawMeteringRequest?.target == RawMeteringTarget.EYE
+            applyMeteringRegions(updateHardware = updateMeteringRegion)
             if (cameraDevice != null && captureSession != null) {
                 updatePreview()
             }
@@ -7467,12 +7514,12 @@ class Camera2Controller(private val context: Context) {
         focusLockedReferenceDistance = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
     }
 
-    private fun restoreContinuousAf() {
+    private fun restoreContinuousAf(preserveMeteringPoint: Boolean = false) {
         if (isCaptureFocusFrozen) {
             PLog.d(TAG, "Continuous AF restore deferred while multi-frame focus is frozen")
             return
         }
-        clearPointFocusState()
+        clearPointFocusState(preserveMeteringPoint)
         previewRequestBuilder?.apply {
             // 解锁触屏 AF 不能改变用户选择的手动对焦模式。
             applyFocusSettings(this, _state.value)
@@ -7492,8 +7539,8 @@ class Camera2Controller(private val context: Context) {
         restoreContinuousAf()
     }
 
-    private fun clearPointFocusState() {
-        pointMeteringViewAspectRatio = null
+    private fun clearPointFocusState(preserveMeteringPoint: Boolean = false) {
+        if (!preserveMeteringPoint) pointMeteringViewAspectRatio = null
         isFocusLockedWaitingForSceneChange = false
         sceneChangeFrameCount = 0
         focusLockedReferenceIso = 0
@@ -7501,15 +7548,17 @@ class Camera2Controller(private val context: Context) {
         focusLockedReferenceDistance = 0f
         focusLockSettleFrames = 0
         eyeTargetLastSeenElapsedMs = 0L
-        previewEyeFocusCenter = null
+        previewEyeMeteringRequest = null
         _state.value = _state.value.copy(
             focusPoint = null,
-            meteringPoint = null,
+            meteringPoint = _state.value.meteringPoint.takeIf { preserveMeteringPoint },
+            eyeMeteringPoint = null,
             focusPointSource = FocusPointSource.MANUAL,
             isFocusLocked = false,
             isFocusing = false,
             focusSuccess = null
         )
+        refreshUnavailableEyeMetering()
     }
 
     /**
@@ -7613,25 +7662,28 @@ class Camera2Controller(private val context: Context) {
         // 重置场景变化检测状态（新的对焦覆盖旧的）
         isFocusLockedWaitingForSceneChange = false
         sceneChangeFrameCount = 0
-        if (source == FocusPointSource.MANUAL) {
-            eyeTargetLastSeenElapsedMs = 0L
-        } else {
-            eyeTargetLastSeenElapsedMs = SystemClock.elapsedRealtime()
-        }
 
         try {
             val builder = previewRequestBuilder ?: return
+            val previousEyeAfRegions = if (source == FocusPointSource.EYE && maxAfRegions > 0) {
+                builder.get(CaptureRequest.CONTROL_AF_REGIONS)
+            } else null
             val normalizedX = normX.coerceIn(0f, 1f)
             val normalizedY = normY.coerceIn(0f, 1f)
             val mapping = mapPreviewMeteringPoint(normalizedX, normalizedY, previewViewAspectRatio) ?: return
-            if (source == FocusPointSource.MANUAL && !preserveMeteringPoint) {
-                pointMeteringViewAspectRatio = previewViewAspectRatio
+            if (source == FocusPointSource.MANUAL) {
+                eyeTargetLastSeenElapsedMs = 0L
+                previewEyeMeteringRequest = null
+                if (!preserveMeteringPoint) pointMeteringViewAspectRatio = previewViewAspectRatio
             }
 
             // 存储UI坐标用于显示对焦框
             _state.value = _state.value.copy(
                 focusPoint = Pair(normalizedX, normalizedY),
-                meteringPoint = if (preserveMeteringPoint) _state.value.meteringPoint else null,
+                meteringPoint = if (preserveMeteringPoint || source == FocusPointSource.EYE) {
+                    _state.value.meteringPoint
+                } else null,
+                eyeMeteringPoint = _state.value.eyeMeteringPoint.takeIf { source == FocusPointSource.EYE },
                 focusPointSource = source,
                 isFocusLocked = lockFocus,
                 isFocusing = triggerFocus,
@@ -7661,13 +7713,9 @@ class Camera2Controller(private val context: Context) {
             if (maxAfRegions > 0) {
                 builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRegion))
             }
-            previewEyeFocusCenter = if (source == FocusPointSource.EYE && maxAfRegions > 0) {
-                val active = mapping.activeArray
-                (mapping.centerX - active.left).toFloat() / active.width to
-                    (mapping.centerY - active.top).toFloat() / active.height
-            } else null
-            // 人眼跟踪只接管 AF，不移动用户当前的测光区域。
-            if (source == FocusPointSource.MANUAL && !preserveMeteringPoint) {
+            if (source == FocusPointSource.MANUAL &&
+                (!preserveMeteringPoint || previewRawMeteringRequest?.target == RawMeteringTarget.EYE)
+            ) {
                 applyMeteringRegions()
             }
             val afMode = CaptureRequest.CONTROL_AF_MODE_AUTO
@@ -7676,6 +7724,9 @@ class Camera2Controller(private val context: Context) {
                 updatePreview()
             } else if (!submitOneShotAfTrigger(afMode, "point focus")) {
                 PLog.w(TAG, "Unable to submit point-focus AF trigger")
+                if (source == FocusPointSource.EYE) {
+                    if (maxAfRegions > 0) builder.set(CaptureRequest.CONTROL_AF_REGIONS, previousEyeAfRegions)
+                }
                 _state.value = _state.value.copy(isFocusing = false, focusSuccess = false)
             }
 
@@ -7687,28 +7738,46 @@ class Camera2Controller(private val context: Context) {
         }
     }
 
-    /**
-     * 更新人眼跟踪框的位置，但不重复触发一次 AF 扫描。
-     * 实际的 AF 触发由调用方根据目标位移和节流策略决定。
-     */
-    fun updateEyeFocusTarget(normX: Float, normY: Float) {
+    /** 更新已确认的人眼测光位置，AF 扫描仍由调用方节流。 */
+    fun updateEyeFocusTarget(normX: Float, normY: Float, previewViewAspectRatio: Float? = null) {
         val handler = cameraHandler
         if (handler != null && Looper.myLooper() != handler.looper) {
-            handler.post { updateEyeFocusTarget(normX, normY) }
+            handler.post { updateEyeFocusTarget(normX, normY, previewViewAspectRatio) }
             return
         }
         if (!normX.isFinite() || !normY.isFinite()) return
         val currentState = _state.value
-        if (!currentState.isAutoFocus) return
+        if (!currentState.isAutoFocus || currentState.isCapturing || isCaptureFocusFrozen) return
         if (currentState.focusPoint != null && currentState.focusPointSource == FocusPointSource.MANUAL) {
             return
         }
         eyeTargetLastSeenElapsedMs = SystemClock.elapsedRealtime()
+        val point = normX.coerceIn(0f, 1f) to normY.coerceIn(0f, 1f)
         _state.value = currentState.copy(
-            focusPoint = Pair(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f)),
+            focusPoint = point,
             focusPointSource = FocusPointSource.EYE,
             isFocusLocked = false,
         )
+        val builder = previewRequestBuilder ?: return
+        val aspect = previewViewAspectRatio?.takeIf { it.isFinite() && it > 0f } ?: currentState.getPreviewAspectRatio()
+        val previous = currentEyeMeteringRequest()
+        if (previous != null && currentState.eyeMeteringPoint == previous.viewPoint &&
+            previous.viewAspectRatio == aspect &&
+            hypot(point.first - previous.viewPoint.first, point.second - previous.viewPoint.second) < EYE_METERING_MOVE_THRESHOLD
+        ) {
+            return
+        }
+        val mapping = mapPreviewMeteringPoint(point.first, point.second, aspect) ?: return
+        previewEyeMeteringRequest = PreviewEyeMeteringRequest(
+            builder = builder,
+            scalerCrop = builder.get(CaptureRequest.SCALER_CROP_REGION)?.let(::Rect),
+            zoomRatio = builder.get(CaptureRequest.CONTROL_ZOOM_RATIO),
+            viewPoint = point,
+            viewAspectRatio = aspect,
+            mapping = mapping,
+        )
+        applyMeteringRegions()
+        updatePreview()
     }
 
     fun cancelEyeFocus(reason: String) {
@@ -7720,19 +7789,21 @@ class Camera2Controller(private val context: Context) {
         if (_state.value.focusPointSource != FocusPointSource.EYE) return
         PLog.d(TAG, "Cancel eye focus: $reason")
         if (isCaptureFocusFrozen || !_state.value.supportsPointAutoFocus) {
-            clearPointFocusState()
+            val wasEyeMetering = previewRawMeteringRequest?.target == RawMeteringTarget.EYE
+            clearPointFocusState(preserveMeteringPoint = true)
+            if (wasEyeMetering && !isCaptureFocusFrozen) updatePreview()
             return
         }
         if (_state.value.isAutoFocus) {
-            restoreContinuousAf()
+            restoreContinuousAf(preserveMeteringPoint = true)
         } else {
+            clearPointFocusState(preserveMeteringPoint = true)
             previewRequestBuilder?.apply {
                 clearCustomAfRegions(this)
                 applyFocusSettings(this, _state.value)
                 applyMeteringRegions()
                 updatePreview()
             }
-            clearPointFocusState()
         }
     }
 
@@ -9380,6 +9451,7 @@ class Camera2Controller(private val context: Context) {
             }
             val session = captureSession
                 ?: throw IllegalStateException("Capture session unavailable")
+            refreshUnavailableEyeMetering()
 
             val useHdrPlusBracketExposurePlan =
                 currentState.isHdrPlusBracketExposureEnabled &&
@@ -10003,13 +10075,14 @@ class Camera2Controller(private val context: Context) {
         _enginePreviewSource.value = null
         previewRequestBuilder = null
         previewRawMeteringRequest = null
-        previewEyeFocusCenter = null
+        previewEyeMeteringRequest = null
         val wasBurstCapturing = _state.value.burstCapturing
         burstCapturing = false
         _state.update {
             it.copy(
                 isPreviewActive = false,
                 previewFirstFrameTimestampNs = null,
+                eyeMeteringPoint = null,
                 burstCapturing = false,
                 isCapturing = if (wasBurstCapturing) false else it.isCapturing,
             )

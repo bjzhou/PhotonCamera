@@ -2,7 +2,6 @@ package com.hinnka.mycamera.lut
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.PointF
 import android.graphics.SurfaceTexture
 import android.opengl.*
 import android.os.SystemClock
@@ -104,6 +103,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         val source: PreviewCaptureSource,
         val onCaptured: (Bitmap, RawThumbnailSnapshot?) -> Unit,
         val captureRawSnapshot: Boolean = false,
+        val usesViewportGeometry: Boolean = false,
     )
 
     // 纹理 ID
@@ -119,6 +119,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     private var pboId: Int = 0
     private val meteringPboIds = IntArray(2)
     private val meteringPboFences = LongArray(2)
+    private val meteringPboSettings = arrayOfNulls<PreviewMeteringSettings>(meteringPboIds.size)
     private var meteringPboIndex = 0
 
     // 测光相关纹理和 FBO
@@ -424,11 +425,18 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     @Volatile
     var baselineColorRecipeEnabled: Boolean = false
 
-    @Volatile
-    var meteringPoint: PointF? = null
+    private data class PreviewMeteringSettings(
+        val point: Pair<Float, Float>? = null,
+        val mode: MeteringMode = MeteringMode.SYSTEM_DEFAULT,
+        val followsEye: Boolean = false,
+    )
 
     @Volatile
-    var meteringMode: MeteringMode = MeteringMode.SYSTEM_DEFAULT
+    private var previewMetering = PreviewMeteringSettings()
+
+    fun setPreviewMetering(point: Pair<Float, Float>?, mode: MeteringMode, followsEye: Boolean) {
+        previewMetering = PreviewMeteringSettings(point, mode, followsEye && point != null)
+    }
 
     private val cropRect = floatArrayOf(0f, 0f, 1f, 1f)
 
@@ -690,6 +698,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         indexBufferId = 0
         pboId = 0
         resetPixelPackState(meteringPboIds, meteringPboFences)
+        meteringPboSettings.fill(null)
         meteringPboIndex = 0
         meteringFboId = 0
         meteringTextureId = 0
@@ -1600,27 +1609,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 sampleTimeNanos - lastEyeFocusSampleTimeNanos >= eyeFocusSampleIntervalNanos
             ) {
                 lastEyeFocusSampleTimeNanos = sampleTimeNanos
-                capturePreviewFrame(
-                    maxLongEdge = EYE_FOCUS_SAMPLE_MAX_LONG_EDGE,
-                    // 检测使用未套用创意 LUT 的预览，避免极端色彩配方降低人脸置信度。
-                    source = PreviewCaptureSource.Original,
-                ) { bitmap ->
-                    val callback = onEyeFocusInputAvailable
-                    if (callback == null) {
-                        bitmap.recycle()
-                    } else {
-                        isEyeFocusBusy = true
-                        callback(
-                            EyeFocusPreviewFrame(
-                                bitmap = bitmap,
-                                sampleStartedAtNanos = sampleTimeNanos,
-                                captureDurationNanos =
-                                    (SystemClock.elapsedRealtimeNanos() - sampleTimeNanos)
-                                        .coerceAtLeast(0L),
-                            )
-                        )
-                    }
-                }
+                requestEyeFocusSample(sampleTimeNanos)
             }
             capturePendingPreviewFrames(
                 finalDisplayTextureId = finalDisplayTextureId,
@@ -1631,8 +1620,6 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             if (meteringEnabled) {
                 runMeteringInternal(
                     sourceTextureId = finalDisplayTextureId,
-                    sourceWidth = finalDisplayWidth,
-                    sourceHeight = finalDisplayHeight,
                     compositeWithHdf = needsHdfCompositeForSampling
                 )
             }
@@ -3266,6 +3253,36 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         )
     }
 
+    private fun requestEyeFocusSample(sampleTimeNanos: Long) {
+        val viewportAspectRatio = viewportWidth.toFloat() / viewportHeight
+        val scale = EYE_FOCUS_SAMPLE_MAX_LONG_EDGE.toFloat() / maxOf(viewportWidth, viewportHeight)
+        pendingPreviewCaptureRequests.addLast(
+            PreviewCaptureRequest(
+                width = (viewportWidth * scale).toInt().coerceAtLeast(1),
+                height = (viewportHeight * scale).toInt().coerceAtLeast(1),
+                source = PreviewCaptureSource.Original,
+                usesViewportGeometry = true,
+                onCaptured = { bitmap, _ ->
+                    val callback = onEyeFocusInputAvailable
+                    if (callback == null) {
+                        bitmap.recycle()
+                    } else {
+                        isEyeFocusBusy = true
+                        callback(
+                            EyeFocusPreviewFrame(
+                                bitmap = bitmap,
+                                sampleStartedAtNanos = sampleTimeNanos,
+                                captureDurationNanos =
+                                    (SystemClock.elapsedRealtimeNanos() - sampleTimeNanos).coerceAtLeast(0L),
+                                viewportAspectRatio = viewportAspectRatio,
+                            )
+                        )
+                    }
+                },
+            )
+        )
+    }
+
     private fun capturePendingPreviewFrames(
         finalDisplayTextureId: Int?,
         finalDisplayWidth: Int,
@@ -3331,7 +3348,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                     fboId = captureFboId,
                     width = targetWidth,
                     height = targetHeight,
-                    targetMvpMatrix = buildMvpMatrix(targetWidth, targetHeight),
+                    targetMvpMatrix = if (request.usesViewportGeometry) mvpMatrix else buildMvpMatrix(targetWidth, targetHeight),
                     suppressBaselineLayer = suppressColorLayers,
                     suppressCreativeLayer = suppressColorLayers,
                 )
@@ -3434,8 +3451,6 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
 
     private fun runMeteringInternal(
         sourceTextureId: Int? = null,
-        sourceWidth: Int = viewportWidth,
-        sourceHeight: Int = viewportHeight,
         compositeWithHdf: Boolean = false
     ) {
         val pixelSize = METERING_SIZE * METERING_SIZE * 4
@@ -3448,21 +3463,22 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         } else {
             null
         }
-        val currentMeteringPoint = meteringPoint?.let { PointF(it.x, it.y) }
-        val currentMode = meteringMode
+        val completedSettings = meteringPboSettings[readIndex]
+        val currentSettings = previewMetering
 
         val now = System.currentTimeMillis()
         if (now - lastRunMeteringTime < 100) {
-            dispatchMeteringCalculation(completedBytes, currentMeteringPoint, currentMode)
+            dispatchMeteringCalculation(completedBytes, completedSettings)
             return
         }
         if (!isPixelPackBufferWritable(meteringPboFences, writeIndex)) {
-            dispatchMeteringCalculation(completedBytes, currentMeteringPoint, currentMode)
+            dispatchMeteringCalculation(completedBytes, completedSettings)
             return
         }
         lastRunMeteringTime = now
 
         try {
+            // Downsample the full displayed viewport so normalized eye and touch points keep their coordinates.
             if (sourceTextureId != null && sourceTextureId != 0) {
                 if (compositeWithHdf) {
                     drawPostProcessEffects(meteringFboId, METERING_SIZE, METERING_SIZE, sourceTextureId)
@@ -3472,12 +3488,6 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                         width = METERING_SIZE,
                         height = METERING_SIZE,
                         sourceTextureId = sourceTextureId,
-                        targetMvpMatrix = buildTextureMvpMatrix(
-                            sourceWidth = sourceWidth,
-                            sourceHeight = sourceHeight,
-                            targetWidth = METERING_SIZE,
-                            targetHeight = METERING_SIZE
-                        )
                     )
                 }
             } else {
@@ -3485,7 +3495,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                     fboId = meteringFboId,
                     width = METERING_SIZE,
                     height = METERING_SIZE,
-                    targetMvpMatrix = buildMvpMatrix(METERING_SIZE, METERING_SIZE),
+                    targetMvpMatrix = mvpMatrix,
                     suppressBaselineLayer = true,
                     suppressCreativeLayer = true,
                 )
@@ -3494,12 +3504,13 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, meteringPboIds[writeIndex])
             GLES30.glReadPixels(0, 0, METERING_SIZE, METERING_SIZE, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, 0)
             meteringPboFences[writeIndex] = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+            meteringPboSettings[writeIndex] = currentSettings
             meteringPboIndex++
         } finally {
             restorePixelReadbackState()
         }
 
-        dispatchMeteringCalculation(completedBytes, currentMeteringPoint, currentMode)
+        dispatchMeteringCalculation(completedBytes, completedSettings)
     }
 
     private fun ensurePixelPackPbos(pboIds: IntArray, pixelSize: Int): Boolean {
@@ -3606,8 +3617,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
     }
 
-    private fun dispatchMeteringCalculation(bytesCopy: ByteArray?, focus: PointF?, mode: MeteringMode) {
-        if (bytesCopy == null) return
+    private fun dispatchMeteringCalculation(bytesCopy: ByteArray?, settings: PreviewMeteringSettings?) {
+        if (bytesCopy == null || settings == null) return
         if (!meteringDispatchInFlight.compareAndSet(false, true)) return
 
         try {
@@ -3617,7 +3628,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             }
             meteringExecutor.execute {
                 try {
-                    calculateMeteringResults(bytesCopy, focus, mode)
+                    calculateMeteringResults(bytesCopy, settings)
                 } catch (e: Exception) {
                     PLog.e(TAG, "Failed to calculate metering results", e)
                 } finally {
@@ -3639,7 +3650,14 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
     }
 
-    private fun calculateMeteringResults(meteringBytes: ByteArray, focus: PointF?, mode: MeteringMode) {
+    private fun calculateMeteringResults(meteringBytes: ByteArray, settings: PreviewMeteringSettings) {
+        val focus = settings.point
+        val mode = settings.mode
+        val focusX = (focus?.first ?: 0.5f) * METERING_SIZE
+        val focusY = (1f - (focus?.second ?: 0.5f)) * METERING_SIZE
+        val followsEye = settings.followsEye
+        val halfFrame = METERING_SIZE / 2.0
+        val radialScale = kotlin.math.sqrt(2.0) / METERING_SIZE
         val histogram = IntArray(256)
         var weightedSumLuminance = 0.0
         var totalWeight = 0.0
@@ -3653,8 +3671,6 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             MeteringMode.AVERAGE -> Triple(1.0, 1.0, 0.0)  // 所有像素等权
             MeteringMode.HIGHLIGHT_PRIORITY -> Triple(2.0, 1.0, (METERING_SIZE * METERING_SIZE) / 8.0) // 大区域，亮部加权在下方处理
         }
-        val useUniformWeight = mode == MeteringMode.SYSTEM_DEFAULT || mode == MeteringMode.AVERAGE
-
         for (y in 0 until METERING_SIZE) {
             for (x in 0 until METERING_SIZE) {
                 val idx = (y * METERING_SIZE + x) * 4
@@ -3667,22 +3683,15 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 histogram[luma]++
                 lumaGrid[y * METERING_SIZE + x] = luma
 
-                // 权重计算
-                val spatialWeight = if (useUniformWeight) {
-                    weightEdge
-                } else if (focus != null) {
-                    val fx = focus.x * METERING_SIZE
-                    val fy = (1.0f - focus.y) * METERING_SIZE
-                    val dx = x.toDouble() - fx.toDouble()
-                    val dy = y.toDouble() - fy.toDouble()
-                    if (dx * dx + dy * dy < radiusSq) weightCenter else weightEdge
-                } else {
-                    // 无对焦点时，点测光回退到中心
-                    val cx = METERING_SIZE / 2.0
-                    val cy = METERING_SIZE / 2.0
-                    val dx = x.toDouble() - cx
-                    val dy = y.toDouble() - cy
-                    if (dx * dx + dy * dy < radiusSq) weightCenter else weightEdge
+                val dx = x + 0.5 - focusX
+                val dy = y + 0.5 - focusY
+                val spatialWeight = when (mode) {
+                    MeteringMode.SYSTEM_DEFAULT -> if (followsEye) {
+                        val radius = hypot(dx, dy) * radialScale
+                        1.0 - 0.616 * ((radius - 0.1) / 0.45).coerceIn(0.0, 1.0)
+                    } else 1.0
+                    MeteringMode.AVERAGE -> if (!followsEye || (abs(dx) <= halfFrame && abs(dy) <= halfFrame)) 1.0 else 0.0
+                    else -> if (dx * dx + dy * dy < radiusSq) weightCenter else weightEdge
                 }
                 // 高光优先：用亮度^2 加权，亮部像素对测光影响更大
                 val weight = if (mode == MeteringMode.HIGHLIGHT_PRIORITY) {
@@ -3698,6 +3707,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
 
         onHistogramUpdated?.invoke(histogram)
+        if (settings != previewMetering) return
         onMeteringUpdated?.invoke(totalWeight, weightedSumLuminance)
 
         // 高光优先模式：通过寻找最亮区域的“核”来精确定位高光
@@ -3739,9 +3749,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
 
                     // 也可以加入距离权重，优先选择靠近对焦点或中心的高光
                     val bias: Double = if (focus != null) {
-                        val fx = focus.x * METERING_SIZE
-                        val fy = (1.0f - focus.y) * METERING_SIZE
-                        val dist = hypot(x.toDouble() - fx, y.toDouble() - fy)
+                        val dist = hypot(x.toDouble() - focusX, y.toDouble() - focusY)
                         1.0 / (1.0 + dist * 0.05) // 距离越近权重越高
                     } else 1.0
 

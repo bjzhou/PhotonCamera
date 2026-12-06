@@ -8,6 +8,7 @@ enum class RawMeteringTarget {
     TOUCH,
     INDEPENDENT,
     HIGHLIGHT,
+    EYE,
 }
 
 /** Software metering intent for one submitted request. Geometry is local to the unrotated 3A array. */
@@ -20,7 +21,7 @@ internal data class RawMeteringRequest(
     val coordinateWidth: Int? = null,
     val coordinateHeight: Int? = null,
     val eyeFocusActive: Boolean = false,
-    /** The last submitted eye AF target in the request's 3A array, normalized before RAW cropping. */
+    /** The eye metering point in the request's 3A array, normalized before RAW cropping. */
     val eyeCenter: Pair<Float, Float>? = null,
 )
 
