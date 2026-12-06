@@ -22,7 +22,6 @@ internal class RawHdrNetGl {
     private val quad = RawFullscreenQuad()
     private var inputProgram = 0
     private var modelInputTexture = 0
-    private var overrideTexture = 0
     private var curveTexture = 0
     private var renderProgram = 0
     private var framebuffer = 0
@@ -38,7 +37,7 @@ internal class RawHdrNetGl {
         profileToLinearSrgb: FloatArray,
         metadata: RawMetadata,
         maxHdrRatio: Float,
-        exposureOverride: Pair<Float, Float>? = null,
+        savedExposureTexture: Int = 0,
         profileAlphaHasPeak: Boolean = false,
         boxedSourceWidth: Int = width,
         boxedSourceHeight: Int = height,
@@ -53,8 +52,8 @@ internal class RawHdrNetGl {
         if (inputProgram == 0) return null
         if (modelInputTexture == 0) modelInputTexture = createTexture(INPUT_WIDTH, INPUT_HEIGHT, GLES31.GL_RGBA32F)
         if (modelInputTexture == 0 || !ensureOutputCurve()) return null
-        val exposureTexture = if (exposureOverride != null) {
-            uploadOverride(exposureOverride.first, exposureOverride.second)
+        val exposureTexture = if (savedExposureTexture != 0) {
+            savedExposureTexture
         } else {
             val solver = exposure ?: RawHdrNetExposureGl(context.applicationContext).also { exposure = it }
             if (captureCfaMeter != null) {
@@ -137,17 +136,6 @@ internal class RawHdrNetGl {
         GLES30.glUniform1i(location(program, "uHdrNetOutputLastIndex"), MgcOutputCurve.samples().lastIndex)
     }
 
-    private fun uploadOverride(shortGain: Float, ratio: Float): Int {
-        if (!shortGain.isFinite() || shortGain <= 0f || !ratio.isFinite() || ratio < 1f) return 0
-        if (overrideTexture == 0) overrideTexture = createTexture(1, 1, GLES30.GL_RGBA32F)
-        if (overrideTexture == 0) return 0
-        val values = directFloats(4).put(floatArrayOf(shortGain, ratio, shortGain * ratio, 0f))
-        values.rewind()
-        bindUpload(overrideTexture)
-        GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, 1, 1, GLES30.GL_RGBA, GLES30.GL_FLOAT, values)
-        return if (checkGl("exposure override")) overrideTexture else 0
-    }
-
     private fun ensureOutputCurve(): Boolean {
         if (curveTexture != 0) return true
         val samples = MgcOutputCurve.samples()
@@ -202,7 +190,6 @@ internal class RawHdrNetGl {
         coefficients.reset()
         inputProgram = 0
         modelInputTexture = 0
-        overrideTexture = 0
         curveTexture = 0
         renderProgram = 0
         framebuffer = 0
@@ -217,7 +204,7 @@ internal class RawHdrNetGl {
         if (inputProgram != 0) GLES30.glDeleteProgram(inputProgram)
         if (renderProgram != 0) GLES30.glDeleteProgram(renderProgram)
         if (framebuffer != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
-        val textures = intArrayOf(modelInputTexture, overrideTexture, curveTexture, renderTexture)
+        val textures = intArrayOf(modelInputTexture, curveTexture, renderTexture)
         GLES30.glDeleteTextures(textures.size, textures, 0)
         reset()
     }

@@ -1981,6 +1981,7 @@ internal class GlesMgcRawSpatialStacker(
                 inputRowStepSamples = outputWidth * if (rgbOutput) 3 else 1,
                 inputColStepSamples = if (rgbOutput) 3 else 1,
                 baselineExposureEv = outputExposure.baselineExposureEv,
+                exposureNormalizationScale = outputExposure.normalizationScale,
                 gpuLinearRgbSource = exportedRgbTexture.takeIf { it != 0 }?.let { textureId ->
                     GpuLinearRgbSource(
                         textureId = textureId,

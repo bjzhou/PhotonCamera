@@ -25,24 +25,12 @@ internal class RawGoogleLtmGl {
     private val planner = RawGoogleLtmPlanGl()
     private val fusion = RawGoogleLtmFusionGl()
     private val shadow = RawGoogleLtmShadowGl()
-    private val curve = RawGoogleLtmTexture()
-    private val gain = RawGoogleLtmTexture()
-    private val output = RawGoogleLtmTexture()
-    private val override = RawGoogleLtmTexture()
+    private val curve = RawGlesTexture()
+    private val gain = RawGlesTexture()
+    private val output = RawGlesTexture()
     private var exportTransfer: RawFloatTextureTransfer? = null
     private var gainProgram = 0
     private var applyProgram = 0
-
-    fun exposureOverride(shortGain: Float, ratio: Float): Int {
-        val longGain = shortGain * ratio
-        if (!shortGain.isFinite() || shortGain <= 0f || !ratio.isFinite() || ratio < 1f ||
-            !longGain.isFinite() || !override.ensure(1, 1, GLES30.GL_RGBA32F)
-        ) return 0
-        val buffer = directFloats(4)
-        buffer.put(shortGain).put(ratio).put(longGain).put(0f).position(0)
-        upload(override.id, 1, 1, GLES30.GL_RGBA, buffer)
-        return if (checkGl("exposure override upload")) override.id else 0
-    }
 
     fun render(
         context: Context,
@@ -176,7 +164,6 @@ internal class RawGoogleLtmGl {
         curve.release()
         gain.release()
         output.release()
-        override.release()
         if (gainProgram != 0) GLES31.glDeleteProgram(gainProgram)
         if (applyProgram != 0) GLES31.glDeleteProgram(applyProgram)
         gainProgram = 0
@@ -298,47 +285,6 @@ internal object RawGoogleLtmExposureShader {
             return max(ratio, 1.0);
         }
     """.trimIndent()
-}
-
-internal class RawGoogleLtmTexture {
-    var id = 0
-        private set
-    private var width = 0
-    private var height = 0
-    private var format = 0
-
-    fun ensure(width: Int, height: Int, format: Int): Boolean {
-        if (id != 0 && this.width == width && this.height == height && this.format == format) return true
-        release()
-        val name = IntArray(1)
-        GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, name, 0)
-        if (width > name[0] || height > name[0]) return false
-        GLES30.glGenTextures(1, name, 0)
-        id = name[0]
-        if (id == 0) return false
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
-        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, format, width, height)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
-        if (!checkGl("texture allocation")) {
-            release()
-            return false
-        }
-        this.width = width
-        this.height = height
-        this.format = format
-        return true
-    }
-
-    fun detach(): Int = id.also { id = 0 }
-
-    fun release() {
-        if (id != 0) GLES30.glDeleteTextures(1, intArrayOf(detach()), 0)
-    }
 }
 
 internal fun directFloats(count: Int) = ByteBuffer.allocateDirect(count * Float.SIZE_BYTES)

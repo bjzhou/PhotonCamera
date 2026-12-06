@@ -727,16 +727,19 @@ fun GalleryEditScreen(
 
     var pendingRawPreviewRefresh by remember(currentEditSourcePhoto.id) { mutableStateOf(false) }
     var pendingPhotonPgtmRegeneration by remember(currentEditSourcePhoto.id) { mutableStateOf(false) }
+    var pendingLegacyExposureRefresh by remember(currentEditSourcePhoto.id) { mutableStateOf(false) }
     var pendingRawRefreshToast by remember(currentEditSourcePhoto.id) { mutableStateOf(false) }
     val isRefreshingRawPreview = viewModel.refreshingPhotos.contains(currentEditSourcePhoto.id)
 
     fun refreshRawPreview(
         showResultToast: Boolean = false,
         forceRegeneratePhotonPgtm: Boolean = false,
+        refreshLegacyExposure: Boolean = false,
     ) {
         viewModel.refreshRawPreview(
             photo = currentEditSourcePhoto,
             forceRegeneratePhotonPgtm = forceRegeneratePhotonPgtm,
+            refreshLegacyExposure = refreshLegacyExposure,
         ) { success ->
             if (showResultToast) {
                 Toast.makeText(
@@ -751,10 +754,12 @@ fun GalleryEditScreen(
     fun requestRawPreviewRefresh(
         showResultToast: Boolean = false,
         forceRegeneratePhotonPgtm: Boolean = false,
+        refreshLegacyExposure: Boolean = false,
     ) {
         if (!isRaw) return
         if (viewModel.refreshingPhotos.contains(currentEditSourcePhoto.id)) {
             pendingPhotonPgtmRegeneration = pendingPhotonPgtmRegeneration || forceRegeneratePhotonPgtm
+            pendingLegacyExposureRefresh = pendingLegacyExposureRefresh || refreshLegacyExposure
             pendingRawRefreshToast = pendingRawRefreshToast || showResultToast
             pendingRawPreviewRefresh = true
             return
@@ -762,19 +767,23 @@ fun GalleryEditScreen(
         refreshRawPreview(
             showResultToast = showResultToast,
             forceRegeneratePhotonPgtm = forceRegeneratePhotonPgtm,
+            refreshLegacyExposure = refreshLegacyExposure,
         )
     }
 
     LaunchedEffect(isRefreshingRawPreview, pendingRawPreviewRefresh, currentEditSourcePhoto.id) {
         if (!isRefreshingRawPreview && pendingRawPreviewRefresh) {
             val forceRegeneratePhotonPgtm = pendingPhotonPgtmRegeneration
+            val refreshLegacyExposure = pendingLegacyExposureRefresh
             val showResultToast = pendingRawRefreshToast
             pendingRawPreviewRefresh = false
             pendingPhotonPgtmRegeneration = false
+            pendingLegacyExposureRefresh = false
             pendingRawRefreshToast = false
             refreshRawPreview(
                 showResultToast = showResultToast,
                 forceRegeneratePhotonPgtm = forceRegeneratePhotonPgtm,
+                refreshLegacyExposure = refreshLegacyExposure,
             )
         }
     }
@@ -1328,6 +1337,7 @@ fun GalleryEditScreen(
                                             showResultToast = true,
                                             forceRegeneratePhotonPgtm =
                                                 editRawToneMappingParameters.adaptiveExposureMode.generatesProfileGainTableMap,
+                                            refreshLegacyExposure = true,
                                         )
                                     },
                                     enabled = !isRefreshingRawPreview

@@ -68,10 +68,12 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             exposureCompensation = renderingMetadata.exposureCompensation,
         )
         PLog.i(TAG, "Capture AE source=base_cfa frame=${source.frameNumber} " +
-            "size=${source.width}x${source.height} iso=${meteringMetadata.iso} shutterNs=${meteringMetadata.shutterSpeed}")
+            "size=${source.width}x${source.height} iso=${meteringMetadata.iso} shutterNs=${meteringMetadata.shutterSpeed} " +
+            "exposureNormalizationScale=${source.exposureNormalizationScale} baselineEv=${meteringMetadata.baselineExposure}")
         return prepare(
             captureCfaTexture, METER_SIZE, METER_SIZE, IDENTITY_COLOR_MATRIX, meteringMetadata, maxHdrRatio,
             meteringPlan = meteringPlan,
+            meteringExposureNormalizationScale = source.exposureNormalizationScale,
         )
     }
 
@@ -94,6 +96,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             boxedSourceWidth, boxedSourceHeight, metadata.resolvedPhotonImagingTuning.exposureMetering,
         ),
         flipSourceRows: Boolean = false,
+        meteringExposureNormalizationScale: Float = 1f,
     ): Int {
         if (profileTexture == 0 || width <= 0 || height <= 0 ||
             boxedSourceWidth <= 0 || boxedSourceHeight <= 0 ||
@@ -124,9 +127,11 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         val exposureCoordinate = (1.2 * currentTet.toDouble() / 1000.0).toFloat()
         if (!exposureCoordinate.isFinite() || exposureCoordinate <= 0f) return 0
         val sourceBaselineGain = DngBaselineExposure.exactGain(metadata.baselineExposure)
+        // The CFA meter sees the unscaled reference frame. The output gains address the stored RAW.
+        val meteringBaselineGain = sourceBaselineGain * meteringExposureNormalizationScale
         dispatchMeter(
             profileTexture, width, height, profileToLinearSrgb, left, top, right, bottom,
-            boxedSourceWidth, boxedSourceHeight, sourceBaselineGain, meteringPlan, flipSourceRows,
+            boxedSourceWidth, boxedSourceHeight, meteringBaselineGain, meteringPlan, flipSourceRows,
         )
 
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
@@ -182,7 +187,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         bottom: Int,
         boxedSourceWidth: Int,
         boxedSourceHeight: Int,
-        sourceBaselineGain: Float,
+        meteringBaselineGain: Float,
         meteringPlan: RawExposureMeteringPlan,
         flipSourceRows: Boolean,
     ) {
@@ -201,7 +206,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             meterUniforms[2], 1, false, RawToneMappingGl.transposeMatrix3x3(profileToLinearSrgb), 0,
         )
         GLES31.glUniform4i(meterUniforms[3], boxedSourceWidth, boxedSourceHeight, width, height)
-        GLES31.glUniform1f(meterUniforms[4], sourceBaselineGain)
+        GLES31.glUniform1f(meterUniforms[4], meteringBaselineGain)
         GLES31.glUniform1i(meterUniforms[5], uploadedFaces.size)
         bindSpatialWeights(meterUniforms, 6, meteringPlan)
         val tuning = meteringPlan.tuning

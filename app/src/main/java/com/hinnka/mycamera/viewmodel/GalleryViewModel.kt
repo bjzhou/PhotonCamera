@@ -4509,6 +4509,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun refreshRawPreview(
         photo: MediaData,
         forceRegeneratePhotonPgtm: Boolean = false,
+        refreshLegacyExposure: Boolean = false,
         onComplete: (Boolean) -> Unit = {},
     ) {
         if (refreshingPhotos.contains(photo.id)) return
@@ -4521,6 +4522,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     context = context,
                     photoId = photo.id,
                     forceRegeneratePhotonPgtm = forceRegeneratePhotonPgtm,
+                    refreshLegacyExposure = refreshLegacyExposure,
                 )
                 if (result != null) {
                     val updatedMetadata = updatePhotoMetadata(photo.id) { it }

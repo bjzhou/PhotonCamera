@@ -919,6 +919,8 @@ object RawProcessor {
         val writtenProfileName = when {
             dngProfilePreparationOptions?.adaptiveExposureMode?.usesGoogleLtm == true ->
                 DngProfileToneCurve.GOOGLE_LTM_PGTM_PROFILE_NAME
+            dngProfilePreparationOptions?.adaptiveExposureMode?.usesQualcommAdrc == true ->
+                DngProfileToneCurve.QUALCOMM_ADRC_PGTM_PROFILE_NAME
             adaptiveCaptureRequested -> DngProfileToneCurve.PHOTON_PGTM_PROFILE_NAME
             else -> profileName
         }

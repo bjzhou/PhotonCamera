@@ -86,6 +86,7 @@ private data class AdrcReplayCfaMeter(
     val sourceHeight: Int,
     val iso: Int,
     val shutterSpeedNs: Long,
+    val exposureNormalizationScale: Float,
 )
 
 /**
@@ -230,6 +231,7 @@ internal object RawAdrcReplayCapture {
                         sourceHeight = source.height,
                         iso = source.metadata.iso,
                         shutterSpeedNs = source.metadata.shutterSpeed,
+                        exposureNormalizationScale = source.exposureNormalizationScale,
                     )
                 },
                 colorCorrectionMatrix = snapshot?.colorCorrectionMatrix

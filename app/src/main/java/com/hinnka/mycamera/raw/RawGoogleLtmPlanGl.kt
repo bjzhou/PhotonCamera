@@ -15,10 +15,10 @@ import java.nio.channels.Channels
 internal class RawGoogleLtmPlanGl {
     data class Prepared(val curves: Int, val parameters: Int)
 
-    private val knots = RawGoogleLtmTexture()
-    private val bank = RawGoogleLtmTexture()
-    private val curves = RawGoogleLtmTexture()
-    private val parameters = RawGoogleLtmTexture()
+    private val knots = RawGlesTexture()
+    private val bank = RawGlesTexture()
+    private val curves = RawGlesTexture()
+    private val parameters = RawGlesTexture()
     private var program = 0
 
     fun prepare(context: Context, exposure: Int): Prepared? {

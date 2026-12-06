@@ -11,7 +11,12 @@ class RawCaptureCfaMeter internal constructor(
     val width: Int,
     val height: Int,
     val frameNumber: Long?,
+    internal val exposureNormalizationScale: Float = 1f,
 ) {
+    internal fun withExposureNormalizationScale(scale: Float): RawCaptureCfaMeter =
+        if (scale == exposureNormalizationScale) this
+        else RawCaptureCfaMeter(linearRgb, metadata, width, height, frameNumber, scale)
+
     companion object {
         const val SIDE = 64
     }

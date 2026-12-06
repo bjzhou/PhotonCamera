@@ -153,7 +153,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
         /** Total BaselineExposure used by DNG ProfileGainTableMap lookup. */
         val rendererBaselineExposureEv: Float,
         val hdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
-        val hdrNetExposureOverride: Pair<Float, Float>? = null,
+        val savedExposureOverride: Pair<Float, Float>? = null,
         val captureCfaMeter: RawCaptureCfaMeter? = null,
         val colorCorrectionMatrix: FloatArray,
         val warpRectilinear: FloatArray? = null,
@@ -172,6 +172,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
     private val hdrNet = RawHdrNetGl()
     private val hdrNetExport = RawHdrNetPgtmExportGl()
     private val googleLtm = RawGoogleLtmGl()
+    private val savedExposure = RawGlesTexture()
     private var googleExposure: RawHdrNetExposureGl? = null
     private var qualcommExposure: RawHdrNetExposureGl? = null
     private val qualcommStats = RawAdrcPreviewStatsGl()
@@ -208,10 +209,16 @@ internal class DngPhotonProfileGainTableAlgorithm {
         if (input.mode != Mode.GOOGLE_LTM && !prepareCaptureInput(input, sourceBounds, colorMatrix)) return null
 
         return try {
+            val exposureTexture = input.savedExposureOverride?.let { (shortGain, ratio) ->
+                val texture = uploadSavedExposure(shortGain, ratio)
+                if (texture == 0) return null
+                texture
+            } ?: 0
             when (input.mode) {
-                Mode.QUALCOMM_ADRC -> generateQualcommAdrc(input, stage3Bounds, sourceBounds, samplingArea, colorMatrix)
-                Mode.HDR_NET -> generateHdrNet(input, samplingArea, sourceBounds)
-                Mode.GOOGLE_LTM -> generateGoogleLtm(input, samplingArea, sourceBounds, colorMatrix)
+                Mode.QUALCOMM_ADRC ->
+                    generateQualcommAdrc(input, stage3Bounds, sourceBounds, samplingArea, colorMatrix, exposureTexture)
+                Mode.HDR_NET -> generateHdrNet(input, samplingArea, sourceBounds, exposureTexture)
+                Mode.GOOGLE_LTM -> generateGoogleLtm(input, samplingArea, sourceBounds, colorMatrix, exposureTexture)
             }
         } catch (error: RuntimeException) {
             PLog.e(TAG, "${input.mode} DNG ProfileGainTableMap generation failed", error)
@@ -219,16 +226,28 @@ internal class DngPhotonProfileGainTableAlgorithm {
         }
     }
 
+    private fun uploadSavedExposure(shortGain: Float, ratio: Float): Int {
+        val longGain = shortGain * ratio
+        if (!shortGain.isFinite() || shortGain <= 0f || !ratio.isFinite() || ratio < 1f ||
+            !longGain.isFinite() || !savedExposure.ensure(1, 1, GLES30.GL_RGBA32F)
+        ) return 0
+        val buffer = directFloats(4)
+        buffer.put(shortGain).put(ratio).put(longGain).put(0f).position(0)
+        upload(savedExposure.id, 1, 1, GLES30.GL_RGBA, buffer)
+        val error = GLES30.glGetError()
+        if (error == GLES30.GL_NO_ERROR) return savedExposure.id
+        PLog.e(TAG, "Saved exposure upload failed, GL error 0x${error.toString(16)}")
+        return 0
+    }
+
     private fun generateGoogleLtm(
         input: Input,
         area: PhotonPgtmSamplingArea,
         bounds: Rect,
         colorMatrix: FloatArray,
+        savedExposureTexture: Int,
     ): Output? {
-        val overrideTexture = input.hdrNetExposureOverride?.let { (shortGain, ratio) ->
-            googleLtm.exposureOverride(shortGain, ratio)
-        } ?: 0
-        val exposureTexture = if (overrideTexture != 0) overrideTexture else {
+        val exposureTexture = if (savedExposureTexture != 0) savedExposureTexture else {
             val meter = googleExposure ?: RawHdrNetExposureGl(input.context)
                 .also { googleExposure = it }
             val meteringPlan = meteringPlan(input, area, bounds)
@@ -274,8 +293,9 @@ internal class DngPhotonProfileGainTableAlgorithm {
         input: Input,
         samplingArea: PhotonPgtmSamplingArea,
         sourceBounds: Rect,
+        savedExposureTexture: Int,
     ): Output? {
-        val meteringPlan = meteringPlan(input, samplingArea, sourceBounds)
+        val meteringPlan = if (savedExposureTexture != 0) null else meteringPlan(input, samplingArea, sourceBounds)
         val prepared = hdrNet.prepare(
             context = input.context,
             profileTexture = captureInputTexture,
@@ -284,7 +304,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
             profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
             metadata = input.metadata,
             maxHdrRatio = input.hdrNetMaxRatio,
-            exposureOverride = input.hdrNetExposureOverride,
+            savedExposureTexture = savedExposureTexture,
             profileAlphaHasPeak = true,
             boxedSourceWidth = sourceBounds.width(),
             boxedSourceHeight = sourceBounds.height(),
@@ -301,7 +321,8 @@ internal class DngPhotonProfileGainTableAlgorithm {
             PLog.i(
                 TAG,
                 "HDRNET_PGTM physicalShortGain=${plan.sourceToShortGain} " +
-                    "hdrRatio=${plan.hdrRatio} pointsN=${plan.pointCount} GPU aeMetering=$meteringPlan",
+                    "hdrRatio=${plan.hdrRatio} pointsN=${plan.pointCount} GPU " +
+                    "aeMetering=${meteringPlan ?: "saved"}",
             )
             return Output(baked.map, plan.hdrRatio, plan.sourceToShortGain)
         } finally {
@@ -315,27 +336,32 @@ internal class DngPhotonProfileGainTableAlgorithm {
         sourceBounds: Rect,
         samplingArea: PhotonPgtmSamplingArea,
         colorMatrix: FloatArray,
+        savedExposureTexture: Int,
     ): Output? {
         val rendererBaselineGain = DngBaselineExposure.exactGain(input.rendererBaselineExposureEv)
         val sourceBaselineGain = DngBaselineExposure.exactGain(input.metadata.baselineExposure)
-        val meteringPlan = meteringPlan(input, samplingArea, sourceBounds)
-        val exposure = qualcommExposure ?: RawHdrNetExposureGl(input.context, includePortrait = false)
-            .also { qualcommExposure = it }
-        val captureCfaMeter = input.captureCfaMeter
-        val exposureTexture = if (captureCfaMeter != null) {
-            exposure.prepareCaptureCfa(captureCfaMeter, input.metadata, input.hdrNetMaxRatio, meteringPlan)
+        val meteringPlan = if (savedExposureTexture != 0) null else meteringPlan(input, samplingArea, sourceBounds)
+        val exposureTexture = if (meteringPlan == null) {
+            savedExposureTexture
         } else {
-            exposure.prepare(
-                profileTexture = captureInputTexture,
-                width = CAPTURE_INPUT_WIDTH,
-                height = CAPTURE_INPUT_HEIGHT,
-                profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
-                metadata = input.metadata,
-                maxHdrRatio = input.hdrNetMaxRatio,
-                boxedSourceWidth = sourceBounds.width(),
-                boxedSourceHeight = sourceBounds.height(),
-                meteringPlan = meteringPlan,
-            )
+            val exposure = qualcommExposure ?: RawHdrNetExposureGl(input.context, includePortrait = false)
+                .also { qualcommExposure = it }
+            val captureCfaMeter = input.captureCfaMeter
+            if (captureCfaMeter != null) {
+                exposure.prepareCaptureCfa(captureCfaMeter, input.metadata, input.hdrNetMaxRatio, meteringPlan)
+            } else {
+                exposure.prepare(
+                    profileTexture = captureInputTexture,
+                    width = CAPTURE_INPUT_WIDTH,
+                    height = CAPTURE_INPUT_HEIGHT,
+                    profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
+                    metadata = input.metadata,
+                    maxHdrRatio = input.hdrNetMaxRatio,
+                    boxedSourceWidth = sourceBounds.width(),
+                    boxedSourceHeight = sourceBounds.height(),
+                    meteringPlan = meteringPlan,
+                )
+            }
         }
         if (exposureTexture == 0) return null
         val faces = DngQualcommAdrcPgtm.facesInSamplingArea(input.metadata.faceRects, samplingArea)
@@ -367,7 +393,9 @@ internal class DngPhotonProfileGainTableAlgorithm {
         try {
             val map = DngQualcommAdrcPgtm.map(layout, rendererBaselineGain, samplingArea, baked.gains) ?: return null
             val diag = DngQualcommAdrcPgtm.diagnostics(baked.diagnostics) ?: return null
-            recordQualcommReplay(input, stage3Bounds, meteringPlan, colorMatrix, maxLinearIntensity, diag, map)
+            if (meteringPlan != null) {
+                recordQualcommReplay(input, stage3Bounds, meteringPlan, colorMatrix, maxLinearIntensity, diag, map)
+            }
             PLog.i(
                 TAG,
                 "QUALCOMM_ADRC_PGTM shortGain=${diag.shortGain} longGain=${diag.longGain} " +
@@ -377,11 +405,11 @@ internal class DngPhotonProfileGainTableAlgorithm {
                     "drEv=${diag.sceneDynamicRangeEv} logAvg=${diag.weightedLogAvgLuma} " +
                     "p05=${diag.lumaP05} p992=${diag.lumaP992} " +
                     "maxLinear=$maxLinearIntensity pointsN=${map.mapPointsN} " +
-                    "faces=${input.metadata.faceRects.size} aeMetering=$meteringPlan",
+                    "faces=${input.metadata.faceRects.size} aeMetering=${meteringPlan ?: "saved"}",
             )
             input.installProfileGainTableTexture(map, baked.textureId)
             installed = true
-            return Output(map = map)
+            return Output(map, diag.longGain / diag.shortGain, diag.shortGain)
         } finally {
             if (!installed) GLES30.glDeleteTextures(1, intArrayOf(baked.textureId), 0)
         }
@@ -484,6 +512,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
     fun release() {
         hdrNet.release()
         hdrNetExport.release()
+        savedExposure.release()
         googleExposure?.release()
         googleLtm.release()
         qualcommExposure?.release()

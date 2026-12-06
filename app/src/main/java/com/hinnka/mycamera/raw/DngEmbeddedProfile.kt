@@ -19,6 +19,9 @@ internal data class DngEmbeddedProfileEntry(
     val isPhotonHdr: Boolean
         get() = DngEmbeddedProfile.isPhotonHdrProfileName(profileName)
 
+    val isQualcommAdrc: Boolean
+        get() = profileName.trim().equals(DngProfileToneCurve.QUALCOMM_ADRC_PGTM_PROFILE_NAME, ignoreCase = true)
+
     val isGoogleLtm: Boolean
         get() = profileGainTableMap?.mapPointsN == 1 &&
             (hasSceneLinearGoogleLtm || profileName.trim()
@@ -166,6 +169,7 @@ internal object DngEmbeddedProfile {
     fun isPhotonHdrProfileName(profileName: String?): Boolean {
         val name = profileName?.trim() ?: return false
         return name.equals(DngProfileToneCurve.PHOTON_PGTM_PROFILE_NAME, ignoreCase = true) ||
+            name.equals(DngProfileToneCurve.QUALCOMM_ADRC_PGTM_PROFILE_NAME, ignoreCase = true) ||
             name.equals(DngProfileToneCurve.GOOGLE_LTM_PGTM_PROFILE_NAME, ignoreCase = true) ||
             name.equals(DngProfileToneCurve.LEGACY_GOOGLE_LTM_PGTM_PROFILE_NAME, ignoreCase = true)
     }

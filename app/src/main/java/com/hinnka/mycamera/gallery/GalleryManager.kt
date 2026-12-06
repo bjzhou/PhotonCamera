@@ -3179,6 +3179,8 @@ object GalleryManager {
                 dngFile.absolutePath,
                 includeHdrReference = updatedMetadata.manualHdrEffectEnabled && shouldAutoSave,
                 includeHdrSidecar = updatedMetadata.manualHdrEffectEnabled && supportsRawHdrSidecar(updatedMetadata),
+                photonHdrRatio = preparedProfile.hdrRatio,
+                photonSourceToShortGain = preparedProfile.finalShortGain,
                 aspectRatio = aspectRatio,
                 cropRegion = null,
                 rotation = rotation,
@@ -4382,8 +4384,12 @@ object GalleryManager {
             }
 
             val finalStackResult = rawStackResult ?: return@withContext
+            selectedCaptureCfaMeter = selectedCaptureCfaMeter
+                ?.withExposureNormalizationScale(finalStackResult.exposureNormalizationScale)
             DngCaptureDiagnostics.put("merge.mergedFrameCount", finalStackResult.mergedFrameCount)
             DngCaptureDiagnostics.put("merge.outputSize", "${finalStackResult.width}x${finalStackResult.height}")
+            DngCaptureDiagnostics.put("merge.exposureNormalizationScale", finalStackResult.exposureNormalizationScale)
+            DngCaptureDiagnostics.put("merge.baselineExposureEv", finalStackResult.baselineExposureEv)
             DngCaptureDiagnostics.put("merge.tuningSnr", finalStackResult.mgcDenoiseTuningSnr)
             DngCaptureDiagnostics.put("sharpen.tuningSnr", finalStackResult.mgcSharpenTuningSnr)
             DngCaptureDiagnostics.put("capture.aeBaseFrameNumber", selectedCaptureCfaMeter?.frameNumber)
@@ -4705,6 +4711,8 @@ object GalleryManager {
                     dngFile.absolutePath,
                     includeHdrReference = updatedMetadata.manualHdrEffectEnabled && shouldAutoSave,
                     includeHdrSidecar = updatedMetadata.manualHdrEffectEnabled && supportsRawHdrSidecar(updatedMetadata),
+                    photonHdrRatio = dngProfilePreparation.hdrRatio,
+                    photonSourceToShortGain = dngProfilePreparation.finalShortGain,
                     aspectRatio = aspectRatio,
                     cropRegion = updatedMetadata.cropRegion,
                     rotation = rotation,
@@ -5092,6 +5100,8 @@ object GalleryManager {
             dngFile.absolutePath,
             includeHdrReference = updatedMetadata.manualHdrEffectEnabled && shouldAutoSave,
             includeHdrSidecar = updatedMetadata.manualHdrEffectEnabled && supportsRawHdrSidecar(updatedMetadata),
+            photonHdrRatio = RawPhotonHdrMetadata.read(updatedMetadata.customProperties),
+            photonSourceToShortGain = RawPhotonHdrMetadata.readFinalShortGain(updatedMetadata.customProperties),
             aspectRatio = aspectRatio,
             cropRegion = updatedMetadata.cropRegion,
             rotation = rotation,
@@ -6363,6 +6373,8 @@ object GalleryManager {
         val importedAdaptiveToneMapping = when {
             embeddedPhotonProfile?.isGoogleLtm == true ->
                 globalToneMappingParameters.withAdaptiveExposureMode(RawAdaptiveExposureMode.GOOGLE_LTM)
+            embeddedPhotonProfile?.isQualcommAdrc == true ->
+                globalToneMappingParameters.withAdaptiveExposureMode(RawAdaptiveExposureMode.QUALCOMM_ADRC)
             embeddedPhotonProfile != null -> globalToneMappingParameters.withPhotonHdr(true)
             // Keep the camera's local tone map together with its profile curve and exposure.
             // A global ADRC setting would otherwise rebuild the map when the DNG is opened.
@@ -6663,6 +6675,7 @@ object GalleryManager {
         context: Context,
         photoId: String,
         forceRegeneratePhotonPgtm: Boolean = false,
+        refreshLegacyExposure: Boolean = false,
     ): Bitmap? {
         return withContext(Dispatchers.IO) {
             var hdrSidecarTexture: RawHdrSidecarTexture? = null
@@ -6718,6 +6731,7 @@ object GalleryManager {
                     rawRenderingEngine = updatedMetadata?.rawRenderingEngine ?: MediaMetadata().rawRenderingEngine,
                     rawToneMappingParameters = updatedMetadata?.rawToneMappingParameters ?: MediaMetadata().rawToneMappingParameters,
                     forceRegeneratePhotonPgtm = forceRegeneratePhotonPgtm,
+                    refreshLegacyExposure = refreshLegacyExposure,
                     photonHdrRatio = RawPhotonHdrMetadata.read(
                         rawMetadata.customProperties,
                     ),

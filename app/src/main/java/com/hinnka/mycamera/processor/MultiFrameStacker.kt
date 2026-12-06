@@ -99,6 +99,8 @@ data class RawStackResult(
     val inputRowStepSamples: Int? = null,
     val inputColStepSamples: Int? = null,
     val baselineExposureEv: Float? = null,
+    /** Converts reference-frame samples to the stored merge's exposure domain. */
+    val exposureNormalizationScale: Float = 1f,
     val gpuLinearRgbSource: GpuLinearRgbSource? = null,
     val gpuBayerSource: GpuBayerSource? = null,
     /** Reference-frame sensor maxima used by MGC Fast Moments after a LinearRaw merge. */
