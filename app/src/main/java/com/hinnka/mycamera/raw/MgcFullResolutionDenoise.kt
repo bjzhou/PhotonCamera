@@ -13,8 +13,8 @@ import com.hinnka.mycamera.utils.PLog
  * Host bridge for the non-AI MGC 9.6.080 V24 full-resolution denoise chain.
  *
  * Selects the luma/chroma tuning curves and prepares the Q14 noise model for
- * [GlesMgcDenoise]. Spatial uses its propagated noise and strength map. Classic
- * Sabre uses dedicated luma tuning and the variance from MgcSabreMergedNoiseModel.
+ * [GlesMgcDenoise]. Stack denoise combines each merge's noise model with its local variance map.
+ * Classic Sabre uses dedicated luma tuning.
  */
 internal object MgcFullResolutionDenoise {
     private const val TAG = "MgcFullResolutionDenoise"
@@ -26,7 +26,7 @@ internal object MgcFullResolutionDenoise {
 
     /**
      * Merge defaults consume their processor-specific model exactly once before DNG write.
-     * User adjustment deliberately ignores Spatial merge diagnostics. When the caller supplies
+     * User adjustment ignores the merge's variance map. When the caller supplies
      * a measured demosaic model it consumes the propagated spectrum/YUV coefficients and applies
      * LSC through the identity base-strength map; otherwise it retains the identity fallback.
      */
@@ -164,14 +164,13 @@ internal object MgcFullResolutionDenoise {
             PLog.e(TAG, "MGC denoise config rejected missing/malformed $pass correlation spectrum")
             return null
         }
-        val spatialStrengthMap = metadata.mgcSpatialStrengthMap.takeIf { useSpatialModel }
-        if (useSpatialModel && spatialStrengthMap?.let {
-                it.width == (fullWidth + 3) / 4 &&
-                    it.height == (fullHeight + 3) / 4 &&
-                    it.q8.size == it.width * it.height
-            } != true
+        val spatialStrengthMap = metadata.mgcSpatialStrengthMap.takeIf { useSpatialModel || useSabreModel }
+        if ((useSpatialModel && spatialStrengthMap == null) ||
+            (spatialStrengthMap != null &&
+                (spatialStrengthMap.width != (fullWidth + 3) / 4 ||
+                    spatialStrengthMap.height != (fullHeight + 3) / 4))
         ) {
-            PLog.e(TAG, "MGC denoise config rejected Spatial strength map")
+            PLog.e(TAG, "MGC denoise config rejected $pass strength map")
             return null
         }
         val rgbRead: FloatArray

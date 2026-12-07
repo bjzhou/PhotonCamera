@@ -1,7 +1,7 @@
 package com.hinnka.mycamera.raw
 
 /**
- * Process-local Q8 variance multiplier produced by MGC Spatial.
+ * Quarter-resolution, process-local Q8 variance multiplier produced by MGC RAW stacking.
  *
  * It is consumed by the default pre-DNG denoise pass and is deliberately not
  * serialized into DNG metadata.
@@ -48,7 +48,7 @@ class MgcSpatialStrengthMap(
     }
 
     companion object {
-        /** Q8 identity multiplier used by MGC before a Spatial model is available. */
+        /** Q8 identity multiplier for cells with unchanged variance. */
         private const val IDENTITY_Q8 = 256
 
         fun identityForFullResolution(

@@ -6074,10 +6074,7 @@ class RawDemosaicProcessor {
                 "captureFrames=${metadata.frameCount} " +
                 "read=${read.contentToString()} shot=${shot.contentToString()}",
         )
-        return metadata.copy(
-            frameCount = 1,
-            mgcSpatialStrengthMap = null,
-        )
+        return metadata.copy(frameCount = 1)
     }
 
     private fun runStandardBayerVgnDemosaic(

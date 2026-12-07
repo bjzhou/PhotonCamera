@@ -635,10 +635,48 @@ internal object GlesMgcRawSabreShaders {
         precision highp sampler2D;
         uniform sampler2D uRejection;
         uniform float uAccumulatedWeightScale;
+        uniform float uFrameVariance;
+        uniform vec2 uOutputSize;
+        uniform vec2 uResolveOffset;
         layout(location = 0) out float oAccumulatedWeight;
+        layout(location = 1) out vec2 oNoiseMoments;
         void main() {
             vec2 uv = gl_FragCoord.xy / vec2(textureSize(uRejection, 0));
             oAccumulatedWeight = texture(uRejection, uv).r / uAccumulatedWeightScale;
+
+            // Measure the temporal weights used by the merge at the center of each
+            // FinishRaw 4x4 cell, in the same CFA-aligned coordinates as Resolve.
+            vec2 cellStart = floor(gl_FragCoord.xy) * 4.0;
+            vec2 center = 0.5 * (cellStart + min(cellStart + 4.0, uOutputSize));
+            vec2 mergePixel = min(center + uResolveOffset, uOutputSize - 0.5);
+            float w = texture(uRejection, mergePixel / uOutputSize).r;
+            oNoiseMoments = vec2(w, w * w * uFrameVariance);
+        }
+    """.trimIndent()
+
+    val noiseStrength = """
+        #version 300 es
+        precision highp float;
+        precision highp int;
+        uniform highp sampler2D uNoiseMoments;
+        uniform float uReferenceVariance;
+        uniform float uAllFramesVariance;
+        uniform float uFrameCount;
+        layout(location = 0) out uint oStrength;
+
+        void main() {
+            vec2 moments = texelFetch(uNoiseMoments, ivec2(gl_FragCoord.xy), 0).rg;
+            float weight = 1.0 + moments.x;
+            if (weight == uFrameCount) {
+                oStrength = 256u;
+                return;
+            }
+            // Compare weighted temporal variance to the all-frames baseline. The
+            // base frame contributes at weight 1 and is absent from the moments.
+            float relativeWeight = uFrameCount / weight;
+            float varianceRatio = (uReferenceVariance + moments.y) / uAllFramesVariance;
+            oStrength = uint(clamp(round(256.0 * varianceRatio *
+                relativeWeight * relativeWeight), 0.0, 65535.0));
         }
     """.trimIndent()
 

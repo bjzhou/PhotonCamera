@@ -192,7 +192,7 @@ data class RawMetadata(
     val mgcDenoiseReadNoise: FloatArray? = null,
     /** Process-local normalized camera-RGB shot coefficient emitted by the selected MGC merge branch. */
     val mgcDenoiseShotNoise: FloatArray? = null,
-    /** Exact process-local Q8 Spatial variance multiplier; never serialized into DNG. */
+    /** Process-local Q8 spatial variance multiplier from RAW stacking. Never serialized into DNG. */
     val mgcSpatialStrengthMap: MgcSpatialStrengthMap? = null,
     /** Merged output-frame SNR used by MGC FinishRaw to select luma/chroma tuning. */
     val mgcDenoiseTuningSnr: Float? = null,
