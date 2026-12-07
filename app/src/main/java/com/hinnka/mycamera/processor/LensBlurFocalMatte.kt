@@ -12,8 +12,11 @@ import kotlin.math.roundToInt
 
 /** Refines the focal trimap along depth discontinuities using local RGB matting. */
 internal object LensBlurFocalMatte {
-    /** RGBA8 pixels contain sharp alpha, out-of-focus lens depth, boundary weight, and opacity. */
-    data class Result(val width: Int, val height: Int, val pixels: ByteArray)
+    /**
+     * [pixels] holds RGBA8 sharp alpha, out-of-focus lens depth, boundary weight, and opacity.
+     * [guideRgb] holds the original image colors on the same grid for joint upsampling.
+     */
+    data class Result(val width: Int, val height: Int, val pixels: ByteArray, val guideRgb: IntArray)
 
     private const val COARSE_GRID_LONG_EDGE = 320f
     private const val FOCAL_SEED = 1
@@ -191,19 +194,21 @@ internal object LensBlurFocalMatte {
             val greenAxis = foreground.green / foreground.weight - bgGreen
             val blueAxis = foreground.blue / foreground.weight - bgBlue
             val separation = redAxis * redAxis + greenAxis * greenAxis + blueAxis * blueAxis
-            val confidence = unorm8(separation / (separation + COLOR_NOISE))
+            val denominator = separation + COLOR_NOISE
+            val confidence = unorm8(separation / denominator)
             if (confidence == 0.toByte()) continue
             // Solve I = alpha * F + (1 - alpha) * B with the coarse depth prior
             // anchoring the fit when the two local color distributions are alike.
             val projection = (r - bgRed) * redAxis + (g - bgGreen) * greenAxis + (b - bgBlue) * blueAxis
-            val opacity = (projection + COLOR_NOISE * trimap.coarse[p]) / (separation + COLOR_NOISE)
+            val prior = COLOR_NOISE * trimap.coarse[p]
+            val opacity = (projection + prior) / denominator
             val channel = p * 4
             output[channel] = unorm8(opacity)
             output[channel + 1] = unorm8(background.depth / background.weight)
             output[channel + 2] = confidence
             refined = true
         }
-        return if (refined) Result(width, height, output) else null
+        return if (refined) Result(width, height, output, rgb) else null
     }
 
     private class Samples {

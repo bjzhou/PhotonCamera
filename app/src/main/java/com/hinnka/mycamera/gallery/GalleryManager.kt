@@ -814,7 +814,7 @@ object GalleryManager {
         get() = focusPointX?.isFinite() != true || focusPointY?.isFinite() != true
 
     private fun bokehRenderKey(metadata: MediaMetadata): String =
-        previousBokehRenderKey(metadata, includeFocusVersion = true) + "|focal-layer-v1"
+        previousBokehRenderKey(metadata, includeFocusVersion = true) + "|focal-layer-v4"
 
     private fun previousBokehRenderKey(metadata: MediaMetadata, includeFocusVersion: Boolean): String = buildString {
         append(bokehSettingsKey(metadata))
@@ -857,7 +857,9 @@ object GalleryManager {
         val legacyDa3 = committedKey == null && metadata.computationalDepthModel == null
         val legacyDepthPro2 = metadata.bokehDepthModel == DepthModel.APPLE_DEPTH_PRO_2 &&
             committedKey == bokehSettingsKey(metadata)
-        val legacyFocus = committedKey == previousBokehRenderKey(metadata, includeFocusVersion = true) ||
+        val priorFocusKey = previousBokehRenderKey(metadata, includeFocusVersion = true)
+        val legacyFocus = committedKey == priorFocusKey || committedKey == "$priorFocusKey|focal-layer-v1" ||
+            committedKey == "$priorFocusKey|focal-layer-v2" || committedKey == "$priorFocusKey|focal-layer-v3" ||
             (metadata.usesAutomaticBokehFocus && committedKey == previousBokehRenderKey(metadata, includeFocusVersion = false))
         return committed.takeIf { legacyDa3 || legacyDepthPro2 || legacyFocus }
     }

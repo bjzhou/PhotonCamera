@@ -84,6 +84,8 @@ class OglBokehProcessor {
         val detail: MatteTexture?,
     )
 
+    private data class FocalLayerTextures(val coverage: Int, val guideGrid: Int?, val rgbEncoding: Int)
+
     private data class DomainTargets(
         val domain: LensBlurSplatDomain,
         val width: Int,
@@ -165,7 +167,8 @@ class OglBokehProcessor {
         try {
             val focus = resolveFocus(lowResDepthMap, focusX, focusY, automaticSubject, portrait)
             val halfFloatOutput = originalImage.config == Bitmap.Config.RGBA_F16
-            val linearInput = originalImage.colorSpace?.id ==
+            val colorSpace = originalImage.colorSpace
+            val linearInput = colorSpace?.id ==
                 ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB).id
             val width = originalImage.width
             val height = originalImage.height
@@ -228,9 +231,20 @@ class OglBokehProcessor {
                 }
                 PLog.d(TAG, "Lens blur focal range: $focalRange")
                 val depthSubmittedAtMs = SystemClock.elapsedRealtime()
-                val focalLayerTex = if (portraitTexture == null) {
+                val focalLayer = if (portraitTexture == null) {
                     LensBlurFocalMatte.estimate(originalImage, lowResDepthMap, focalRange)
-                        ?.let(::createFocalLayerTexture)
+                        ?.let { layer ->
+                            val rgbEncoding = when {
+                                colorSpace == null || colorSpace.isSrgb -> 1
+                                linearInput || colorSpace.id == ColorSpace.get(ColorSpace.Named.LINEAR_SRGB).id -> 2
+                                else -> 0
+                            }
+                            FocalLayerTextures(
+                                createFocalLayerTexture(layer),
+                                if (rgbEncoding == 0) null else createFocalGuideGridTexture(layer),
+                                rgbEncoding,
+                            )
+                        }
                 } else null
                 val matteFinishedAtMs = SystemClock.elapsedRealtime()
 
@@ -247,7 +261,7 @@ class OglBokehProcessor {
                     val refinedDepth = renderRefinedDepth(guidedDepthTex, domainWidth, domainHeight, domain.level)
                     val cocTexture = renderCoc(
                         framebuffer, refinedDepth, domain, domainWidth, domainHeight, focalRange, params, layout,
-                        portraitTexture, focalLayerTex, width, height,
+                        portraitTexture, focalLayer, inputTex, width, height,
                     )
                     release(refinedDepth)
                     DomainTargets(
@@ -264,7 +278,10 @@ class OglBokehProcessor {
                     release(it.base.texture)
                     it.detail?.let { detail -> release(detail.texture) }
                 }
-                focalLayerTex?.let(::release)
+                focalLayer?.let {
+                    release(it.coverage)
+                    it.guideGrid?.let(::release)
+                }
 
                 val bandRows = buildBandCoverage(targets, layout)
                 val activeMask = bandRows.fold(0) { mask, rows -> rows.fold(mask, Int::or) }
@@ -277,7 +294,7 @@ class OglBokehProcessor {
                 renderStrips(
                     targets, layout, params, nearBands, farBands, bandRows, inputTex, guideTex, highlightScale,
                     width, height, outputTex, outputFormat, linearInput, tangentialSwirl,
-                    hasSharpLayer = portraitTexture != null || focalLayerTex != null,
+                    hasSharpLayer = portraitTexture != null || focalLayer != null,
                 )
                 val stripsSubmittedAtMs = SystemClock.elapsedRealtime()
                 release(guideTex)
@@ -629,7 +646,8 @@ class OglBokehProcessor {
         params: LensBlurParams,
         layout: LensBlurLayout,
         portrait: PortraitTexture?,
-        focalLayerTex: Int?,
+        focalLayer: FocalLayerTextures?,
+        inputTex: Int,
         originalWidth: Int,
         originalHeight: Int,
     ): Int {
@@ -640,8 +658,11 @@ class OglBokehProcessor {
         useProgram(cocProgramId)
         bindSampler(cocProgramId, "uDepthTexture", 0, refinedDepthTex)
         bindPortraitDepth(cocProgramId, refinedDepthTex, portrait)
-        bindSampler(cocProgramId, "uFocalLayer", 3, focalLayerTex ?: refinedDepthTex)
-        uniform1i(cocProgramId, "uHasFocalLayer", if (focalLayerTex == null) 0 else 1)
+        bindSampler(cocProgramId, "uFocalLayer", 3, focalLayer?.coverage ?: refinedDepthTex)
+        bindSampler(cocProgramId, "uFocalGuideGrid", 4, focalLayer?.guideGrid ?: refinedDepthTex)
+        bindSampler(cocProgramId, "uFocalColorGuide", 5, inputTex)
+        uniform1i(cocProgramId, "uHasFocalLayer", if (focalLayer == null) 0 else 1)
+        uniform1i(cocProgramId, "uFocalRgbEncoding", focalLayer?.rgbEncoding ?: 0)
         setCocUniforms(cocProgramId, focalRange, params)
         uniform1f(cocProgramId, "uSpreadCap", SPREAD_CAP_PIXELS / layout.maxRadiusFull)
         uniform1f(cocProgramId, "uMaxRadius", layout.maxRadiusFull)
@@ -1335,6 +1356,31 @@ class OglBokehProcessor {
                 GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buffer,
             )
             requireNoGlError("lens blur focal matte upload")
+            return texture
+        } finally {
+            LargeDirectBuffer.free(buffer)
+        }
+    }
+
+    private fun createFocalGuideGridTexture(layer: LensBlurFocalMatte.Result): Int {
+        val texture = track(createStorageTexture(layer.width, layer.height, GLES30.GL_RGBA8))
+        val buffer = LargeDirectBuffer.allocate(layer.guideRgb.size.toLong() * 4, "OGL focal guide grid upload")
+            ?: error("Unable to allocate focal guide grid upload buffer")
+        try {
+            for (color in layer.guideRgb) {
+                buffer.put((color ushr 16).toByte())
+                buffer.put((color ushr 8).toByte())
+                buffer.put(color.toByte())
+                buffer.put(0xff.toByte())
+            }
+            buffer.flip()
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, 0, 0, layer.width, layer.height,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buffer,
+            )
+            requireNoGlError("lens blur focal guide grid upload")
             return texture
         } finally {
             LargeDirectBuffer.free(buffer)

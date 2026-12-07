@@ -16,7 +16,7 @@
 | 模型或路径 | 处理的数据 |
 | --- | --- |
 | Lightroom 焦点蒙版精修 | 接收 RGB 和任意焦平面的 trimap。Trimap 的 0.5 表示待精修的未知区域，输出 alpha 供分层深度链使用。 |
-| App 通用焦区精修 | 使用同一类输入约束。在模型深度网格上，按局部焦内与焦外颜色拟合 RGB 混色方程，输出软 alpha 和对应的焦外深度供合成。Adobe 的分层路径使用深度学习抠图。 |
+| App 通用焦区精修 | 在模型深度网格上按局部焦内与焦外颜色拟合 RGB 混色方程。未知边缘用原图 RGB 引导的 3×3 联合双边上采样生成原图尺寸的 alpha，焦外深度和边界权重沿用双线性采样。Adobe 的分层路径使用深度学习抠图。 |
 | Portrait matte | 接收 `[1,1024,768,3]` 的 FP32 sRGB 和 `[1,1024,768,1]` 的粗 alpha，使用 `Identity_1` 的 `[1,1024,768,1]` 精修输出。已摆正的静态照片等比缩放到输入左上角，未使用的 RGB 和引导区域填 0，推理后从同一矩形取回有效蒙版。 [SharedPortraitMatteEstimator.kt](../app/src/main/java/com/hinnka/mycamera/ml/SharedPortraitMatteEstimator.kt) · [portrait_matte.tflite](../app/src/main/assets/portrait_matte/portrait_matte.tflite) |
 
 应用使用 BlazeFace 检出的人脸位置构造 Vakunov 引导。Vakunov 接收 `256×256` 四通道张量，包括 RGB 和脸部热图，并向精修模型提供软蒙版。有脸部定位时，语义引导失败后使用深度图生成的粗蒙版。图像有效区域内存在 `alpha ≥ 0.5` 作为蒙版检出条件。通过验收的精修 alpha 量化为 8 位，并用线性插值映射到原图。 [PortraitSegmentationEstimator.kt](../app/src/main/java/com/hinnka/mycamera/ml/PortraitSegmentationEstimator.kt)
