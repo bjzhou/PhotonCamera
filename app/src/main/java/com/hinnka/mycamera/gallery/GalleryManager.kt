@@ -6419,6 +6419,7 @@ object GalleryManager {
         photoId: String? = null,
         videoUri: Uri? = null,
         deferRawPreview: Boolean = false,
+        bokehStyle: BokehStyle = BokehStyle.NATURAL,
     ): String? {
         return withContext(Dispatchers.IO) {
             try {
@@ -6428,6 +6429,7 @@ object GalleryManager {
                 val metadata = MediaMetadata.fromUri(context, uri).copy(
                     lutId = lutId,
                     computationalAperture = computationalAperture,
+                    computationalBokehStyle = bokehStyle.persistedName,
                     sourceUri = uri.toString()
                 )
                 if (mimeType == "application/octet-stream" && !isRaw && metadata.mimeType?.startsWith("image/") != true) {

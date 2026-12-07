@@ -489,7 +489,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     // Computational Bokeh editing state
     var editComputationalAperture = MutableStateFlow<Float?>(null)
         private set
-    var editBokehStyle = MutableStateFlow(BokehStyle.DEFAULT)
+    var editBokehStyle = MutableStateFlow(userPreferencesRepository.current.defaultBokehStyle)
         private set
     var editDepthModel = MutableStateFlow(DepthModel.DEPTH_ANYTHING_V3)
         private set
@@ -543,7 +543,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setBokehStyle(value: BokehStyle) {
-        if (isSavingEditMetadata || editBokehStyle.value == value || !requireEditPurchase()) return
+        if (isSavingEditMetadata || !requireEditPurchase()) return
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            userPreferencesRepository.update { defaultBokehStyle = value }
+        }
+        if (editBokehStyle.value == value) return
         editBokehStyle.value = value
         updateBokehPhoto()
     }
@@ -2223,6 +2227,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         } else {
             0f
         }
+        val preferredBokehStyle = userPreferencesRepository.current.defaultBokehStyle
         // 从当前元数据恢复编辑状态
         currentMediaMetadata?.let { metadata ->
             editFrameId.value = metadata.frameId
@@ -2267,9 +2272,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 editRawCfaCorrectionMode.value = metadata.rawCfaCorrectionMode ?: RawCfaCorrection.MODE_DEFAULT
                 editRawDROMode.value = RawProcessingPreferences.DROMode.fromPersistedName(metadata.droMode).name
                 editComputationalAperture.value = metadata.computationalAperture
-                editBokehStyle.value = BokehStyle.fromPersistedName(
-                    metadata.computationalBokehStyle
-                )
+                editBokehStyle.value = if ((metadata.computationalAperture ?: 0f) > 0f) {
+                    BokehStyle.fromPersistedName(metadata.computationalBokehStyle)
+                } else {
+                    preferredBokehStyle
+                }
                 editDepthModel.value = metadata.bokehDepthModel
                 editFocusPointX.value = metadata.focusPointX
                 editFocusPointY.value = metadata.focusPointY
@@ -2310,7 +2317,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 editStraightenDegrees.value = 0f
                 editMirrorHorizontal.value = false
                 editComputationalAperture.value = null
-                editBokehStyle.value = BokehStyle.DEFAULT
+                editBokehStyle.value = preferredBokehStyle
                 editDepthModel.value = DepthModel.DEPTH_ANYTHING_V3
                 editFocusPointX.value = null
                 editFocusPointY.value = null

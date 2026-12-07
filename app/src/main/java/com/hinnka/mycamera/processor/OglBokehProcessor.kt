@@ -157,7 +157,7 @@ class OglBokehProcessor {
         focusX: Float?,
         focusY: Float?,
         aperture: Float,
-        bokehStyle: BokehStyle = BokehStyle.DEFAULT,
+        bokehStyle: BokehStyle = BokehStyle.NATURAL,
         automaticSubject: DepthBokehSubject.Range? = null,
         portrait: PortraitBokehDepth.Result? = null,
     ): Bitmap? {

@@ -590,7 +590,8 @@ class PhantomService(val context: Context) : LifecycleOwner, SavedStateRegistryO
         }
         val saveAsNew = userPreferencesRepository.latest().phantomSaveAsNew
         val phantomFrameId = preferences?.phantomFrameId
-        val computationalAperture = userPreferencesRepository.latest().defaultVirtualAperture.takeIf { it > 0f }
+        val bokehPreferences = userPreferencesRepository.latest()
+        val computationalAperture = bokehPreferences.defaultVirtualAperture.takeIf { it > 0f }
         val existingPhotoId = if (processingInfo?.uri == uri) processingInfo?.photoId else null
         val isRawSource = isRawMedia(name, mimeType)
         val photoId =
@@ -599,7 +600,8 @@ class PhantomService(val context: Context) : LifecycleOwner, SavedStateRegistryO
                 uri,
                 lutId,
                 computationalAperture,
-                existingPhotoId
+                existingPhotoId,
+                bokehStyle = bokehPreferences.defaultBokehStyle,
             ) ?: run {
                 return@withContext
             }

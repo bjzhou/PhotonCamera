@@ -29,6 +29,7 @@ import com.hinnka.mycamera.model.AppAppearance
 import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.LutSelectorMode
+import com.hinnka.mycamera.processor.BokehStyle
 import com.hinnka.mycamera.processor.MgcRawMaxMode
 import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.raw.CanonPictureStyle
@@ -203,6 +204,11 @@ class UserPreferences internal constructor(
     var saveLocation by bool("save_location", false)
     var phantomSaveAsNew by bool("phantom_save_as_new", false)
     var defaultVirtualAperture by float("default_virtual_aperture", 0f)  // 默认虚化光圈，0表示关闭
+    var defaultBokehStyle by KeyField(
+        stringPreferencesKey("default_bokeh_style"), BokehStyle.NATURAL,
+        decode = { BokehStyle.fromPersistedName(it) },
+        encode = { it.persistedName },
+    )
     var useHdrScreenMode by bool("use_hdr_screen_mode", true)
     var deleteExported by bool("delete_exported", true)
     var showAestheticScores by bool("show_aesthetic_scores", false)

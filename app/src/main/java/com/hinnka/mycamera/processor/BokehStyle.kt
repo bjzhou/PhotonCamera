@@ -10,6 +10,6 @@ enum class BokehStyle(
     companion object {
         fun fromPersistedName(value: String?): BokehStyle =
             entries.firstOrNull { it.persistedName.equals(value, ignoreCase = true) }
-                ?: DEFAULT
+                ?: NATURAL
     }
 }

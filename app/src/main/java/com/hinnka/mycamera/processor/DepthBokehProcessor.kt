@@ -46,7 +46,7 @@ class DepthBokehProcessor(context: Context) {
         focusX: Float?,
         focusY: Float?,
         aperture: Float,
-        bokehStyle: BokehStyle = BokehStyle.DEFAULT,
+        bokehStyle: BokehStyle = BokehStyle.NATURAL,
         depthModel: DepthModel = DepthModel.DEPTH_ANYTHING_V3,
     ): Bitmap = mutex.withLock {
         if (!aperture.isFinite() || aperture > 16.0f || aperture <= 0f) {

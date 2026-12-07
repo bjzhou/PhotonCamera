@@ -12,6 +12,7 @@ import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.lut.BaselineColorCorrectionTarget
 import com.hinnka.mycamera.ml.DepthModel
 import com.hinnka.mycamera.model.ColorRecipeParams
+import com.hinnka.mycamera.processor.BokehStyle
 import com.hinnka.mycamera.hdr.HdrGainmapStrength
 import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.raw.RawMetadata
@@ -117,7 +118,7 @@ data class MediaMetadata(
     val exportedUris: List<String> = emptyList(),
     // 计算摄影光圈与焦点
     val computationalAperture: Float? = null,
-    val computationalBokehStyle: String = "DEFAULT",
+    val computationalBokehStyle: String = BokehStyle.NATURAL.persistedName,
     val computationalDepthModel: String? = null,
     val focusPointX: Float? = null,
     val focusPointY: Float? = null,
@@ -500,7 +501,7 @@ data class MediaMetadata(
                         .toFloat(),
                     computationalBokehStyle = obj.optString(
                         "computationalBokehStyle",
-                        "DEFAULT",
+                        BokehStyle.DEFAULT.persistedName,
                     ),
                     computationalDepthModel = obj.optString("computationalDepthModel").takeUnless {
                         obj.isNull("computationalDepthModel")
