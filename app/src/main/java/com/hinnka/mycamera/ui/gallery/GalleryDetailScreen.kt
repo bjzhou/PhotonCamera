@@ -45,6 +45,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -1907,6 +1909,7 @@ private fun GalleryDetailImage(
     }
     val zoom = rememberZoomableState(zoomSpec, autoApplyTransformations = false)
     val isZoomed by remember(zoom) { derivedStateOf { zoom.relativeImageZoom() > 1.01f } }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var touchInProgress by remember { mutableStateOf(false) }
     val doubleTap = remember(zoom, photoLongEdge) {
         DoubleClickToZoomListener { state, centroid ->
@@ -1923,6 +1926,38 @@ private fun GalleryDetailImage(
 
     LaunchedEffect(isActive, isZoomed) {
         if (isActive) onZoomChange(isZoomed)
+    }
+
+    LaunchedEffect(isActive, zoom, displayPhoto.id) {
+        if (!isActive) return@LaunchedEffect
+        snapshotFlow {
+            val transformation = zoom.contentTransformation
+            val vp = viewportSize
+            if (transformation.isSpecified && vp.width > 0 && vp.height > 0) {
+                val userZoom = transformation.scaleMetadata.userZoom
+                val bounds = zoom.detailImageBounds()
+                if (userZoom > 1.01f && bounds.width > 1f && bounds.height > 1f) {
+                    val fx = ((vp.width * 0.5f - bounds.left) / bounds.width).coerceIn(0f, 1f)
+                    val fy = ((vp.height * 0.5f - bounds.top) / bounds.height).coerceIn(0f, 1f)
+                    Triple(userZoom, fx, fy)
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        }.collect { snapshot ->
+            if (snapshot != null) {
+                viewModel.updateDetailZoomSnapshot(
+                    photoId = displayPhoto.id,
+                    userZoom = snapshot.first,
+                    focusNormalizedX = snapshot.second,
+                    focusNormalizedY = snapshot.third,
+                )
+            } else {
+                viewModel.clearDetailZoomSnapshot(displayPhoto.id)
+            }
+        }
     }
 
     val previewRequest = remember(displayPhoto.id, displayPhoto.uri, metadata, showOrigin, refreshKey, isSettledActive) {
@@ -1984,7 +2019,11 @@ private fun GalleryDetailImage(
                 zoom = zoom,
                 description = displayPhoto.displayName,
                 onDoubleClick = doubleTap,
-                modifier = Modifier.fillMaxSize().autoRotate(matchParentSize = true).pointerInput(Unit) {
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { viewportSize = it }
+                    .autoRotate(matchParentSize = true)
+                    .pointerInput(Unit) {
                     try {
                         awaitPointerEventScope {
                             while (true) {

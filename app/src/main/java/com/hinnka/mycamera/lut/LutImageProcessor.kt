@@ -3,6 +3,7 @@ package com.hinnka.mycamera.lut
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
+import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -11,6 +12,7 @@ import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.opengl.GLES31
 import androidx.core.graphics.createBitmap
+import com.hinnka.mycamera.gallery.PostEditGeometry
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.processor.DenoiseStrength
@@ -32,10 +34,31 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.ShortBuffer
 import java.util.concurrent.Executors
+import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.math.sqrt
+
+data class LivePreviewGeometry(
+    val rotationDegrees: Int = 0,
+    val straightenDegrees: Float = 0f,
+    val mirrorHorizontal: Boolean = false,
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
+    val viewportLeft: Float = Float.NaN,
+    val viewportTop: Float = Float.NaN,
+    val viewportRight: Float = Float.NaN,
+    val viewportBottom: Float = Float.NaN,
+)
+
+private data class RenderedTextureTarget(
+    val textureId: Int,
+    val framebufferId: Int,
+)
 
 data class LutStackRenderResult(
     val bitmap: Bitmap,
@@ -67,12 +90,30 @@ class LutImageProcessor(context: Context? = null) {
     }.asCoroutineDispatcher()
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglConfig: EGLConfig? = null
+    private var supportsWindowSurface = false
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
 
     private var shaderProgram = 0
     private var imageTextureId = 0
     private var lutTextureId = 0
+    private var uploadedLutConfig: LutConfig? = null
+
+    // 编辑页 GPU 实时直出预览专用资源（与离屏导出/缩略图隔离，避免互相覆盖）
+    private var liveWindowSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var liveSurfaceTexture: SurfaceTexture? = null
+    private var liveSourceTextureId = 0
+    private var liveSourceWidth = 0
+    private var liveSourceHeight = 0
+    private var liveSourceColorSpace: ColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+    private var liveSourceKey: String? = null
+    private var liveBaselineTextureId = 0
+    private var liveBaselineFboId = 0
+    private var liveBaselineWidth = 0
+    private var liveBaselineHeight = 0
+    private var liveBaselineCacheKey: Triple<String?, LutConfig?, ColorRecipeParams?>? = null
+    private var liveBlitProgram = 0
     private val basicToneTextures = BasicToneGlTextures()
     private val logInput = LogInputGl()
     private val previewEngine = RawEnginePreviewGl()
@@ -253,8 +294,17 @@ class LutImageProcessor(context: Context? = null) {
             val supportsLowPriorityContext =
                 eglExtensions.split(' ').contains("EGL_IMG_context_priority")
 
-            // 配置属性
-            val configAttribs = intArrayOf(
+            // 优先选择同时支持 Window + PBuffer 的配置，以支撑编辑页零回读 GPU 直出
+            val dualConfigAttribs = intArrayOf(
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT or EGL14.EGL_WINDOW_BIT,
+                EGL14.EGL_NONE
+            )
+            val pbufferConfigAttribs = intArrayOf(
                 EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
                 EGL14.EGL_RED_SIZE, 8,
                 EGL14.EGL_GREEN_SIZE, 8,
@@ -266,12 +316,21 @@ class LutImageProcessor(context: Context? = null) {
 
             val configs = arrayOfNulls<EGLConfig>(1)
             val numConfigs = IntArray(1)
-            if (!EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0)) {
+            if (EGL14.eglChooseConfig(eglDisplay, dualConfigAttribs, 0, configs, 0, 1, numConfigs, 0) &&
+                numConfigs[0] > 0 && configs[0] != null
+            ) {
+                supportsWindowSurface = true
+            } else if (EGL14.eglChooseConfig(eglDisplay, pbufferConfigAttribs, 0, configs, 0, 1, numConfigs, 0) &&
+                numConfigs[0] > 0 && configs[0] != null
+            ) {
+                supportsWindowSurface = false
+            } else {
                 PLog.e(TAG, "Unable to choose EGL config")
                 return false
             }
 
             val config = configs[0] ?: return false
+            eglConfig = config
 
             // 创建 EGL Context
             val normalContextAttribs = intArrayOf(
@@ -1043,6 +1102,501 @@ class LutImageProcessor(context: Context? = null) {
     }
 
     /**
+     * 释放当前编辑页实时预览占用的 EGLWindowSurface（TextureView 销毁时调用）
+     */
+    suspend fun detachLivePreviewSurface(surfaceTexture: SurfaceTexture? = null) {
+        if (isReleased) return
+        withContext(glDispatcher) {
+            if (!isInitialized) return@withContext
+            if (surfaceTexture != null && liveSurfaceTexture !== surfaceTexture) return@withContext
+            releaseLiveWindowSurface()
+        }
+    }
+
+    /**
+     * 释放编辑页实时预览缓存的源纹理与基准层显存纹理（退出编辑页时调用）
+     */
+    suspend fun releaseLivePreviewResources() {
+        if (isReleased) return
+        withContext(glDispatcher) {
+            if (!isInitialized) return@withContext
+            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+            releaseLiveWindowSurface()
+            releaseLivePreviewTextures()
+        }
+    }
+
+    /**
+     * 将编辑底图上传到常驻 GPU 纹理；相同 [sourceKey] 直接命中显存，零重复上传。
+     */
+    suspend fun uploadLivePreviewSource(
+        sourceKey: String,
+        bitmap: Bitmap,
+    ): Boolean {
+        if (isReleased || bitmap.isRecycled) return false
+        return withContext(glDispatcher) {
+            if (!isInitialized && !initialize()) return@withContext false
+            if (!supportsWindowSurface) return@withContext false
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                return@withContext false
+            }
+            if (liveSourceTextureId != 0 &&
+                liveSourceKey == sourceKey &&
+                liveSourceWidth == bitmap.width &&
+                liveSourceHeight == bitmap.height
+            ) {
+                return@withContext true
+            }
+            if (liveSourceTextureId == 0) {
+                val ids = IntArray(1)
+                GLES30.glGenTextures(1, ids, 0)
+                liveSourceTextureId = ids[0]
+            }
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            uploadBitmapTexture(liveSourceTextureId, bitmap)
+            liveSourceWidth = bitmap.width
+            liveSourceHeight = bitmap.height
+            liveSourceColorSpace = bitmap.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB)
+            liveSourceKey = sourceKey
+            liveBaselineCacheKey = null
+            true
+        }
+    }
+
+    /**
+     * 编辑页 60fps GPU 实时直出渲染：
+     * - 零磁盘解码、零源图重传、零 3D LUT 重传、零 glReadPixels
+     * - 直接通过 EGLWindowSurface + eglSwapBuffers 上屏到 TextureView
+     */
+    suspend fun renderLivePreviewToSurface(
+        surfaceTexture: SurfaceTexture,
+        surfaceWidth: Int,
+        surfaceHeight: Int,
+        sourceKey: String,
+        baselineLayer: LutRenderLayer?,
+        creativeLayer: LutRenderLayer?,
+        geometry: LivePreviewGeometry,
+        showOrigin: Boolean = false,
+    ): Boolean {
+        if (isReleased || surfaceWidth <= 0 || surfaceHeight <= 0) return false
+        return withContext(glDispatcher) {
+            currentCoroutineContext().ensureActive()
+            if (!isInitialized && !initialize()) return@withContext false
+            if (!supportsWindowSurface) return@withContext false
+            if (liveSourceTextureId == 0 || liveSourceKey != sourceKey || liveSourceWidth <= 0 || liveSourceHeight <= 0) {
+                return@withContext false
+            }
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                return@withContext false
+            }
+            if (!ensureLiveWindowSurface(surfaceTexture)) return@withContext false
+            if (!ensureLiveBlitProgram()) return@withContext false
+
+            val srcW = liveSourceWidth
+            val srcH = liveSourceHeight
+            val colorSpace = liveSourceColorSpace
+
+            val finalTextureId = if (showOrigin) {
+                liveSourceTextureId
+            } else {
+                renderLiveLutStackToTexture(
+                    srcW = srcW,
+                    srcH = srcH,
+                    colorSpace = colorSpace,
+                    baselineLayer = baselineLayer,
+                    creativeLayer = creativeLayer,
+                )
+            }
+
+            val windowMadeCurrent = EGL14.eglMakeCurrent(
+                eglDisplay,
+                liveWindowSurface,
+                liveWindowSurface,
+                eglContext
+            )
+            if (!windowMadeCurrent) {
+                PLog.w(TAG, "Failed to bind live preview window surface: ${EGL14.eglGetError()}")
+                releaseLiveWindowSurface()
+                EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+                return@withContext false
+            }
+
+            try {
+                blitTextureToWindowSurface(
+                    textureId = finalTextureId,
+                    srcWidth = srcW,
+                    srcHeight = srcH,
+                    surfaceWidth = surfaceWidth,
+                    surfaceHeight = surfaceHeight,
+                    geometry = geometry,
+                )
+                val swapped = EGL14.eglSwapBuffers(eglDisplay, liveWindowSurface)
+                if (!swapped) {
+                    PLog.w(TAG, "Live preview eglSwapBuffers failed: ${EGL14.eglGetError()}")
+                    releaseLiveWindowSurface()
+                    return@withContext false
+                }
+                true
+            } finally {
+                EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+            }
+        }
+    }
+
+    private fun renderLiveLutStackToTexture(
+        srcW: Int,
+        srcH: Int,
+        colorSpace: ColorSpace,
+        baselineLayer: LutRenderLayer?,
+        creativeLayer: LutRenderLayer?,
+    ): Int {
+        val hasBaseline = baselineLayer != null &&
+            (baselineLayer.lutConfig != null || (baselineLayer.colorRecipeParams != null && !baselineLayer.colorRecipeParams.isDefault()))
+        val hasCreative = creativeLayer != null &&
+            (creativeLayer.lutConfig != null || (creativeLayer.colorRecipeParams != null && !creativeLayer.colorRecipeParams.isDefault()))
+
+        if (!hasBaseline && !hasCreative) {
+            return liveSourceTextureId
+        }
+
+        setupFramebuffer(srcW, srcH, forDetailTiles = false)
+
+        if (hasBaseline && hasCreative) {
+            val baseKey = Triple(liveSourceKey, baselineLayer.lutConfig, baselineLayer.colorRecipeParams)
+            if (liveBaselineTextureId == 0 ||
+                liveBaselineWidth != srcW ||
+                liveBaselineHeight != srcH ||
+                liveBaselineCacheKey != baseKey
+            ) {
+                val baseOut = renderLayerToTexture(
+                    inputTexId = liveSourceTextureId,
+                    width = srcW,
+                    height = srcH,
+                    colorSpace = colorSpace,
+                    layer = baselineLayer,
+                )
+                ensureLiveBaselineTarget(srcW, srcH)
+                GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, baseOut.framebufferId)
+                GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, liveBaselineFboId)
+                GLES30.glBlitFramebuffer(
+                    0, 0, srcW, srcH,
+                    0, 0, srcW, srcH,
+                    GLES30.GL_COLOR_BUFFER_BIT,
+                    GLES30.GL_NEAREST,
+                )
+                GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
+                GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
+                liveBaselineCacheKey = baseKey
+            }
+            return renderLayerToTexture(
+                inputTexId = liveBaselineTextureId,
+                width = srcW,
+                height = srcH,
+                colorSpace = colorSpace,
+                layer = creativeLayer,
+            ).textureId
+        }
+
+        val activeLayer = if (hasBaseline) baselineLayer else creativeLayer!!
+        return renderLayerToTexture(
+            inputTexId = liveSourceTextureId,
+            width = srcW,
+            height = srcH,
+            colorSpace = colorSpace,
+            layer = activeLayer,
+        ).textureId
+    }
+
+    private fun renderLayerToTexture(
+        inputTexId: Int,
+        width: Int,
+        height: Int,
+        colorSpace: ColorSpace,
+        layer: LutRenderLayer,
+    ): RenderedTextureTarget {
+        val lutConfig = layer.lutConfig
+        val recipe = layer.colorRecipeParams
+        if (lutConfig != null) {
+            uploadLutTexture(lutConfig)
+        }
+        val softLight = recipe?.softLight ?: 0f
+        if (softLight > 0f) {
+            renderSoftLightBlur(inputTexId, width, height, forDetailTiles = false)
+        }
+        val sharpening = recipe?.sharpness?.coerceIn(-1f, 1f) ?: 0f
+        return performRenderToTexture(
+            width = width,
+            height = height,
+            inputTextureId = inputTexId,
+            inputColorSpace = colorSpace,
+            lutConfig = lutConfig,
+            colorRecipeParams = recipe,
+            sharpening = sharpening,
+            lutMaskType = 0,
+            toneBaseOnly = false,
+            forDetailTiles = false,
+        )
+    }
+
+    private fun ensureLiveWindowSurface(surfaceTexture: SurfaceTexture): Boolean {
+        if (liveWindowSurface != EGL14.EGL_NO_SURFACE && liveSurfaceTexture === surfaceTexture) {
+            return true
+        }
+        releaseLiveWindowSurface()
+        val config = eglConfig ?: return false
+        val surface = EGL14.eglCreateWindowSurface(
+            eglDisplay,
+            config,
+            surfaceTexture,
+            intArrayOf(EGL14.EGL_NONE),
+            0,
+        )
+        if (surface == EGL14.EGL_NO_SURFACE) {
+            PLog.e(TAG, "Unable to create live preview EGLWindowSurface: ${EGL14.eglGetError()}")
+            return false
+        }
+        liveWindowSurface = surface
+        liveSurfaceTexture = surfaceTexture
+        return true
+    }
+
+    private fun ensureLiveBaselineTarget(width: Int, height: Int) {
+        if (liveBaselineTextureId != 0 &&
+            liveBaselineFboId != 0 &&
+            liveBaselineWidth == width &&
+            liveBaselineHeight == height
+        ) {
+            return
+        }
+        releaseLiveBaselineTarget()
+        val texIds = IntArray(1)
+        val fboIds = IntArray(1)
+        GLES30.glGenTextures(1, texIds, 0)
+        GLES30.glGenFramebuffers(1, fboIds, 0)
+        liveBaselineTextureId = texIds[0]
+        liveBaselineFboId = fboIds[0]
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, liveBaselineTextureId)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, width, height, 0,
+            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
+        )
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, liveBaselineFboId)
+        GLES30.glFramebufferTexture2D(
+            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+            GLES30.GL_TEXTURE_2D, liveBaselineTextureId, 0
+        )
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        liveBaselineWidth = width
+        liveBaselineHeight = height
+    }
+
+    private fun ensureLiveBlitProgram(): Boolean {
+        if (liveBlitProgram != 0) return true
+        val vs = """#version 300 es
+in vec4 aPosition;
+uniform vec2 uQuadCenter;
+uniform vec2 uQuadHalf;
+out vec2 vOutUv;
+void main() {
+    gl_Position = vec4(uQuadCenter + aPosition.xy * uQuadHalf, 0.0, 1.0);
+    vOutUv = vec2((aPosition.x + 1.0) * 0.5, (1.0 - aPosition.y) * 0.5);
+}
+"""
+        val fs = """#version 300 es
+precision highp float;
+precision highp int;
+in vec2 vOutUv;
+out vec4 fragColor;
+uniform highp sampler2D uTexture;
+uniform vec2 uCropOrigin;
+uniform vec2 uCropSize;
+uniform vec2 uExpSize;
+uniform vec2 uSrcSize;
+uniform vec2 uStraightenCosSin;
+uniform float uMirrorX;
+uniform int uRotStep;
+void main() {
+    vec2 expCoord = (uCropOrigin + vOutUv * uCropSize - 0.5) * uExpSize;
+    vec2 mirrored = vec2(
+        expCoord.x * uStraightenCosSin.x + expCoord.y * uStraightenCosSin.y,
+        -expCoord.x * uStraightenCosSin.y + expCoord.y * uStraightenCosSin.x
+    );
+    vec2 rotated = vec2(mirrored.x * uMirrorX, mirrored.y);
+    vec2 srcCentered;
+    if (uRotStep == 1) {
+        srcCentered = vec2(rotated.y, -rotated.x);
+    } else if (uRotStep == 2) {
+        srcCentered = vec2(-rotated.x, -rotated.y);
+    } else if (uRotStep == 3) {
+        srcCentered = vec2(-rotated.y, rotated.x);
+    } else {
+        srcCentered = rotated;
+    }
+    vec2 srcUv = srcCentered / uSrcSize + 0.5;
+    if (srcUv.x < 0.0 || srcUv.x > 1.0 || srcUv.y < 0.0 || srcUv.y > 1.0) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    } else {
+        fragColor = texture(uTexture, srcUv);
+    }
+}
+"""
+        liveBlitProgram = createFragmentProgram(vs, fs, "livePreviewBlit")
+        return liveBlitProgram != 0
+    }
+
+    private fun blitTextureToWindowSurface(
+        textureId: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+        surfaceWidth: Int,
+        surfaceHeight: Int,
+        geometry: LivePreviewGeometry,
+    ) {
+        val rot = PostEditGeometry.normalizeRotation(geometry.rotationDegrees)
+        val rotStep = (rot / 90) % 4
+        val (rotW, rotH) = PostEditGeometry.rotatedDimensions(srcWidth, srcHeight, rot)
+        val straighten = PostEditGeometry.normalizeStraightenDegrees(geometry.straightenDegrees)
+        val (expW, expH) = PostEditGeometry.straightenedDimensions(rotW, rotH, straighten)
+
+        val cropL = geometry.cropLeft.coerceIn(0f, 1f)
+        val cropT = geometry.cropTop.coerceIn(0f, 1f)
+        val cropR = geometry.cropRight.coerceIn((cropL + 0.001f).coerceAtMost(1f), 1f)
+        val cropB = geometry.cropBottom.coerceIn((cropT + 0.001f).coerceAtMost(1f), 1f)
+        val cropW = ((cropR - cropL) * expW).coerceAtLeast(1f)
+        val cropH = ((cropB - cropT) * expH).coerceAtLeast(1f)
+
+        val displayAspect = cropW / cropH
+        val viewAspect = surfaceWidth.toFloat() / surfaceHeight.toFloat().coerceAtLeast(1f)
+        val hasValidBounds = geometry.viewportLeft.isFinite() &&
+            geometry.viewportTop.isFinite() &&
+            geometry.viewportRight.isFinite() &&
+            geometry.viewportBottom.isFinite() &&
+            geometry.viewportRight > geometry.viewportLeft + 1f &&
+            geometry.viewportBottom > geometry.viewportTop + 1f
+        val boundsMatchAspect = if (hasValidBounds) {
+            val boundsAspect = (geometry.viewportRight - geometry.viewportLeft) /
+                (geometry.viewportBottom - geometry.viewportTop)
+            kotlin.math.abs(boundsAspect - displayAspect) / displayAspect.coerceAtLeast(0.01f) < 0.03f
+        } else {
+            false
+        }
+
+        val quadCenterX: Float
+        val quadCenterY: Float
+        val quadHalfX: Float
+        val quadHalfY: Float
+        if (boundsMatchAspect) {
+            val ndcLeft = (geometry.viewportLeft / surfaceWidth.toFloat()) * 2f - 1f
+            val ndcRight = (geometry.viewportRight / surfaceWidth.toFloat()) * 2f - 1f
+            val ndcTop = 1f - (geometry.viewportTop / surfaceHeight.toFloat()) * 2f
+            val ndcBottom = 1f - (geometry.viewportBottom / surfaceHeight.toFloat()) * 2f
+            quadCenterX = (ndcLeft + ndcRight) * 0.5f
+            quadCenterY = (ndcBottom + ndcTop) * 0.5f
+            quadHalfX = (ndcRight - ndcLeft) * 0.5f
+            quadHalfY = (ndcTop - ndcBottom) * 0.5f
+        } else {
+            quadCenterX = 0f
+            quadCenterY = 0f
+            if (displayAspect > viewAspect) {
+                quadHalfX = 1f
+                quadHalfY = (viewAspect / displayAspect).coerceIn(0.001f, 1f)
+            } else {
+                quadHalfX = (displayAspect / viewAspect).coerceIn(0.001f, 1f)
+                quadHalfY = 1f
+            }
+        }
+
+        val rad = Math.toRadians(straighten.toDouble())
+        val cosS = cos(rad).toFloat()
+        val sinS = sin(rad).toFloat()
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, surfaceWidth, surfaceHeight)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+
+        GLES30.glBindVertexArray(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
+
+        GLES30.glUseProgram(liveBlitProgram)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(liveBlitProgram, "uTexture"), 0)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uQuadCenter"), quadCenterX, quadCenterY)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uQuadHalf"), quadHalfX, quadHalfY)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uCropOrigin"), cropL, cropT)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uCropSize"), cropR - cropL, cropB - cropT)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uExpSize"), expW.toFloat(), expH.toFloat())
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uSrcSize"), srcWidth.toFloat(), srcHeight.toFloat())
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uStraightenCosSin"), cosS, sinS)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(liveBlitProgram, "uMirrorX"), if (geometry.mirrorHorizontal) -1f else 1f)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(liveBlitProgram, "uRotStep"), rotStep)
+
+        val positionHandle = GLES30.glGetAttribLocation(liveBlitProgram, "aPosition")
+        if (positionHandle >= 0) {
+            vertexBuffer?.let {
+                GLES30.glEnableVertexAttribArray(positionHandle)
+                it.position(0)
+                GLES30.glVertexAttribPointer(positionHandle, 2, GLES30.GL_FLOAT, false, 0, it)
+            }
+        }
+        indexBuffer?.let {
+            it.position(0)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, 6, GLES30.GL_UNSIGNED_SHORT, it)
+        }
+        if (positionHandle >= 0) GLES30.glDisableVertexAttribArray(positionHandle)
+    }
+
+    private fun releaseLiveWindowSurface() {
+        if (liveWindowSurface != EGL14.EGL_NO_SURFACE) {
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                if (eglSurface != EGL14.EGL_NO_SURFACE && eglContext != EGL14.EGL_NO_CONTEXT) {
+                    EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+                }
+                EGL14.eglDestroySurface(eglDisplay, liveWindowSurface)
+            }
+            liveWindowSurface = EGL14.EGL_NO_SURFACE
+        }
+        liveSurfaceTexture = null
+    }
+
+    private fun releaseLiveBaselineTarget() {
+        if (liveBaselineFboId != 0) {
+            GLES30.glDeleteFramebuffers(1, intArrayOf(liveBaselineFboId), 0)
+            liveBaselineFboId = 0
+        }
+        if (liveBaselineTextureId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(liveBaselineTextureId), 0)
+            liveBaselineTextureId = 0
+        }
+        liveBaselineWidth = 0
+        liveBaselineHeight = 0
+        liveBaselineCacheKey = null
+    }
+
+    private fun releaseLivePreviewTextures() {
+        releaseLiveBaselineTarget()
+        if (liveSourceTextureId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(liveSourceTextureId), 0)
+            liveSourceTextureId = 0
+        }
+        liveSourceWidth = 0
+        liveSourceHeight = 0
+        liveSourceKey = null
+    }
+
+    /**
      * 执行渲染操作（共享的渲染逻辑）
      */
     private fun performRender(
@@ -1057,6 +1611,60 @@ class LutImageProcessor(context: Context? = null) {
         toneBaseOnly: Boolean = false,
         forDetailTiles: Boolean = false,
     ): Bitmap {
+        val target = performRenderToTexture(
+            width = width,
+            height = height,
+            inputTextureId = inputTextureId,
+            inputColorSpace = inputColorSpace,
+            lutConfig = lutConfig,
+            colorRecipeParams = colorRecipeParams,
+            sharpening = sharpening,
+            lutMaskType = lutMaskType,
+            toneBaseOnly = toneBaseOnly,
+            forDetailTiles = forDetailTiles,
+        )
+        if (toneBaseOnly) {
+            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.framebufferId)
+        val pixelSize = width * height * 4
+        val pixelBuffer = obtainReadbackBuffer(pixelSize)
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+        GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
+        GLES30.glReadPixels(
+            0,
+            0,
+            width,
+            height,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            pixelBuffer
+        )
+        if (forDetailTiles) checkGlError("read detail tile bitmap", forDetailTiles = true)
+        pixelBuffer.position(0)
+
+        val tempBitmap = createBitmap(width, height, colorSpace = inputColorSpace)
+        tempBitmap.copyPixelsFromBuffer(pixelBuffer)
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        return tempBitmap
+    }
+
+    /**
+     * 将单层 LUT + 色彩配方 + 后处理渲染到 GPU 纹理，供离屏回读与编辑页实时直出共享。
+     */
+    private fun performRenderToTexture(
+        width: Int,
+        height: Int,
+        inputTextureId: Int,
+        inputColorSpace: ColorSpace,
+        lutConfig: LutConfig?,
+        colorRecipeParams: ColorRecipeParams?,
+        sharpening: Float,
+        lutMaskType: Int,
+        toneBaseOnly: Boolean = false,
+        forDetailTiles: Boolean = false,
+    ): RenderedTextureTarget {
         val colorRecipeEnabled = colorRecipeParams != null && !colorRecipeParams.isDefault()
         val exposure = colorRecipeParams?.exposure ?: 0f
         val contrast = colorRecipeParams?.contrast ?: 1f
@@ -1091,7 +1699,7 @@ class LutImageProcessor(context: Context? = null) {
             check(toneBaseReady) { "Detail tile tone base targets are unavailable" }
         }
         if (toneBaseReady) {
-            performRender(
+            performRenderToTexture(
                 width = width,
                 height = height,
                 inputTextureId = inputTextureId,
@@ -1102,7 +1710,7 @@ class LutImageProcessor(context: Context? = null) {
                 lutMaskType = lutMaskType,
                 toneBaseOnly = true,
                 forDetailTiles = forDetailTiles,
-            ).recycle()
+            )
             if (forDetailTiles) {
                 var draws = 0
                 toneBase.buildLevels { levelProgram ->
@@ -1301,7 +1909,7 @@ class LutImageProcessor(context: Context? = null) {
         if (toneBaseOnly) {
             // Recursive call from the tone-base prepass: the base pyramid already holds the
             // pre-adjustment log luminance, so post-processing and readback are not run.
-            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            return RenderedTextureTarget(0, 0)
         }
 
         val needsClarity = kotlin.math.abs(clarity) > 0.001f
@@ -1340,38 +1948,9 @@ class LutImageProcessor(context: Context? = null) {
             "Unable to render detail tile film grain"
         }
         val readFramebufferId = filmGrainOutput?.framebufferId ?: postDiffusionFramebufferId
-
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, readFramebufferId)
-        val pixelSize = width * height * 4
-        val pixelBuffer = obtainReadbackBuffer(pixelSize)
-        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
-        GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
-        GLES30.glReadPixels(
-            0,
-            0,
-            width,
-            height,
-            GLES30.GL_RGBA,
-            GLES30.GL_UNSIGNED_BYTE,
-            pixelBuffer
-        )
-        if (forDetailTiles) checkGlError("read detail tile bitmap", forDetailTiles = true)
-        pixelBuffer.position(0)
-
-        // 创建临时 Bitmap
-        val tempBitmap = createBitmap(width, height, colorSpace = inputColorSpace)
-        tempBitmap.copyPixelsFromBuffer(pixelBuffer)
-
-        // 翻转 Y 轴（glReadPixels 从左下角开始读取，需要翻转）
-//        val matrix = android.graphics.Matrix()
-//        matrix.preScale(1f, -1f)
-//        val outputBitmap = Bitmap.createBitmap(tempBitmap, 0, 0, width, height, matrix, true)
-//        tempBitmap.recycle()
-
-        // 解绑帧缓冲
+        val resultTextureId = filmGrainOutput?.textureId ?: postDiffusionTextureId
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-
-        return tempBitmap
+        return RenderedTextureTarget(textureId = resultTextureId, framebufferId = readFramebufferId)
     }
 
     private fun setupFramebuffer(width: Int, height: Int, forDetailTiles: Boolean = false) {
@@ -1548,6 +2127,9 @@ class LutImageProcessor(context: Context? = null) {
     }
 
     private fun uploadLutTexture(lutConfig: LutConfig) {
+        if (lutTextureId != 0 && uploadedLutConfig === lutConfig) {
+            return
+        }
         if (lutTextureId == 0) {
             val textures = IntArray(1)
             GLES30.glGenTextures(1, textures, 0)
@@ -1581,6 +2163,7 @@ class LutImageProcessor(context: Context? = null) {
             format = GLES30.GL_RGB
             type = GLES30.GL_UNSIGNED_BYTE
         }
+        uploadedLutConfig = lutConfig
 
         GLES30.glTexImage3D(
             GLES30.GL_TEXTURE_3D, 0, internalFormat,
@@ -2491,13 +3074,21 @@ class LutImageProcessor(context: Context? = null) {
         EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
         GLES30.glFinish()
 
+        releaseLiveWindowSurface()
+        releaseLivePreviewTextures()
+        if (liveBlitProgram != 0) {
+            GLES30.glDeleteProgram(liveBlitProgram)
+            liveBlitProgram = 0
+        }
         if (shaderProgram != 0) {
             GLES30.glDeleteProgram(shaderProgram)
         }
         releaseImageRenderTargets()
         if (lutTextureId != 0) {
             GLES30.glDeleteTextures(1, intArrayOf(lutTextureId), 0)
+            lutTextureId = 0
         }
+        uploadedLutConfig = null
         previewEngine.release()
         if (rawThumbnailOutputProgram != 0) {
             GLES30.glDeleteProgram(rawThumbnailOutputProgram)

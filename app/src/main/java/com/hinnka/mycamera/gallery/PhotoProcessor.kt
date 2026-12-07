@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Gainmap
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.os.Build
 import android.util.Size
 import com.hinnka.mycamera.camera.AspectRatio
@@ -24,8 +25,10 @@ import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
 import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
 import com.hinnka.mycamera.hdr.SourceKind
 import com.hinnka.mycamera.lut.ColorCorrectionPipelineResolver
+import com.hinnka.mycamera.lut.LivePreviewGeometry
 import com.hinnka.mycamera.lut.LutImageProcessor
 import com.hinnka.mycamera.lut.LutManager
+import com.hinnka.mycamera.lut.LutRenderLayer
 import com.hinnka.mycamera.processor.DepthBokehProcessor
 import com.hinnka.mycamera.processor.BokehStyle
 import com.hinnka.mycamera.raw.RawOutputScaling
@@ -1275,8 +1278,37 @@ class PhotoProcessor(
         }
     }
 
-    private suspend fun resolveColorCorrection(metadata: MediaMetadata) =
+    internal suspend fun resolveColorCorrection(metadata: MediaMetadata) =
         colorCorrectionPipelineResolver.resolveFromMetadata(metadata)
+
+    internal suspend fun uploadLivePreviewSource(sourceKey: String, bitmap: Bitmap): Boolean =
+        lutImageProcessor.uploadLivePreviewSource(sourceKey, bitmap)
+
+    internal suspend fun renderLivePreviewToSurface(
+        surfaceTexture: SurfaceTexture,
+        surfaceWidth: Int,
+        surfaceHeight: Int,
+        sourceKey: String,
+        baselineLayer: LutRenderLayer?,
+        creativeLayer: LutRenderLayer?,
+        geometry: LivePreviewGeometry,
+        showOrigin: Boolean = false,
+    ): Boolean = lutImageProcessor.renderLivePreviewToSurface(
+        surfaceTexture = surfaceTexture,
+        surfaceWidth = surfaceWidth,
+        surfaceHeight = surfaceHeight,
+        sourceKey = sourceKey,
+        baselineLayer = baselineLayer,
+        creativeLayer = creativeLayer,
+        geometry = geometry,
+        showOrigin = showOrigin,
+    )
+
+    internal suspend fun detachLivePreviewSurface(surfaceTexture: SurfaceTexture? = null) =
+        lutImageProcessor.detachLivePreviewSurface(surfaceTexture)
+
+    internal suspend fun releaseLivePreviewResources() =
+        lutImageProcessor.releaseLivePreviewResources()
 
     private suspend fun applyFrame(
         input: Bitmap,
