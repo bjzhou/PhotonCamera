@@ -8,7 +8,9 @@
 precision highp float;
 precision highp int;
 
-layout(local_size_x = 128) in;
+/* EXPOSURE_MATCH */
+
+layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer QueryRecords { uint records[]; };
 struct CalibratedCell {
     uvec4 bright;
@@ -18,83 +20,40 @@ layout(std430, binding = 1) readonly buffer Calibration {
     uint imageStats[8];
     CalibratedCell cells[];
 };
-layout(std430, binding = 2) readonly buffer SpatialAndMatch {
-    // Each target match occupies eight words. Its first word is the primary target.
-    uint matchWords[16];
+layout(std430, binding = 2) buffer SpatialAndMatch {
+    ExposureMatch matches[2];
     vec4 weights[];
 };
-layout(std430, binding = 3) readonly buffer ExposeTables { uint colorTables[]; };
-layout(rgba32f, binding = 0) writeonly uniform highp image2D exposureOut;
+layout(std430, binding = 3) readonly buffer ExposeTables {
+    float contrastScales[4096];
+    int packedGamma[2048];
+};
 
 uniform ivec2 uAnalysisSize;
 uniform vec2 uShotTetBounds;
-// Source TET in ms, source baseline gain, exposure compensation in EV, max HDR ratio.
-uniform vec4 uExposureControls;
-uniform vec2 uTargetEvOffsets; // Short and long target bias in EV.
+uniform vec2 uLogShotTetBounds;
 uniform vec2 uSaturation;
 
-int exposureColorLookup(int table, int index) {
-    int word = int(colorTables[table * 2048 + index / 2]);
+int exposureGammaLookup(int index) {
+    int word = packedGamma[index / 2];
     return bitfieldExtract(word, (index & 1) * 16, 16);
 }
 
 /* EXPOSURE_FLOAT */
-/* EXPOSURE_SCENE_MATH */
+/* SCENE_Q56 */
+/* EXPOSURE_EXP_MATH */
 /* EXPOSURE_COLOR */
 
 const int kMaximumCells = 40 * 160;
-const uint kHighlightRetentionTail[18] = uint[18](
-    0xfcfdfefeu, 0xf6f8fafbu, 0xeceff2f4u, 0xdee2e6e9u,
-    0xcdd1d6dau, 0xb9bec3c8u, 0xa4a9aeb3u, 0x8f94999eu,
-    0x7a7f8489u, 0x656a6f74u, 0x50555a5fu, 0x3b40454au,
-    0x282d3236u, 0x181c2024u, 0x0c0f1215u, 0x0506080au,
-    0x00010203u, 0x00000000u
-);
+const int kIterations = 32;
 
-shared vec2 laneSums[128];
-shared float lowResponse[2];
-shared float highResponse[2];
-shared float lowLogTet[2];
-shared float highLogTet[2];
-shared float candidateLog[2];
-shared float candidateRelative[2];
-shared float candidateTet[2];
-shared float targetResponse[2];
-shared float scene[2];
-shared float shape[2];
-shared float idealTet[2];
-shared float finalShortMs;
-shared float finalLongMs;
-shared float clipRelative;
-shared int needsRatioLimit;
-shared int solved[2];
-// Two cells per word, with one byte per exposure plane.
-shared uint clipMaximumPairs[kMaximumCells / 2];
-
-uvec2 unsignedFloatQ(float value) {
-    uint bits = floatBitsToUint(value) & 0x7fffffffu;
-    int exponent = int(bits >> 23) - 127;
-    uint mantissa = (bits & 0x7fffffu) | 0x800000u;
-    int shift = exponent + 33;
-    if (shift >= 0) return qShl(uvec2(mantissa, 0u), shift);
-    if (shift <= -24) return uvec2(0u);
-    return uvec2(mantissa >> (-shift), 0u);
-}
-
-float exposureExp(uvec2 absoluteArgument, bool negativeInput) {
-    float argument = qToFloat(absoluteArgument, 0, false);
-    int scale = int(argument * 1.442695 + 0.5);
-    uvec2 range = qSmall(Q_LN2, uint(scale));
-    bool residualNegative = qLess(absoluteArgument, range);
-    uvec2 residual = residualNegative ? qSub(range, absoluteArgument) : qSub(absoluteArgument, range);
-    residualNegative = residualNegative != negativeInput;
-    uvec2 value = Q_ONE;
-    for (int i = 16; i >= 0; --i) {
-        uvec2 term = qMul(qMul(residual, Q_INVERSE[i]), value);
-        value = residualNegative ? qSub(Q_ONE, term) : qAdd(Q_ONE, term);
-    }
-    return qToFloat(value, negativeInput ? -scale : scale, false);
-}
+shared vec2 laneSums[64];
+shared float lowResponse;
+shared float highResponse;
+shared float candidateRelative;
+shared float scene;
+shared float shape;
+shared bool solved;
 
 float tetExp(float stops) {
     return exposureExp(unsignedFloatQ(stops), stops < 0.0);
@@ -123,41 +82,6 @@ float responseSquareRoot(float value) {
     }
     uint rounded = root + uint(remainder > root);
     return uintBitsToFloat((uint((exponent >> 1) + 127) << 23) + rounded - 0x800000u);
-}
-
-float exposureCompensation(float stops) {
-    if (stops >= 128.0) return uintBitsToFloat(0x7f800000u);
-    if (stops < -126.0) return exp2(stops);
-    return exposureExp(qMul(unsignedFloatQ(stops), Q_LN2), stops < 0.0);
-}
-
-// The ratio limiter's base is at least one. Retain the fractional logarithm
-// through exponentiation, rather than rounding it to binary32 between operations.
-float ratioPower(float base, float exponent) {
-    if (exponent == 0.0 || base == 1.0) return 1.0;
-    if (exponent == 1.0) return base;
-    uint bits = floatBitsToUint(base);
-    int scale = int(bits >> 23) - 127;
-    uint mantissa = (bits & 0x7fffffu) | 0x800000u;
-    uint unit = 0x800000u;
-    if (mantissa > 0xb504f3u) {
-        unit <<= 1;
-        ++scale;
-    }
-    bool negative = mantissa < unit;
-    uint difference = negative ? unit - mantissa : mantissa - unit;
-    uvec2 ratio = qFraction(difference, mantissa + unit);
-    uvec2 squared = qMul(ratio, ratio);
-    uvec2 term = ratio;
-    uvec2 sum = term;
-    for (int i = 2; i < 25; i += 2) {
-        term = qMul(term, squared);
-        sum = qAdd(sum, qMul(term, Q_INVERSE[i]));
-    }
-    uvec2 remainder = qShl(sum, 1);
-    uvec2 range = qSmall(Q_LN2, uint(scale));
-    uvec2 logarithm = negative ? qSub(range, remainder) : qAdd(range, remainder);
-    return exposureExp(qMul(logarithm, unsignedFloatQ(exponent)), false);
 }
 
 int descriptorValue(int feature) {
@@ -215,8 +139,7 @@ vec2 pixelResponse(int index, bool dark, int head, ExposureColorParameters color
     return vec2(moment, mass);
 }
 
-vec2 orderedLane(int lane, float relativeTet) {
-    int head = (lane >> 5) & 1;
+vec2 orderedLane(int lane, int head, float relativeTet) {
     bool dark = (lane & 16) != 0;
     ExposureColorParameters color = exposureColorParameters(relativeTet, uSaturation);
     EXACT vec2 sum = vec2(0.0);
@@ -239,170 +162,104 @@ float response(int base, int head) {
     EXACT float average = divideNormal(total.x, max(total.y, 1.0));
     EXACT float rms = responseSquareRoot(average);
     EXACT float baseValue = clamp(head == 1 ? 255.0 - rms : rms, 0.0, 255.0);
-    EXACT float adjustment = max(-scene[head], 0.0) * (head == 1 ? 5.5 : 4.0);
+    EXACT float adjustment = max(-scene, 0.0) * (head == 1 ? 5.5 : 4.0);
     if (head == 1) {
-        adjustment += max(scene[head] - 5.0, 0.0) * -3.5;
-        EXACT float scaledShape = clamp(shape[head] * uintBitsToFloat(0x42b5d174u), 0.0, 1.0);
+        adjustment += max(scene - 5.0, 0.0) * -3.5;
+        EXACT float scaledShape = clamp(shape * uintBitsToFloat(0x42b5d174u), 0.0, 1.0);
         EXACT float shapeAdjustment = ((scaledShape + scaledShape) - 1.0) * 8.5;
         adjustment = shapeAdjustment + adjustment;
     }
     return clamp(baseValue + adjustment, 0.0, 255.0);
 }
 
-float interpolateLogTet(int head) {
-    EXACT float fraction = divideNormal(targetResponse[head] - lowResponse[head],
-                                        highResponse[head] - lowResponse[head]);
-    EXACT float termHigh = fraction * highLogTet[head];
-    EXACT float termLow = (1.0 - fraction) * lowLogTet[head];
+float interpolateLogTet(float target, vec2 logTetBounds) {
+    EXACT float fraction = divideNormal(target - lowResponse, highResponse - lowResponse);
+    EXACT float termHigh = fraction * logTetBounds.y;
+    EXACT float termLow = (1.0 - fraction) * logTetBounds.x;
     EXACT float interpolated = termHigh + termLow;
     return interpolated;
 }
 
-uint retention(int encoded) {
-    if (encoded < 184) return 255u;
-    int index = encoded - 184;
-    return bitfieldExtract(kHighlightRetentionTail[index / 4], (index & 3) * 8, 8);
-}
-
-uint clipCellMaximum(int cell, ExposureColorParameters color) {
-    uvec3 bright = cells[cell].bright.xyz;
-    uvec3 dark = cells[cell].dark.xyz;
-    uint brightMax = uint(maximumCode(exposePixel(bright, color)));
-    uint darkMax = uint(maximumCode(exposePixel(dark, color)));
-    return brightMax | (darkMax << 8);
-}
-
-float ratioBlendMeasure(int count) {
-    EXACT float total = 0.0;
-    EXACT float mass = 0.0;
-    float inverseByte = uintBitsToFloat(0x3b808081u);
-    for (int plane = 0; plane < 2; ++plane) {
-        for (int i = 0; i < count; ++i) {
-            uint packed = clipMaximumPairs[i / 2];
-            int encoded = int(bitfieldExtract(packed, (i & 1) * 16 + plane * 8, 8));
-            float mask = float(cells[i].bright.w);
-            EXACT float population = plane == 0 ? mask * inverseByte : 1.0 + mask * -inverseByte;
-            EXACT float weight = weights[i].x * population;
-            mass += weight;
-            total += weight * float(retention(encoded));
-        }
-    }
-    EXACT float denominator = max(mass, 1.0) * 255.0;
-    return clamp(divideNormal(total, denominator), 0.0, 1.0);
-}
-
 void main() {
     int lane = int(gl_LocalInvocationIndex);
+    int head = int(gl_WorkGroupID.x);
     int count = uAnalysisSize.x * uAnalysisSize.y;
     float normalizedTet = uintBitsToFloat(imageStats[0]);
     bool valid = count > 0 && count <= kMaximumCells && uAnalysisSize.x == 40 &&
                  normalizedTet > 0.0 && !isinf(normalizedTet);
     if (!valid) {
-        if (lane == 0) imageStore(exposureOut, ivec2(0), vec4(0.0, 1.0, 0.0, 0.0));
+        if (lane == 0) matches[head].solvedTet = 0.0;
         return;
     }
 
-    if (lane < 2) {
-        scene[lane] = uintBitsToFloat(records[lane * 22 + 1]);
-        shape[lane] = lane == 1 ? longShape() : -1.0;
-        float target = uintBitsToFloat(matchWords[lane * 8]);
-        targetResponse[lane] = min(target, 254.99);
+    bool upper = lane >= 32;
+    float target;
+    float selectedTet = uShotTetBounds.x;
+    vec2 logTetBounds = uLogShotTetBounds;
+    if (lane == 0) {
+        scene = uintBitsToFloat(records[head * 22 + 1]);
+        shape = head == 1 ? longShape() : -1.0;
+        target = min(uintBitsToFloat(matches[head].primaryTarget), 254.99);
     }
-    int endpointHead = (lane >> 5) & 1;
-    bool upper = lane >= 64;
-    float endpointTet = upper ? uShotTetBounds.y : uShotTetBounds.x;
-    laneSums[lane] = orderedLane(lane, divideNormal(endpointTet, normalizedTet));
-    barrier();
-    if ((lane & 31) == 0) {
-        float value = response(lane, endpointHead);
-        if (upper) {
-            highResponse[endpointHead] = value;
-        } else {
-            lowResponse[endpointHead] = value;
-        }
-    }
-    barrier();
-    if (lane < 2) {
-        idealTet[lane] = uShotTetBounds.x;
-        solved[lane] = 1;
-        if (targetResponse[lane] > highResponse[lane]) {
-            idealTet[lane] = uShotTetBounds.y;
-        } else if (targetResponse[lane] >= lowResponse[lane] && lowResponse[lane] < highResponse[lane]) {
-            lowLogTet[lane] = sceneLog(uShotTetBounds.x);
-            highLogTet[lane] = sceneLog(uShotTetBounds.y);
-            solved[lane] = 0;
-        }
-    }
-    barrier();
 
-    for (int iteration = 0; iteration < 32; ++iteration) {
-        if (solved[0] != 0 && solved[1] != 0) break;
-        if (lane < 2 && solved[lane] == 0) {
-            float logarithm = interpolateLogTet(lane);
-            float tet = tetExp(logarithm);
-            candidateLog[lane] = logarithm;
-            candidateTet[lane] = tet;
-            candidateRelative[lane] = divideNormal(tet, normalizedTet);
+    // Both endpoints use the same evaluation code as the trial exposures.
+    for (int iteration = -1; iteration <= kIterations; ++iteration) {
+        bool endpoints = iteration < 0;
+        float trialLogTet;
+        if (!endpoints) {
+            if (solved) break;
+            if (lane == 0) {
+                trialLogTet = interpolateLogTet(target, logTetBounds);
+                selectedTet = tetExp(trialLogTet);
+                if (iteration < kIterations) {
+                    candidateRelative = divideNormal(selectedTet, normalizedTet);
+                }
+            }
+            // After the last response evaluation, the interpolation alone is the result.
+            if (iteration == kIterations) break;
+            barrier();
+        }
+
+        if (endpoints || !upper) {
+            float relativeTet = endpoints
+                ? divideNormal(upper ? uShotTetBounds.y : uShotTetBounds.x, normalizedTet)
+                : candidateRelative;
+            laneSums[lane] = orderedLane(lane, head, relativeTet);
         }
         barrier();
-        if (lane < 64 && solved[endpointHead] == 0) {
-            laneSums[lane] = orderedLane(lane, candidateRelative[endpointHead]);
-        }
-        barrier();
-        if (lane < 2 && solved[lane] == 0) {
-            float value = response(lane * 32, lane);
-            float target = targetResponse[lane];
-            if (abs(value - target) < 0.5) {
-                solved[lane] = 1;
-                idealTet[lane] = candidateTet[lane];
+        if (lane == 0 || (endpoints && lane == 32)) {
+            float value = response(lane, head);
+            if (endpoints) {
+                if (upper) {
+                    highResponse = value;
+                } else {
+                    lowResponse = value;
+                }
+            } else if (abs(value - target) < 0.5) {
+                solved = true;
             } else if (value > target) {
-                highLogTet[lane] = candidateLog[lane];
-                highResponse[lane] = value;
+                logTetBounds.y = trialLogTet;
+                highResponse = value;
             } else {
-                lowLogTet[lane] = candidateLog[lane];
-                lowResponse[lane] = value;
+                logTetBounds.x = trialLogTet;
+                lowResponse = value;
             }
         }
         barrier();
+        if (endpoints) {
+            if (lane == 0) {
+                solved = true;
+                if (target > highResponse) {
+                    selectedTet = uShotTetBounds.y;
+                } else if (target >= lowResponse && lowResponse < highResponse) {
+                    solved = false;
+                }
+            }
+            barrier();
+        }
     }
 
-    if (lane < 2 && solved[lane] == 0) {
-        idealTet[lane] = tetExp(interpolateLogTet(lane));
-    }
-    barrier();
     if (lane == 0) {
-        vec2 targetEv = uExposureControls.z + uTargetEvOffsets;
-        float longGain = exposureCompensation(targetEv.y);
-        float shortGain = targetEv.x == targetEv.y ? longGain : exposureCompensation(targetEv.x);
-        finalLongMs = clamp(idealTet[1] * longGain, uShotTetBounds.x, uShotTetBounds.y);
-        finalShortMs = clamp(idealTet[0] * shortGain, uShotTetBounds.x, finalLongMs);
-        needsRatioLimit = divideNormal(finalLongMs, finalShortMs) > uExposureControls.w ? 1 : 0;
-        clipRelative = divideNormal(finalLongMs, normalizedTet);
-    }
-    barrier();
-    if (needsRatioLimit != 0) {
-        ExposureColorParameters color = exposureColorParameters(clipRelative, uSaturation);
-        // Analysis rows have 40 cells, so the last pair is always complete.
-        for (int i = lane; i < count / 2; i += 128) {
-            uint first = clipCellMaximum(i * 2, color);
-            uint second = clipCellMaximum(i * 2 + 1, color);
-            clipMaximumPairs[i] = first | (second << 16);
-        }
-    }
-    barrier();
-    if (lane == 0) {
-        EXACT float shortMs = finalShortMs;
-        EXACT float longMs = finalLongMs;
-        if (needsRatioLimit != 0) {
-            float retained = ratioBlendMeasure(count);
-            float shortShare = clamp(divideNormal(retained - uintBitsToFloat(0x3ea3d70au),
-                                                  uintBitsToFloat(0x3dccccccu)), 0.0, 1.0);
-            float excess = divideNormal(divideNormal(longMs, shortMs), uExposureControls.w);
-            shortMs *= ratioPower(excess, shortShare);
-            longMs = divideNormal(longMs, ratioPower(excess, 1.0 - shortShare));
-        }
-        float scale = divideNormal(uExposureControls.y, uExposureControls.x);
-        float ratio = shortMs == longMs ? 1.0 : divideNormal(longMs, shortMs);
-        imageStore(exposureOut, ivec2(0), vec4(shortMs * scale, ratio, longMs * scale, 0.0));
+        matches[head].solvedTet = selectedTet;
     }
 }

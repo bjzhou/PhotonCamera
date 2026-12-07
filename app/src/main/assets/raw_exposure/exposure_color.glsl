@@ -1,5 +1,4 @@
-// The including shader defines int exposureColorLookup(int table, int index).
-// Table 0 maps contrast and table 1 maps gamma. Both contain 4096 signed entries.
+// The including shader provides contrastScales and exposureGammaLookup.
 
 #ifndef EXACT
 #define EXACT
@@ -30,25 +29,6 @@ ivec3 roundExposureColorQ12(ivec3 value) {
     return (value + 2048) >> 12;
 }
 
-// A one-ULP reciprocal difference can move gamma sampling across a half integer.
-// Recover the correctly rounded float for the positive 12-bit denominator with integer arithmetic.
-float exposureColorReciprocal(uint denominator) {
-    int highBit = findMSB(denominator | 1u);
-    if ((denominator & (denominator - 1u)) == 0u) {
-        return uintBitsToFloat(uint(127 - highBit) << 23u);
-    }
-    uint numeratorHigh = 1u << 24u;
-    uint quotientHigh = numeratorHigh / denominator;
-    uint numeratorLow = (numeratorHigh - quotientHigh * denominator) << uint(highBit);
-    uint quotientLow = numeratorLow / denominator;
-    uint mantissa = (quotientHigh << uint(highBit)) + quotientLow;
-    uint remainderTwice = (numeratorLow - quotientLow * denominator) * 2u;
-    if (remainderTwice > denominator || (remainderTwice == denominator && (mantissa & 1u) != 0u)) {
-        mantissa += 1u;
-    }
-    return uintBitsToFloat((uint(126 - highBit) << 23u) | (mantissa & 0x7fffffu));
-}
-
 uvec3 exposePixel(uvec3 rgb, ExposureColorParameters parameters) {
     uvec3 scaled = min(rgb << parameters.gainShift, uvec3(65535u));
     uvec3 product = min(scaled * parameters.gainMultiplier, uvec3(0x7fffffffu));
@@ -58,12 +38,10 @@ uvec3 exposePixel(uvec3 rgb, ExposureColorParameters parameters) {
     uint high = max(exposed.r, max(exposed.g, exposed.b));
     uint halfRange = (low + high + 1u) >> 1u;
     int contrastIndex = int((halfRange + high + 1u) >> 1u);
-    float inverseContrastIndex = exposureColorReciprocal(uint(max(contrastIndex, 1)));
-    EXACT float contrast = clamp(float(exposureColorLookup(0, contrastIndex)) * inverseContrastIndex, 1.0, 32767.0);
-    EXACT vec3 punched = vec3(exposed) * contrast;
+    EXACT vec3 punched = vec3(exposed) * contrastScales[contrastIndex];
     ivec3 gammaIndex = ivec3(min(roundEven(punched), vec3(4095.0)));
-    ivec3 curved = ivec3(exposureColorLookup(1, gammaIndex.r), exposureColorLookup(1, gammaIndex.g),
-                        exposureColorLookup(1, gammaIndex.b));
+    ivec3 curved = ivec3(exposureGammaLookup(gammaIndex.r), exposureGammaLookup(gammaIndex.g),
+                        exposureGammaLookup(gammaIndex.b));
 
     int darkest = min(curved.r, min(curved.g, curved.b));
     int brightest = max(curved.r, max(curved.g, curved.b));

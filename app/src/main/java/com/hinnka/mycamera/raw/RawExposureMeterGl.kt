@@ -202,9 +202,24 @@ internal class RawExposureMeterGl(context: Context) {
         with(passes.solve) {
             ints("uAnalysisSize", meterWidth, meterHeight)
             floats("uShotTetBounds", exposure.minimumTet, exposure.maximumTet)
+            floats("uLogShotTetBounds", RawExposureUniformMath.logTet(exposure.minimumTet),
+                RawExposureUniformMath.logTet(exposure.maximumTet))
+            floats("uSaturation", 1f, 1.67f)
+        }
+        passes.dispatch(2)
+
+        val longEv = metadata.exposureCompensation + plan.tuning.longExposureTargetEv
+        val shortEv = metadata.exposureCompensation + plan.tuning.shortExposureTargetEv
+        val longGain = RawExposureUniformMath.compensationGain(longEv)
+        val shortGain = if (shortEv == longEv) longGain else RawExposureUniformMath.compensationGain(shortEv)
+        passes.finalizeExposure.use()
+        passes.bind(passes.calibrated.id, passes.metering.id, passes.curves.id)
+        with(passes.finalizeExposure) {
+            ints("uAnalysisSize", meterWidth, meterHeight)
+            floats("uShotTetBounds", exposure.minimumTet, exposure.maximumTet)
+            floats("uExposureGains", shortGain, longGain)
             floats("uExposureControls", exposure.tet, baselineGain,
-                metadata.exposureCompensation, RawSceneExposureMath.normalizeConfiguredMaxHdrRatio(maxHdrRatio))
-            floats("uTargetEvOffsets", plan.tuning.shortExposureTargetEv, plan.tuning.longExposureTargetEv)
+                RawSceneExposureMath.normalizeConfiguredMaxHdrRatio(maxHdrRatio))
             floats("uSaturation", 1f, 1.67f)
         }
         GLES31.glBindImageTexture(0, output.id, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
@@ -443,7 +458,6 @@ internal class RawExposureMeterGl(context: Context) {
         val displayHistory = storage()
         private val samples = storage()
         private val histograms = storage()
-        private val summary = storage()
         private val candidateRange = storage()
         private val candidateScores = storage()
         private var lastLensGrid: FloatArray? = null
@@ -458,6 +472,7 @@ internal class RawExposureMeterGl(context: Context) {
         lateinit var clipReduce: Program
         lateinit var spatial: Program
         lateinit var solve: Program
+        lateinit var finalizeExposure: Program
         lateinit var displayExposure: Program
         private lateinit var histogramSamples: Program
         private lateinit var weightedHistogram: Program
@@ -475,6 +490,23 @@ internal class RawExposureMeterGl(context: Context) {
                 check(it.size == expectedSize) { "Invalid size for $name" }
             }
 
+        private fun uploadColorCurves() {
+            val curveBytes = COLOR_CURVE_ENTRIES * Short.SIZE_BYTES
+            val encoded = ByteBuffer.wrap(assetBytes("exposure_curves.bin", 2 * curveBytes))
+                .order(ByteOrder.LITTLE_ENDIAN)
+            val table = ByteBuffer.allocateDirect(COLOR_CURVE_ENTRIES * Float.SIZE_BYTES + curveBytes)
+                .order(ByteOrder.nativeOrder())
+            for (index in 0 until COLOR_CURVE_ENTRIES) {
+                val code = encoded.getShort().toFloat()
+                // Preserve the separate Float rounds of the reciprocal and product.
+                val reciprocal = 1f / maxOf(index, 1)
+                table.putFloat((code * reciprocal).coerceIn(1f, 32767f))
+            }
+            repeat(curveBytes / Int.SIZE_BYTES) { table.putInt(encoded.getInt()) }
+            table.flip()
+            curves.ensure(table.remaining(), table, immutable = true)
+        }
+
         private fun program(name: String, vararg snippets: Pair<String, String>): Program {
             var source = assetText("$name.comp")
             for ((marker, file) in snippets) source = source.replace("/* $marker */", assetText("$file.glsl"))
@@ -485,6 +517,7 @@ internal class RawExposureMeterGl(context: Context) {
 
         fun initialize() {
             val division = "DIVIDE_NORMAL" to "divide_normal"
+            val sceneQ56 = "SCENE_Q56" to "scene_q56"
             bayerBoxes = program("bayer_boxes")
             linearBoxes = program("linear_boxes")
             bayerSplit = program("bayer_split")
@@ -494,26 +527,28 @@ internal class RawExposureMeterGl(context: Context) {
             spatial = program("spatial_weights", division)
             histogramSamples = program("histogram_samples", "QUERY_FLOAT" to "histogram_float")
             weightedHistogram = program("weighted_histogram", "QUERY_FLOAT" to "histogram_float")
-            queryDescriptor = program("query_descriptor", "QUERY_FLOAT" to "histogram_float", "QUERY_SCENE_MATH" to "scene_math")
+            queryDescriptor = program("query_descriptor", "QUERY_FLOAT" to "histogram_float", sceneQ56,
+                "QUERY_SCENE_MATH" to "scene_math")
             findRange = program("candidate_range")
             score = program("candidate_score")
             aggregate = program("aggregate_targets", "SECONDARY_FACTOR" to "secondary_target_factor")
-            solve = program("exposure_solve", "EXPOSURE_FLOAT" to "divide_normal", "EXPOSURE_SCENE_MATH" to "scene_math",
-                "EXPOSURE_COLOR" to "exposure_color")
+            val exposureSnippets = arrayOf("EXPOSURE_MATCH" to "exposure_match", "EXPOSURE_FLOAT" to "divide_normal",
+                sceneQ56, "EXPOSURE_EXP_MATH" to "exposure_exp", "EXPOSURE_COLOR" to "exposure_color")
+            val solveStartedAt = System.nanoTime()
+            solve = program("exposure_solve", *exposureSnippets)
+            finalizeExposure = program("exposure_finalize", *exposureSnippets)
+            PLog.d(TAG, "RAW exposure solve and finalize programs built, took=${(System.nanoTime() - solveStartedAt) / 1_000_000}ms")
             displayExposure = program("exposure_display")
             val recordsAndFactors = ByteBuffer.allocateDirect(RECORD_BYTES + FACTOR_BYTES)
                 .put(assetBytes("target_records.bin", RECORD_BYTES))
                 .put(assetBytes("secondary_target_factor.bin", FACTOR_BYTES)).apply { position(0) }
             records.ensure(recordsAndFactors.capacity(), recordsAndFactors, immutable = true)
-            val colorCurves = ByteBuffer.allocateDirect(16_384)
-                .put(assetBytes("exposure_curves.bin", 16_384)).apply { position(0) }
-            curves.ensure(colorCurves.capacity(), colorCurves, immutable = true)
+            uploadColorCurves()
             val table = ByteBuffer.allocateDirect(65_537 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             table.put(0, 0f)
             for (i in 1..65_536) table.put(i, 1f / i)
             reciprocals.ensure(65_537 * 4, table, immutable = true)
-            histograms.ensure(6 * 256 * 16)
-            summary.ensure(2 * 16)
+            histograms.ensure(6 * 256 * 2 * Int.SIZE_BYTES)
             candidateRange.ensure(2 * Int.SIZE_BYTES)
             candidateScores.ensure(LONG_RECORDS * 4)
             displayHistory.ensure(2 * 4)
@@ -566,7 +601,7 @@ internal class RawExposureMeterGl(context: Context) {
             weightedHistogram.int("uCellCount", cells)
             dispatch(1, 6)
             queryDescriptor.use()
-            bind(records.id, histograms.id, summary.id, calibrated.id)
+            bind(records.id, histograms.id, calibrated.id)
             with(queryDescriptor) {
                 int("uQueryFirst", 0)
                 int("uUseCalibratedClipping", 1)
@@ -619,6 +654,7 @@ internal class RawExposureMeterGl(context: Context) {
         const val LONG_RECORDS = 23_839
         const val RECORD_BYTES = (SHORT_RECORDS + LONG_RECORDS + 2) * 88
         const val FACTOR_BYTES = 2_182_400
+        const val COLOR_CURVE_ENTRIES = 4_096
         const val DISPLAY_EV_PER_NS = 6.0 / 1_000_000_000.0
         val IDENTITY_SHADING = floatArrayOf(1f, 1f, 1f, 1f)
     }

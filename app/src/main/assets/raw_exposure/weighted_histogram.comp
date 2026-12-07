@@ -11,9 +11,10 @@ precision highp int;
 layout(local_size_x=128) in;
 layout(std430, binding=0) readonly buffer Prepared { uvec4 samples[]; };
 layout(std430, binding=1) readonly buffer SpatialAndMatch { uint matchWords[16]; vec4 weights[]; };
-layout(std430, binding=2) writeonly buffer Histograms { uvec4 bins[]; };
+// Each bin stores the float bits of its weighted mean and mass.
+layout(std430, binding=2) writeonly buffer Histograms { uvec2 bins[]; };
 uniform int uCellCount;
-shared vec4 orderedSums[256];
+shared vec2 orderedSums[256];
 shared uvec4 channelBatch[128];
 shared uvec4 cellBatch[128];
 shared float spatialBatch[128];
@@ -21,7 +22,7 @@ shared float spatialBatch[128];
 /* QUERY_FLOAT */
 
 void recordVote(uint bin, float value, float weight) {
-    EXACT vec4 sum = orderedSums[bin] + vec4(value * weight, value, weight, 1.0);
+    EXACT vec2 sum = orderedSums[bin] + vec2(value * weight, weight);
     orderedSums[bin] = sum;
 }
 
@@ -30,8 +31,8 @@ void main() {
     int distribution = int(gl_WorkGroupID.y);
     int head = distribution / 3;
     int kind = distribution % 3;
-    orderedSums[lane] = vec4(0.0);
-    orderedSums[lane + 128u] = vec4(0.0);
+    orderedSums[lane] = vec2(0.0);
+    orderedSums[lane + 128u] = vec2(0.0);
     barrier();
     // Fetch a contiguous set of cells together. Each distribution's accumulator is
     // still updated by one lane in native cell order, including zero-weight votes.
@@ -64,11 +65,10 @@ void main() {
         barrier();
     }
     for (uint bin = lane; bin < 256u; bin += 128u) {
-        vec4 sums = orderedSums[bin];
-        uvec4 record = uvec4(0u);
-        if (sums.z > 0.0) {
-            record = uvec4(floatBitsToUint(vec3(divideNormal(sums.x, sums.z),
-                                                divideNormal(sums.y, sums.w), sums.z)), uint(sums.w));
+        vec2 sums = orderedSums[bin];
+        uvec2 record = uvec2(0u);
+        if (sums.y > 0.0) {
+            record = floatBitsToUint(vec2(divideNormal(sums.x, sums.y), sums.y));
         }
         bins[distribution * 256 + int(bin)] = record;
     }

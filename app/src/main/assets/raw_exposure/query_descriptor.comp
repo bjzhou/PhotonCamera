@@ -10,9 +10,9 @@ precision highp int;
 
 layout(local_size_x=1) in;
 layout(std430, binding=0) writeonly buffer QueryAndTable { uint records[]; };
-layout(std430, binding=1) readonly buffer Histograms { uvec4 bins[]; };
-layout(std430, binding=2) writeonly buffer SceneSummary { vec4 summary[]; };
-layout(std430, binding=3) readonly buffer Calibration { uint imageStats[8]; };
+// Each bin stores the float bits of its weighted mean and mass.
+layout(std430, binding=1) readonly buffer Histograms { uvec2 bins[]; };
+layout(std430, binding=2) readonly buffer Calibration { uint imageStats[8]; };
 uniform int uQueryFirst;
 uniform float uSensitivity;
 uniform float uInitialTarget;
@@ -21,6 +21,7 @@ uniform ivec2 uCategory;
 uniform int uUseCalibratedClipping;
 
 /* QUERY_FLOAT */
+/* SCENE_Q56 */
 /* QUERY_SCENE_MATH */
 
 float probability(int index, int count, bool longMode) {
@@ -34,28 +35,23 @@ float probability(int index, int count, bool longMode) {
     return uintBitsToFloat(bands[index < count * 3 / 4 ? 0 : 1]);
 }
 
-vec2 centers(int offset) {
+float weightedCenter(int offset) {
     EXACT float weightedTotal = 0.0;
     EXACT float weightedSum = 0.0;
-    EXACT float rawSum = 0.0;
-    uint rawTotal = 0u;
     for (int i = 0; i < 256; ++i) {
-        uvec4 bucket = bins[offset + i];
-        vec3 values = uintBitsToFloat(bucket.xyz);
-        if (values.z <= 0.0) continue;
-        weightedTotal += values.z;
-        weightedSum += values.x * values.z;
-        rawSum += values.y * float(bucket.w);
-        rawTotal += bucket.w;
+        uvec2 bucket = bins[offset + i];
+        float mass = uintBitsToFloat(bucket.y);
+        if (mass <= 0.0) continue;
+        weightedTotal += mass;
+        weightedSum += uintBitsToFloat(bucket.x) * mass;
     }
-    return vec2(divideNormal(weightedSum, max(weightedTotal, 0.1)),
-                rawSum * divideNormal(1.0, float(max(rawTotal, 1u))));
+    return divideNormal(weightedSum, max(weightedTotal, 0.1));
 }
 
 void describe(int offset, int start, int count, float center, bool longMode, inout int outputValues[28]) {
     EXACT float totalMass = 0.0;
     for (int i = 0; i < 256; ++i) {
-        totalMass += uintBitsToFloat(bins[offset + i].z);
+        totalMass += uintBitsToFloat(bins[offset + i].y);
     }
     if (totalMass == 0.0) return;
     int index = 0;
@@ -63,8 +59,8 @@ void describe(int offset, int start, int count, float center, bool longMode, ino
     EXACT float inverseWidth = divideNormal(1.0, remaining);
     EXACT float runningSum = 0.0;
     for (int i = 0; i < 256; ++i) {
-        uvec4 bucket = bins[offset + i];
-        float offered = uintBitsToFloat(bucket.z);
+        uvec2 bucket = bins[offset + i];
+        float offered = uintBitsToFloat(bucket.y);
         if (offered <= 0.0) continue;
         float value = uintBitsToFloat(bucket.x) - center;
         while (offered > remaining) {
@@ -91,21 +87,21 @@ float sceneKey(float center, float normalized) {
 void main() {
     int head = int(gl_WorkGroupID.x);
     int histogram = head * 768;
-    vec2 center = centers(histogram);
+    float center = weightedCenter(histogram);
     float tet = uintBitsToFloat(imageStats[0]);
     EXACT float normalized = divideNormal(uSensitivity, uintBitsToFloat(0x4169999au)) *
                        (tet * uintBitsToFloat(0x3a83126fu));
-    vec2 scene = vec2(sceneKey(center.x, normalized), sceneKey(center.y, normalized));
+    float scene = sceneKey(center, normalized);
     int descriptors[28];
     for (int index = 0; index < 28; ++index) descriptors[index] = 0;
-    describe(histogram, 0, 12, center.x, head == 1, descriptors);
-    describe(histogram + 256, 12, 8, center.x, head == 1, descriptors);
-    describe(histogram + 512, 20, 8, center.x, head == 1, descriptors);
+    describe(histogram, 0, 12, center, head == 1, descriptors);
+    describe(histogram + 256, 12, 8, center, head == 1, descriptors);
+    describe(histogram + 512, 20, 8, center, head == 1, descriptors);
 
     int record = 22 * (uQueryFirst + head);
     records[record] = floatBitsToUint(uInitialTarget);
-    records[record + 1] = floatBitsToUint(scene.x);
-    records[record + 2] = floatBitsToUint(center.x);
+    records[record + 1] = floatBitsToUint(scene);
+    records[record + 2] = floatBitsToUint(center);
     records[record + 3] = uUseCalibratedClipping != 0 ? imageStats[4] : floatBitsToUint(uClipped[head]);
     records[record + 4] = uint(uCategory[head]);
     records[record + 5] = 0u;
@@ -114,5 +110,4 @@ void main() {
     for (int i = 0; i < 14; ++i) {
         records[record + 8 + i] = (uint(descriptors[i * 2]) & 65535u) | (uint(descriptors[i * 2 + 1]) << 16);
     }
-    summary[head] = vec4(scene, center);
 }
