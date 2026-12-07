@@ -143,6 +143,9 @@ class Camera2Controller(private val context: Context) {
         private const val RAW_ZSL_FALLBACK_FRAME_DURATION_NS = 1_000_000_000L / 30
         private const val RAW_ZSL_MAX_HISTORY_NS = 1_000_000_000L
         private const val RAW_PREVIEW_FIRST_IMAGE_TIMEOUT_MS = 3_000L
+        private const val RAW_PREVIEW_FIRST_RENDER_TIMEOUT_MS = 15_000L
+        private const val RAW_PREVIEW_STALL_TIMEOUT_MS = 3_000L
+        private const val RAW_PREVIEW_WATCHDOG_INTERVAL_MS = 500L
         private const val RAW_PREVIEW_FALLBACK_RETRY_MS = 250L
         private const val RAW_CAPTURE_OUTPUT_RETRY_MS = 250L
         private val FORCED_VENDOR_SESSION_PARAMETER_KEYS = setOf(
@@ -296,7 +299,6 @@ class Camera2Controller(private val context: Context) {
     @Volatile
     private var requestedRawPreviewStream = RawPreviewStream.deviceDefault
     private var sessionRawPreviewStream = requestedRawPreviewStream
-    private var rawPreviewFailureOpenGeneration: Long? = null
     private var rawPreviewDisabledForOpen = false
     private val applyRawPreviewStream = Runnable { reconfigureRawPreviewStreamIfNeeded() }
     @Volatile
@@ -337,6 +339,8 @@ class Camera2Controller(private val context: Context) {
     private val pendingRawPreviewFailures = LinkedHashMap<Long, RawPreviewFailure>()
     private var lastPublishedRawPreviewTimestampNs = 0L
     private var lastPublishedRawPreviewFrameNumber = -1L
+    private var lastPublishedRawPreviewAtMs = -1L
+    private var rawPreviewWatchdog: Runnable? = null
     private var pendingRawPreviewFallback: Runnable? = null
     private val rawZslCache = RawZslFrameCache()
     private var rawZslRepeatingRequest: CaptureRequest? = null
@@ -463,11 +467,12 @@ class Camera2Controller(private val context: Context) {
             image.validateBufferLayout()
         } catch (error: IllegalStateException) {
             image.close()
-            fallbackFromRawPreview("invalid RAW buffer: ${error.message}", retryAnotherRawFormat = true) { true }
+            fallbackFromRawPreview("invalid RAW buffer: ${error.message}")
             return
         }
         lastPublishedRawPreviewTimestampNs = timestamp
         lastPublishedRawPreviewFrameNumber = frame.totalResult.frameNumber
+        lastPublishedRawPreviewAtMs = SystemClock.uptimeMillis()
         val olderImages = pendingRawPreviewImages.headMap(timestamp, true).values.iterator()
         while (olderImages.hasNext()) {
             val staleImage = olderImages.next()
@@ -547,10 +552,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun noteRawPreviewFailure(request: CaptureRequest, frameNumber: Long, failure: RawPreviewFailure) {
-        if (request !== rawZslRepeatingRequest || ultraHighResolutionAttempt != null ||
-            !_state.value.isProfessionalMode || rawPreviewFailureOpenGeneration == cameraOpenGeneration ||
-            frameNumber <= lastPublishedRawPreviewFrameNumber
-        ) return
+        if (request !== rawZslRepeatingRequest || frameNumber <= lastPublishedRawPreviewFrameNumber) return
 
         // The result error and the lost RAW buffer for one frame can arrive in either order.
         val previous = pendingRawPreviewFailures.put(frameNumber, failure)
@@ -559,16 +561,8 @@ class Camera2Controller(private val context: Context) {
         }
         if (previous == null || previous == failure) return
 
-        PLog.w(TAG, "RAW preview lost both result and RAW buffer for frame $frameNumber; using YUV preview")
-        rawPreviewFailureOpenGeneration = cameraOpenGeneration
-        if (requestedRawPreviewStream == RawPreviewStream.RAW) {
-            setRawPreviewStream(RawPreviewStream.YUV)
-            onRawPreviewFallback?.invoke()
-        } else {
-            cameraHandler?.let { handler ->
-                handler.removeCallbacks(applyRawPreviewStream)
-                handler.post(applyRawPreviewStream)
-            }
+        fallbackFromRawPreview("lost both result and RAW buffer for frame $frameNumber") {
+            request === rawZslRepeatingRequest && frameNumber > lastPublishedRawPreviewFrameNumber
         }
     }
 
@@ -580,10 +574,13 @@ class Camera2Controller(private val context: Context) {
         rawZslProcessedPreviewTarget = null
         rawZslCameraId = null
         clearRawZslFrames()
+        rawPreviewWatchdog?.let { cameraHandler?.removeCallbacks(it) }
+        rawPreviewWatchdog = null
         pendingRawPreviewFallback?.let { cameraHandler?.removeCallbacks(it) }
         pendingRawPreviewFallback = null
-        previewRawChannel.discard()
+        previewRawChannel.stopMonitoring()
         previewRawChannel.isActive = false
+        previewRawChannel.discard()
         rawPreviewStartedTimestamps.clear()
         pendingRawPreviewResults.clear()
         pendingRawPreviewFailures.clear()
@@ -591,6 +588,7 @@ class Camera2Controller(private val context: Context) {
         pendingRawPreviewImages.clear()
         lastPublishedRawPreviewTimestampNs = 0L
         lastPublishedRawPreviewFrameNumber = -1L
+        lastPublishedRawPreviewAtMs = -1L
     }
 
     private fun rawPreviewCfaOverride(state: CameraState): Int? =
@@ -3457,8 +3455,14 @@ class Camera2Controller(private val context: Context) {
                     }
                     if (error == ERROR_CAMERA_DEVICE && camera === cameraDevice) {
                         ultraHighResolutionAttempt?.let { attempt ->
-                            if (retryUltraHighResolution(attempt, "camera device error", openGeneration, _state.value.isCapturing)) return
+                            if (retryUltraHighResolution(
+                                    attempt, "camera device error", openGeneration,
+                                    notifyCaptureFailure = _state.value.isCapturing,
+                                    useYuvWhenExhausted = true,
+                                )
+                            ) return
                         }
+                        if (restartWithYuvPreview("camera device error")) return
                     }
                     val errorMessage = when (error) {
                         ERROR_CAMERA_IN_USE ->
@@ -3735,7 +3739,7 @@ class Camera2Controller(private val context: Context) {
         val reader = imageReader
         val ultraAttempt = ultraHighResolutionAttempt
         val companionSurface = ultraHighResolutionCompanionReader?.surface
-        sessionRawPreviewStream = requestedRawPreviewStream
+        sessionRawPreviewStream = if (rawPreviewDisabledForOpen) RawPreviewStream.YUV else requestedRawPreviewStream
         rawPreviewReader = ultraHighResolutionPreviewReader ?: reader?.takeIf {
             sessionState.isProfessionalMode && isRawCaptureReader(it) && !rawPreviewDisabledForOpen
         }
@@ -4242,6 +4246,7 @@ class Camera2Controller(private val context: Context) {
         reason: String,
         openGeneration: Long,
         notifyCaptureFailure: Boolean = false,
+        useYuvWhenExhausted: Boolean = false,
     ): Boolean {
         val current = _state.value
         if (openGeneration != cameraOpenGeneration || ultraHighResolutionAttempt !== attempt ||
@@ -4271,7 +4276,11 @@ class Camera2Controller(private val context: Context) {
                 state.captureMode == CaptureMode.PHOTO
             ) {
                 if (exhausted || notifyCaptureFailure) onUltraHighResolutionFailure?.invoke(exhausted)
-                openCamera(texture)
+                if (exhausted && useYuvWhenExhausted) {
+                    reopenWithoutRawPreview(texture, attempt.cameraId)
+                } else {
+                    openCamera(texture)
+                }
             }
         }
     }
@@ -4317,7 +4326,6 @@ class Camera2Controller(private val context: Context) {
     private fun retryPhotoSessionAfterRawFailure(
         reason: String,
         openGeneration: Long,
-        requireAlternative: Boolean = false,
     ): Boolean {
         val reader = imageReader?.takeIf(::isRawCaptureReader) ?: return false
         val currentFormat = reader.imageFormat
@@ -4325,10 +4333,6 @@ class Camera2Controller(private val context: Context) {
         val cameraId = (physicalId ?: activeOpenCameraId).takeIf(String::isNotEmpty) ?: return false
         val surfaceTexture = previewSurfaceTexture ?: return false
         val handler = cameraHandler ?: return false
-        if (requireAlternative) {
-            val characteristics = getCameraCharacteristicsOrNull(cameraId, "RAW preview retry") ?: return false
-            if (resolveRawCaptureOutput(characteristics, physicalId, excludeFormat = currentFormat) == null) return false
-        }
         if (physicalId != null) {
             rememberPhysicalOutputProfileFailure(physicalId, currentFormat, reason)
         } else if (!failedLogicalRawOutputProfiles.add(cameraId to currentFormat)) {
@@ -4535,11 +4539,8 @@ class Camera2Controller(private val context: Context) {
     private fun resolveRawCaptureOutput(
         characteristics: CameraCharacteristics,
         physicalCameraId: String?,
-        excludeFormat: Int? = null,
     ): CameraUtils.RawCaptureOutput? = CameraUtils.getRawCaptureOutput(characteristics, requestedRawCaptureFormat) { format ->
-        if (format == excludeFormat) {
-            false
-        } else if (physicalCameraId != null) {
+        if (physicalCameraId != null) {
             !isPhysicalOutputProfileFailed(physicalCameraId, format)
         } else {
             (activeOpenCameraId to format) !in failedLogicalRawOutputProfiles
@@ -4573,17 +4574,7 @@ class Camera2Controller(private val context: Context) {
                 applyPhysicalApertureSettings(builder, _state.value)
                 startPreviewRepeatingRequest(session, builder)
             }
-            if (rawPreviewReader != null) {
-                cameraHandler?.postDelayed({
-                    if (session === captureSession && sessionGeneration == previewSessionGeneration &&
-                        lastPublishedRawPreviewTimestampNs == 0L
-                    ) {
-                        fallbackFromRawPreview("RAW preview did not deliver a matching buffer", retryAnotherRawFormat = true) {
-                            lastPublishedRawPreviewTimestampNs == 0L
-                        }
-                    }
-                }, RAW_PREVIEW_FIRST_IMAGE_TIMEOUT_MS)
-            }
+            if (rawPreviewReader != null) watchRawPreview(session, sessionGeneration)
             if (shouldUseAlgorithmicStabilization()) {
                 scheduleEnhancedStabilizationInputWatchdog(sessionGeneration)
             }
@@ -4599,12 +4590,15 @@ class Camera2Controller(private val context: Context) {
             PLog.d(TAG, "Preview started")
 
         } catch (e: CameraAccessException) {
+            if (recoverRawPreview("start RAW repeating: ${e.message}")) return
             PLog.e(TAG, "Failed to start preview")
             handlePreviewSessionFailure("start preview camera access", openGeneration, e)
         } catch (e: IllegalStateException) {
+            if (recoverRawPreview("start RAW repeating: ${e.message}")) return
             PLog.e(TAG, "Failed to start preview - illegal state")
             handlePreviewSessionFailure("start preview illegal state", openGeneration, e)
         } catch (e: IllegalArgumentException) {
+            if (recoverRawPreview("start RAW repeating: ${e.message}")) return
             PLog.e(TAG, "Failed to start preview - unconfigured surface")
             handlePreviewSessionFailure("start preview unconfigured surface", openGeneration, e)
         }
@@ -4618,24 +4612,18 @@ class Camera2Controller(private val context: Context) {
         builder: CaptureRequest.Builder,
     ) {
         try {
-            try {
-                submitRegularPreviewRequest(session, builder)
-            } catch (error: IllegalArgumentException) {
-                val processedTarget = rawZslProcessedPreviewTarget ?: throw error
-                if (!shouldDisplayRawPreview() || activeStabilizationInput != null) throw error
-                PLog.w(TAG, "Camera rejected RAW + YUV repeating request; using RAW only", error)
-                builder.removeTarget(processedTarget)
-                rawZslProcessedPreviewTarget = null
-                submitRegularPreviewRequest(session, builder)
-            }
-            previewRawChannel.isActive = shouldDisplayRawPreview()
+            submitRegularPreviewRequest(session, builder)
         } catch (error: IllegalArgumentException) {
-            if (ultraHighResolutionAttempt != null) throw error
-            if (rawPreviewReader == null) throw error
-            if (retryPhotoSessionAfterRawFailure("RAW repeating rejected", cameraOpenGeneration, requireAlternative = true)) return
-            PLog.w(TAG, "Camera rejected RAW repeating request; using preview YUV", error)
-            resumePreviewYuvRepeatingRequest(session, builder)
+            val processedTarget = rawZslProcessedPreviewTarget ?: throw error
+            if (!shouldDisplayRawPreview() || activeStabilizationInput != null) throw error
+            PLog.w(TAG, "Camera rejected RAW + YUV repeating request; using RAW only", error)
+            builder.removeTarget(processedTarget)
+            rawZslProcessedPreviewTarget = null
+            submitRegularPreviewRequest(session, builder)
         }
+        val rawActive = shouldDisplayRawPreview()
+        if (rawActive) previewRawChannel.startMonitoring(previewSessionGeneration)
+        previewRawChannel.isActive = rawActive
     }
 
     private fun submitRegularPreviewRequest(session: CameraCaptureSession, builder: CaptureRequest.Builder) {
@@ -4685,56 +4673,119 @@ class Camera2Controller(private val context: Context) {
         }
     }
 
-    private fun fallbackFromRawPreview(
-        reason: String,
-        retryAnotherRawFormat: Boolean = false,
-        shouldFallback: () -> Boolean,
-    ) {
+    private fun isRawPreviewInterruptedByCapture(): Boolean =
+        _state.value.isCapturing || photoCaptures.isNotEmpty() || previewModifiedForCapture
+
+    private fun watchRawPreview(session: CameraCaptureSession, generation: Long) {
+        val handler = cameraHandler ?: return
+        var checkSinceMs = SystemClock.uptimeMillis()
+        var firstInputAtMs = -1L
+        val watchdog = object : Runnable {
+            override fun run() {
+                if (session !== captureSession || generation != previewSessionGeneration ||
+                    rawPreviewReader == null || rawPreviewLensId != _state.value.currentCameraId
+                ) return
+
+                val now = SystemClock.uptimeMillis()
+                if (isRawPreviewInterruptedByCapture()) {
+                    checkSinceMs = now
+                    firstInputAtMs = -1L
+                } else if (pendingRawPreviewFallback == null) {
+                    val inputAtMs = lastPublishedRawPreviewAtMs
+                    val progress = previewRawChannel.renderProgress
+                    if (progress == null && inputAtMs >= 0) {
+                        // A hidden RAW ZSL stream has passed the startup check. It has no viewfinder output to monitor.
+                        rawPreviewWatchdog = null
+                        return
+                    }
+                    val renderedAtMs = progress?.lastRenderedAtMs ?: -1L
+                    val reconfiguredAtMs = progress?.reconfiguredAtMs ?: -1L
+                    val renderFailure = progress?.failure
+                    if (inputAtMs >= 0 && firstInputAtMs < 0) firstInputAtMs = maxOf(inputAtMs, checkSinceMs)
+                    // A new adaptive mode or an EGL context rebuild may compile its programs on the next draw.
+                    val renderWarmingUp = renderedAtMs < 0 || reconfiguredAtMs >= 0
+                    val renderTimeoutMs =
+                        if (renderWarmingUp) RAW_PREVIEW_FIRST_RENDER_TIMEOUT_MS else RAW_PREVIEW_STALL_TIMEOUT_MS
+                    val renderWaitSinceMs = maxOf(maxOf(renderedAtMs, reconfiguredAtMs, firstInputAtMs), checkSinceMs)
+                    val reason = when {
+                        renderFailure != null -> "render failed: $renderFailure"
+                        inputAtMs < 0 && now - checkSinceMs >= RAW_PREVIEW_FIRST_IMAGE_TIMEOUT_MS ->
+                            "no matching RAW buffer"
+                        progress == null -> null
+                        renderedAtMs >= 0 && now - maxOf(inputAtMs, checkSinceMs) >= RAW_PREVIEW_STALL_TIMEOUT_MS ->
+                            "RAW buffer delivery stalled"
+                        firstInputAtMs >= 0 && now - renderWaitSinceMs >= renderTimeoutMs ->
+                            if (renderWarmingUp) "no rendered RAW frame after renderer startup" else "RAW rendering stalled"
+                        else -> null
+                    }
+                    if (reason != null) fallbackFromRawPreview(reason)
+                }
+                if (rawPreviewWatchdog === this) handler.postDelayed(this, RAW_PREVIEW_WATCHDOG_INTERVAL_MS)
+            }
+        }
+        rawPreviewWatchdog = watchdog
+        handler.postDelayed(watchdog, RAW_PREVIEW_WATCHDOG_INTERVAL_MS)
+    }
+
+    private fun fallbackFromRawPreview(reason: String, shouldFallback: () -> Boolean = { true }) {
         val handler = cameraHandler ?: return
         val session = captureSession ?: return
-        val builder = previewRequestBuilder ?: return
         if (rawPreviewReader == null || pendingRawPreviewFallback != null) return
         val generation = previewSessionGeneration
         val attempt = object : Runnable {
             override fun run() {
-                if (session !== captureSession || generation != previewSessionGeneration) return
-                if (!shouldFallback()) {
+                if (session !== captureSession || generation != previewSessionGeneration ||
+                    rawPreviewLensId != _state.value.currentCameraId || !shouldFallback()
+                ) {
                     pendingRawPreviewFallback = null
                     return
                 }
-                if (_state.value.isCapturing || photoCaptures.isNotEmpty()) {
+                if (isRawPreviewInterruptedByCapture()) {
                     handler.postDelayed(this, RAW_PREVIEW_FALLBACK_RETRY_MS)
                     return
                 }
-                ultraHighResolutionAttempt?.let { attempt ->
-                    retryUltraHighResolution(attempt, reason, cameraOpenGeneration)
-                    return
-                }
-                if (retryAnotherRawFormat &&
-                    retryPhotoSessionAfterRawFailure(reason, cameraOpenGeneration, requireAlternative = true)
-                ) return
-                PLog.w(TAG, "RAW preview unavailable ($reason); using preview YUV")
-                try {
-                    resumePreviewYuvRepeatingRequest(session, builder)
-                } catch (error: Exception) {
-                    handlePreviewSessionFailure("restore preview YUV", cameraOpenGeneration, error)
-                }
+                pendingRawPreviewFallback = null
+                recoverRawPreview(reason)
             }
         }
         pendingRawPreviewFallback = attempt
         attempt.run()
     }
 
-    private fun resumePreviewYuvRepeatingRequest(
-        session: CameraCaptureSession,
-        builder: CaptureRequest.Builder,
-    ) {
-        val rawTarget = checkNotNull(rawPreviewReader).surface
-        val yuvTarget = checkNotNull(previewSurface)
-        builder.removeTarget(rawTarget)
-        builder.addTarget(yuvTarget)
-        session.setRepeatingRequest(builder.build(), previewCallback, cameraHandler)
-        clearRawPreview()
+    private fun recoverRawPreview(reason: String): Boolean {
+        val attempt = ultraHighResolutionAttempt
+        return if (attempt != null) {
+            retryUltraHighResolution(attempt, reason, cameraOpenGeneration, useYuvWhenExhausted = true)
+        } else {
+            restartWithYuvPreview(reason)
+        }
+    }
+
+    private fun restartWithYuvPreview(reason: String): Boolean {
+        val reader = rawPreviewReader ?: return false
+        val texture = previewSurfaceTexture ?: return false
+        val state = _state.value
+        if (!state.isProfessionalMode || state.captureMode != CaptureMode.PHOTO ||
+            rawPreviewLensId != state.currentCameraId || ultraHighResolutionAttempt != null ||
+            isRawPreviewInterruptedByCapture()
+        ) return false
+        PLog.w(TAG, "RAW preview unavailable ($reason); reopening in YUV: lens=${state.currentCameraId}, " +
+            "format=${imageFormatToString(reader.imageFormat)}, session=$previewSessionGeneration")
+        reopenWithoutRawPreview(texture, state.currentCameraId)
+        return true
+    }
+
+    private fun reopenWithoutRawPreview(texture: SurfaceTexture, cameraId: String) {
+        val wasRaw = requestedRawPreviewStream == RawPreviewStream.RAW
+        requestedRawPreviewStream = RawPreviewStream.YUV
+        // A session-only replacement can reuse a stalled HAL stream. Reopen the device
+        // with no RAW target in the repeating request and keep the still output configured.
+        queueCameraOpen(CameraOpenRequest(
+            surfaceTexture = texture,
+            preserveVideoRecording = false,
+            rawPreviewDisabledForCameraId = cameraId,
+        ))
+        if (wasRaw) onRawPreviewFallback?.invoke()
     }
 
     private fun imageFormatToString(format: Int): String {
@@ -6323,31 +6374,19 @@ class Camera2Controller(private val context: Context) {
 
     private fun reconfigureRawPreviewStreamIfNeeded(): Boolean {
         val state = _state.value
-        // Replacing a session with the same outputs can reuse the stalled HAL streams.
-        val restartSurface = previewSurfaceTexture?.takeIf {
-            requestedRawPreviewStream == RawPreviewStream.YUV && rawPreviewFailureOpenGeneration == cameraOpenGeneration
-        }
-        if ((sessionRawPreviewStream == requestedRawPreviewStream && restartSurface == null) || captureSession == null ||
+        if (sessionRawPreviewStream == requestedRawPreviewStream || captureSession == null ||
             !state.isProfessionalMode || ultraHighResolutionAttempt != null || !isRawCaptureReader(imageReader)
         ) return false
-        if (state.isCapturing || photoCaptures.isNotEmpty()) {
+        if (isRawPreviewInterruptedByCapture()) {
             cameraHandler?.let { handler ->
                 handler.removeCallbacks(applyRawPreviewStream)
                 handler.postDelayed(applyRawPreviewStream, RAW_PREVIEW_FALLBACK_RETRY_MS)
             }
             return false
         }
-        if (restartSurface != null) {
-            queueCameraOpen(CameraOpenRequest(
-                surfaceTexture = restartSurface,
-                preserveVideoRecording = false,
-                rawPreviewDisabledForCameraId = state.currentCameraId,
-            ))
-        } else {
-            if (requestedRawPreviewStream == RawPreviewStream.RAW) rawPreviewDisabledForOpen = false
-            PLog.i(TAG, "Changing professional preview stream: $sessionRawPreviewStream -> $requestedRawPreviewStream")
-            createPreviewSession(openGeneration = cameraOpenGeneration)
-        }
+        if (requestedRawPreviewStream == RawPreviewStream.RAW) rawPreviewDisabledForOpen = false
+        PLog.i(TAG, "Changing professional preview stream: $sessionRawPreviewStream -> $requestedRawPreviewStream")
+        createPreviewSession(openGeneration = cameraOpenGeneration)
         return true
     }
 

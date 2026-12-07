@@ -285,6 +285,9 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     private var currentTextureIsRaw = false
     private var lastQueuedRawTimestampNs = 0L
     private var rawStreamGeneration = Long.MIN_VALUE
+    private var presentedRawGeneration = Long.MIN_VALUE
+    private var lastSubmittedRawTimestampNs = 0L
+    private var lastRawAdaptiveMode: RawAdaptiveExposureMode? = null
     private var lastDevelopedRawInput: RawForwardPreviewEngineGl.PreparedFrame? = null
     private var lastDevelopedRawGainRevision = 0L
     private var lastDevelopedRawTexture = 0
@@ -622,6 +625,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
      */
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         PLog.d(TAG, "onSurfaceCreated")
+        previewRawChannel?.noteRenderReconfigured()
 
         // Context lost or new, reset all resource IDs and cached state
         resetGlResourceState()
@@ -707,6 +711,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         currentTextureIsRaw = false
         lastQueuedRawTimestampNs = 0L
         rawStreamGeneration = Long.MIN_VALUE
+        presentedRawGeneration = Long.MIN_VALUE
+        lastSubmittedRawTimestampNs = 0L
         lastDevelopedRawInput = null
         lastDevelopedRawGainRevision = 0L
         lastDevelopedRawTexture = 0
@@ -1281,16 +1287,20 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     override fun onDrawFrame(gl: GL10?) {
         if (renderingPaused) return
         if (viewportWidth <= 0 || viewportHeight <= 0) return
+        val rawChannel = previewRawChannel?.takeIf { it.isActive }
         previewTiming?.beginFrame()
         try {
-            drawPreviewFrame()
+            drawPreviewFrame(rawChannel)
+        } catch (failure: RuntimeException) {
+            if (rawChannel == null) throw failure
+            PLog.e(TAG, "RAW preview draw failed", failure)
         } finally {
             previewTiming?.endFrame()
         }
     }
 
-    private fun drawPreviewFrame() {
-        val rawActive = previewRawChannel?.isActive == true
+    private fun drawPreviewFrame(rawChannel: PreviewRawFrameChannel?) {
+        val rawActive = rawChannel != null
         val delayedStabilizationRequested = previewStabilizationUseCase != null
         val delayedStabilizationEnabled = delayedStabilizationRequested &&
             stabilizationCoordinator?.isCurrentCameraSupported == true
@@ -1329,18 +1339,19 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             }
         }
 
-        if (rawActive) {
-            previewRawChannel?.take()?.use { raw ->
-                if (previewRawChannel?.isActive == true) {
+        if (rawChannel != null) {
+            rawChannel.take()?.use { raw ->
+                if (rawChannel.isMonitoring(raw.sessionGeneration)) {
                     previewTiming?.beginRawInput()
-                    ingestRawPreview(raw, rawStabilization)
+                    ingestRawPreview(raw, rawChannel, rawStabilization)
                 }
             }
-            if (!rawStabilization) {
-                developRawPreview(stabilize = false)
-            } else {
-                developRawPreview(stabilize = true)
-                presentStabilizedRawPreview()
+            if (rawChannel.isMonitoring(rawStreamGeneration)) {
+                developRawPreview(rawChannel, stabilize = rawStabilization)
+                if (!rawChannel.isMonitoring(rawStreamGeneration)) return
+                if (rawStabilization) presentStabilizedRawPreview()
+            } else if (currentTextureIsRaw) {
+                return
             }
             if (!currentTextureIsRaw) {
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -1378,6 +1389,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                     val holdPreviousPhotoPreviewFrame =
                         previewStabilizationUseCase == StabilizationUseCase.PHOTO_PREVIEW &&
                             completedFrame.transform == null &&
+                            !currentTextureIsRaw &&
                             currentCameraTextureSource == PreviewColorTextureSource.TEXTURE_2D
                     if (holdPreviousPhotoPreviewFrame) {
                         // A dropped photo-preview frame has no pose. Showing it with an identity
@@ -1391,7 +1403,10 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                             currentCameraTextureId = rendered.textureId
                             currentCameraTextureMatrix = mgcEisPresentationTransform.matrix
                             currentFrameTimestampNs = rendered.timestampNs
-                            currentTextureIsRaw = false
+                            if (currentTextureIsRaw) {
+                                currentTextureIsRaw = false
+                                updateMVPMatrix()
+                            }
                         }
                     }
                 }
@@ -1466,13 +1481,15 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             val currentHeight = viewportHeight
 
             // 渲染色彩链路到 FBO
-            drawInternal(
+            val colorDrawn = drawInternal(
                 fboId = fboId,
                 width = currentWidth,
                 height = currentHeight,
                 preferBaselineLayer = hasDualLayer,
-                suppressBaselineLayer = suppressBaselineLayerForVideoLog
+                suppressBaselineLayer = suppressBaselineLayerForVideoLog,
+                rawOutputChannel = rawChannel,
             )
+            if (rawActive && !colorDrawn) return
 
             var currentTexId = fboTextureId
             if (hasDualLayer && stackFboId != 0 && stackTextureId != 0) {
@@ -1484,6 +1501,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                     params = creativeParams,
                     enableVideoLog = false,
                 ) ?: run {
+                    rawChannel?.noteRenderFailure(rawStreamGeneration, "creative color program unavailable")
                     return
                 }
                 drawColorPass(
@@ -1520,8 +1538,12 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 postProcessEffectEnabled &&
                 setupFilmGrainSourceFramebuffer(currentWidth, currentHeight)
             ) {
-                rawOutputTiming.cpu("raw.post.effects") {
+                val effectsDrawn = rawOutputTiming.cpu("raw.post.effects") {
                     drawPostProcessEffects(filmGrainSourceFboId, currentWidth, currentHeight, currentTexId)
+                }
+                if (rawChannel != null && !effectsDrawn) {
+                    rawChannel.noteRenderFailure(rawStreamGeneration, "post-process pass unavailable")
+                    return
                 }
                 currentTexId = filmGrainSourceTextureId
                 postProcessMaterialized = true
@@ -1623,12 +1645,19 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             }
 
             // 显示到屏幕
-            if (postProcessEffectEnabled && !postProcessMaterialized) {
+            val displayDrawn = if (postProcessEffectEnabled && !postProcessMaterialized) {
                 rawOutputTiming.cpu("raw.post.effects") {
                     drawPostProcessEffects(0, viewportWidth, viewportHeight, currentTexId)
                 }
             } else {
                 drawFboToScreen(0, viewportWidth, viewportHeight, currentTexId, timing = rawOutputTiming)
+            }
+            if (rawChannel != null) {
+                if (!displayDrawn) {
+                    rawChannel.noteRenderFailure(rawStreamGeneration, "display pass unavailable")
+                    return
+                }
+                if (!checkRawPreviewDraw("display")) return
             }
             val finalDisplayTextureId = currentTexId
             val finalDisplayWidth = viewportWidth
@@ -1657,12 +1686,14 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             }
         } else {
             // 直接渲染到屏幕
-            drawInternal(
+            val colorDrawn = drawInternal(
                 fboId = 0,
                 width = viewportWidth,
                 height = viewportHeight,
-                suppressBaselineLayer = suppressBaselineLayerForVideoLog
+                suppressBaselineLayer = suppressBaselineLayerForVideoLog,
+                rawOutputChannel = rawChannel,
             )
+            if (rawActive && !colorDrawn) return
             capturePendingPreviewFrames(
                 finalDisplayTextureId = null,
                 finalDisplayWidth = viewportWidth,
@@ -1674,6 +1705,14 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         if (magnifierTopInset != null && currentFrameTimestampNs > 0L && copyProgramId != 0) {
             focusMagnifier.draw(viewportWidth, viewportHeight, magnifierTopInset) { drawCopyTexture(it) }
         }
+        // A settings redraw can reuse the last texture, and EIS can present a frame ingested in
+        // an earlier draw. Only a new viewfinder output for the current RAW session is progress.
+        if (rawChannel != null && currentTextureIsRaw && presentedRawGeneration == rawStreamGeneration &&
+            currentFrameTimestampNs > lastSubmittedRawTimestampNs
+        ) {
+            lastSubmittedRawTimestampNs = currentFrameTimestampNs
+            rawChannel.noteRenderedFrame(presentedRawGeneration)
+        }
         if (cameraFrameUpdated && !firstFrameRendered) {
             firstFrameRendered = true
             onFirstFrameRendered?.invoke()
@@ -1683,9 +1722,10 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
     }
 
-    private fun ingestRawPreview(raw: PreviewRawFrame, stabilize: Boolean) {
+    private fun ingestRawPreview(raw: PreviewRawFrame, channel: PreviewRawFrameChannel, stabilize: Boolean) {
         if (rawStreamGeneration != raw.sessionGeneration) {
             rawStreamGeneration = raw.sessionGeneration
+            lastSubmittedRawTimestampNs = 0L
             currentRawPreview = null
             clearRawStabilization()
         }
@@ -1696,18 +1736,27 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         val source = rawPreviewDemosaic.render(
             raw,
             streamAspectRatio = stabilizationAspect,
+            isCurrent = { channel.isMonitoring(raw.sessionGeneration) },
         )
+        if (source == null && rawPreviewDemosaic.hasFailedInitialization) {
+            channel.noteRenderFailure(raw.sessionGeneration, "demosaic compute program unavailable")
+        }
         // A new upload ends the previous Bayer frame's lifetime, even if development fails.
         currentRawPreview = source?.let { RawPreview(it, raw.sessionGeneration, raw.cameraId, raw.timestampNs, matrix) }
     }
 
-    private fun developRawPreview(stabilize: Boolean) {
+    private fun developRawPreview(channel: PreviewRawFrameChannel, stabilize: Boolean) {
         val input = currentRawPreview ?: return
         val source = input.source
         if (stabilize && input.timestampNs <= lastQueuedRawTimestampNs) return
-        val prepared = rawPreviewEngine.prepare(source.textureId, source.width, source.height, source.metadata) ?: return
-        val metadata = source.metadata
         val selection = adaptivePreviewSelection
+        if (lastRawAdaptiveMode != selection.mode) {
+            lastRawAdaptiveMode = selection.mode
+            channel.noteRenderReconfigured()
+        }
+        val prepared = rawPreviewEngine.prepare(source.textureId, source.width, source.height, source.metadata) ?: return
+        if (!channel.isMonitoring(input.sessionGeneration)) return
+        val metadata = source.metadata
         val meteringPlan = previewTiming.cpu("raw.metering.plan") {
             metadata.exposureMetering.inSamplingArea(source.crop.samplingArea)
                 .resolve(source.crop.width, source.crop.height, selection.meteringTuning)
@@ -1723,6 +1772,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             meteringPlan = meteringPlan,
         )
         if (selection.mode != RawAdaptiveExposureMode.OFF && adaptedTexture == 0) return
+        if (!channel.isMonitoring(input.sessionGeneration)) return
         val gainRevision = if (adaptedTexture != 0) adaptivePreview.outputRevision else 0L
         val texture = if (lastDevelopedRawInput === prepared && lastDevelopedRawGainRevision == gainRevision) {
             lastDevelopedRawTexture
@@ -1735,7 +1785,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 }
             }
         }
-        if (texture == 0) return
+        if (texture == 0 || !channel.isMonitoring(input.sessionGeneration)) return
         if (stabilize) {
             val queued = previewTiming.cpu("raw.eis.enqueue") {
                 rawPreviewStabilization.push(texture, source.width, source.height, input.timestampNs, input.matrix)
@@ -1760,7 +1810,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         pose?.let { frame ->
             frame.image.close()
             rawPreviewStabilization.take(frame.timestampNs)?.use { raw ->
-                if (frame.transform != null || !currentTextureIsRaw) {
+                if (frame.transform != null || !currentTextureIsRaw || presentedRawGeneration != rawStreamGeneration) {
                     mgcEisRenderer.render(
                         textureId = raw.textureId,
                         width = raw.width,
@@ -1786,6 +1836,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         currentCameraTextureHeight = height
         currentFrameTimestampNs = timestampNs
         currentTextureIsRaw = true
+        presentedRawGeneration = rawStreamGeneration
         if (geometryChanged) updateMVPMatrix()
     }
 
@@ -1795,6 +1846,11 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             if (previous.clearListener(previewRawFrameAvailable)) previous.take()?.close()
         }
         previewRawChannel = channel
+        rawStreamGeneration = Long.MIN_VALUE
+        presentedRawGeneration = Long.MIN_VALUE
+        lastSubmittedRawTimestampNs = 0L
+        currentRawPreview = null
+        clearRawStabilization()
         channel?.onFrameAvailable = previewRawFrameAvailable
         return true
     }
@@ -1903,11 +1959,13 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         sourceTextureId: Int,
         targetMvpMatrix: FloatArray? = null,
         timing: VideoRenderTiming? = null,
-    ) {
+    ): Boolean {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
         GLES30.glViewport(0, 0, width, height)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        if (copyProgramId == 0 || sourceTextureId == 0) return false
         timing.gpu("raw.post.displayCopy") { drawCopyTexture(sourceTextureId, targetMvpMatrix) }
+        return true
     }
 
     private fun drawCopyTexture(
@@ -1965,7 +2023,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         preferBaselineLayer: Boolean = false,
         suppressBaselineLayer: Boolean = false,
         suppressCreativeLayer: Boolean = false,
-    ) {
+        rawOutputChannel: PreviewRawFrameChannel? = null,
+    ): Boolean {
         val sceneLinearInput = currentTextureIsRaw
         val baselineLayerAvailable = hasBaselineLayer() && !suppressBaselineLayer
         val creativeLayerAvailable = hasCreativeLayer() && !suppressCreativeLayer
@@ -2010,7 +2069,10 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             params = layerParams,
             enableVideoLog = enableVideoLog,
             sceneLinearInput = sceneLinearInput,
-        ) ?: return
+        ) ?: run {
+            rawOutputChannel?.noteRenderFailure(rawStreamGeneration, "color program unavailable")
+            return false
+        }
         drawColorPass(
             locations = locations,
             targetFboId = fboId,
@@ -2036,12 +2098,21 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 ?: if (currentCameraTextureSource == PreviewColorTextureSource.EXTERNAL_OES) previewHeight else height,
         )
 
+        val colorDrawn = rawOutputChannel == null || checkRawPreviewDraw("color")
         // 测光和直方图（按需）
         if (fboId == 0 && meteringEnabled) {
             runMeteringInternal()
         }
 
-        GlUtils.checkGlError("onDrawFrame")
+        if (rawOutputChannel == null) GlUtils.checkGlError("onDrawFrame")
+        return colorDrawn
+    }
+
+    private fun checkRawPreviewDraw(stage: String): Boolean {
+        val error = GLES30.glGetError()
+        if (error == GLES30.GL_NO_ERROR) return true
+        PLog.e(TAG, "RAW preview $stage failed: GL error 0x${error.toString(16)}")
+        return false
     }
 
     /**
@@ -2603,7 +2674,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         return clarityOutputTextureId
     }
 
-    private fun drawPostProcessEffects(targetFboId: Int, width: Int, height: Int, sourceTextureId: Int) {
+    private fun drawPostProcessEffects(targetFboId: Int, width: Int, height: Int, sourceTextureId: Int): Boolean {
         val hdfEnabled = halation > 0.001f
         val softLightEnabled = softLight > 0.001f
         val compositeEnabled = hdfEnabled || softLightEnabled
@@ -2612,10 +2683,12 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         if (hdfEnabled) renderHdfPreviewBlur(sourceTextureId, width, height)
         if (softLightEnabled) renderSoftLightPreviewBlur(sourceTextureId, width, height)
 
-        if (diffusionEnabled) {
+        return if (diffusionEnabled) {
             val source = if (compositeEnabled) {
                 setupPostProcessScratchFbo(width, height)
-                drawPostProcessComposite(postProcessScratchFboId, width, height, sourceTextureId)
+                if (postProcessScratchFboId == 0 ||
+                    !drawPostProcessComposite(postProcessScratchFboId, width, height, sourceTextureId)
+                ) return false
                 postProcessScratchTextureId
             } else sourceTextureId
             val output = highlightDiffusionGl.renderToTexture(source, width, height, bloom, redHalation, ::drawSimpleQuad)
@@ -2627,9 +2700,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
     }
 
-    private fun drawPostProcessComposite(targetFboId: Int, width: Int, height: Int, sourceTextureId: Int) {
-        if (!ensurePostProcessCompositeProgram()) return
-        if (hdfCompositeProgram == 0) return
+    private fun drawPostProcessComposite(targetFboId: Int, width: Int, height: Int, sourceTextureId: Int): Boolean {
+        if (sourceTextureId == 0 || !ensurePostProcessCompositeProgram()) return false
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFboId)
         GLES30.glViewport(0, 0, width, height)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -2647,6 +2719,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         GLES30.glUniform1i(GLES30.glGetUniformLocation(hdfCompositeProgram, "uSoftLightTexture"), 3)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(hdfCompositeProgram, "uSoftLight"), softLight)
         drawSimpleQuad(hdfCompositeProgram)
+        return true
     }
 
     private fun getPreviewSpatialEffectScale(width: Int, height: Int): Float {
@@ -2889,6 +2962,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     }
 
     fun setEnginePreview(settings: RawEnginePreviewSettings?) {
+        previewRawChannel?.noteRenderReconfigured()
         rawPreviewEngine.setSettings(settings)
     }
 

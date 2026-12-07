@@ -90,11 +90,13 @@ internal class RawPreviewDemosaicGl(private val timing: VideoRenderTiming? = nul
             }
         }
 
-        fun awaitReuse() {
-            if (fence == 0L) return
+        fun awaitReuse(isCurrent: () -> Boolean): Boolean {
+            if (fence == 0L) return isCurrent()
             var flags = GLES30.GL_SYNC_FLUSH_COMMANDS_BIT
             var result: Int
             do {
+                // Leave the fence attached to the slot when Camera2 retires this RAW stream.
+                if (!isCurrent()) return false
                 result = GLES30.glClientWaitSync(fence, flags, 5_000_000L)
                 flags = 0
             } while (result == GLES30.GL_TIMEOUT_EXPIRED)
@@ -105,6 +107,7 @@ internal class RawPreviewDemosaicGl(private val timing: VideoRenderTiming? = nul
             }
             GLES30.glDeleteSync(fence)
             fence = 0L
+            return isCurrent()
         }
 
         fun release() {
@@ -144,6 +147,8 @@ internal class RawPreviewDemosaicGl(private val timing: VideoRenderTiming? = nul
     private val output = Texture(GLES30.GL_LINEAR, "RAW preview output")
     private var program: Program? = null
     private var initializationAttempted = false
+    val hasFailedInitialization: Boolean
+        get() = initializationAttempted && program == null
     private var maxTextureSize = 0
     private var cropKey: CropKey? = null
     private var lastCrop: RawPhysicalCrop? = null
@@ -158,8 +163,10 @@ internal class RawPreviewDemosaicGl(private val timing: VideoRenderTiming? = nul
         frame: PreviewRawFrame,
         maxLongEdge: Int = 1280,
         streamAspectRatio: Float? = null,
+        isCurrent: () -> Boolean,
     ): Frame? = timing.cpu("raw.demosaic.total") {
         require(maxLongEdge > 0)
+        if (!isCurrent()) return@cpu null
         try {
             // A redraw can re-meter the latest frame, so retire its Bayer texture only at
             // the next ingest, after all demosaic and AE reads have been submitted.
@@ -215,7 +222,7 @@ internal class RawPreviewDemosaicGl(private val timing: VideoRenderTiming? = nul
             val previewHeight = (cellHeight * scale).roundToInt().coerceAtLeast(1)
             GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
             val slot = inputs[nextInput]
-            timing.cpu("raw.demosaic.uploadReuseWait") { slot.awaitReuse() }
+            if (!timing.cpu("raw.demosaic.uploadReuseWait") { slot.awaitReuse(isCurrent) }) return@cpu null
             activeInput = slot
             nextInput = (nextInput + 1) % inputs.size
             // A zoom change only modifies the uploaded rectangle, so RAW storage is reused.
