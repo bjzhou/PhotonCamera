@@ -532,4 +532,17 @@
     <string name="depth_model_apple_download_description">Aplikasi akan mengunduh dan memverifikasi model, lalu menyimpannya di penyimpanan privat aplikasi.</string>
     <string name="depth_model_apple_research_notice">Khusus untuk penelitian ilmiah nonkomersial dan pengembangan akademis.</string>
     <string name="depth_model_apple_license_action">Lihat lisensi model Apple</string>
+    <string name="settings_photo_capture_template">Templat pengambilan</string>
+    <string name="settings_photo_capture_template_description">Memulai permintaan foto dengan templat Camera2 yang dipilih. Jika templat tidak didukung, Pengambilan foto akan digunakan.</string>
+    <string name="settings_photo_capture_intent">Tujuan pengambilan</string>
+    <string name="settings_photo_capture_intent_description">Memberi tahu kamera tujuan permintaan foto. Jika tujuan tidak didukung, tujuan dari templat akan digunakan.</string>
+    <string name="settings_photo_capture_option_default">Ikuti templat</string>
+    <string name="settings_photo_capture_option_preview">Pratinjau</string>
+    <string name="settings_photo_capture_option_still_capture">Pengambilan foto</string>
+    <string name="settings_photo_capture_option_video_record">Perekaman video</string>
+    <string name="settings_photo_capture_option_video_snapshot">Foto saat merekam video</string>
+    <string name="settings_photo_capture_option_zero_shutter_lag">Tanpa jeda rana</string>
+    <string name="settings_photo_capture_option_manual">Manual</string>
+    <string name="settings_photo_capture_option_custom">Kustom</string>
+    <string name="settings_photo_capture_option_motion_tracking">Pelacakan gerakan</string>
 </resources>

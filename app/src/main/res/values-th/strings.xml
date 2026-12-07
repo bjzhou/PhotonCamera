@@ -1148,4 +1148,17 @@
     <string name="depth_model_apple_download_description">แอปจะดาวน์โหลดและตรวจสอบโมเดล จากนั้นจึงบันทึกไว้ในพื้นที่จัดเก็บส่วนตัวของแอป</string>
     <string name="depth_model_apple_research_notice">สำหรับการวิจัยทางวิทยาศาสตร์ที่ไม่ใช่เชิงพาณิชย์และการพัฒนาทางวิชาการเท่านั้น</string>
     <string name="depth_model_apple_license_action">ดูใบอนุญาตโมเดลของ Apple</string>
+    <string name="settings_photo_capture_template">เทมเพลตการถ่าย</string>
+    <string name="settings_photo_capture_template_description">สร้างคำขอถ่ายภาพด้วยเทมเพลต Camera2 ที่เลือก หากกล้องไม่รองรับ จะใช้การถ่ายภาพนิ่ง</string>
+    <string name="settings_photo_capture_intent">วัตถุประสงค์การถ่าย</string>
+    <string name="settings_photo_capture_intent_description">แจ้งให้กล้องทราบว่าส่งคำขอถ่ายภาพเพื่ออะไร หากกล้องไม่รองรับวัตถุประสงค์ที่เลือก จะใช้ค่าตามเทมเพลต</string>
+    <string name="settings_photo_capture_option_default">ตามเทมเพลต</string>
+    <string name="settings_photo_capture_option_preview">ดูตัวอย่าง</string>
+    <string name="settings_photo_capture_option_still_capture">ถ่ายภาพนิ่ง</string>
+    <string name="settings_photo_capture_option_video_record">บันทึกวิดีโอ</string>
+    <string name="settings_photo_capture_option_video_snapshot">ถ่ายภาพขณะบันทึกวิดีโอ</string>
+    <string name="settings_photo_capture_option_zero_shutter_lag">ชัตเตอร์ไม่หน่วง</string>
+    <string name="settings_photo_capture_option_manual">ด้วยตนเอง</string>
+    <string name="settings_photo_capture_option_custom">กำหนดเอง</string>
+    <string name="settings_photo_capture_option_motion_tracking">ติดตามการเคลื่อนไหว</string>
 </resources>

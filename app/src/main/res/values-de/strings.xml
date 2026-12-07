@@ -532,4 +532,17 @@
     <string name="depth_model_apple_download_description">Die App lädt das Modell herunter, überprüft es und speichert es im privaten App-Speicher.</string>
     <string name="depth_model_apple_research_notice">Ausschließlich für nichtkommerzielle wissenschaftliche Forschung und akademische Entwicklung.</string>
     <string name="depth_model_apple_license_action">Apple-Modelllizenz anzeigen</string>
+    <string name="settings_photo_capture_template">Aufnahmevorlage</string>
+    <string name="settings_photo_capture_template_description">Erstellt die Fotoanfrage mit der gewählten Camera2-Vorlage. Bei nicht unterstützten Vorlagen wird „Fotoaufnahme“ verwendet.</string>
+    <string name="settings_photo_capture_intent">Aufnahmezweck</string>
+    <string name="settings_photo_capture_intent_description">Teilt der Kamera den Zweck der Fotoanfrage mit. Bei nicht unterstützten Zwecken gilt die Vorlage.</string>
+    <string name="settings_photo_capture_option_default">Der Vorlage folgen</string>
+    <string name="settings_photo_capture_option_preview">Vorschau</string>
+    <string name="settings_photo_capture_option_still_capture">Fotoaufnahme</string>
+    <string name="settings_photo_capture_option_video_record">Videoaufnahme</string>
+    <string name="settings_photo_capture_option_video_snapshot">Foto bei Videoaufnahme</string>
+    <string name="settings_photo_capture_option_zero_shutter_lag">Ohne Auslöseverzögerung</string>
+    <string name="settings_photo_capture_option_manual">Manuell</string>
+    <string name="settings_photo_capture_option_custom">Benutzerdefiniert</string>
+    <string name="settings_photo_capture_option_motion_tracking">Bewegungsverfolgung</string>
 </resources>

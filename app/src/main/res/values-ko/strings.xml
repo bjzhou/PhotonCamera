@@ -533,4 +533,17 @@
     <string name="depth_model_apple_download_description">앱이 모델을 다운로드하고 검증한 후 앱의 비공개 저장소에 저장합니다.</string>
     <string name="depth_model_apple_research_notice">비상업적 과학 연구와 학술 개발에만 사용할 수 있습니다.</string>
     <string name="depth_model_apple_license_action">Apple 모델 라이선스 보기</string>
+    <string name="settings_photo_capture_template">촬영 템플릿</string>
+    <string name="settings_photo_capture_template_description">선택한 Camera2 템플릿으로 사진 촬영 요청을 만듭니다. 지원되지 않는 템플릿을 선택하면 ‘정지 사진 촬영’이 사용됩니다.</string>
+    <string name="settings_photo_capture_intent">촬영 용도</string>
+    <string name="settings_photo_capture_intent_description">사진 촬영 요청의 용도를 카메라에 알립니다. 지원되지 않는 용도를 선택하면 템플릿을 따릅니다.</string>
+    <string name="settings_photo_capture_option_default">템플릿 따르기</string>
+    <string name="settings_photo_capture_option_preview">미리보기</string>
+    <string name="settings_photo_capture_option_still_capture">정지 사진 촬영</string>
+    <string name="settings_photo_capture_option_video_record">동영상 녹화</string>
+    <string name="settings_photo_capture_option_video_snapshot">동영상 녹화 중 사진</string>
+    <string name="settings_photo_capture_option_zero_shutter_lag">셔터 지연 없음</string>
+    <string name="settings_photo_capture_option_manual">수동</string>
+    <string name="settings_photo_capture_option_custom">사용자 지정</string>
+    <string name="settings_photo_capture_option_motion_tracking">움직임 추적</string>
 </resources>

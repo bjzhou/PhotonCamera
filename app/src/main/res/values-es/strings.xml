@@ -1538,4 +1538,17 @@
     <string name="frequent_filters">Frecuentes</string>
     <string name="camera_looks_more">Más</string>
     <string name="camera_looks_collapse">Contraer</string>
+    <string name="settings_photo_capture_template">Plantilla de captura</string>
+    <string name="settings_photo_capture_template_description">Inicia la solicitud de foto con la plantilla de Camera2 seleccionada. Si la cámara no la admite, se usa Captura de foto.</string>
+    <string name="settings_photo_capture_intent">Intención de captura</string>
+    <string name="settings_photo_capture_intent_description">Indica a la cámara la finalidad de la solicitud de foto. Si la cámara no admite la intención, se sigue la plantilla.</string>
+    <string name="settings_photo_capture_option_default">Seguir la plantilla</string>
+    <string name="settings_photo_capture_option_preview">Vista previa</string>
+    <string name="settings_photo_capture_option_still_capture">Captura de foto</string>
+    <string name="settings_photo_capture_option_video_record">Grabación de vídeo</string>
+    <string name="settings_photo_capture_option_video_snapshot">Foto durante el vídeo</string>
+    <string name="settings_photo_capture_option_zero_shutter_lag">Sin retardo de obturación</string>
+    <string name="settings_photo_capture_option_manual">Manual</string>
+    <string name="settings_photo_capture_option_custom">Personalizada</string>
+    <string name="settings_photo_capture_option_motion_tracking">Seguimiento de movimiento</string>
 </resources>

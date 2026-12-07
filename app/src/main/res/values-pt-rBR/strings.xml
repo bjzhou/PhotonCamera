@@ -533,4 +533,17 @@
     <string name="depth_model_apple_download_description">O app baixará e verificará o modelo antes de salvá-lo no armazenamento privado.</string>
     <string name="depth_model_apple_research_notice">Apenas para pesquisa científica não comercial e desenvolvimento acadêmico.</string>
     <string name="depth_model_apple_license_action">Ver a licença do modelo da Apple</string>
+    <string name="settings_photo_capture_template">Modelo de captura</string>
+    <string name="settings_photo_capture_template_description">Cria a solicitação de foto com o modelo Camera2 selecionado. Se ele não for compatível, a opção Captura de foto será usada.</string>
+    <string name="settings_photo_capture_intent">Finalidade da captura</string>
+    <string name="settings_photo_capture_intent_description">Informa à câmera a finalidade da solicitação de foto. Se essa finalidade não for compatível, será usada a do modelo.</string>
+    <string name="settings_photo_capture_option_default">Seguir o modelo</string>
+    <string name="settings_photo_capture_option_preview">Pré-visualização</string>
+    <string name="settings_photo_capture_option_still_capture">Captura de foto</string>
+    <string name="settings_photo_capture_option_video_record">Gravação de vídeo</string>
+    <string name="settings_photo_capture_option_video_snapshot">Foto durante a gravação</string>
+    <string name="settings_photo_capture_option_zero_shutter_lag">Sem atraso do obturador</string>
+    <string name="settings_photo_capture_option_manual">Manual</string>
+    <string name="settings_photo_capture_option_custom">Personalizada</string>
+    <string name="settings_photo_capture_option_motion_tracking">Rastreamento de movimento</string>
 </resources>

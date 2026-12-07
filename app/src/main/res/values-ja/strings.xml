@@ -1365,4 +1365,17 @@
     <string name="camera_looks_more">もっと見る</string>
     <string name="camera_looks_collapse">折りたたむ</string>
     <string name="camera_white_balance_auto">オート</string>
+    <string name="settings_photo_capture_template">撮影テンプレート</string>
+    <string name="settings_photo_capture_template_description">選択した Camera2 テンプレートで写真の撮影リクエストを作成します。非対応のテンプレートを選択した場合は「静止画撮影」が使われます。</string>
+    <string name="settings_photo_capture_intent">撮影用途</string>
+    <string name="settings_photo_capture_intent_description">写真の撮影リクエストの用途をカメラに指定します。非対応の用途を選択した場合はテンプレートに従います。</string>
+    <string name="settings_photo_capture_option_default">テンプレートに従う</string>
+    <string name="settings_photo_capture_option_preview">プレビュー</string>
+    <string name="settings_photo_capture_option_still_capture">静止画撮影</string>
+    <string name="settings_photo_capture_option_video_record">動画撮影</string>
+    <string name="settings_photo_capture_option_video_snapshot">動画撮影中の静止画</string>
+    <string name="settings_photo_capture_option_zero_shutter_lag">シャッターラグなし</string>
+    <string name="settings_photo_capture_option_manual">マニュアル</string>
+    <string name="settings_photo_capture_option_custom">カスタム</string>
+    <string name="settings_photo_capture_option_motion_tracking">モーショントラッキング</string>
 </resources>

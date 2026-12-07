@@ -1538,4 +1538,17 @@
     <string name="frequent_filters">Частые</string>
     <string name="camera_looks_more">Ещё</string>
     <string name="camera_looks_collapse">Свернуть</string>
+    <string name="settings_photo_capture_template">Шаблон съёмки</string>
+    <string name="settings_photo_capture_template_description">Создаёт запрос на съёмку фото с выбранным шаблоном Camera2. Если шаблон не поддерживается, используется «Фотосъёмка».</string>
+    <string name="settings_photo_capture_intent">Назначение съёмки</string>
+    <string name="settings_photo_capture_intent_description">Указывает камере назначение запроса на съёмку фото. Если выбранное назначение не поддерживается, оно берётся из шаблона.</string>
+    <string name="settings_photo_capture_option_default">По шаблону</string>
+    <string name="settings_photo_capture_option_preview">Предпросмотр</string>
+    <string name="settings_photo_capture_option_still_capture">Фотосъёмка</string>
+    <string name="settings_photo_capture_option_video_record">Видеозапись</string>
+    <string name="settings_photo_capture_option_video_snapshot">Фото при видеозаписи</string>
+    <string name="settings_photo_capture_option_zero_shutter_lag">Без задержки затвора</string>
+    <string name="settings_photo_capture_option_manual">Ручной режим</string>
+    <string name="settings_photo_capture_option_custom">Пользовательское</string>
+    <string name="settings_photo_capture_option_motion_tracking">Отслеживание движения</string>
 </resources>

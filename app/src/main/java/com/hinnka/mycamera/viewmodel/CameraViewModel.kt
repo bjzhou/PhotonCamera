@@ -695,6 +695,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var locationTrackingForeground = false
 
     val state: StateFlow<CameraState> = cameraController.state
+    val photoCaptureCapabilities = cameraController.photoCaptureCapabilities
     val livePhotoRecorder get() = cameraController.livePhotoRecorder
     val realtimeStabilizationCoordinator get() = cameraController.realtimeStabilizationCoordinator
     val previewYuvChannel get() = cameraController.previewYuvChannel
@@ -3373,7 +3374,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun submitPhotoCapture() {
         val settings = snapshotCaptureSettings()
-        cameraController.capture(settings.cameraId, settings.preferences.rawTuningConfiguration) { id ->
+        cameraController.capture(
+            cameraId = settings.cameraId,
+            rawTuningConfiguration = settings.preferences.rawTuningConfiguration,
+            photoCaptureOptions = settings.preferences.photoCaptureOptions,
+        ) { id ->
             settings.captureId = id
             pendingCaptureSettings[id] = settings
             capturePhotoThumbnails(settings)
@@ -3591,7 +3596,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun startContinuousCapture() {
         if (state.value.isRawCaptureEnabled) return
         val settings = snapshotCaptureSettings()
-        cameraController.startBurstCapture {
+        cameraController.startBurstCapture(settings.preferences.photoCaptureOptions) {
             burstImageCount = 0
             burstPhotoId = UUID.randomUUID().toString()
             burstSettings = settings

@@ -1510,4 +1510,17 @@
     <string name="camera_looks_more">Plus</string>
     <string name="camera_looks_collapse">Réduire</string>
     <string name="camera_white_balance_auto">Auto</string>
+    <string name="settings_photo_capture_template">Modèle de capture</string>
+    <string name="settings_photo_capture_template_description">Initialise la requête photo avec le modèle Camera2 sélectionné. Si ce modèle est incompatible, le réglage « Prise de vue » est utilisé.</string>
+    <string name="settings_photo_capture_intent">Intention de capture</string>
+    <string name="settings_photo_capture_intent_description">Indique à la caméra à quoi sert la requête photo. Si cette intention est incompatible, celle du modèle est utilisée.</string>
+    <string name="settings_photo_capture_option_default">Suivre le modèle</string>
+    <string name="settings_photo_capture_option_preview">Aperçu</string>
+    <string name="settings_photo_capture_option_still_capture">Prise de vue</string>
+    <string name="settings_photo_capture_option_video_record">Enregistrement vidéo</string>
+    <string name="settings_photo_capture_option_video_snapshot">Photo pendant la vidéo</string>
+    <string name="settings_photo_capture_option_zero_shutter_lag">Sans délai de déclenchement</string>
+    <string name="settings_photo_capture_option_manual">Manuel</string>
+    <string name="settings_photo_capture_option_custom">Personnalisée</string>
+    <string name="settings_photo_capture_option_motion_tracking">Suivi de mouvement</string>
 </resources>

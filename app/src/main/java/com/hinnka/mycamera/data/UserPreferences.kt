@@ -19,6 +19,9 @@ import com.hinnka.mycamera.camera.IszRawDngMetadataCorrections
 import com.hinnka.mycamera.camera.MeteringMode
 import com.hinnka.mycamera.camera.MultiFrameConfig
 import com.hinnka.mycamera.camera.NoiseReductionLevel
+import com.hinnka.mycamera.camera.PhotoCaptureIntent
+import com.hinnka.mycamera.camera.PhotoCaptureOptions
+import com.hinnka.mycamera.camera.PhotoCaptureTemplate
 import com.hinnka.mycamera.camera.RawCaptureFormat
 import com.hinnka.mycamera.camera.RawPreviewStream
 import com.hinnka.mycamera.camera.VendorCaptureSettingsByLens
@@ -123,6 +126,10 @@ class UserPreferences internal constructor(
     override fun toString(): String = "UserPreferences($raw)"
 
     var captureMode by enum("capture_mode", CaptureMode.PHOTO)
+    var photoCaptureTemplate by enum("photo_capture_template", PhotoCaptureTemplate.STILL_CAPTURE)
+    var photoCaptureIntent by enum("photo_capture_intent", PhotoCaptureIntent.DEFAULT)
+    val photoCaptureOptions: PhotoCaptureOptions
+        get() = PhotoCaptureOptions(photoCaptureTemplate, photoCaptureIntent)
     var aspectRatio by string("aspect_ratio", "RATIO_4_3")
     var videoLutId: String? by stored({ p -> p[K.VIDEO_LUT_ID_KEY] }) { p, v ->
         p.put(K.VIDEO_LUT_ID_KEY, v)

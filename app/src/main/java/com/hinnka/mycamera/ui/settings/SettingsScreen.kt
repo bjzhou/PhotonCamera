@@ -137,6 +137,8 @@ import com.hinnka.mycamera.camera.IszRawDngMetadataCorrections
 import com.hinnka.mycamera.camera.LensType
 import com.hinnka.mycamera.camera.MultiFrameConfig
 import com.hinnka.mycamera.camera.NoiseReductionLevel
+import com.hinnka.mycamera.camera.PhotoCaptureIntent
+import com.hinnka.mycamera.camera.PhotoCaptureTemplate
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.camera.RawCaptureFormat
 import com.hinnka.mycamera.camera.RawPreviewStream
@@ -2003,10 +2005,41 @@ fun SettingsScreen(
 
                 SettingsPage.PHOTO_MODE -> {
                     // 照片模式设置
+                    var photoCaptureTemplate by rememberPreference(UserPreferences::photoCaptureTemplate)
+                    var photoCaptureIntent by rememberPreference(UserPreferences::photoCaptureIntent)
+                    val photoCaptureCapabilities by viewModel.photoCaptureCapabilities.collectAsState()
                     SettingsSection(
                         title = stringResource(R.string.settings_section_photo_mode),
                         showTitle = false
                     ) {
+                        QualityLevelSetting(
+                            title = stringResource(R.string.settings_photo_capture_template),
+                            description = stringResource(R.string.settings_photo_capture_template_description),
+                            levels = PhotoCaptureTemplate.entries.map { it to stringResource(it.labelRes) },
+                            currentLevel = photoCaptureTemplate,
+                            onLevelSelected = { photoCaptureTemplate = it },
+                            isLevelEnabled = { it in photoCaptureCapabilities.templates }
+                        )
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
+                        QualityLevelSetting(
+                            title = stringResource(R.string.settings_photo_capture_intent),
+                            description = stringResource(R.string.settings_photo_capture_intent_description),
+                            levels = PhotoCaptureIntent.entries.map { it to stringResource(it.labelRes) },
+                            currentLevel = photoCaptureIntent,
+                            onLevelSelected = { photoCaptureIntent = it },
+                            isLevelEnabled = { it in photoCaptureCapabilities.intents }
+                        )
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
                         SliderSettingItem(
                             title = stringResource(R.string.settings_multi_frame_denoise_frame_count),
                             description = stringResource(
@@ -3402,6 +3435,8 @@ private fun SettingsCategoryOverview(
         NavigationSettingItem(
             title = stringResource(R.string.settings_section_photo_mode),
             description = listOf(
+                stringResource(R.string.settings_photo_capture_template),
+                stringResource(R.string.settings_photo_capture_intent),
                 stringResource(R.string.settings_multi_frame_denoise_frame_count),
                 stringResource(R.string.settings_jpg_multi_frame_denoise_output_scale),
                 stringResource(R.string.settings_nr_level),
@@ -5720,6 +5755,7 @@ fun <T> QualityLevelSetting(
     onLevelSelected: (T) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    isLevelEnabled: (T) -> Boolean = { true },
 ) {
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -5749,21 +5785,22 @@ fun <T> QualityLevelSetting(
         ) {
             levels.forEach { (level, label) ->
                 val isSelected = currentLevel == level
+                val levelEnabled = enabled && isLevelEnabled(level)
                 Box(
                     modifier = Modifier
                         .height(36.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(
-                            if (isSelected) AccentColor.copy(alpha = if (enabled) 1f else 0.38f)
-                            else Color.White.copy(alpha = if (enabled) 0.1f else 0.04f)
+                            if (isSelected) AccentColor.copy(alpha = if (levelEnabled) 1f else 0.38f)
+                            else Color.White.copy(alpha = if (levelEnabled) 0.1f else 0.04f)
                         )
-                        .clickable(enabled = enabled) { onLevelSelected(level) },
+                        .clickable(enabled = levelEnabled) { onLevelSelected(level) },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
                         color = (if (isSelected) OnAccentColor else Color.White)
-                            .copy(alpha = if (enabled) 1f else 0.38f),
+                            .copy(alpha = if (levelEnabled) 1f else 0.38f),
                         fontSize = 12.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                         textAlign = TextAlign.Center,

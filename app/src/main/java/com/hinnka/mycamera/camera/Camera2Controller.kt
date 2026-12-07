@@ -698,6 +698,9 @@ class Camera2Controller(private val context: Context) {
     private val _state = MutableStateFlow(CameraState())
     val state: StateFlow<CameraState> = _state.asStateFlow()
 
+    private val _photoCaptureCapabilities = MutableStateFlow(PhotoCaptureCapabilities())
+    val photoCaptureCapabilities: StateFlow<PhotoCaptureCapabilities> = _photoCaptureCapabilities.asStateFlow()
+
     @Volatile
     var retainCaptureSettingsEnabled: Boolean = false
         private set
@@ -759,6 +762,7 @@ class Camera2Controller(private val context: Context) {
     private class PhotoCaptureContext(
         val id: Long,
         var state: CameraState,
+        val photoCaptureOptions: PhotoCaptureOptions,
         val reader: ImageReader,
         val expectedFrames: Int,
         val characteristics: CameraCharacteristics?,
@@ -907,6 +911,7 @@ class Camera2Controller(private val context: Context) {
     private fun reservePhotoCapture(
         state: CameraState,
         reader: ImageReader,
+        photoCaptureOptions: PhotoCaptureOptions,
         continuousBurst: Boolean = false,
         cachedFrames: Collection<RawZslFrameCache.Frame> = emptyList(),
     ): PhotoCaptureContext? {
@@ -925,6 +930,7 @@ class Camera2Controller(private val context: Context) {
         val shot = PhotoCaptureContext(
             id = ++nextPhotoCaptureId,
             state = state,
+            photoCaptureOptions = resolvePhotoCaptureOptions(state, reader, photoCaptureOptions),
             reader = reader,
             expectedFrames = frameCount,
             characteristics = activeOutputPhysicalCameraId
@@ -941,6 +947,28 @@ class Camera2Controller(private val context: Context) {
         photoCaptures[shot.id] = shot
         PLog.d(TAG, "Capture reserved: id=${shot.id} frames=$frameCount cached=${cachedFrames.size} occupied=$occupied")
         return shot
+    }
+
+    private fun resolvePhotoCaptureOptions(
+        state: CameraState,
+        reader: ImageReader,
+        requested: PhotoCaptureOptions,
+    ): PhotoCaptureOptions {
+        if (state.captureMode != CaptureMode.PHOTO || state.isProfessionalMode ||
+            ultraHighResolutionAttempt != null || isRawCaptureReader(reader)
+        ) return PhotoCaptureOptions()
+
+        val supported = _photoCaptureCapabilities.value
+        val template = requested.template.takeIf { it in supported.templates } ?: PhotoCaptureTemplate.STILL_CAPTURE
+        val intent = requested.intent.takeIf { it in supported.intents } ?: PhotoCaptureIntent.DEFAULT
+        if (template != requested.template || intent != requested.intent) {
+            PLog.i(
+                TAG,
+                "Photo capture options for camera ${getActiveOpenCameraId()}: requested=$requested, " +
+                    "template=$template, intent=$intent",
+            )
+        }
+        return PhotoCaptureOptions(template = template, intent = intent)
     }
 
     private fun registerPhotoTimestamp(shot: PhotoCaptureContext, timestamp: Long) {
@@ -1094,7 +1122,7 @@ class Camera2Controller(private val context: Context) {
         }
         if (shot.continuousBurst) {
             if (successful && !shot.failed) {
-                checkBurstCaptureContinue()
+                checkBurstCaptureContinue(shot.photoCaptureOptions)
             } else if (_state.value.burstCapturing) {
                 burstCapturing = false
                 _state.update { it.copy(burstCapturing = false, isCapturing = false) }
@@ -3034,6 +3062,7 @@ class Camera2Controller(private val context: Context) {
         )
 
         var previewSize = _state.value.currentPreviewSize
+        val targetPhotoCaptureCapabilities: PhotoCaptureCapabilities
         availableCaptureRequestKeyNames = null
 
         try {
@@ -3061,6 +3090,7 @@ class Camera2Controller(private val context: Context) {
                 // 更新硬件能力缓存
                 val capabilities =
                     openCharacteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+                targetPhotoCaptureCapabilities = PhotoCaptureCapabilities.fromCamera(cachedHardwareLevel, capabilities)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     isStreamUseCaseSupported = capabilities.contains(
                         CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_STREAM_USE_CASE
@@ -3442,6 +3472,7 @@ class Camera2Controller(private val context: Context) {
                     PLog.d(TAG, "Camera opened: ${camera.id}")
                     cameraDeviceLifecycle = CameraDeviceLifecycle.OPEN
                     cameraDevice = camera
+                    _photoCaptureCapabilities.value = targetPhotoCaptureCapabilities
                     if (restartCameraForRawCaptureOutputMismatch("camera opened")) {
                         return
                     }
@@ -8765,23 +8796,25 @@ class Camera2Controller(private val context: Context) {
     internal fun capture(
         cameraId: String,
         rawTuningConfiguration: RawTuningConfiguration,
+        photoCaptureOptions: PhotoCaptureOptions,
         onAccepted: ((Long) -> Unit)? = null,
     ) {
         val shutterElapsedNs = SystemClock.elapsedRealtimeNanos()
         val handler = cameraHandler
         if (handler != null && Looper.myLooper() != handler.looper) {
             handler.post {
-                captureAt(shutterElapsedNs, cameraId, rawTuningConfiguration, onAccepted)
+                captureAt(shutterElapsedNs, cameraId, rawTuningConfiguration, photoCaptureOptions, onAccepted)
             }
             return
         }
-        captureAt(shutterElapsedNs, cameraId, rawTuningConfiguration, onAccepted)
+        captureAt(shutterElapsedNs, cameraId, rawTuningConfiguration, photoCaptureOptions, onAccepted)
     }
 
     private fun captureAt(
         shutterElapsedNs: Long,
         cameraId: String,
         rawTuningConfiguration: RawTuningConfiguration,
+        photoCaptureOptions: PhotoCaptureOptions,
         onAccepted: ((Long) -> Unit)?,
     ) {
         val currentState = _state.value
@@ -8812,7 +8845,7 @@ class Camera2Controller(private val context: Context) {
             cachedFrames.clear()
         }
         if (cachedFrames.isEmpty()) clearRawZslFrames()
-        val shot = reservePhotoCapture(state, reader, cachedFrames = cachedFrames)
+        val shot = reservePhotoCapture(state, reader, photoCaptureOptions, cachedFrames = cachedFrames)
         if (shot == null) {
             cachedFrames.forEach(RawZslFrameCache.Frame::close)
             cachedLivePhotoCapture?.let(livePhotoRecorder::cancelCapture)
@@ -8921,10 +8954,12 @@ class Camera2Controller(private val context: Context) {
             if (playShutterSound && !_state.value.isLivePhotoEnabled) {
                 onPlayShutterSound?.invoke()
             }
+            val shot = activePhotoCapture ?: error("Missing HDR capture reservation")
+            val captureOptions = shot.photoCaptureOptions
             val manualBaseExposure = resolveHdrBracketManualBaseExposure(currentState, baseExposureResult)
             logHdrBracketBaseExposure(currentState, baseExposureResult, manualBaseExposure)
             val requests = evOffsets.mapIndexed { index, evOffset ->
-                device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                device.createCaptureRequest(captureOptions.template.camera2Value).apply {
                     setTag(index)
                     addTarget(reader.surface)
                     applyBaseCameraSettings(
@@ -8951,11 +8986,11 @@ class Camera2Controller(private val context: Context) {
                         lockExposure = false,
                         isRawCapture = false,
                     )
+                    captureOptions.intent.camera2Value?.let { set(CaptureRequest.CONTROL_CAPTURE_INTENT, it) }
                     PLog.d(TAG, "HDR bracket request[$index]: ev=$evOffset, manual=${manualBaseExposure != null}")
                 }.build()
             }
 
-            val shot = activePhotoCapture ?: error("Missing HDR capture reservation")
             shot.state = shot.state.copy(hdrBracketCapturing = true, hdrBracketFrameCount = hdrFrameCount)
             submitPhotoCapture(shot, session, requests, baseExposureResult)
         } catch (e: Exception) {
@@ -9492,7 +9527,7 @@ class Camera2Controller(private val context: Context) {
                     resetPreviewAfterCapture()
                     return
                 }
-                PLog.d(TAG, "JPGmax YUV bracket capture")
+                PLog.d(TAG, "JPGmax YUV bracket capture: options=${shot.photoCaptureOptions}")
                 performHdrBracketCapture(
                     device = device,
                     reader = reader,
@@ -9517,7 +9552,8 @@ class Camera2Controller(private val context: Context) {
                 ultraHighResolutionTopUpReference(shot)
             }
             val exposureReference = topUpReference ?: baseExposureResult
-            val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+            val captureOptions = shot.photoCaptureOptions
+            val captureBuilder = device.createCaptureRequest(captureOptions.template.camera2Value).apply {
                 addPhotoCaptureTargets(this, reader, isRawZslTopUp)
 
                 // Do not mirror still capture frames to the GL preview SurfaceTexture.
@@ -9533,6 +9569,7 @@ class Camera2Controller(private val context: Context) {
                     isRawCapture = isRawCapture,
                     currentState = currentState,
                 )
+                captureOptions.intent.camera2Value?.let { set(CaptureRequest.CONTROL_CAPTURE_INTENT, it) }
                 // A previous multi-frame/torch sequence may have used AE_LOCK. Standard
                 // single-frame flash capture must let the flash AE routine choose exposure.
                 if (!currentState.requiresMultiFrameCaptureSequence) {
@@ -9614,6 +9651,8 @@ class Camera2Controller(private val context: Context) {
                 PLog.d(
                     TAG,
                     "Capture request built and ready to send: " +
+                        "template=${captureOptions.template}, " +
+                        "intent=${get(CaptureRequest.CONTROL_CAPTURE_INTENT)}, " +
                         "aeMode=${get(CaptureRequest.CONTROL_AE_MODE)}, " +
                         "aeTrigger=${get(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER)}, " +
                         "aeLock=${get(CaptureRequest.CONTROL_AE_LOCK)}, " +
@@ -10415,10 +10454,10 @@ class Camera2Controller(private val context: Context) {
     /**
      * 启动连拍
      */
-    fun startBurstCapture(onAccepted: (() -> Unit)? = null) {
+    fun startBurstCapture(photoCaptureOptions: PhotoCaptureOptions, onAccepted: (() -> Unit)? = null) {
         val handler = cameraHandler
         if (handler != null && Looper.myLooper() != handler.looper) {
-            handler.post { startBurstCapture(onAccepted) }
+            handler.post { startBurstCapture(photoCaptureOptions, onAccepted) }
             return
         }
         val device = cameraDevice ?: return
@@ -10433,6 +10472,7 @@ class Camera2Controller(private val context: Context) {
         val shot = pendingContinuousBurstCapture ?: reservePhotoCapture(
             _state.value.copy(burstCapturing = true, isCapturing = true),
             reader,
+            photoCaptureOptions,
             continuousBurst = true,
         )
         pendingContinuousBurstCapture = null
@@ -10445,7 +10485,7 @@ class Camera2Controller(private val context: Context) {
             return
         }
         if (isStartingNewBurst) {
-            PLog.d(TAG, "Start Burst Capture")
+            PLog.d(TAG, "Start Burst Capture: options=${shot.photoCaptureOptions}")
             _state.update { it.copy(burstCapturing = true, isCapturing = true) }
             burstCapturing = true
             try {
@@ -10465,15 +10505,15 @@ class Camera2Controller(private val context: Context) {
             runMultiFrameTorchWarmupSequence {
                 if (!_state.value.burstCapturing) return@runMultiFrameTorchWarmupSequence
                 isContinuousBurstTorchActive = true
-                startBurstCapture()
+                startBurstCapture(shot.photoCaptureOptions)
             }
             return
         }
 
         try {
-            // Apply capture intent
             val isRawCapture = isRawCaptureReader(imageReader)
-            val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+            val captureOptions = shot.photoCaptureOptions
+            val captureBuilder = device.createCaptureRequest(captureOptions.template.camera2Value).apply {
                 imageReader?.surface?.let { addTarget(it) }
                 if (!isRawCapture && shouldMirrorStillCaptureToPreview()) {
                     previewSurface?.let { addTarget(it) }
@@ -10482,6 +10522,7 @@ class Camera2Controller(private val context: Context) {
                 }
 
                 applyBaseCameraSettings(this, isCapture = true, isRawCapture = isRawCapture)
+                captureOptions.intent.camera2Value?.let { set(CaptureRequest.CONTROL_CAPTURE_INTENT, it) }
 
                 if (isContinuousBurstTorchActive) {
                     if (usesCameraAutoExposure(_state.value)) {
@@ -10536,7 +10577,7 @@ class Camera2Controller(private val context: Context) {
         return true
     }
 
-    private fun checkBurstCaptureContinue() {
+    private fun checkBurstCaptureContinue(photoCaptureOptions: PhotoCaptureOptions) {
         if (!state.value.burstCapturing) return
         if (CAPTURE_READER_MAX_IMAGES - openImagesCount.get() - reservedImageCount() < BURST_CAPTURE_BATCH_SIZE) {
             burstCapturing = false
@@ -10544,7 +10585,7 @@ class Camera2Controller(private val context: Context) {
             resetPreviewAfterCapture()
             return
         }
-        startBurstCapture()
+        startBurstCapture(photoCaptureOptions)
     }
 
     /**
