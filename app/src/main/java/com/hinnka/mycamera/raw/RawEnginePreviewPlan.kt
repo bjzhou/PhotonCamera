@@ -204,7 +204,9 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
         )
         val metadata = requireNotNull(DngSdkColorSpec.resolveSourceMetadata(sourceProfile, seed, ColorSpace.ProPhoto))
         val white = metadata.cameraWhite
-        // Without a reported CCM, estimate the ISP from the same calibration as the engine input.
+        // Without a reported CCM, estimate the ISP from the physical ColorMatrix path that
+        // the engine input also uses, so restore and input cancel. A selected ForwardMatrix
+        // (e.g. an sRGB placeholder kept by DNG_DEFAULT) does not describe the ISP.
         val sourceToSrgb = source.camera2Transform?.toFloatArray()?.also { matrix ->
             require(matrix.size == 9 && matrix.all(Float::isFinite))
             // Reported CCM consumes WB RGB; the DNG matrix includes WB derived from

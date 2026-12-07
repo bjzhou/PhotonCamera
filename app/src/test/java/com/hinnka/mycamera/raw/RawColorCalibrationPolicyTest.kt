@@ -7,15 +7,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RawColorCalibrationPolicyTest {
-    private val srgbCm1 = floatArrayOf(
-        1.6860f, -0.7948f, -0.2569f,
-        -0.9956f, 1.9269f, 0.0401f,
-        0.0401f, -0.1525f, 0.8029f,
+    // Row directions of the generated sRGB placeholders, with per-row gains as a HAL
+    // or DNG writer would apply them.
+    private val placeholderCm1 = scaleRows(
+        floatArrayOf(
+            0.894898f, -0.424503f, -0.137677f,
+            -0.458929f, 0.888255f, 0.019676f,
+            0.051609f, -0.189234f, 0.980575f,
+        ),
+        1.21f, 0.93f, 1.07f,
     )
-    private val srgbCm2 = floatArrayOf(
-        2.1018f, -1.4514f, -0.3697f,
-        -0.9379f, 1.9101f, -0.0068f,
-        0.0616f, -0.1438f, 1.2802f,
+    private val placeholderCm2 = scaleRows(
+        floatArrayOf(
+            0.813831f, -0.563242f, -0.142960f,
+            -0.441178f, 0.897414f, -0.003170f,
+            0.046917f, -0.110280f, 0.992793f,
+        ),
+        1.1f, 0.97f, 1.02f,
     )
     private val sensorCm1 = floatArrayOf(
         0.8295f, -0.3055f, -0.0624f,
@@ -37,69 +45,59 @@ class RawColorCalibrationPolicyTest {
         0.2109f, 0.8828f, -0.0938f,
         0.0156f, -0.2422f, 1.0508f,
     )
-    private val identity = floatArrayOf(
-        1f, 0f, 0f,
-        0f, 1f, 0f,
-        0f, 0f, 1f,
-    )
 
     @Test
-    fun usableForwardMatricesTakePrecedenceOverColorMatrices() {
-        val selection = select(srgbCm1, srgbCm2, sensorFm1, sensorFm2)
+    fun placeholderMatricesAreRecognized() {
+        assertTrue(SrgbColorMatrixPolicy.isPlaceholder(placeholderCm1, 21))
+        assertTrue(SrgbColorMatrixPolicy.isPlaceholder(placeholderCm2, 17))
+        assertFalse(SrgbColorMatrixPolicy.isPlaceholder(sensorCm1, 21))
+        assertFalse(SrgbColorMatrixPolicy.isPlaceholder(sensorCm2, 17))
+    }
 
-        assertTrue(selection.useForward)
-        assertEquals(1, selection.firstSlot)
+    // GitHub issue #85: 1.28.5 dropped placeholder ColorMatrices but kept the
+    // ForwardMatrices, so the exported DNG had ForwardMatrix without ColorMatrix1.
+    @Test
+    fun usableForwardMatrixKeepsPlaceholderColorMatrices() {
+        val selection = select(placeholderCm1, placeholderCm2, sensorFm1, sensorFm2)
+
+        assertTrue(selection!!.useForward)
         assertTrue(selection.keepSlot2)
+        assertFalse(selection.placeholderColor)
     }
 
+    // A placeholder must not be replaced by another sensor's calibration.
     @Test
-    fun nonIdentitySrgbColorMatricesAreRetainedWithoutForwardMatrices() {
-        val selection = select(srgbCm1, srgbCm2, null, null)
+    fun placeholderColorMatricesAreKeptWithoutForwardMatrix() {
+        val selection = select(placeholderCm1, placeholderCm2, null, null)
 
-        assertFalse(selection.useForward)
-        assertEquals(1, selection.firstSlot)
+        assertFalse(selection!!.useForward)
         assertTrue(selection.keepSlot2)
+        assertTrue(selection.placeholderColor)
     }
 
     @Test
-    fun usableFirstForwardMatrixIsRetainedWhenSecondIsIdentity() {
-        val selection = select(sensorCm1, sensorCm2, sensorFm1, identity)
+    fun placeholderSecondSlotIsDroppedNextToRealFirstSlot() {
+        val selection = select(sensorCm1, placeholderCm2, null, null)
 
-        assertTrue(selection.useForward)
-        assertEquals(1, selection.firstSlot)
+        assertFalse(selection!!.useForward)
         assertFalse(selection.keepSlot2)
+        assertFalse(selection.placeholderColor)
     }
 
     @Test
-    fun usableSecondForwardMatrixIsPromotedWhenFirstIsMissing() {
-        val selection = select(sensorCm1, sensorCm2, null, sensorFm2)
+    fun unusableForwardMatrixFallsBackToColorMatrix() {
+        val negativeRow = sensorFm1.copyOf().also { it[6] = -1f; it[7] = -0.5f; it[8] = 0.2f }
+        val selection = select(sensorCm1, sensorCm2, negativeRow, sensorFm2)
 
-        assertTrue(selection.useForward)
-        assertEquals(2, selection.firstSlot)
-        assertFalse(selection.keepSlot2)
-    }
-
-    @Test
-    fun unusableForwardMatricesFallBackToColorMatrices() {
-        val selection = select(sensorCm1, sensorCm2, identity, FloatArray(9))
-
-        assertFalse(selection.useForward)
-        assertEquals(1, selection.firstSlot)
+        assertFalse(selection!!.useForward)
         assertTrue(selection.keepSlot2)
+        assertTrue(selection.droppedForward)
     }
 
     @Test
-    fun usableSecondColorMatrixIsPromotedWhenFirstIsMissing() {
-        val selection = select(null, sensorCm2, null, null)
-
-        assertFalse(selection.useForward)
-        assertEquals(2, selection.firstSlot)
-        assertFalse(selection.keepSlot2)
-    }
-
-    @Test
-    fun missingOrInvalidMatricesHaveNoSourceSelection() {
-        assertNull(RawColorCalibrationPolicy.select(identity, null, null, FloatArray(9)))
+    fun missingColorMatrix1HasNoSourceSelection() {
+        assertNull(select(null, sensorCm2, sensorFm1, sensorFm2))
+        assertNull(select(FloatArray(9), sensorCm2, null, null))
     }
 
     @Test
@@ -110,22 +108,56 @@ class RawColorCalibrationPolicyTest {
             val value = (0..2).sumOf { m[row * 3 + it].toDouble() * d65[it] }
             assertEquals(1.0, value, 2e-3)
         }
+        assertTrue(SrgbColorMatrixPolicy.isPlaceholder(m, 21))
     }
 
+    // DNG_DEFAULT: ForwardMatrix first with structural checks only.
     @Test
-    fun nonIdentitySrgbForwardMatrixPairIsRetained() {
-        val srgbFm = floatArrayOf(
+    fun dngDefaultKeepsPlaceholderForwardMatrixPair() {
+        val placeholderFm = floatArrayOf(
             56f / 128, 49f / 128, 18f / 128,
             28f / 128, 92f / 128, 8f / 128,
             2f / 128, 12f / 128, 91f / 128,
         )
-        val selection = select(sensorCm1, sensorCm2, srgbFm, srgbFm)
+        val selection = select(
+            sensorCm1, sensorCm2, placeholderFm, placeholderFm, RawColorCalibrationMode.DNG_DEFAULT,
+        )
 
-        assertTrue(selection.useForward)
-        assertEquals(1, selection.firstSlot)
+        assertTrue(selection!!.useForward)
         assertTrue(selection.keepSlot2)
     }
 
-    private fun select(cm1: FloatArray?, cm2: FloatArray?, fm1: FloatArray?, fm2: FloatArray?) =
-        requireNotNull(RawColorCalibrationPolicy.select(cm1, cm2, fm1, fm2))
+    @Test
+    fun dngDefaultSkipsForwardRowSumAndPlaceholderColorChecks() {
+        val negativeRow = sensorFm1.copyOf().also { it[6] = -1f; it[7] = -0.5f; it[8] = 0.2f }
+        assertTrue(
+            select(sensorCm1, sensorCm2, negativeRow, sensorFm2, RawColorCalibrationMode.DNG_DEFAULT)!!
+                .useForward
+        )
+
+        val selection = select(
+            sensorCm1, placeholderCm2, null, null, RawColorCalibrationMode.DNG_DEFAULT,
+        )
+        assertFalse(selection!!.useForward)
+        assertTrue(selection.keepSlot2)
+        assertFalse(selection.placeholderColor)
+    }
+
+    @Test
+    fun modeNamesRoundTripAndDefaultToAuto() {
+        RawColorCalibrationMode.entries.forEach {
+            assertEquals(it, RawColorCalibrationMode.fromName(it.name))
+        }
+        assertEquals(RawColorCalibrationMode.AUTO, RawColorCalibrationMode.fromName(null))
+        assertEquals(RawColorCalibrationMode.AUTO, RawColorCalibrationMode.fromName("unknown"))
+        assertEquals(listOf(0, 1, 2), RawColorCalibrationMode.entries.map { it.nativeCode })
+    }
+
+    private fun select(
+        cm1: FloatArray?, cm2: FloatArray?, fm1: FloatArray?, fm2: FloatArray?,
+        mode: RawColorCalibrationMode = RawColorCalibrationMode.AUTO,
+    ) = RawColorCalibrationPolicy.select(cm1, cm2, 21, 17, fm1, fm2, mode)
+
+    private fun scaleRows(matrix: FloatArray, vararg gains: Float) =
+        FloatArray(9) { matrix[it] * gains[it / 3] }
 }

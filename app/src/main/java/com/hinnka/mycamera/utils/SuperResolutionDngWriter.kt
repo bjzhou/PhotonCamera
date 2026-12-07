@@ -536,7 +536,7 @@ object SuperResolutionDngWriter {
                 "includesPixelArray=${geometry.bufferIncludesPixelArray} " +
                 "scale=${geometry.scaleX},${geometry.scaleY}"
         )
-        val calibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult)
+        val calibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult, logDecision = true)
         val illuminant1 = calibration.illuminant1.takeIf { it != 0 } ?: 21
         val illuminant2 = calibration.illuminant2.takeIf { it != 0 }
         val colorMatrix1 = calibration.colorMatrix1

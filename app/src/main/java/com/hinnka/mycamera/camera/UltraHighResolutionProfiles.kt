@@ -5,7 +5,6 @@ import android.hardware.HardwareBuffer
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CaptureRequest
-import android.media.ImageReader
 import android.os.Build
 import android.util.Range
 import android.util.Size
@@ -20,6 +19,7 @@ internal interface UltraHighResolutionProfile {
     val previewRawUsage: Long get() = rawUsage
     val cfaMode: String
     val variants: List<UltraHighResolutionVariant>
+    val companionSize: Size? get() = null
     val captureStreamUseCase: Long? get() = null
     val sessionTemplate: Int get() = CameraDevice.TEMPLATE_PREVIEW
     val useDynamicRawWhiteLevel: Boolean get() = false
@@ -32,9 +32,6 @@ internal interface UltraHighResolutionProfile {
 internal data class UltraHighResolutionVariant(
     val sensorModeRow: Int,
     val operationMode: Int = 0,
-    val companionSize: Size? = null,
-    val companionFormat: Int = ImageFormat.YUV_420_888,
-    val useZslTopUpSettingsForStill: Boolean = false,
 )
 
 internal object UltraHighResolutionProfiles {
@@ -42,7 +39,6 @@ internal object UltraHighResolutionProfiles {
     private const val OPLUS_PHOTO_OPERATION_MODE = 0x8001
     private const val XIAOMI_FULL_RESOLUTION_RAW_USE_CASE = 0x80103L
     private const val USAGE_RENDERSCRIPT = 0x100000L
-    private val vgaCompanionSize = Size(640, 480)
     private val findX9UltraModels = setOf("CPH2841", "PMA110", "PMA120")
     private val findX9UltraLenses = mapOf(
         "2" to LensRecipe(Size(8160, 6128), listOf(13, 12, 5)),
@@ -134,8 +130,8 @@ internal object UltraHighResolutionProfiles {
             recipe.sensorModeRows.filter { modeTable.matchesSize(it, recipe.captureSize) }
         }
 
-        val streamMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
-        val previewSizes = streamMap.getOutputSizes(ImageFormat.RAW10)
+        val previewSizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(ImageFormat.RAW10)
             ?.filter { it.width in 1 until recipe.captureSize.width && it.height in 1 until recipe.captureSize.height }
             .orEmpty()
         val previewSize = previewSizes.filter {
@@ -143,18 +139,8 @@ internal object UltraHighResolutionProfiles {
         }.maxByOrNull { it.width.toLong() * it.height }
             ?: previewSizes.maxByOrNull { it.width.toLong() * it.height }
             ?: return null
-        val yuvSizes = streamMap.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
-        val companionSize = yuvSizes.firstOrNull { it == vgaCompanionSize }
-            ?: yuvSizes.filter { it.width in 1..1920 && it.height in 1..1080 }
-                .minByOrNull { it.width * it.height }
         return FindX9UltraProfile(
-            captureSize = recipe.captureSize,
-            previewSize = previewSize,
-            sensorModeRows = rows,
-            cfaMode = RawCfaCorrection.quadBayerModeForSensor(characteristics),
-            companionSize = companionSize,
-            supportsPrivateCompanion = companionSize != null &&
-                companionSize in streamMap.getOutputSizes(ImageReader::class.java).orEmpty(),
+            recipe.captureSize, previewSize, rows, RawCfaCorrection.quadBayerModeForSensor(characteristics),
         )
     }
 
@@ -175,25 +161,14 @@ internal object UltraHighResolutionProfiles {
         override val previewSize: Size,
         val sensorModeRows: List<Int>,
         override val cfaMode: String,
-        val companionSize: Size?,
-        val supportsPrivateCompanion: Boolean,
     ) : UltraHighResolutionProfile {
         override val rawFormat: Int = ImageFormat.RAW10
         override val rawUsage: Long = HardwareBuffer.USAGE_CPU_READ_OFTEN
         override val variants: List<UltraHighResolutionVariant> = buildList {
-            val rawVariants = sensorModeRows.map { UltraHighResolutionVariant(it) } +
-                UltraHighResolutionVariant(sensorModeRows.first(), OPLUS_PHOTO_OPERATION_MODE)
-            // Try the same size and request settings with each processed output format before falling back.
-            if (companionSize != null) {
-                val companionVariants = rawVariants.map { it.copy(companionSize = companionSize) }
-                val topUpVariants = companionVariants.map { it.copy(useZslTopUpSettingsForStill = true) }
-                if (supportsPrivateCompanion) {
-                    addAll(topUpVariants.map { it.copy(companionFormat = ImageFormat.PRIVATE) })
-                }
-                addAll(topUpVariants)
-                addAll(companionVariants)
+            for (row in sensorModeRows) {
+                add(UltraHighResolutionVariant(row))
             }
-            addAll(rawVariants)
+            add(UltraHighResolutionVariant(sensorModeRows.first(), OPLUS_PHOTO_OPERATION_MODE))
         }
 
         override fun applySessionParameters(builder: CaptureRequest.Builder) {
@@ -218,7 +193,8 @@ internal object UltraHighResolutionProfiles {
         override val rawUsage: Long = HardwareBuffer.USAGE_CPU_READ_OFTEN or USAGE_RENDERSCRIPT
         override val previewRawUsage: Long = HardwareBuffer.USAGE_CPU_READ_OFTEN
         override val cfaMode: String = RawCfaCorrection.MODE_DEFAULT
-        override val variants = listOf(UltraHighResolutionVariant(sensorModeRow, companionSize = vgaCompanionSize))
+        override val variants = listOf(UltraHighResolutionVariant(sensorModeRow))
+        override val companionSize = Size(640, 480)
         override val captureStreamUseCase: Long = XIAOMI_FULL_RESOLUTION_RAW_USE_CASE
         override val sessionTemplate: Int = CameraDevice.TEMPLATE_STILL_CAPTURE
         override val useDynamicRawWhiteLevel = true

@@ -119,7 +119,6 @@ class DirectCameraColorTransformTest {
     @Test
     fun matchingSourceAndTargetRecoverWhiteBalancedSensorRgbWithoutDcpLook() {
         for (profile in listOf(profile, hncsProfile, canonProfile)) {
-            val sourceProfile = EquivalentCameraCalibration.colorMatrixProfile(profile)
             val metadata = RawMetadata(
                 width = 16,
                 height = 16,
@@ -128,10 +127,10 @@ class DirectCameraColorTransformTest {
                 whiteLevel = 4095f,
                 whiteBalanceGains = floatArrayOf(wb[0], 1f, 1f, wb[8]),
                 colorCorrectionMatrix = FloatArray(9),
-                cameraCalibration = RawCameraCalibration.fromProfile(sourceProfile),
+                cameraCalibration = RawCameraCalibration.fromProfile(profile),
             )
-            val white = DngSdkColorSpec.whiteXyForProfile(sourceProfile, metadata)!!
-            val cameraWhite = DngSdkColorSpec.computeCameraWhite(sourceProfile, metadata)!!
+            val white = DngSdkColorSpec.whiteXyForProfile(profile, metadata)!!
+            val cameraWhite = DngSdkColorSpec.computeCameraWhite(profile, metadata)!!
             val sourceToProPhoto = EquivalentCameraCalibration.sourceToProPhoto(metadata)
             val target = DirectCameraColorTransform.fromProfile(profile, white)
             val combined = DngSdkColorSpec.multiplyMatrix3x3(

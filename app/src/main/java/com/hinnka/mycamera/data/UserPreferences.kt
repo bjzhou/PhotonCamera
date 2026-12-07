@@ -42,6 +42,7 @@ import com.hinnka.mycamera.raw.HncsProfileManager
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
+import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
 import com.hinnka.mycamera.raw.RawExposureTargetOverrides
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
@@ -554,6 +555,10 @@ class UserPreferences internal constructor(
     var rawMaxOutputScale: Float by commonRawTuning(RawTuningSettings::rawMaxOutputScale) { value ->
         copy(rawMaxOutputScale = MultiFrameConfig.normalizeOutputScale(value))
     }
+    /** RAW 色彩标定矩阵来源。 */
+    var rawColorCalibrationMode: RawColorCalibrationMode by stored({ p ->
+        RawColorCalibrationMode.fromName(p[K.RAW_COLOR_CALIBRATION_MODE])
+    }) { p, v -> p[K.RAW_COLOR_CALIBRATION_MODE] = v.name }
     /** 是否优先使用 HEIC 导出，开启时关闭 JPEG 4:4:4。 */
     var useHeicExport: Boolean by stored({ p -> p[K.USE_HEIC_EXPORT] ?: false }) { p, v ->
         p[K.USE_HEIC_EXPORT] = v
@@ -1052,6 +1057,7 @@ internal object PreferenceKeys {
     val LEGACY_USE_SUPER_RESOLUTION = booleanPreferencesKey("use_super_resolution")
     val RAW_MAX_OUTPUT_SCALE = floatPreferencesKey("raw_max_output_scale")
     val RAW_OUTPUT_UPSCALE_MODE = stringPreferencesKey("raw_output_upscale_mode")
+    val RAW_COLOR_CALIBRATION_MODE = stringPreferencesKey("raw_color_calibration_mode")
     val LEGACY_RAW_SUPER_RESOLUTION_SCALE = floatPreferencesKey("raw_super_resolution_scale")
     val USE_HEIC_EXPORT = booleanPreferencesKey("use_heic_export")
     val USE_JPEG_444_EXPORT = booleanPreferencesKey("use_jpeg_444_export")

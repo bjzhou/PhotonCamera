@@ -477,15 +477,29 @@ data class RawMetadata(
             }
 
             // 5. 同一次拍摄的色彩和白点计算使用同一套校准矩阵。
-            val selectedCalibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult, wbGains)
-            val cameraCalibration = selectedCalibration.toRawCalibration()
+            val cameraCalibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult)
+                .toRawCalibration()
             val captureColor = DngSdkColorSpec.resolveCaptureColor(cameraCalibration, whiteBalanceGains, colorSpace)
             val colorCorrectionMatrix = captureColor?.cameraToWorking ?: run {
                 PLog.d(TAG, "No ForwardMatrix/ColorMatrix available, using identity matrix")
                 floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
             }
-            val camera2ColorCorrectionGains = if (wbGains != null) whiteBalanceGains.copyOf() else null
-            val camera2ColorCorrectionTransform = selectedCalibration.ispTransform
+            val camera2ColorCorrectionGains = wbGains
+                ?.let { gains ->
+                    floatArrayOf(gains.red, gains.greenEven, gains.greenOdd, gains.blue)
+                }
+                ?.takeIf { gains ->
+                    gains.size >= 4 && gains.take(4).all { gain ->
+                        gain.isFinite() && gain > 0f
+                    }
+                }
+                ?.copyOf(4)
+            val camera2ColorCorrectionTransform = captureResult
+                .readMetadataOrNull(CaptureResult.COLOR_CORRECTION_TRANSFORM)
+                ?.let(::extractCCM)
+                ?.takeIf { matrix ->
+                    matrix.size == 9 && matrix.all(Float::isFinite)
+                }
             val camera2ColorCorrectionMode = captureResult
                 .get(CaptureResult.COLOR_CORRECTION_MODE)
             val cameraWhite = captureColor?.cameraWhite ?: floatArrayOf(1f, 1f, 1f)
