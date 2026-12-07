@@ -162,6 +162,7 @@
     <!-- Frame Watermark -->
     <string name="frame">Рамка</string>
     <string name="none">Нет</string>
+    <string name="lut_clear_filter">Отключить фильтр</string>
     <string name="show_app_branding">Показывать логотип приложения</string>
     <string name="import_photo">Импортировать</string>
     <string name="import_from_photo_library">Фотогалерея</string>

@@ -156,6 +156,7 @@
     <!-- Frame Watermark -->
     <string name="frame">边框</string>
     <string name="none">无</string>
+    <string name="lut_clear_filter">清除滤镜</string>
     <string name="show_app_branding">显示 App 品牌</string>
     <string name="import_photo">导入</string>
     <string name="import_from_photo_library">相册</string>

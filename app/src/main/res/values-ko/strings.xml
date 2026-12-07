@@ -75,6 +75,7 @@
     <!-- Frame Watermark -->
     <string name="frame">프레임</string>
     <string name="none">없음</string>
+    <string name="lut_clear_filter">필터 해제</string>
     <string name="show_app_branding">앱 브랜딩 표시</string>
     <string name="import_photo">가져오기</string>
     <string name="import_from_photo_library">사진 보관함</string>

@@ -171,6 +171,7 @@
     <!-- Frame Watermark -->
     <string name="frame">Frame</string>
     <string name="none">None</string>
+    <string name="lut_clear_filter">Clear filter</string>
     <string name="show_app_branding">Show App Branding</string>
     <string name="import_photo">Import</string>
     <string name="import_from_photo_library">Photo Library</string>

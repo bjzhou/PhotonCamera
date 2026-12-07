@@ -74,6 +74,7 @@
     <!-- Frame Watermark -->
     <string name="frame">Bingkai</string>
     <string name="none">Tidak ada</string>
+    <string name="lut_clear_filter">Hapus filter</string>
     <string name="show_app_branding">Tampilkan Branding Aplikasi</string>
     <string name="import_photo">Impor</string>
     <string name="import_from_photo_library">Galeri Foto</string>

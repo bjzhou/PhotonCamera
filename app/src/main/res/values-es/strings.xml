@@ -162,6 +162,7 @@
     <!-- Frame Watermark -->
     <string name="frame">Marco</string>
     <string name="none">Ninguno</string>
+    <string name="lut_clear_filter">Quitar filtro</string>
     <string name="show_app_branding">Mostrar la marca de la aplicación</string>
     <string name="import_photo">Importar</string>
     <string name="import_from_photo_library">Fototeca</string>

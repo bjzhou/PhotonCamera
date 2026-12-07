@@ -79,6 +79,7 @@
     <!-- Frame Watermark -->
     <string name="frame">フレーム</string>
     <string name="none">なし</string>
+    <string name="lut_clear_filter">フィルターを解除</string>
     <string name="show_app_branding">アプリのブランディングを表示</string>
     <string name="import_photo">インポート</string>
     <string name="import_from_photo_library">フォトライブラリ</string>

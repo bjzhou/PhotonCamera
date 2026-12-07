@@ -74,6 +74,7 @@
     <!-- Frame Watermark -->
     <string name="frame">Rahmen</string>
     <string name="none">Keine</string>
+    <string name="lut_clear_filter">Filter entfernen</string>
     <string name="show_app_branding">App-Branding anzeigen</string>
     <string name="import_photo">Importieren</string>
     <string name="import_from_photo_library">Fotomediathek</string>

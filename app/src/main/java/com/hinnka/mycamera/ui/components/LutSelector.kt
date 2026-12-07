@@ -31,8 +31,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -69,6 +69,8 @@ internal fun lutCategoryTitle(category: String): String = when (category) {
     else -> category
 }
 
+private const val NoLutId = "none"
+private val ExpandedLutCategorySpacing = 4.dp
 private val LutPanelSurface = Color.Black.copy(alpha = 0.15f)
 private val CameraLookPanelCornerRadius = 16.dp
 private val CameraLookPanelShape = RoundedCornerShape(
@@ -221,8 +223,12 @@ fun LutSelector(
     val frameText = stringResource(R.string.frame)
     val presetText = stringResource(R.string.preset_title)
 
-    val categoryTabs = remember(availableLuts, categoryOrder, favoriteText, uncategorizedText) {
-        orderedLutCategoryTitles(availableLuts, categoryOrder, uncategorizedText, favoriteText)
+    val expanded = presentation == LutSelectorPresentation.Expanded
+    val categorizedLuts = remember(availableLuts, expanded) {
+        if (expanded) availableLuts.filterNot { it.id == NoLutId } else availableLuts
+    }
+    val categoryTabs = remember(categorizedLuts, categoryOrder, favoriteText, uncategorizedText) {
+        orderedLutCategoryTitles(categorizedLuts, categoryOrder, uncategorizedText, favoriteText)
     }
 
     val activeLutId = currentLutId
@@ -231,7 +237,6 @@ fun LutSelector(
     }
     val supportsFrames = onFrameSelected != null
     val supportsPresets = presetModeEnabled
-    val expanded = presentation == LutSelectorPresentation.Expanded
     val actualMode = when (selectedMode) {
         LutSelectorMode.Style -> LutSelectorMode.Style
         LutSelectorMode.Frame -> if (supportsFrames) LutSelectorMode.Frame else LutSelectorMode.Style
@@ -249,7 +254,7 @@ fun LutSelector(
         }
     }
 
-    val selectedLut = remember(availableLuts, activeLutId) { availableLuts.find { it.id == activeLutId } }
+    val selectedLut = remember(categorizedLuts, activeLutId) { categorizedLuts.find { it.id == activeLutId } }
     var browsedCategory by remember(expanded, expanded && actualMode == LutSelectorMode.Style) {
         mutableStateOf<String?>(null)
     }
@@ -258,13 +263,18 @@ fun LutSelector(
             ?.takeIf { it in categoryTabs }
         ?: builtInLutCategories.firstOrNull { it in categoryTabs }
         ?: categoryTabs.first()
-    val lutOptions = remember(selectedCategory, availableLuts, favoriteText, uncategorizedText) {
-        availableLuts.inLutCategory(selectedCategory, uncategorizedText, favoriteText)
+    val lutOptions = remember(selectedCategory, categorizedLuts, favoriteText, uncategorizedText) {
+        categorizedLuts.inLutCategory(selectedCategory, uncategorizedText, favoriteText)
     }
-    LaunchedEffect(activeLutId, availableLuts) {
+    LaunchedEffect(activeLutId, categorizedLuts) {
         if (selectedLut != null && selectedLut !in lutOptions) {
             browsedCategory = null
         }
+    }
+
+    fun applyLutSelection(lutId: String) {
+        browsedCategory = selectedCategory
+        onLutSelected(lutId)
     }
 
     val lutFooterHeight = lookThumbnailFooterHeight()
@@ -287,8 +297,7 @@ fun LutSelector(
                     retainPreview = expanded,
                     onClick = {
                         if (activeLutId != lut.id || presetLookActive) {
-                            browsedCategory = selectedCategory
-                            onLutSelected(lut.id)
+                            applyLutSelection(lut.id)
                         } else {
                             editActiveLut?.invoke()
                         }
@@ -372,27 +381,24 @@ fun LutSelector(
         LazyRow(
             modifier = rowModifier,
             state = tabListState,
-            horizontalArrangement = Arrangement.spacedBy(if (expanded) 4.dp else 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (expanded) ExpandedLutCategorySpacing else 8.dp),
             contentPadding = contentPadding
         ) {
             items(categoryTabs, key = { it }) { category ->
                 val isSelected = selectedCategory == category
-                Column(
-                    modifier = Modifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            browsedCategory = category
-                        }
-                        .padding(horizontal = 8.dp, vertical = CameraLookSubBarTabVerticalPadding),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(CameraLookSubBarIndicatorSpacing)
-                ) {
+                LutCategoryTab(
+                    isSelected = isSelected,
+                    expanded = expanded,
+                    modifier = Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        browsedCategory = category
+                    }
+                ) { tint ->
                     Text(
                         text = lutCategoryTitle(category),
-                        modifier = if (expanded) Modifier.weight(1f, fill = false) else Modifier,
-                        color = if (isSelected) AccentColor else Color.White.copy(alpha = if (expanded) 0.78f else 1f),
+                        color = tint,
                         fontSize = 11.sp,
                         lineHeight = if (expanded) CameraLookSubBarLineHeight else TextUnit.Unspecified,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
@@ -400,15 +406,6 @@ fun LutSelector(
                         softWrap = false,
                         style = LocalTextStyle.current.copy(shadow = ViewfinderTextShadow)
                     )
-                    if (expanded) {
-                        Box(
-                            modifier = Modifier
-                                .width(12.dp)
-                                .height(CameraLookSubBarIndicatorHeight)
-                                .clip(CircleShape)
-                                .background(if (isSelected) AccentColor else Color.Transparent)
-                        )
-                    }
                 }
             }
         }
@@ -564,7 +561,29 @@ fun LutSelector(
                 CameraLookSubBar {
                     when (actualMode) {
                         LutSelectorMode.Style -> {
-                            styleCategoryRow(Modifier.fillMaxWidth(), PaddingValues(horizontal = 0.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClick = { applyLutSelection(NoLutId) }
+                                    )
+                                    .padding(
+                                        start = 8.dp,
+                                        end = 8.dp,
+                                        bottom = CameraLookSubBarIndicatorSpacing + CameraLookSubBarIndicatorHeight
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Block,
+                                    contentDescription = stringResource(R.string.lut_clear_filter),
+                                    modifier = Modifier.size(18.dp),
+                                    tint = Color.White.copy(alpha = 0.88f)
+                                )
+                            }
+                            Spacer(Modifier.width(ExpandedLutCategorySpacing))
+                            styleCategoryRow(Modifier.weight(1f), PaddingValues(0.dp))
                         }
                         LutSelectorMode.Presets -> {
                             CameraLookSubBarTitle(title = currentPresetCaption, scrollTitle = scrollCaption)
@@ -599,7 +618,7 @@ fun LutSelector(
                     when (actualMode) {
                         LutSelectorMode.Style -> {
                             val currentLut = availableLuts.find { it.id == activeLutId }
-                            val currentName = if (activeLutId == null || activeLutId == "none") {
+                            val currentName = if (activeLutId == null || activeLutId == NoLutId) {
                                 stringResource(R.string.none)
                             } else {
                                 currentLut?.getName() ?: ""
@@ -706,6 +725,43 @@ fun LutSelector(
 }
 
 @Composable
+private fun LutCategoryTab(
+    isSelected: Boolean,
+    expanded: Boolean,
+    modifier: Modifier,
+    content: @Composable (Color) -> Unit
+) {
+    Column(
+        modifier = modifier
+            .then(if (expanded) Modifier.fillMaxHeight() else Modifier)
+            .padding(horizontal = 8.dp, vertical = CameraLookSubBarTabVerticalPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(CameraLookSubBarIndicatorSpacing)
+    ) {
+        Box(
+            modifier = if (expanded) Modifier.weight(1f) else Modifier,
+            contentAlignment = Alignment.Center
+        ) {
+            val tint = when {
+                isSelected -> AccentColor
+                expanded -> Color.White.copy(alpha = 0.78f)
+                else -> Color.White
+            }
+            content(tint)
+        }
+        if (expanded) {
+            Box(
+                modifier = Modifier
+                    .width(12.dp)
+                    .height(CameraLookSubBarIndicatorHeight)
+                    .clip(CircleShape)
+                    .background(if (isSelected) AccentColor else Color.Transparent)
+            )
+        }
+    }
+}
+
+@Composable
 private fun LutSelectorModeTab(
     text: String,
     isSelected: Boolean,
@@ -770,7 +826,7 @@ internal fun LutItem(
     retainPreview: Boolean = false,
 ) {
     val context = LocalContext.current
-    val isNone = id == "none"
+    val isNone = id == NoLutId
     val sourceBitmap = previewBitmap?.takeUnless { it.isRecycled }
     val lastPreview = remember(id, recipeTarget, if (retainPreview) null else sourceBitmap) {
         mutableStateOf<Painter?>(null)

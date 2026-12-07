@@ -141,6 +141,7 @@
     <!-- Frame Watermark -->
     <string name="frame">กรอบ</string>
     <string name="none">ไม่มี</string>
+    <string name="lut_clear_filter">ล้างฟิลเตอร์</string>
     <string name="show_app_branding">แสดงแบรนด์แอป</string>
     <string name="import_photo">นำเข้า</string>
     <string name="import_from_photo_library">คลังรูปภาพ</string>
