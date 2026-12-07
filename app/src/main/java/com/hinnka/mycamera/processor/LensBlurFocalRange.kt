@@ -25,6 +25,8 @@ internal data class LensBlurFocalRange(
         private const val HISTOGRAM_BINS = 256
         private const val LOW_PERCENTILE = 0.01f
         private const val HIGH_PERCENTILE = 0.99f
+        private const val SUBJECT_LOW_PERCENTILE = 0.02
+        private const val SUBJECT_HIGH_PERCENTILE = 0.98
 
         /**
          * `GetAreaDepthRangeFromNegative` takes p1 / p99 of the base depth inside
@@ -47,6 +49,31 @@ internal data class LensBlurFocalRange(
             val lo = (floor(nearPercent) / 100.0).toFloat()
             val hi = (ceil(farPercent) / 100.0).toFloat()
             return LensBlurFocalRange(lo - RAMP_SIZE, lo, hi, hi + RAMP_SIZE)
+        }
+
+        /**
+         * `GetDepthRangeFromMaskAndDepth` brackets the alpha-weighted P2/P98 depth
+         * samples and clips an overly wide interval at the far end.
+         */
+        fun forSubjectDepthHistogram(weights: DoubleArray): LensBlurFocalRange? {
+            require(weights.size == HISTOGRAM_BINS)
+            val total = weights.sum()
+            if (total <= 0.0) return null
+
+            val lowWeight = total * SUBJECT_LOW_PERCENTILE
+            val highWeight = total * SUBJECT_HIGH_PERCENTILE
+            var cumulative = 0.0
+            var nearBin = -1
+            for (index in weights.indices) {
+                cumulative += weights[index]
+                if (nearBin < 0 && cumulative > lowWeight) nearBin = index
+                if (cumulative > highWeight) {
+                    val near = nearBin / (HISTOGRAM_BINS - 1f)
+                    val far = min(index / (HISTOGRAM_BINS - 1f), near + MAX_FOCUS_WIDTH)
+                    return forSubject(1f - far, 1f - near)
+                }
+            }
+            return null
         }
 
         /** The renderer's relative disparity is nearer-is-larger; Lens Blur depth is nearer-is-smaller. */

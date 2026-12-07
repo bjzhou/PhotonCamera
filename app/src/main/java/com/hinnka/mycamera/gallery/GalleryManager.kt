@@ -813,7 +813,10 @@ object GalleryManager {
     private val MediaMetadata.usesAutomaticBokehFocus: Boolean
         get() = focusPointX?.isFinite() != true || focusPointY?.isFinite() != true
 
-    private fun bokehRenderKey(metadata: MediaMetadata, includeFocusVersion: Boolean = true): String = buildString {
+    private fun bokehRenderKey(metadata: MediaMetadata): String =
+        previousBokehRenderKey(metadata, includeFocusVersion = true) + "|focal-layer-v1"
+
+    private fun previousBokehRenderKey(metadata: MediaMetadata, includeFocusVersion: Boolean): String = buildString {
         append(bokehSettingsKey(metadata))
         val model = metadata.bokehDepthModel
         if (model == DepthModel.APPLE_DEPTH_PRO_2) append('|').append(model.modelId)
@@ -849,16 +852,14 @@ object GalleryManager {
         val committedKey = readBokehRenderKey(committed)
         if (committedKey == key) return committed
         // Rows written before model selection can still use their original DA3 rendition.
-        val legacyDa3 = committedKey == null && metadata.computationalDepthModel == null &&
-            (!requireCurrentRender || !metadata.usesAutomaticBokehFocus)
-        if (legacyDa3) return committed
         if (requireCurrentRender) return null
         // Keep committed JPEGs readable after model and automatic focus updates.
+        val legacyDa3 = committedKey == null && metadata.computationalDepthModel == null
         val legacyDepthPro2 = metadata.bokehDepthModel == DepthModel.APPLE_DEPTH_PRO_2 &&
             committedKey == bokehSettingsKey(metadata)
-        val legacyFocus = metadata.usesAutomaticBokehFocus &&
-            committedKey == bokehRenderKey(metadata, includeFocusVersion = false)
-        return committed.takeIf { legacyDepthPro2 || legacyFocus }
+        val legacyFocus = committedKey == previousBokehRenderKey(metadata, includeFocusVersion = true) ||
+            (metadata.usesAutomaticBokehFocus && committedKey == previousBokehRenderKey(metadata, includeFocusVersion = false))
+        return committed.takeIf { legacyDa3 || legacyDepthPro2 || legacyFocus }
     }
 
     internal fun denoiseSourceName(file: File): String = when (file.name) {

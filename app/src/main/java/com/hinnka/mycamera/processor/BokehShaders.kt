@@ -800,6 +800,8 @@ internal object BokehShaders {
         out vec4 fragColor;
 
         uniform sampler2D uDepthTexture;
+        uniform sampler2D uFocalLayer;
+        uniform int uHasFocalLayer;
         uniform float uSpreadCap; // 10 px / maxRadius
         uniform float uMaxRadius;
         uniform ivec2 uOriginalSize;
@@ -821,6 +823,22 @@ internal object BokehShaders {
             return alpha * 0.25;
         }
 
+        vec3 domainFocalLayer() {
+            if (uHalfDomain == 0) return texture(uFocalLayer, vTexCoord).rgb;
+            ivec2 base = ivec2(gl_FragCoord.xy) * 2;
+            vec3 layer = vec3(0.0);
+            float count = 0.0;
+            for (int y = 0; y < 2; y++) {
+                for (int x = 0; x < 2; x++) {
+                    ivec2 p = base + ivec2(x, y);
+                    if (any(greaterThanEqual(p, uOriginalSize))) continue;
+                    layer += texture(uFocalLayer, (vec2(p) + 0.5) / vec2(uOriginalSize)).rgb;
+                    count += 1.0;
+                }
+            }
+            return layer / count;
+        }
+
         float focusCoverage(float depth) {
             // MGC's sharp mask uses the depth coordinates of signed radii 0.10 and 0.25 px.
             vec2 depthPerPixel = vec2(uFocalRange.y - uFocalRange.x, uFocalRange.w - uFocalRange.z)
@@ -833,17 +851,24 @@ internal object BokehShaders {
 
         void main() {
             float measured = texture(uDepthTexture, vTexCoord).r;
-            float depth = measured;
+            float coc = lensCoc(measured);
             float sharp = 0.0;
             if (uHasPortrait != 0) {
                 float alpha = domainPortraitAlpha();
-                depth = mix(measured, uPortraitDepth, alpha);
+                coc = lensCoc(mix(measured, uPortraitDepth, alpha));
                 float portraitFocus = focusCoverage(uPortraitDepth);
                 // The measured layer has less visible coverage where the portrait is defocused.
                 float measuredSharp = focusCoverage(measured) * mix(1.0, portraitFocus, alpha);
                 sharp = max(measuredSharp, alpha * portraitFocus);
+            } else if (uHasFocalLayer != 0) {
+                // The focal coverage and outside depth were premultiplied by trimap support.
+                vec3 layer = domainFocalLayer();
+                if (layer.b > 0.0) {
+                    float outsideDepth = clamp(layer.g / layer.b, 0.0, 1.0);
+                    coc = mix(coc, lensCoc(outsideDepth), layer.b);
+                    sharp = layer.r;
+                }
             }
-            float coc = lensCoc(depth);
             fragColor = vec4(coc, sharp, 0.0, clamp(coc, 0.0, uSpreadCap));
         }
     """.trimIndent()
@@ -1088,7 +1113,7 @@ internal object BokehShaders {
         uniform int uSourceRow;
         uniform ivec2 uStripRows;
         uniform int uNearField;
-        uniform int uHasPortrait;
+        uniform int uHasSharpLayer;
         uniform vec4 uBandTent;
         uniform vec4 uDomainTent;
         uniform float uMaxRadius;
@@ -1204,7 +1229,7 @@ internal object BokehShaders {
             }
         }
 
-        vec4 portraitBlurSource(ivec2 pixel) {
+        vec4 sharpMaskedBlurSource(ivec2 pixel) {
             ivec2 imageSize = textureSize(uInputTexture, 0);
             ivec2 base = pixel * 2;
             vec4 source = vec4(0.0);
@@ -1234,9 +1259,9 @@ internal object BokehShaders {
 
             vec2 uv = (vec2(x, y) + 0.5) / vec2(uDomainSize);
             vec3 color;
-            if (uHasPortrait != 0 && uDomainScale < 1.0) {
+            if (uHasSharpLayer != 0 && uDomainScale < 1.0) {
                 // Mask each original pixel before the half-resolution color reduction.
-                vec4 source = portraitBlurSource(ivec2(x, y));
+                vec4 source = sharpMaskedBlurSource(ivec2(x, y));
                 if (source.a <= 0.0) return;
                 weight *= source.a;
                 color = source.rgb / source.a;

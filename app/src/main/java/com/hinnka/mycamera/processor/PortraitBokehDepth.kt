@@ -2,13 +2,15 @@ package com.hinnka.mycamera.processor
 
 import com.hinnka.mycamera.ml.PortraitMatte
 import com.hinnka.mycamera.ml.RelativeDepthMap
+import com.hinnka.mycamera.ml.SubjectMask
 import kotlin.math.roundToInt
 
-/** Combines a refined portrait matte with the corresponding DA3 depth map. */
+/** Combines a refined portrait matte with the corresponding depth map. */
 internal object PortraitBokehDepth {
     data class Result(
         val matte: PortraitMatte,
         val representativeDisparity: Float,
+        val focusRange: LensBlurFocalRange,
     )
 
     private const val CORE_ALPHA = 0.5f
@@ -20,6 +22,7 @@ internal object PortraitBokehDepth {
         val region = base.region
         val weights = DoubleArray(BINS)
         val disparitySums = DoubleArray(BINS)
+        val focusWeights = DoubleArray(BINS)
         var totalWeight = 0.0
         var hasSubject = false
 
@@ -45,6 +48,13 @@ internal object PortraitBokehDepth {
                 weights[bin] += weight
                 disparitySums[bin] += weight * disparity
                 totalWeight += weight
+
+                // Shrink the confident matte by a texel before gathering the focus
+                // histogram so mixed subject/background depth at the edge is excluded.
+                val interiorAlpha = erodedAlpha(base, x, y, alpha)
+                if (interiorAlpha >= CORE_ALPHA) {
+                    focusWeights[LensBlurFocalRange.depthCode(disparity)] += interiorAlpha.toDouble()
+                }
             }
         }
 
@@ -63,7 +73,22 @@ internal object PortraitBokehDepth {
         return Result(
             matte = matte,
             representativeDisparity = representative,
+            focusRange = LensBlurFocalRange.forSubjectDepthHistogram(focusWeights)
+                ?: LensBlurFocalRange.forSubject(representative, representative),
         )
+    }
+
+    private fun erodedAlpha(mask: SubjectMask, x: Int, y: Int, alpha: Float): Float {
+        val left = maxOf(0, x - 1)
+        val right = minOf(mask.width - 1, x + 1)
+        val top = maxOf(0, y - 1)
+        val bottom = minOf(mask.height - 1, y + 1)
+        var minimum = alpha
+        for (row in top..bottom) {
+            val offset = row * mask.width
+            minimum = minOf(minimum, minOf(mask.values[offset + left], mask.values[offset + x], mask.values[offset + right]))
+        }
+        return minimum
     }
 
     private fun sampleDepth(depth: RelativeDepthMap, x: Float, y: Float): Float {
