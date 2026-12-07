@@ -2860,10 +2860,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val look = currentLutLook.value
         glSurfaceView?.let { view ->
             view.setEnginePreview(currentEnginePreviewSettings.value)
-            view.setBaselineLut(currentBaselineLutConfig)
-            view.setBaselineLutEnabled(currentBaselineLutConfig != null)
-            view.setBaselineParams(currentBaselineRecipeParams.value)
-            view.setCreativeLook(look.config, look.recipe)
+            view.setCameraPreviewLooks(
+                currentBaselineLutConfig, currentBaselineRecipeParams.value, look.config, look.recipe,
+            )
             view.setVideoLogProfile(state.value.videoConfig.logProfile)
             view.restoreRenderStateAfterResume()
         }

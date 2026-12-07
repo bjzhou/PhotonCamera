@@ -15,7 +15,7 @@ import com.hinnka.mycamera.raw.RawPreviewDemosaicGl
 import com.hinnka.mycamera.utils.PLog
 
 /** Applies adaptive tone mapping on the GL context that owns the current RAW frame. */
-internal class RawAdaptivePreviewGl(context: Context) {
+internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoRenderTiming? = null) {
     private data class Stream(
         val id: Long,
         val cameraId: String,
@@ -26,12 +26,12 @@ internal class RawAdaptivePreviewGl(context: Context) {
     )
 
     private val context = context.applicationContext
-    private val hdrNet = RawHdrNetGl()
-    private var googleLtm = RawGoogleLtmGl()
-    private val adrcStats = RawAdrcPreviewStatsGl()
-    private val adrcTmc = RawAdrcPreviewTmcGl()
-    private val adrcLtm = RawAdrcPreviewLtmGl()
-    private val exposureMeter = RawExposureMeterGl(this.context)
+    private val hdrNet = RawHdrNetGl(timing)
+    private var googleLtm = RawGoogleLtmGl(timing)
+    private val adrcStats = RawAdrcPreviewStatsGl(timing)
+    private val adrcTmc = RawAdrcPreviewTmcGl(timing)
+    private val adrcLtm = RawAdrcPreviewLtmGl(timing)
+    private val exposureMeter = RawExposureMeterGl(this.context, timing)
     private var stream: Stream? = null
     private var renderedTimestampNs = 0L
     private var renderedFrame: RawForwardPreviewEngineGl.PreparedFrame? = null
@@ -75,7 +75,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
         val exposureTexture = exposureMeter.prepare(source, meteringPlan, maxHdrRatio, timestampNs)
         if (exposureTexture == 0) return 0
         val output = when (mode) {
-            RawAdaptiveExposureMode.QUALCOMM_ADRC -> {
+            RawAdaptiveExposureMode.QUALCOMM_ADRC -> timing.cpu("raw.adrc.total") {
                 val croppedFaces = source.faceSamplingArea?.let {
                     DngQualcommAdrcPgtm.facesInSamplingArea(metadata.faceRects, it)
                 } ?: metadata.faceRects
@@ -91,11 +91,13 @@ internal class RawAdaptivePreviewGl(context: Context) {
                     frame.textureId, width, height, adrcStats.profileTexture, adrcTmc.curveTexture, rendererBaselineGain,
                 )
             }
-            RawAdaptiveExposureMode.GOOGLE_LTM -> googleLtm.render(
-                context, frame.textureId, width, height, frame.profileToLinearSrgb, exposureTexture, rendererBaselineGain,
-                previewGrid = GOOGLE_LTM_PREVIEW_GRID,
-            )
-            RawAdaptiveExposureMode.HDR_NET -> {
+            RawAdaptiveExposureMode.GOOGLE_LTM -> timing.cpu("raw.ltm.total") {
+                googleLtm.render(
+                    context, frame.textureId, width, height, frame.profileToLinearSrgb, exposureTexture,
+                    rendererBaselineGain, previewGrid = GOOGLE_LTM_PREVIEW_GRID,
+                )
+            }
+            RawAdaptiveExposureMode.HDR_NET -> timing.cpu("raw.hdrnet.total") {
                 val solution = hdrNet.prepare(context, frame.textureId, width, height, exposureTexture) ?: return 0
                 hdrNet.render(solution, frame.textureId, width, height, rendererBaselineGain)
             }
@@ -133,7 +135,7 @@ internal class RawAdaptivePreviewGl(context: Context) {
     fun reset() {
         clearStream()
         hdrNet.reset()
-        googleLtm = RawGoogleLtmGl()
+        googleLtm = RawGoogleLtmGl(timing)
         adrcStats.reset()
         adrcTmc.reset()
         adrcLtm.reset()

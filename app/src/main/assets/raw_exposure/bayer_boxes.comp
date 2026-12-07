@@ -30,23 +30,27 @@ uniform ivec4 uPhase; // R, G1, G2, B, each in raster order of the Bayer quad
 uniform highp uint uWhite;
 uniform int uCfaBlock; // Side of a same-color block in Bayer sensor pixels.
 
-uint rawValue(ivec2 p) {
+uvec2 rawPair(ivec2 p, int distance) {
     int groupShift = uRawPacking.x;
-    uint value;
     if (groupShift == 0) {
-        value = texelFetch(uRaw, p, 0).r;
-    } else {
-        int groupPixels = 1 << groupShift;
-        int lowBitCount = 8 >> groupShift;
-        int x = p.x + uRawPacking.y;
-        int groupStart = (x >> groupShift) * (groupPixels + 1);
-        int siteIndex = x & (groupPixels - 1);
-        uint highBits = texelFetch(uRaw, ivec2(groupStart + siteIndex, p.y), 0).r;
-        uint lowBits = texelFetch(uRaw, ivec2(groupStart + groupPixels, p.y), 0).r;
-        uint lowMask = (1u << lowBitCount) - 1u;
-        value = (highBits << lowBitCount) | ((lowBits >> (lowBitCount * siteIndex)) & lowMask);
+        return uvec2(texelFetch(uRaw, p, 0).r, texelFetch(uRaw, p + ivec2(distance, 0), 0).r);
     }
-    return value;
+    int groupPixels = 1 << groupShift;
+    int lowBitCount = 8 >> groupShift;
+    int firstX = p.x + uRawPacking.y;
+    ivec2 x = ivec2(firstX, firstX + distance);
+    ivec2 groupStart = (x >> groupShift) * (groupPixels + 1);
+    ivec2 siteIndex = x & ivec2(groupPixels - 1);
+    uvec2 highBits = uvec2(
+        texelFetch(uRaw, ivec2(groupStart.x + siteIndex.x, p.y), 0).r,
+        texelFetch(uRaw, ivec2(groupStart.y + siteIndex.y, p.y), 0).r
+    );
+    uint firstLowBits = texelFetch(uRaw, ivec2(groupStart.x + groupPixels, p.y), 0).r;
+    // A packed group stores the low bits of every site in its last byte.
+    uint secondLowBits = groupStart.x == groupStart.y ? firstLowBits
+        : texelFetch(uRaw, ivec2(groupStart.y + groupPixels, p.y), 0).r;
+    uint lowMask = (1u << lowBitCount) - 1u;
+    return (highBits << lowBitCount) | ((uvec2(firstLowBits, secondLowBits) >> (lowBitCount * siteIndex)) & lowMask);
 }
 
 ivec2 edge(ivec2 box, int period) {
@@ -70,8 +74,7 @@ void main() {
         for (int y = begin.y; y < end.y; y += 2) {
             for (int x = begin.x; x < end.x; x += 2) {
                 ivec2 p = uRawOrigin + ivec2(x, y);
-                uvec4 values = uvec4(rawValue(p), rawValue(p + ivec2(1, 0)),
-                                     rawValue(p + ivec2(0, 1)), rawValue(p + ivec2(1, 1)));
+                uvec4 values = uvec4(rawPair(p, 1), rawPair(p + ivec2(0, 1), 1));
                 sum += values;
                 clipped += uint(any(greaterThanEqual(values, uvec4(uWhite))));
             }
@@ -83,8 +86,7 @@ void main() {
                 for (int offsetY = 0; offsetY < block; ++offsetY) {
                     for (int offsetX = 0; offsetX < block; ++offsetX) {
                         ivec2 p = uRawOrigin + ivec2(x + offsetX, y + offsetY);
-                        uvec4 values = uvec4(rawValue(p), rawValue(p + ivec2(block, 0)),
-                                             rawValue(p + ivec2(0, block)), rawValue(p + ivec2(block, block)));
+                        uvec4 values = uvec4(rawPair(p, block), rawPair(p + ivec2(0, block), block));
                         sum += values;
                         tileClipped = tileClipped || any(greaterThanEqual(values, uvec4(uWhite)));
                     }

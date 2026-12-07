@@ -13,7 +13,7 @@ import com.hinnka.mycamera.utils.PLog
  * Evaluates the frame's GTM and spatial LTM for the RAW renderer and DNG gain map.
  * The log-Gamma16 guided base supplies the local signal in place of the hardware IPE mask.
  */
-internal class RawAdrcPreviewLtmGl {
+internal class RawAdrcPreviewLtmGl(private val timing: VideoRenderTiming? = null) {
     private val quad = RawFullscreenQuad()
     private val identity = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private val scratch = IntArray(3)
@@ -49,7 +49,7 @@ internal class RawAdrcPreviewLtmGl {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
         GLES30.glUniformMatrix4fv(location(renderProgram, "uTexMatrix"), 1, false, identity, 0)
-        quad.draw(renderProgram)
+        timing.gpu("raw.adrc.apply") { quad.draw(renderProgram) }
 
         return if (checkGl("LTM draw")) output else 0
     }
@@ -59,10 +59,12 @@ internal class RawAdrcPreviewLtmGl {
             !rendererBaselineGain.isFinite() || rendererBaselineGain <= 0f || !ensureFilter()
         ) return 0
 
-        filter(filterProgram, profileStatsTexture, toneTexture, rendererBaselineGain, 0, scratch[0])
-        filter(filterProgram, scratch[0], toneTexture, rendererBaselineGain, 1, scratch[1])
-        filter(filterProgram, scratch[1], toneTexture, rendererBaselineGain, 2, scratch[0])
-        filter(guideProgram, scratch[0], toneTexture, rendererBaselineGain, 3, scratch[2])
+        timing.compute("raw.adrc.guide") {
+            filter(filterProgram, profileStatsTexture, toneTexture, rendererBaselineGain, 0, scratch[0])
+            filter(filterProgram, scratch[0], toneTexture, rendererBaselineGain, 1, scratch[1])
+            filter(filterProgram, scratch[1], toneTexture, rendererBaselineGain, 2, scratch[0])
+            filter(guideProgram, scratch[0], toneTexture, rendererBaselineGain, 3, scratch[2])
+        }
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         return if (checkGl("LTM guide")) scratch[2] else 0
     }
@@ -93,7 +95,7 @@ internal class RawAdrcPreviewLtmGl {
 
     private fun ensureFilter(): Boolean {
         if (initializationFailed) return false
-        if (filterProgram == 0 && !initFilter()) {
+        if (filterProgram == 0 && !timing.cpu("raw.adrc.guide.init") { initFilter() }) {
             release()
             initializationFailed = true
             return false
@@ -103,7 +105,9 @@ internal class RawAdrcPreviewLtmGl {
 
     private fun ensureOutput(width: Int, height: Int): Boolean {
         if (renderProgram == 0) {
-            renderProgram = quad.createProgram(renderShader, "rawAdrcLtmApply")
+            renderProgram = timing.cpu("raw.adrc.apply.init") {
+                quad.createProgram(renderShader, "rawAdrcLtmApply")
+            }
             if (renderProgram == 0) return false
             bindKnots(renderProgram)
         }

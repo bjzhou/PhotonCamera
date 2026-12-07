@@ -7,7 +7,7 @@ import com.hinnka.mycamera.raw.RawGlesProgram
 import com.hinnka.mycamera.utils.PLog
 
 /** Reduces the current RAW frame into TMC12 and PGTM statistics on the render context. */
-internal class RawAdrcPreviewStatsGl {
+internal class RawAdrcPreviewStatsGl(private val timing: VideoRenderTiming? = null) {
     private data class CollectUniforms(
         val source: Int,
         val exposure: Int,
@@ -82,53 +82,55 @@ internal class RawAdrcPreviewStatsGl {
         ) return false
         val uniforms = checkNotNull(collectUniforms)
 
-        // The previous frame's consumers may still be sampling scratch images on the GPU.
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
-        GLES31.glUseProgram(clearProgram)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, histogramBuffer)
-        GLES31.glDispatchCompute(HIST_BUFFER_UINTS / REDUCE_GROUP_SIZE, 1, 1)
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+        timing.compute("raw.adrc.stats") {
+            // The previous frame's consumers may still be sampling scratch images on the GPU.
+            GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+            GLES31.glUseProgram(clearProgram)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, histogramBuffer)
+            GLES31.glDispatchCompute(HIST_BUFFER_UINTS / REDUCE_GROUP_SIZE, 1, 1)
+            GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
 
-        GLES31.glUseProgram(collectProgram)
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, sourceTexture)
-        GLES31.glBindSampler(0, 0)
-        GLES31.glUniform1i(uniforms.source, 0)
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE1)
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, exposureTexture)
-        GLES31.glBindSampler(1, 0)
-        GLES31.glUniform1i(uniforms.exposure, 1)
-        GLES31.glUniform2i(uniforms.sourceSize, width, height)
-        GLES31.glUniform1f(uniforms.baselineGain, rendererBaselineGain)
-        GLES31.glUniform3fv(uniforms.linearSrgbGreen, 1, profileToLinearSrgb, 3)
-        GLES31.glUniform1i(uniforms.boxedSource, if (boxedSource) 1 else 0)
-        var faceCount = 0
-        for (rect in faceRects) {
-            if (faceCount == MAX_FACES) break
-            if (!(rect.left >= 0f && rect.top >= 0f && rect.right <= 1f && rect.bottom <= 1f &&
-                    rect.right > rect.left && rect.bottom > rect.top)
-            ) continue
-            val offset = faceCount++ * 4
-            faceCoordinates[offset] = rect.left
-            faceCoordinates[offset + 1] = rect.top
-            faceCoordinates[offset + 2] = rect.right
-            faceCoordinates[offset + 3] = rect.bottom
+            GLES31.glUseProgram(collectProgram)
+            GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, sourceTexture)
+            GLES31.glBindSampler(0, 0)
+            GLES31.glUniform1i(uniforms.source, 0)
+            GLES31.glActiveTexture(GLES31.GL_TEXTURE1)
+            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, exposureTexture)
+            GLES31.glBindSampler(1, 0)
+            GLES31.glUniform1i(uniforms.exposure, 1)
+            GLES31.glUniform2i(uniforms.sourceSize, width, height)
+            GLES31.glUniform1f(uniforms.baselineGain, rendererBaselineGain)
+            GLES31.glUniform3fv(uniforms.linearSrgbGreen, 1, profileToLinearSrgb, 3)
+            GLES31.glUniform1i(uniforms.boxedSource, if (boxedSource) 1 else 0)
+            var faceCount = 0
+            for (rect in faceRects) {
+                if (faceCount == MAX_FACES) break
+                if (!(rect.left >= 0f && rect.top >= 0f && rect.right <= 1f && rect.bottom <= 1f &&
+                        rect.right > rect.left && rect.bottom > rect.top)
+                ) continue
+                val offset = faceCount++ * 4
+                faceCoordinates[offset] = rect.left
+                faceCoordinates[offset + 1] = rect.top
+                faceCoordinates[offset + 2] = rect.right
+                faceCoordinates[offset + 3] = rect.bottom
+            }
+            GLES31.glUniform1i(uniforms.faceCount, faceCount)
+            if (faceCount != 0) GLES31.glUniform4fv(uniforms.faces, faceCount, faceCoordinates, 0)
+            GLES31.glBindImageTexture(0, profileTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA16F)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, tileBuffer)
+            GLES31.glDispatchCompute(GROUPS_X, GROUPS_Y, 1)
+            GLES31.glMemoryBarrier(
+                GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
+                    GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
+            )
+
+            GLES31.glUseProgram(reduceProgram)
+            GLES31.glUniform1i(reduceExposureUniform, 1)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, statisticsBuffer)
+            GLES31.glDispatchCompute(1, 1, 1)
+            GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
         }
-        GLES31.glUniform1i(uniforms.faceCount, faceCount)
-        if (faceCount != 0) GLES31.glUniform4fv(uniforms.faces, faceCount, faceCoordinates, 0)
-        GLES31.glBindImageTexture(0, profileTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA16F)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, tileBuffer)
-        GLES31.glDispatchCompute(GROUPS_X, GROUPS_Y, 1)
-        GLES31.glMemoryBarrier(
-            GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
-                GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
-        )
-
-        GLES31.glUseProgram(reduceProgram)
-        GLES31.glUniform1i(reduceExposureUniform, 1)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, statisticsBuffer)
-        GLES31.glDispatchCompute(1, 1, 1)
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
 
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA16F)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
@@ -163,9 +165,11 @@ internal class RawAdrcPreviewStatsGl {
         GLES31.glGetIntegerv(GLES31.GL_MAX_TEXTURE_SIZE, limit, 0)
         if (limit[0] < maxOf(WIDTH, HEIGHT)) return false
 
-        clearProgram = RawGlesProgram.compileCompute(CLEAR_SHADER, "ADRC histogram clear")
-        collectProgram = RawGlesProgram.compileCompute(COLLECT_SHADER, "ADRC RAW statistics")
-        reduceProgram = RawGlesProgram.compileCompute(REDUCE_SHADER, "ADRC statistics reduction")
+        timing.cpu("raw.adrc.stats.init") {
+            clearProgram = RawGlesProgram.compileCompute(CLEAR_SHADER, "ADRC histogram clear")
+            collectProgram = RawGlesProgram.compileCompute(COLLECT_SHADER, "ADRC RAW statistics")
+            reduceProgram = RawGlesProgram.compileCompute(REDUCE_SHADER, "ADRC statistics reduction")
+        }
         if (clearProgram == 0 || collectProgram == 0 || reduceProgram == 0) {
             release()
             initialized = true

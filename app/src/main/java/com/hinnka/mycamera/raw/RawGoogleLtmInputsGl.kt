@@ -4,11 +4,14 @@ import android.graphics.Rect
 import android.opengl.GLES30
 import android.opengl.GLES31
 import android.util.Size
+import com.hinnka.mycamera.lut.VideoRenderTiming
+import com.hinnka.mycamera.lut.compute
+import com.hinnka.mycamera.lut.cpu
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.utils.PLog
 
 /** Prepares the low-frequency linear source, short exposure and shadow-match inputs. */
-internal class RawGoogleLtmInputsGl {
+internal class RawGoogleLtmInputsGl(private val timing: VideoRenderTiming? = null) {
     data class Prepared(
         val width: Int,
         val height: Int,
@@ -49,11 +52,13 @@ internal class RawGoogleLtmInputsGl {
         for (unit in FORMATS.indices) {
             GLES31.glBindImageTexture(unit, textures[unit], 0, false, 0, GLES31.GL_WRITE_ONLY, FORMATS[unit])
         }
-        GLES31.glDispatchCompute(
-            GlesComputeWorkGroup.imageGroupCount(width), GlesComputeWorkGroup.imageGroupCount(height), 1,
-        )
-        GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
-            GLES31.GL_FRAMEBUFFER_BARRIER_BIT)
+        timing.compute("raw.ltm.inputs") {
+            GLES31.glDispatchCompute(
+                GlesComputeWorkGroup.imageGroupCount(width), GlesComputeWorkGroup.imageGroupCount(height), 1,
+            )
+            GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
+                GLES31.GL_FRAMEBUFFER_BARRIER_BIT)
+        }
         for (unit in FORMATS.indices) {
             GLES31.glBindImageTexture(unit, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, FORMATS[unit])
         }
@@ -78,7 +83,9 @@ internal class RawGoogleLtmInputsGl {
         if (limit[0] < FORMATS.size) return false
         GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, limit, 0)
         maxTextureSize = limit[0]
-        program = RawGlesProgram.compileCompute(INPUT_SHADER, "GoogleLtmInputs")
+        program = timing.cpu("raw.ltm.inputs.init") {
+            RawGlesProgram.compileCompute(INPUT_SHADER, "GoogleLtmInputs")
+        }
         if (program == 0) return false
         UNIFORM_NAMES.forEachIndexed { index, name -> uniforms[index] = GLES31.glGetUniformLocation(program, name) }
         return true

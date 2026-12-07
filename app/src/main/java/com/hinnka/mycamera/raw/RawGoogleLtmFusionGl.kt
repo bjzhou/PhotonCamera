@@ -2,12 +2,15 @@ package com.hinnka.mycamera.raw
 
 import android.opengl.GLES30
 import android.opengl.GLES31
+import com.hinnka.mycamera.lut.VideoRenderTiming
+import com.hinnka.mycamera.lut.compute
+import com.hinnka.mycamera.lut.cpu
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import kotlin.math.ceil
 import kotlin.math.log2
 
 /** Exposure-fusion pyramid for the MGC RAW4x short-exposure input. */
-internal class RawGoogleLtmFusionGl {
+internal class RawGoogleLtmFusionGl(private val timing: VideoRenderTiming? = null) {
     private data class Size(val width: Int, val height: Int) {
         fun half() = Size((width + 1) / 2, (height + 1) / 2)
         fun even() = Size(width + width % 2, height + height % 2)
@@ -35,88 +38,90 @@ internal class RawGoogleLtmFusionGl {
      */
     fun render(shortTexture: Int, width: Int, height: Int, curveTexture: Int, planTexture: Int): Int {
         if (shortTexture == 0 || width <= 0 || height <= 0 || curveTexture == 0 || planTexture == 0) return 0
-        initialize()
+        if (begin == 0) timing.cpu("raw.ltm.fusion.init") { initialize() }
         val valid = Size(width, height)
         val padded = valid.even()
         val depth = log2(2.0 * minOf(padded.width, padded.height))
         val amount = ceil(depth).toFloat() - depth.toFloat()
         ensureSurfaces(valid, padded, ceil(depth).toInt())
 
-        val exposureLayers = EXPOSURE_LIMIT
-        val top = levels.last()
-        val largeAxis = maxOf(padded.width, padded.height)
-        val spatialStrength = 0.5f * ((log2(largeAxis.toFloat()) - 3f) / 3f).coerceIn(0f, 1f)
-        var current = previous
-        var target = next
-        GLES31.glUseProgram(begin)
-        sampler(begin, "uShort", 0, shortTexture)
-        sampler(begin, "uCurves", 1, curveTexture)
-        sampler(begin, "uPlan", 2, planTexture)
-        uniformSize(begin, "uValid", valid)
-        uniformSize(begin, "uSize", padded)
-        dispatch(padded, current, GLES30.GL_R32UI, layered = true)
+        timing.compute("raw.ltm.fusion") {
+            val exposureLayers = EXPOSURE_LIMIT
+            val top = levels.last()
+            val largeAxis = maxOf(padded.width, padded.height)
+            val spatialStrength = 0.5f * ((log2(largeAxis.toFloat()) - 3f) / 3f).coerceIn(0f, 1f)
+            var current = previous
+            var target = next
+            GLES31.glUseProgram(begin)
+            sampler(begin, "uShort", 0, shortTexture)
+            sampler(begin, "uCurves", 1, curveTexture)
+            sampler(begin, "uPlan", 2, planTexture)
+            uniformSize(begin, "uValid", valid)
+            uniformSize(begin, "uSize", padded)
+            dispatch(padded, current, GLES30.GL_R32UI, layered = true)
 
-        for (index in 0 until levels.lastIndex) {
-            val level = levels[index]
-            val coarse = levels[index + 1]
-            if (index == levels.lastIndex - 1 && amount > 0f) {
-                GLES31.glUseProgram(partial)
-                sampler(partial, "uFine", 0, current, GLES30.GL_TEXTURE_2D_ARRAY)
-                sampler(partial, "uPlan", 1, planTexture)
-                uniformSize(partial, "uSize", level.size)
-                GLES31.glUniform1f(uniform(partial, "uAmount"), amount)
-                GLES31.glUniform1i(uniform(partial, "uFinal"), 0)
-                GLES31.glBindImageTexture(1, top.reconstructed, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_R32I)
-                dispatch(level.size, fractional, GLES30.GL_R32UI, exposureLayers)
-                current = fractional
+            for (index in 0 until levels.lastIndex) {
+                val level = levels[index]
+                val coarse = levels[index + 1]
+                if (index == levels.lastIndex - 1 && amount > 0f) {
+                    GLES31.glUseProgram(partial)
+                    sampler(partial, "uFine", 0, current, GLES30.GL_TEXTURE_2D_ARRAY)
+                    sampler(partial, "uPlan", 1, planTexture)
+                    uniformSize(partial, "uSize", level.size)
+                    GLES31.glUniform1f(uniform(partial, "uAmount"), amount)
+                    GLES31.glUniform1i(uniform(partial, "uFinal"), 0)
+                    GLES31.glBindImageTexture(1, top.reconstructed, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_R32I)
+                    dispatch(level.size, fractional, GLES30.GL_R32UI, exposureLayers)
+                    current = fractional
+                }
+                GLES31.glUseProgram(down)
+                sampler(down, "uFine", 0, current, GLES30.GL_TEXTURE_2D_ARRAY)
+                sampler(down, "uPlan", 1, planTexture)
+                uniformSize(down, "uFineSize", level.size)
+                uniformSize(down, "uSize", coarse.size)
+                dispatch(coarse.size, target, GLES30.GL_R32UI, exposureLayers)
+
+                GLES31.glUseProgram(detail)
+                sampler(detail, "uFine", 0, current, GLES30.GL_TEXTURE_2D_ARRAY)
+                sampler(detail, "uCoarse", 1, target, GLES30.GL_TEXTURE_2D_ARRAY)
+                sampler(detail, "uPlan", 2, planTexture)
+                uniformSize(detail, "uFineSize", level.size)
+                uniformSize(detail, "uCoarseSize", coarse.size)
+                GLES31.glUniform1f(uniform(detail, "uSpatialStrength"), spatialStrength)
+                GLES31.glUniform1i(uniform(detail, "uFirst"), if (index == 0) 1 else 0)
+                dispatch(level.size, level.band, GLES30.GL_R32I)
+                current = target
+                target = if (target == next) previous else next
             }
-            GLES31.glUseProgram(down)
-            sampler(down, "uFine", 0, current, GLES30.GL_TEXTURE_2D_ARRAY)
-            sampler(down, "uPlan", 1, planTexture)
-            uniformSize(down, "uFineSize", level.size)
-            uniformSize(down, "uSize", coarse.size)
-            dispatch(coarse.size, target, GLES30.GL_R32UI, exposureLayers)
+            GLES31.glUseProgram(partial)
+            sampler(partial, "uFine", 0, current, GLES30.GL_TEXTURE_2D_ARRAY)
+            sampler(partial, "uPlan", 1, planTexture)
+            uniformSize(partial, "uSize", top.size)
+            GLES31.glUniform1i(uniform(partial, "uFinal"), 1)
+            GLES31.glBindImageTexture(0, fractional, 0, true, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_R32UI)
+            dispatch(top.size, top.reconstructed, GLES30.GL_R32I, imageUnit = 1)
+            GLES31.glBindImageTexture(0, 0, 0, true, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_R32UI)
 
-            GLES31.glUseProgram(detail)
-            sampler(detail, "uFine", 0, current, GLES30.GL_TEXTURE_2D_ARRAY)
-            sampler(detail, "uCoarse", 1, target, GLES30.GL_TEXTURE_2D_ARRAY)
-            sampler(detail, "uPlan", 2, planTexture)
-            uniformSize(detail, "uFineSize", level.size)
-            uniformSize(detail, "uCoarseSize", coarse.size)
-            GLES31.glUniform1f(uniform(detail, "uSpatialStrength"), spatialStrength)
-            GLES31.glUniform1i(uniform(detail, "uFirst"), if (index == 0) 1 else 0)
-            dispatch(level.size, level.band, GLES30.GL_R32I)
-            current = target
-            target = if (target == next) previous else next
+            for (index in levels.lastIndex - 1 downTo 1) {
+                val level = levels[index]
+                val coarse = levels[index + 1]
+                GLES31.glUseProgram(collapse)
+                sampler(collapse, "uBand", 0, level.band)
+                sampler(collapse, "uBase", 1, coarse.reconstructed)
+                uniformSize(collapse, "uSize", level.size)
+                uniformSize(collapse, "uCoarseSize", coarse.size)
+                dispatch(level.size, level.reconstructed, GLES30.GL_R32I)
+            }
+
+            GLES31.glUseProgram(finish)
+            sampler(finish, "uBand", 0, levels[0].band)
+            sampler(finish, "uBase", 1, levels[1].reconstructed)
+            sampler(finish, "uShort", 2, shortTexture)
+            sampler(finish, "uCurves", 3, curveTexture)
+            uniformSize(finish, "uSize", valid)
+            uniformSize(finish, "uCoarseSize", levels[1].size)
+            dispatch(valid, output, GLES30.GL_RGBA32F)
         }
-        GLES31.glUseProgram(partial)
-        sampler(partial, "uFine", 0, current, GLES30.GL_TEXTURE_2D_ARRAY)
-        sampler(partial, "uPlan", 1, planTexture)
-        uniformSize(partial, "uSize", top.size)
-        GLES31.glUniform1i(uniform(partial, "uFinal"), 1)
-        GLES31.glBindImageTexture(0, fractional, 0, true, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_R32UI)
-        dispatch(top.size, top.reconstructed, GLES30.GL_R32I, imageUnit = 1)
-        GLES31.glBindImageTexture(0, 0, 0, true, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_R32UI)
-
-        for (index in levels.lastIndex - 1 downTo 1) {
-            val level = levels[index]
-            val coarse = levels[index + 1]
-            GLES31.glUseProgram(collapse)
-            sampler(collapse, "uBand", 0, level.band)
-            sampler(collapse, "uBase", 1, coarse.reconstructed)
-            uniformSize(collapse, "uSize", level.size)
-            uniformSize(collapse, "uCoarseSize", coarse.size)
-            dispatch(level.size, level.reconstructed, GLES30.GL_R32I)
-        }
-
-        GLES31.glUseProgram(finish)
-        sampler(finish, "uBand", 0, levels[0].band)
-        sampler(finish, "uBase", 1, levels[1].reconstructed)
-        sampler(finish, "uShort", 2, shortTexture)
-        sampler(finish, "uCurves", 3, curveTexture)
-        uniformSize(finish, "uSize", valid)
-        uniformSize(finish, "uCoarseSize", levels[1].size)
-        dispatch(valid, output, GLES30.GL_RGBA32F)
         GLES31.glUseProgram(0)
         val error = GLES30.glGetError()
         check(error == GLES30.GL_NO_ERROR) { "Google LTM exposure fusion GL error 0x${error.toString(16)}" }
@@ -124,7 +129,6 @@ internal class RawGoogleLtmFusionGl {
     }
 
     private fun initialize() {
-        if (begin != 0) return
         try {
             begin = program("BEGIN", BEGIN_SHADER)
             down = program("GAUSSIAN", DOWN_SHADER)

@@ -82,6 +82,7 @@ internal object RawColorCalibrationPolicy {
     fun fromCapture(
         characteristics: CameraCharacteristics,
         captureResult: CaptureResult,
+        gains: RggbChannelVector? = readCaptureWhiteBalanceGains(characteristics, captureResult),
     ): CameraCalibration {
         val cameraId = characteristics.associatedMetadataCameraId()
         val resultCameraId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) captureResult.cameraId else null
@@ -89,10 +90,11 @@ internal object RawColorCalibrationPolicy {
         val usesManualCct = Build.VERSION.SDK_INT >= 36 &&
             request.get(CaptureRequest.CONTROL_AWB_MODE) == CaptureRequest.CONTROL_AWB_MODE_OFF &&
             request.get(CaptureRequest.COLOR_CORRECTION_MODE) == CaptureRequest.COLOR_CORRECTION_MODE_CCT
-        val gains = readCaptureWhiteBalanceGains(characteristics, captureResult)
         // The reported scene neutral can differ from the manual white point applied by the ISP.
         val calibration = fromCharacteristics(characteristics)
-        val neutral = gains?.asShotNeutralOrNull()
+        val whiteBalance = gains?.toArray()
+        val neutral = whiteBalance?.let(DngSdkColorSpec::cameraNeutralFromWb)
+            ?.takeIf { it.all { channel -> channel.isFinite() && channel > 0f } }
         val source = if (usesManualCct || request.usesManualMatrixWhiteBalance()) {
             calibration.copy(asShotNeutral = neutral)
         } else calibration
@@ -104,17 +106,16 @@ internal object RawColorCalibrationPolicy {
 
         val standardTransform = captureResult.readMetadataOrNull(CaptureResult.COLOR_CORRECTION_TRANSFORM, cameraId)
             ?.toMatrix()
-        val whiteBalance = gains?.toArray() ?: floatArrayOf(1f, 1f, 1f, 1f)
-        val cameraNeutral = neutral ?: floatArrayOf(1f, 1f, 1f)
 
         fun deriveFromIsp(transform: FloatArray?): CameraCalibration? {
             if (transform == null || !isCalibrationMatrix(transform)) return null
+            val cameraNeutral = neutral ?: floatArrayOf(1f, 1f, 1f)
             val sceneWhite = if (source.source != Source.SRGB_FALLBACK) {
                 DngSdkColorSpec.computeWhiteXy(
                     colorMatrix1 = source.colorMatrix1?.toMatrix(), colorMatrix2 = source.colorMatrix2?.toMatrix(),
                     forwardMatrix1 = null, forwardMatrix2 = null,
                     calibrationIlluminant1 = source.illuminant1, calibrationIlluminant2 = source.illuminant2,
-                    whiteBalanceGains = whiteBalance,
+                    whiteBalanceGains = whiteBalance ?: floatArrayOf(1f, 1f, 1f, 1f),
                     cameraCalibration1 = source.calibration1?.toMatrix(),
                     cameraCalibration2 = source.calibration2?.toMatrix(),
                 )
@@ -185,10 +186,6 @@ internal object RawColorCalibrationPolicy {
             greenOdd.isFinite() && greenOdd > 0f && blue.isFinite() && blue > 0f
 
     private fun RggbChannelVector.toArray(): FloatArray = floatArrayOf(red, greenEven, greenOdd, blue)
-
-    private fun RggbChannelVector.asShotNeutralOrNull(): FloatArray? =
-        DngSdkColorSpec.cameraNeutralFromWb(toArray())
-            .takeIf { neutral -> neutral.all { it.isFinite() && it > 0f } }
 
     fun isIdentityCcm(matrix: FloatArray): Boolean =
         matrix.size == 9 && matrix.indices.all { abs(matrix[it] - (if (it % 4 == 0) 1f else 0f)) < 0.001f }

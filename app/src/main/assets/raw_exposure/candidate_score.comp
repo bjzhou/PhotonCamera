@@ -28,6 +28,15 @@ const uint LONG_WEIGHTS[28] = uint[28](
     24576u, 23698u, 22820u, 21943u, 21065u, 20187u, 19309u, 18432u
 );
 const ivec2 SPANS[3] = ivec2[3](ivec2(0, 12), ivec2(12, 8), ivec2(20, 8));
+// Float32 bits of 1 / sum(weight) for each head and cutoff 1 through 11.
+const uint SHORT_INVERSE_WEIGHTS[11] = uint[11](
+    0x3BA9C84Au, 0x3A6C2A70u, 0x3982F0E9u, 0x3939AFF1u, 0x389B1784u, 0x3814DB08u,
+    0x37F283F2u, 0x378796BCu, 0x3721E936u, 0x370BE57Bu, 0x36B4EC6Au
+);
+const uint LONG_INVERSE_WEIGHTS[11] = uint[11](
+    0x3742CEBCu, 0x36E107A7u, 0x369FC1D4u, 0x36926884u, 0x36695F64u, 0x3643285Cu,
+    0x363998CDu, 0x36219297u, 0x360FB043u, 0x360AD977u, 0x35FC109Au
+);
 
 int descriptor(int offset, int feature) {
     int word = int(records[offset + 8 + feature / 2]);
@@ -39,8 +48,7 @@ int roundPositive(float value) {
     return lower + int(value - float(lower) >= 0.5);
 }
 
-// The score uses two positive-normal reciprocals. Round their significands explicitly
-// so a GLES reciprocal approximation cannot change which table record wins a tie.
+// Round the score reciprocal explicitly so approximations cannot change record ties.
 float reciprocalNormal(float value) {
     uint bits = floatBitsToUint(value);
     int e = int((bits >> 23) & 255u) - 127;
@@ -76,16 +84,13 @@ uint scoreBits(int query, int candidate, int mode) {
     }
 
     uint total = 0u;
-    float meanDistance;
     if (cutoff == 11) {
         for (int i = 0; i < 28; ++i) {
             int diff = bitfieldExtract(descriptor(query,i) - descriptor(candidate,i), 0, 16);
             uint weight = mode == 0 ? SHORT_WEIGHTS[i] : LONG_WEIGHTS[i];
             total += (uint(abs(diff - reference)) & 0xffffu) * weight;
         }
-        meanDistance = float(total) * uintBitsToFloat(mode == 0 ? 917826666u : 905711770u);
     } else {
-        uint totalWeight = 0u;
         for (int span = 0; span < 3; ++span) {
             int first = SPANS[span].x;
             int count = 1 + SPANS[span].y * cutoff / 12;
@@ -95,12 +100,12 @@ uint scoreBits(int query, int candidate, int mode) {
                 if (i < vectorEnd) diff = bitfieldExtract(diff, 0, 16);
                 uint weight = mode == 0 ? SHORT_WEIGHTS[i] : LONG_WEIGHTS[i];
                 total += (uint(abs(diff - reference)) & 0xffffu) * weight;
-                totalWeight += weight;
             }
         }
-        meanDistance = reciprocalNormal(float(totalWeight)) * float(total);
     }
 
+    uint inverseWeight = mode == 0 ? SHORT_INVERSE_WEIGHTS[cutoff - 1] : LONG_INVERSE_WEIGHTS[cutoff - 1];
+    float meanDistance = float(total) * uintBitsToFloat(inverseWeight);
     float denominator = meanDistance * uintBitsToFloat(0x3A800000u) + uintBitsToFloat(0x3CCCCCCDu);
     float score = reciprocalNormal(denominator);
     if (mode == 0 && differentCategory) score *= uintBitsToFloat(0x3F333333u);

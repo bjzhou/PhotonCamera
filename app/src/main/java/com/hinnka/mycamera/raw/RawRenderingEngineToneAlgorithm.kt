@@ -24,6 +24,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
     private var hdrBaseCurveProgram = 0
     private var hdrBaseCurveTextureId = 0
     private var hdrBaseCurveFramebufferId = 0
+    private val uniformLocations = HashMap<Int, MutableMap<String, Int>>()
 
     /** Compile without drawing when capture-specific calibration is not available yet. */
     fun prewarm(): Boolean = ensureProgram() != 0
@@ -86,7 +87,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uInputTexture"), 0)
+        GLES30.glUniform1i(location(activeProgram, "uInputTexture"), 0)
         bindSharedPipelineResources(activeProgram, input)
         quad.bindTextureWindowMatrix(
             activeProgram, windowX, windowY, windowWidth, windowHeight, input.width, input.height,
@@ -94,7 +95,6 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         // Resource binders may leave another texture unit active.
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uInputTexture"), 0)
         quad.draw(activeProgram)
         RawGlesProgram.logErrors("${javaClass.simpleName}.render")
         return RawEngineTonePass.Output(input.targetTextureId, windowWidth, windowHeight)
@@ -115,63 +115,63 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uInputTexture"), 0)
+        GLES30.glUniform1i(location(activeProgram, "uInputTexture"), 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_BASE_CURVE_TEXTURE_UNIT)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrBaseCurveTextureId)
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrBaseCurveTexture"),
+            location(activeProgram, "uHdrBaseCurveTexture"),
             HDR_BASE_CURVE_TEXTURE_UNIT,
         )
         bindSharedPipelineResources(activeProgram, input)
         bindHdrCoordinateInput(activeProgram, input, coordinateInput)
         require(sceneExposureGain.isFinite() && sceneExposureGain > 0f)
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrSceneExposureGain"),
+            location(activeProgram, "uHdrSceneExposureGain"),
             sceneExposureGain,
         )
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrCurveExtendsBase"),
+            location(activeProgram, "uHdrCurveExtendsBase"),
             if (curveExtension.extendsBaseCurve) 1 else 0,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrCurveJoinInput"),
+            location(activeProgram, "uHdrCurveJoinInput"),
             curveExtension.joinInput,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrCurveJoinOutput"),
+            location(activeProgram, "uHdrCurveJoinOutput"),
             curveExtension.joinOutput,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrCurveJoinSlope"),
+            location(activeProgram, "uHdrCurveJoinSlope"),
             curveExtension.joinSlope,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrCurveQuadratic"),
+            location(activeProgram, "uHdrCurveQuadratic"),
             curveExtension.quadraticCoefficient,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrCurveWhiteOutput"),
+            location(activeProgram, "uHdrCurveWhiteOutput"),
             curveExtension.whiteOutput,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrCurveWhiteSlope"),
+            location(activeProgram, "uHdrCurveWhiteSlope"),
             curveExtension.whiteSlope,
         )
         // Resource binders may leave another texture unit active; restore all pass inputs.
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uInputTexture"), 0)
+        GLES30.glUniform1i(location(activeProgram, "uInputTexture"), 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_BASE_CURVE_TEXTURE_UNIT)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrBaseCurveTextureId)
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrBaseCurveTexture"),
+            location(activeProgram, "uHdrBaseCurveTexture"),
             HDR_BASE_CURVE_TEXTURE_UNIT,
         )
         if (coordinateInput != null) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_COORDINATE_TEXTURE_UNIT)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, coordinateInput.textureId)
             GLES30.glUniform1i(
-                GLES30.glGetUniformLocation(activeProgram, "uHdrCoordinateTexture"),
+                location(activeProgram, "uHdrCoordinateTexture"),
                 HDR_COORDINATE_TEXTURE_UNIT,
             )
         }
@@ -186,25 +186,25 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         coordinateInput: RawEngineTonePass.HdrCoordinateInput?,
     ) {
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(program, "uHdrInputIsPreparedEngineRgb"),
+            location(program, "uHdrInputIsPreparedEngineRgb"),
             if (coordinateInput != null) 1 else 0,
         )
         if (coordinateInput == null) {
             // Keep the inactive sampler explicit and valid on drivers that validate every
             // declared sampler regardless of the uniform branch taken by the draw.
             GLES30.glUniform1i(
-                GLES30.glGetUniformLocation(program, "uHdrCoordinateTexture"),
+                location(program, "uHdrCoordinateTexture"),
                 0,
             )
             GLES30.glUniformMatrix3fv(
-                GLES30.glGetUniformLocation(program, "uHdrCoordinateProfileToEngineTransform"),
+                location(program, "uHdrCoordinateProfileToEngineTransform"),
                 1,
                 false,
                 transpose3x3(input.profileToEngineTransform),
                 0,
             )
             GLES30.glUniform1f(
-                GLES30.glGetUniformLocation(program, "uHdrCoordinateExposureGain"),
+                location(program, "uHdrCoordinateExposureGain"),
                 input.profileExposure.linearGain,
             )
             return
@@ -217,18 +217,18 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_COORDINATE_TEXTURE_UNIT)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, coordinateInput.textureId)
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(program, "uHdrCoordinateTexture"),
+            location(program, "uHdrCoordinateTexture"),
             HDR_COORDINATE_TEXTURE_UNIT,
         )
         GLES30.glUniformMatrix3fv(
-            GLES30.glGetUniformLocation(program, "uHdrCoordinateProfileToEngineTransform"),
+            location(program, "uHdrCoordinateProfileToEngineTransform"),
             1,
             false,
             transpose3x3(coordinateInput.profileToEngineTransform),
             0,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(program, "uHdrCoordinateExposureGain"),
+            location(program, "uHdrCoordinateExposureGain"),
             coordinateInput.profileExposureLinearGain
                 .takeIf { it.isFinite() && it > 0f }
                 ?: 1f,
@@ -247,14 +247,14 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         bindSharedPipelineResources(activeProgram, input)
         GLES30.glUniformMatrix3fv(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrEngineToLinearSrgb"),
+            location(activeProgram, "uHdrEngineToLinearSrgb"),
             1,
             false,
             transpose3x3(input.outputTransform),
             0,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHdrBaseCurveSampleCount"),
+            location(activeProgram, "uHdrBaseCurveSampleCount"),
             RawHdrReferenceMath.BASE_CURVE_SAMPLE_COUNT.toFloat(),
         )
         quad.bindIdentityTextureMatrix(activeProgram)
@@ -408,17 +408,17 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         bindColorResources(program, input.toColorResources())
         input.bindProfileGainTable(program)
         GLES30.glUniform2f(
-            GLES30.glGetUniformLocation(program, "uGlobalUvOrigin"),
+            location(program, "uGlobalUvOrigin"),
             input.globalOriginX.toFloat() / input.fullImageWidth.coerceAtLeast(1),
             input.globalOriginY.toFloat() / input.fullImageHeight.coerceAtLeast(1),
         )
         GLES30.glUniform2f(
-            GLES30.glGetUniformLocation(program, "uGlobalUvScale"),
+            location(program, "uGlobalUvScale"),
             input.globalWidth.toFloat() / input.fullImageWidth.coerceAtLeast(1),
             input.globalHeight.toFloat() / input.fullImageHeight.coerceAtLeast(1),
         )
         GLES30.glUniformMatrix3fv(
-            GLES30.glGetUniformLocation(program, "uProfileToEngineTransform"),
+            location(program, "uProfileToEngineTransform"),
             1,
             false,
             transpose3x3(input.profileToEngineTransform),
@@ -428,11 +428,13 @@ internal abstract class RawRenderingEngineToneAlgorithm(
     }
 
     internal fun bindColorResources(program: Int, resources: RawEngineColorResources) {
-        RawToneMappingGl.bindRawToneMappingUniforms(program, resources.toneMappingParameters)
+        RawToneMappingGl.bindRawToneMappingUniforms(resources.colorEngine, resources.toneMappingParameters) { name ->
+            location(program, name)
+        }
         bindEngineResources(program, resources)
         if (!resources.colorEngine.isHncs) {
             GLES30.glUniformMatrix3fv(
-                GLES30.glGetUniformLocation(program, "uOutputTransform"),
+                location(program, "uOutputTransform"),
                 1,
                 false,
                 transpose3x3(resources.outputTransform),
@@ -441,7 +443,17 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         }
     }
 
+    private fun location(program: Int, name: String): Int {
+        if (program != this.program && program != hdrReferenceProgram && program != hdrBaseCurveProgram) {
+            return GLES30.glGetUniformLocation(program, name)
+        }
+        return uniformLocations.getOrPut(program) { HashMap() }.getOrPut(name) {
+            GLES30.glGetUniformLocation(program, name)
+        }
+    }
+
     fun release() {
+        uniformLocations.clear()
         if (program != 0) {
             GLES30.glDeleteProgram(program)
             program = 0
@@ -463,7 +475,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         input: RawEngineColorResources,
     ) {
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(program, "uProfileExposureLinearGain"),
+            location(program, "uProfileExposureLinearGain"),
             input.profileExposure.linearGain,
         )
     }

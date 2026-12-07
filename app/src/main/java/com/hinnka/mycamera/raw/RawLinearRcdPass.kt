@@ -33,6 +33,7 @@ internal class RawLinearRcdPass(
     data class Output(val textureId: Int, val width: Int, val height: Int)
 
     private var program = 0
+    private val uniformLocations = HashMap<String, Int>()
     val isReady: Boolean get() = program != 0
 
     fun initialize(): Boolean = getOrCreateProgram() != 0
@@ -47,79 +48,79 @@ internal class RawLinearRcdPass(
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uDemosaickedTexture"), 0)
+        GLES30.glUniform1i(location("uDemosaickedTexture"), 0)
         GLES30.glUniformMatrix3fv(
-            GLES30.glGetUniformLocation(activeProgram, "uColorCorrectionMatrix"),
+            location("uColorCorrectionMatrix"),
             1,
             false,
             transpose3x3(input.colorCorrectionMatrix),
             0,
         )
         GLES30.glUniform3f(
-            GLES30.glGetUniformLocation(activeProgram, "uCameraWhite"),
+            location("uCameraWhite"),
             input.cameraWhite[0],
             input.cameraWhite[1],
             input.cameraWhite[2],
         )
         input.bindHueSatMap(activeProgram)
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uExposureGain"),
+            location("uExposureGain"),
             input.exposureGain,
         )
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(activeProgram, "uHncsCameraDomainEnabled"),
+            location("uHncsCameraDomainEnabled"),
             if (input.hncsCameraDomainGain != null) 1 else 0,
         )
         GLES30.glUniform3fv(
-            GLES30.glGetUniformLocation(activeProgram, "uHncsCameraDomainGain"),
+            location("uHncsCameraDomainGain"),
             1,
             input.hncsCameraDomainGain ?: IDENTITY_GAIN,
             0,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHncsInputEV"),
+            location("uHncsInputEV"),
             input.hncsInputEv,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHncsHrTrunc"),
+            location("uHncsHrTrunc"),
             input.hncsHighlightTruncation,
         )
         GLES30.glUniform1f(
-            GLES30.glGetUniformLocation(activeProgram, "uHncsHrMax"),
+            location("uHncsHrMax"),
             input.hncsHighlightMaximum,
         )
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(activeProgram, "uClampProfileRgb"),
+            location("uClampProfileRgb"),
             if (input.clampProfileRgb) 1 else 0,
         )
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(activeProgram, "uHueSatSupportOverrange"),
+            location("uHueSatSupportOverrange"),
             if (input.hueSatMapSupportsOverrange) 1 else 0,
         )
         require(input.textureBounds.size >= 4) { "Expected normalized texture bounds" }
         require(input.areaSampleFootprint.size >= 2) { "Expected an area-sample footprint" }
         GLES30.glUniform4f(
-            GLES30.glGetUniformLocation(activeProgram, "uTextureBounds"),
+            location("uTextureBounds"),
             input.textureBounds[0],
             input.textureBounds[1],
             input.textureBounds[2],
             input.textureBounds[3],
         )
         GLES30.glUniform2f(
-            GLES30.glGetUniformLocation(activeProgram, "uAreaSampleFootprint"),
+            location("uAreaSampleFootprint"),
             input.areaSampleFootprint[0],
             input.areaSampleFootprint[1],
         )
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(activeProgram, "uUseAreaSampleMaximum"),
+            location("uUseAreaSampleMaximum"),
             if (input.useAreaSampleMaximum) 1 else 0,
         )
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(activeProgram, "uTextureRotation"),
+            location("uTextureRotation"),
             ((input.textureRotation % 360) + 360) % 360,
         )
         GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(activeProgram, "uPreserveRawExposureCoverage"),
+            location("uPreserveRawExposureCoverage"),
             if (input.preserveRawExposureCoverage) 1 else 0,
         )
         quad.bindIdentityTextureMatrix(activeProgram)
@@ -128,7 +129,12 @@ internal class RawLinearRcdPass(
         return Output(input.targetTextureId, input.width, input.height)
     }
 
+    private fun location(name: String): Int = uniformLocations.getOrPut(name) {
+        GLES30.glGetUniformLocation(program, name)
+    }
+
     fun release() {
+        uniformLocations.clear()
         if (program != 0) {
             GLES30.glDeleteProgram(program)
             program = 0

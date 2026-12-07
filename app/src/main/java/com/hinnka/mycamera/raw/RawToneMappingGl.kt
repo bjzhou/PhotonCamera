@@ -35,26 +35,36 @@ object RawToneMappingGl {
         }
     }
 
-    fun bindRawToneMappingUniforms(program: Int, params: RawToneMappingParameters) {
-        val normalized = params.normalized()
-        uniform1f(program, "uAgxBlackRelativeExposure", normalized.agxBlackRelativeExposure)
-        uniform1f(program, "uAgxWhiteRelativeExposure", normalized.agxWhiteRelativeExposure)
-        uniform1f(program, "uAgxToe", normalized.agxToe)
-        uniform1f(program, "uAgxShoulder", normalized.agxShoulder)
-
-        val filmic = computeFilmicToneCurveUniforms(normalized)
-        uniform1f(program, "uFilmicBlackRelativeExposure", filmic.blackRelativeExposure)
-        uniform1f(program, "uFilmicWhiteRelativeExposure", filmic.whiteRelativeExposure)
-        uniform1f(program, "uFilmicDynamicRange", filmic.dynamicRange)
-        uniform1f(program, "uFilmicInputMin", filmic.inputMin)
-        uniform1f(program, "uFilmicInputMax", filmic.inputMax)
-        uniform1f(program, "uFilmicLatitudeMin", filmic.latitudeMin)
-        uniform1f(program, "uFilmicLatitudeMax", filmic.latitudeMax)
-        uniform3f(program, "uFilmicM1", filmic.m1)
-        uniform3f(program, "uFilmicM2", filmic.m2)
-        uniform3f(program, "uFilmicM3", filmic.m3)
-        uniform3f(program, "uFilmicM4", filmic.m4)
-        uniform3f(program, "uFilmicM5", filmic.m5)
+    internal fun bindRawToneMappingUniforms(
+        engine: RawRenderingEngine,
+        params: RawToneMappingParameters,
+        location: (String) -> Int,
+    ) {
+        when (engine) {
+            RawRenderingEngine.AgX -> {
+                val normalized = params.normalized()
+                GLES30.glUniform1f(location("uAgxBlackRelativeExposure"), normalized.agxBlackRelativeExposure)
+                GLES30.glUniform1f(location("uAgxWhiteRelativeExposure"), normalized.agxWhiteRelativeExposure)
+                GLES30.glUniform1f(location("uAgxToe"), normalized.agxToe)
+                GLES30.glUniform1f(location("uAgxShoulder"), normalized.agxShoulder)
+            }
+            RawRenderingEngine.DarktableFilmic -> {
+                val filmic = computeFilmicToneCurveUniforms(params.normalized())
+                GLES30.glUniform1f(location("uFilmicBlackRelativeExposure"), filmic.blackRelativeExposure)
+                GLES30.glUniform1f(location("uFilmicWhiteRelativeExposure"), filmic.whiteRelativeExposure)
+                GLES30.glUniform1f(location("uFilmicDynamicRange"), filmic.dynamicRange)
+                GLES30.glUniform1f(location("uFilmicInputMin"), filmic.inputMin)
+                GLES30.glUniform1f(location("uFilmicInputMax"), filmic.inputMax)
+                GLES30.glUniform1f(location("uFilmicLatitudeMin"), filmic.latitudeMin)
+                GLES30.glUniform1f(location("uFilmicLatitudeMax"), filmic.latitudeMax)
+                GLES30.glUniform3fv(location("uFilmicM1"), 1, filmic.m1, 0)
+                GLES30.glUniform3fv(location("uFilmicM2"), 1, filmic.m2, 0)
+                GLES30.glUniform3fv(location("uFilmicM3"), 1, filmic.m3, 0)
+                GLES30.glUniform3fv(location("uFilmicM4"), 1, filmic.m4, 0)
+                GLES30.glUniform3fv(location("uFilmicM5"), 1, filmic.m5, 0)
+            }
+            else -> Unit
+        }
     }
 
     fun computeWorkingToOutputTransform(
@@ -333,20 +343,6 @@ object RawToneMappingGl {
             }
         }
         return result
-    }
-
-    private fun uniform1f(program: Int, name: String, value: Float) {
-        val location = GLES30.glGetUniformLocation(program, name)
-        if (location >= 0) {
-            GLES30.glUniform1f(location, value)
-        }
-    }
-
-    private fun uniform3f(program: Int, name: String, value: FloatArray) {
-        val location = GLES30.glGetUniformLocation(program, name)
-        if (location >= 0) {
-            GLES30.glUniform3f(location, value[0], value[1], value[2])
-        }
     }
 
     private const val FILMIC_GREY_SOURCE = 0.1845f

@@ -2,6 +2,9 @@ package com.hinnka.mycamera.raw
 
 import android.opengl.GLES30
 import android.opengl.Matrix
+import com.hinnka.mycamera.lut.VideoRenderTiming
+import com.hinnka.mycamera.lut.cpu
+import com.hinnka.mycamera.lut.gpu
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -12,7 +15,10 @@ import java.nio.ShortBuffer
  *
  * Fragment-pass classes own their programs; this class owns the common vertex input contract.
  */
-internal class RawFullscreenQuad {
+internal class RawFullscreenQuad(private val timing: VideoRenderTiming? = null) {
+    // The owner sets the stage for a group of passes. Each draw has its own GPU sample.
+    var timingStage: String? = null
+
     private val vertexBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(FULL_QUAD_VERTICES.size * Float.SIZE_BYTES)
         .order(ByteOrder.nativeOrder())
@@ -32,8 +38,13 @@ internal class RawFullscreenQuad {
         .put(DRAW_ORDER)
         .apply { position(0) }
 
-    fun createProgram(fragmentShader: String, name: String): Int =
-        RawGlesProgram.linkFragment(VERTEX_SHADER, fragmentShader, name)
+    fun createProgram(fragmentShader: String, name: String): Int {
+        val stage = timingStage
+        if (stage == null) return RawGlesProgram.linkFragment(VERTEX_SHADER, fragmentShader, name)
+        return timing.cpu("$stage.program") {
+            RawGlesProgram.linkFragment(VERTEX_SHADER, fragmentShader, name)
+        }
+    }
 
     fun bindIdentityTextureMatrix(program: Int) {
         val identityMatrix = FloatArray(16)
@@ -98,14 +109,18 @@ internal class RawFullscreenQuad {
             )
         }
         indexBuffer.position(0)
-        GLES30.glDrawElements(
-            GLES30.GL_TRIANGLES,
-            DRAW_ORDER.size,
-            GLES30.GL_UNSIGNED_SHORT,
-            indexBuffer,
-        )
+        val stage = timingStage
+        if (stage == null) {
+            drawElements()
+        } else {
+            timing.gpu("$stage.draw") { drawElements() }
+        }
         if (positionHandle >= 0) GLES30.glDisableVertexAttribArray(positionHandle)
         if (texCoordHandle >= 0) GLES30.glDisableVertexAttribArray(texCoordHandle)
+    }
+
+    private fun drawElements() {
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, DRAW_ORDER.size, GLES30.GL_UNSIGNED_SHORT, indexBuffer)
     }
 
     companion object {

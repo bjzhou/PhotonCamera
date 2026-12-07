@@ -477,24 +477,19 @@ data class RawMetadata(
             }
 
             // 5. 同一次拍摄的色彩和白点计算使用同一套校准矩阵。
-            val selectedCalibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult)
+            val selectedCalibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult, wbGains)
             val cameraCalibration = selectedCalibration.toRawCalibration()
-            val colorCorrectionMatrix = computeCCM(cameraCalibration, whiteBalanceGains, colorSpace)
-            val camera2ColorCorrectionGains = wbGains
-                ?.let { gains ->
-                    floatArrayOf(gains.red, gains.greenEven, gains.greenOdd, gains.blue)
-                }
-                ?.takeIf { gains ->
-                    gains.size >= 4 && gains.take(4).all { gain ->
-                        gain.isFinite() && gain > 0f
-                    }
-                }
-                ?.copyOf(4)
+            val captureColor = DngSdkColorSpec.resolveCaptureColor(cameraCalibration, whiteBalanceGains, colorSpace)
+            val colorCorrectionMatrix = captureColor?.cameraToWorking ?: run {
+                PLog.d(TAG, "No ForwardMatrix/ColorMatrix available, using identity matrix")
+                floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+            }
+            val camera2ColorCorrectionGains = if (wbGains != null) whiteBalanceGains.copyOf() else null
             val camera2ColorCorrectionTransform = selectedCalibration.ispTransform
             val camera2ColorCorrectionMode = captureResult
                 .get(CaptureResult.COLOR_CORRECTION_MODE)
-            val cameraWhite = computeCameraWhite(cameraCalibration, whiteBalanceGains)
-            val whitePointXy = if (wbGains != null) computeWhiteXy(cameraCalibration, whiteBalanceGains) else null
+            val cameraWhite = captureColor?.cameraWhite ?: floatArrayOf(1f, 1f, 1f)
+            val whitePointXy = if (wbGains != null) captureColor?.whiteXy else null
             val colorTemperature = whitePointXy?.let(DngSdkColorSpec::colorTemperatureForXy)
 
             // 6. 获取镜头阴影校正
@@ -776,63 +771,6 @@ data class RawMetadata(
         private fun sanitizeNoiseCoefficient(value: Float): Float {
             return value.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
         }
-
-        /**
-         * 使用 DNG SDK 的 dng_color_spec 语义计算 raw camera RGB -> working space 矩阵。
-         *
-         * WB 通过 CameraNeutral 进入 CameraToPCS，不在 demosaic 阶段预乘。
-         */
-        private fun computeCCM(
-            calibration: RawCameraCalibration,
-            whiteBalanceGains: FloatArray,
-            colorSpace: ColorSpace
-        ): FloatArray {
-            return DngSdkColorSpec.computeCameraToWorkingMatrix(
-                colorMatrix1 = calibration.colorMatrix1,
-                colorMatrix2 = calibration.colorMatrix2,
-                forwardMatrix1 = calibration.forwardMatrix1,
-                forwardMatrix2 = calibration.forwardMatrix2,
-                calibrationIlluminant1 = calibration.calibrationIlluminant1,
-                calibrationIlluminant2 = calibration.calibrationIlluminant2,
-                cameraCalibration1 = calibration.cameraCalibration1,
-                cameraCalibration2 = calibration.cameraCalibration2,
-                whiteBalanceGains = whiteBalanceGains,
-                workingColorSpace = colorSpace
-            ) ?: run {
-                PLog.d(TAG, "No ForwardMatrix/ColorMatrix available, using identity matrix")
-                floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
-            }
-        }
-
-        private fun computeCameraWhite(
-            calibration: RawCameraCalibration,
-            whiteBalanceGains: FloatArray
-        ): FloatArray = DngSdkColorSpec.computeCameraWhite(
-            colorMatrix1 = calibration.colorMatrix1,
-            colorMatrix2 = calibration.colorMatrix2,
-            forwardMatrix1 = calibration.forwardMatrix1,
-            forwardMatrix2 = calibration.forwardMatrix2,
-            calibrationIlluminant1 = calibration.calibrationIlluminant1,
-            calibrationIlluminant2 = calibration.calibrationIlluminant2,
-            cameraCalibration1 = calibration.cameraCalibration1,
-            cameraCalibration2 = calibration.cameraCalibration2,
-            whiteBalanceGains = whiteBalanceGains
-        ) ?: floatArrayOf(1f, 1f, 1f)
-
-        private fun computeWhiteXy(
-            calibration: RawCameraCalibration,
-            whiteBalanceGains: FloatArray
-        ): FloatArray? = DngSdkColorSpec.computeWhiteXy(
-            colorMatrix1 = calibration.colorMatrix1,
-            colorMatrix2 = calibration.colorMatrix2,
-            forwardMatrix1 = calibration.forwardMatrix1,
-            forwardMatrix2 = calibration.forwardMatrix2,
-            calibrationIlluminant1 = calibration.calibrationIlluminant1,
-            calibrationIlluminant2 = calibration.calibrationIlluminant2,
-            cameraCalibration1 = calibration.cameraCalibration1,
-            cameraCalibration2 = calibration.cameraCalibration2,
-            whiteBalanceGains = whiteBalanceGains
-        )
 
         /**
          * 计算双光源插值权重

@@ -2,11 +2,14 @@ package com.hinnka.mycamera.raw
 
 import android.opengl.GLES30
 import android.opengl.GLES31
+import com.hinnka.mycamera.lut.VideoRenderTiming
+import com.hinnka.mycamera.lut.compute
+import com.hinnka.mycamera.lut.cpu
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.utils.PLog
 
 /** Matches the fused image to the long-exposure shadow level on the LTM grid. */
-internal class RawGoogleLtmShadowGl {
+internal class RawGoogleLtmShadowGl(private val timing: VideoRenderTiming? = null) {
     private var lookup: Program? = null
     private var mask: Program? = null
     private var boost: Program? = null
@@ -55,44 +58,46 @@ internal class RawGoogleLtmShadowGl {
         }
         if (!ensurePartials(partials)) return 0
 
-        // Every pass overwrites its output. The SSBO barrier also orders prior-frame readers
-        // against the reused buffers. The input textures were produced by compute shaders.
-        GLES31.glMemoryBarrier(
-            GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
-                GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT,
-        )
-        buffers.forEachIndexed { binding, buffer ->
-            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, buffer)
+        timing.compute("raw.ltm.shadow") {
+            // Every pass overwrites its output. The SSBO barrier also orders prior-frame readers
+            // against the reused buffers. The input textures were produced by compute shaders.
+            GLES31.glMemoryBarrier(
+                GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
+                    GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT,
+            )
+            buffers.forEachIndexed { binding, buffer ->
+                GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, buffer)
+            }
+            val tables = checkNotNull(lookup)
+            GLES31.glUseProgram(tables.id)
+            bindTexture(3, exposureTexture, tables.exposure)
+            dispatch(lookupGroups)
+
+            val first = checkNotNull(mask)
+            GLES31.glUseProgram(first.id)
+            bindTexture(1, shortLinearTexture, first.short)
+            GLES31.glUniform2i(first.size, width, height)
+            dispatch(partials)
+
+            val maskBoost = checkNotNull(boost)
+            GLES31.glUseProgram(maskBoost.id)
+            GLES31.glUniform1i(maskBoost.pixels, pixels)
+            GLES31.glUniform1i(maskBoost.partials, partials)
+            dispatch(1)
+
+            val weighted = checkNotNull(accumulate)
+            GLES31.glUseProgram(weighted.id)
+            bindTexture(0, ltm0Texture, weighted.ltm0)
+            GLES31.glUniform1i(weighted.short, 1)
+            bindTexture(2, ltm1Texture, weighted.ltm1)
+            GLES31.glUniform2i(weighted.size, width, height)
+            dispatch(partials)
+
+            val match = checkNotNull(solver)
+            GLES31.glUseProgram(match.id)
+            GLES31.glUniform1i(match.partials, partials)
+            dispatch(1)
         }
-        val tables = checkNotNull(lookup)
-        GLES31.glUseProgram(tables.id)
-        bindTexture(3, exposureTexture, tables.exposure)
-        dispatch(lookupGroups)
-
-        val first = checkNotNull(mask)
-        GLES31.glUseProgram(first.id)
-        bindTexture(1, shortLinearTexture, first.short)
-        GLES31.glUniform2i(first.size, width, height)
-        dispatch(partials)
-
-        val maskBoost = checkNotNull(boost)
-        GLES31.glUseProgram(maskBoost.id)
-        GLES31.glUniform1i(maskBoost.pixels, pixels)
-        GLES31.glUniform1i(maskBoost.partials, partials)
-        dispatch(1)
-
-        val weighted = checkNotNull(accumulate)
-        GLES31.glUseProgram(weighted.id)
-        bindTexture(0, ltm0Texture, weighted.ltm0)
-        GLES31.glUniform1i(weighted.short, 1)
-        bindTexture(2, ltm1Texture, weighted.ltm1)
-        GLES31.glUniform2i(weighted.size, width, height)
-        dispatch(partials)
-
-        val match = checkNotNull(solver)
-        GLES31.glUseProgram(match.id)
-        GLES31.glUniform1i(match.partials, partials)
-        dispatch(1)
 
         for (unit in 3 downTo 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
@@ -140,12 +145,14 @@ internal class RawGoogleLtmShadowGl {
         GLES31.glGetIntegeri_v(GLES31.GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, limit, 0)
         maxGroupsX = limit[0]
 
-        lookup = compile(LOOKUP_SHADER, "GoogleLtmShadowLookup") ?: return disable("lookup shader")
-        mask = compile(MASK_SHADER, "GoogleLtmShadowMask") ?: return disable("mask shader")
-        boost = compile(BOOST_SHADER, "GoogleLtmShadowBoost") ?: return disable("boost shader")
-        accumulate = compile(ACCUMULATE_SHADER, "GoogleLtmShadowAccumulate")
-            ?: return disable("weighted accumulation shader")
-        solver = compile(SOLVE_SHADER, "GoogleLtmShadowSolve") ?: return disable("solve shader")
+        timing.cpu("raw.ltm.shadow.init") {
+            lookup = compile(LOOKUP_SHADER, "GoogleLtmShadowLookup") ?: return disable("lookup shader")
+            mask = compile(MASK_SHADER, "GoogleLtmShadowMask") ?: return disable("mask shader")
+            boost = compile(BOOST_SHADER, "GoogleLtmShadowBoost") ?: return disable("boost shader")
+            accumulate = compile(ACCUMULATE_SHADER, "GoogleLtmShadowAccumulate")
+                ?: return disable("weighted accumulation shader")
+            solver = compile(SOLVE_SHADER, "GoogleLtmShadowSolve") ?: return disable("solve shader")
+        }
         GLES31.glGenBuffers(buffers.size, buffers, 0)
         if (buffers.any { it == 0 }) return disable("cannot create shadow buffers")
         allocateBuffer(0, LOOKUP_CODES * VEC4_BYTES)

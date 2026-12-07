@@ -3,6 +3,9 @@ package com.hinnka.mycamera.raw
 import android.content.Context
 import android.opengl.GLES30
 import android.opengl.GLES31
+import com.hinnka.mycamera.lut.VideoRenderTiming
+import com.hinnka.mycamera.lut.compute
+import com.hinnka.mycamera.lut.cpu
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.utils.PLog
 import java.io.IOException
@@ -12,7 +15,7 @@ import java.nio.ByteOrder
 import java.nio.channels.Channels
 
 /** Resolves the synthetic exposure curves for the current GPU-metered short/long pair. */
-internal class RawGoogleLtmPlanGl {
+internal class RawGoogleLtmPlanGl(private val timing: VideoRenderTiming? = null) {
     data class Prepared(val curves: Int, val parameters: Int)
 
     private val knots = RawGlesTexture()
@@ -22,7 +25,11 @@ internal class RawGoogleLtmPlanGl {
     private var program = 0
 
     fun prepare(context: Context, exposure: Int): Prepared? {
-        if (program == 0) program = RawGlesProgram.compileCompute(PLAN_SHADER, "GOOGLE_LTM_PLAN")
+        if (program == 0) {
+            program = timing.cpu("raw.ltm.plan.init") {
+                RawGlesProgram.compileCompute(PLAN_SHADER, "GOOGLE_LTM_PLAN")
+            }
+        }
         if (program == 0 || !curves.ensure(4096, MAX_EXPOSURES + 1, GLES30.GL_RGBA32F) || !ensureBank(context) ||
             !parameters.ensure(1, 1, GLES30.GL_RGBA32F)
         ) return null
@@ -32,10 +39,12 @@ internal class RawGoogleLtmPlanGl {
         bind(program, "uBank", 2, bank.id)
         GLES31.glBindImageTexture(0, curves.id, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
         GLES31.glBindImageTexture(1, parameters.id, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
-        GLES31.glDispatchCompute(
-            GlesComputeWorkGroup.imageGroupCount(4096), GlesComputeWorkGroup.imageGroupCount(MAX_EXPOSURES), 1,
-        )
-        GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
+        timing.compute("raw.ltm.plan") {
+            GLES31.glDispatchCompute(
+                GlesComputeWorkGroup.imageGroupCount(4096), GlesComputeWorkGroup.imageGroupCount(MAX_EXPOSURES), 1,
+            )
+            GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
+        }
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
         GLES31.glBindImageTexture(1, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -44,14 +53,16 @@ internal class RawGoogleLtmPlanGl {
 
     private fun ensureBank(context: Context): Boolean {
         if (bank.id != 0) return true
-        return try {
-            val loaded = context.assets.open(ASSET).use(::uploadBank)
-            if (!loaded) clearBank()
-            loaded
-        } catch (error: IOException) {
-            PLog.e("RawGoogleLtmGl", "Google LTM curve bank could not be loaded", error)
-            clearBank()
-            false
+        return timing.cpu("raw.ltm.curveBank.init") {
+            try {
+                val loaded = context.assets.open(ASSET).use(::uploadBank)
+                if (!loaded) clearBank()
+                loaded
+            } catch (error: IOException) {
+                PLog.e("RawGoogleLtmGl", "Google LTM curve bank could not be loaded", error)
+                clearBank()
+                false
+            }
         }
     }
 

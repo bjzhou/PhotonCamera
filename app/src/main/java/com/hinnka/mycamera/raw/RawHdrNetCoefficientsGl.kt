@@ -3,12 +3,15 @@ package com.hinnka.mycamera.raw
 import android.content.Context
 import android.opengl.GLES30
 import android.opengl.GLES31
+import com.hinnka.mycamera.lut.VideoRenderTiming
+import com.hinnka.mycamera.lut.compute
+import com.hinnka.mycamera.lut.cpu
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Evaluates the Fast Moments coefficient model entirely in the calling GL context. */
-internal class RawHdrNetCoefficientsGl {
+internal class RawHdrNetCoefficientsGl(private val timing: VideoRenderTiming? = null) {
     private val buffers = IntArray(5)
     private var firstConvolution: Program? = null
     private var convolution: Program? = null
@@ -30,40 +33,42 @@ internal class RawHdrNetCoefficientsGl {
         val c = buffers[3]
         val global = buffers[4]
 
-        // GPU input may have been produced by imageStore in the preceding pass.
-        GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTexture)
-        GLES30.glBindSampler(0, 0)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, weights)
-        convolve(checkNotNull(firstConvolution), Layer.SPLAT_1, INPUT_WIDTH, INPUT_HEIGHT, 0, a)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        timing.compute("raw.hdrnet.inference") {
+            // GPU input may have been produced by imageStore in the preceding pass.
+            GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTexture)
+            GLES30.glBindSampler(0, 0)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, weights)
+            convolve(checkNotNull(firstConvolution), Layer.SPLAT_1, INPUT_WIDTH, INPUT_HEIGHT, 0, a)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
 
-        val conv = checkNotNull(convolution)
-        convolve(conv, Layer.SPLAT_2, 128, 96, a, b)
-        convolve(conv, Layer.SPLAT_3, 64, 48, b, a)
-        convolve(conv, Layer.SPLAT_4, 32, 24, a, b)
-        convolve(conv, Layer.GLOBAL_1, GRID_WIDTH, GRID_HEIGHT, b, a)
-        convolve(conv, Layer.GLOBAL_2, GRID_WIDTH / 2, GRID_HEIGHT / 2, a, c)
-        fullyConnected(Layer.GLOBAL_FC_1, c, a)
-        fullyConnected(Layer.GLOBAL_FC_2, a, c)
-        fullyConnected(Layer.GLOBAL_FC_3, c, global)
-        convolve(conv, Layer.LOCAL_1, GRID_WIDTH, GRID_HEIGHT, b, a)
-        convolve(conv, Layer.LOCAL_2, GRID_WIDTH, GRID_HEIGHT, a, c)
+            val conv = checkNotNull(convolution)
+            convolve(conv, Layer.SPLAT_2, 128, 96, a, b)
+            convolve(conv, Layer.SPLAT_3, 64, 48, b, a)
+            convolve(conv, Layer.SPLAT_4, 32, 24, a, b)
+            convolve(conv, Layer.GLOBAL_1, GRID_WIDTH, GRID_HEIGHT, b, a)
+            convolve(conv, Layer.GLOBAL_2, GRID_WIDTH / 2, GRID_HEIGHT / 2, a, c)
+            fullyConnected(Layer.GLOBAL_FC_1, c, a)
+            fullyConnected(Layer.GLOBAL_FC_2, a, c)
+            fullyConnected(Layer.GLOBAL_FC_3, c, global)
+            convolve(conv, Layer.LOCAL_1, GRID_WIDTH, GRID_HEIGHT, b, a)
+            convolve(conv, Layer.LOCAL_2, GRID_WIDTH, GRID_HEIGHT, a, c)
 
-        val head = checkNotNull(prediction)
-        GLES31.glUseProgram(head.id)
-        GLES31.glUniform1i(head.parameter, offsets[Layer.PREDICTION.ordinal])
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, c)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, global)
-        GLES31.glBindImageTexture(0, gridTexture, 0, true, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
-        // Subsequent image writes must also wait for any earlier sampling of this reused grid.
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
-        GLES31.glDispatchCompute(groups8(GRID_WIDTH), groups8(GRID_HEIGHT), GRID_DEPTH / 2)
-        GLES31.glMemoryBarrier(
-            GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
-                GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
-        )
+            val head = checkNotNull(prediction)
+            GLES31.glUseProgram(head.id)
+            GLES31.glUniform1i(head.parameter, offsets[Layer.PREDICTION.ordinal])
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, c)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, global)
+            GLES31.glBindImageTexture(0, gridTexture, 0, true, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+            // Subsequent image writes must also wait for any earlier sampling of this reused grid.
+            GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
+            GLES31.glDispatchCompute(groups8(GRID_WIDTH), groups8(GRID_HEIGHT), GRID_DEPTH / 2)
+            GLES31.glMemoryBarrier(
+                GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
+                    GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
+            )
+        }
         GLES31.glBindImageTexture(0, 0, 0, true, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         for (binding in 0..2) GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, 0)
         val error = GLES30.glGetError()
@@ -99,7 +104,7 @@ internal class RawHdrNetCoefficientsGl {
         if (initializationFailed) return false
 
         val parameters = try {
-            packWeights(context)
+            timing.cpu("raw.hdrnet.weights.init") { packWeights(context) }
         } catch (error: Exception) {
             PLog.e(TAG, "Cannot load HDRNet model parameters", error)
             initializationFailed = true
@@ -117,10 +122,12 @@ internal class RawHdrNetCoefficientsGl {
         GLES30.glGetIntegerv(GLES30.GL_MAX_3D_TEXTURE_SIZE, limit, 0)
         if (limit[0] < GRID_WIDTH) return disable("HDRNet coefficient grid exceeds GL_MAX_3D_TEXTURE_SIZE")
 
-        firstConvolution = compile(convolutionShader(true), "HdrNetInputConvolution")
-        convolution = compile(convolutionShader(false), "HdrNetConvolution")
-        dense = compile(DENSE_SHADER, "HdrNetFullyConnected")
-        prediction = compile(PREDICTION_SHADER, "HdrNetGridPrediction")
+        timing.cpu("raw.hdrnet.inference.init") {
+            firstConvolution = compile(convolutionShader(true), "HdrNetInputConvolution")
+            convolution = compile(convolutionShader(false), "HdrNetConvolution")
+            dense = compile(DENSE_SHADER, "HdrNetFullyConnected")
+            prediction = compile(PREDICTION_SHADER, "HdrNetGridPrediction")
+        }
         if (firstConvolution == null || convolution == null || dense == null || prediction == null) {
             return disable("Cannot initialize GPU HDRNet programs")
         }

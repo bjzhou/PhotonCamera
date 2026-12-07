@@ -8,7 +8,7 @@ import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.utils.PLog
 
 /** TMC12, GTM10 and LTM14 curve generation for the current RAW preview frame. */
-internal class RawAdrcPreviewTmcGl {
+internal class RawAdrcPreviewTmcGl(private val timing: VideoRenderTiming? = null) {
     private var program = 0
     private var exposureUniform = -1
     private var exposureTextureUniform = -1
@@ -45,8 +45,10 @@ internal class RawAdrcPreviewTmcGl {
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, statisticsBuffer)
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
         GLES31.glBindImageTexture(0, curveTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
-        GLES31.glDispatchCompute(1, 1, 1)
-        GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
+        timing.compute("raw.adrc.curve") {
+            GLES31.glDispatchCompute(1, 1, 1)
+            GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
+        }
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
@@ -77,7 +79,9 @@ internal class RawAdrcPreviewTmcGl {
     private fun initialize(): Boolean {
         if (program != 0) return true
         if (initializationFailed) return false
-        program = RawGlesProgram.compileCompute(COMPUTE_SHADER, "RawAdrcTmc12")
+        program = timing.cpu("raw.adrc.curve.init") {
+            RawGlesProgram.compileCompute(COMPUTE_SHADER, "RawAdrcTmc12")
+        }
         if (program == 0) {
             initializationFailed = true
             return false

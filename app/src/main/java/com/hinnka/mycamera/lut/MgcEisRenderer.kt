@@ -46,7 +46,7 @@ internal class MgcEisRenderer(private val tag: String, private val timing: Video
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, destination.framebufferId)
         GLES30.glViewport(0, 0, destination.width, destination.height)
         // Keep elapsed-time queries inside the output FBO; CPU totals include target switches.
-        timing.gpu("geometry.draw") {
+        timing.gpu(if (sceneLinearInput) "raw.eis.warp" else "geometry.draw") {
             GLES30.glDisable(GLES30.GL_BLEND)
             GLES30.glClearColor(0f, 0f, 0f, 1f)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)

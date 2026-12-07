@@ -35,6 +35,37 @@ internal object DngSdkColorSpec {
         val cameraCalibration: FloatArray
     )
 
+    data class CaptureColor(
+        val cameraToWorking: FloatArray?,
+        val cameraWhite: FloatArray?,
+        val whiteXy: FloatArray,
+    )
+
+    /** Derives all color fields of a Camera2 frame from one white point solution. */
+    fun resolveCaptureColor(
+        calibration: RawCameraCalibration,
+        whiteBalanceGains: FloatArray,
+        workingColorSpace: ColorSpace,
+    ): CaptureColor? {
+        val prepared = prepareProfile(
+            colorMatrix1 = calibration.colorMatrix1,
+            colorMatrix2 = calibration.colorMatrix2,
+            forwardMatrix1 = calibration.forwardMatrix1,
+            forwardMatrix2 = calibration.forwardMatrix2,
+            calibrationIlluminant1 = calibration.calibrationIlluminant1,
+            calibrationIlluminant2 = calibration.calibrationIlluminant2,
+            analogBalance = calibration.analogBalance,
+            cameraCalibration1 = calibration.cameraCalibration1,
+            cameraCalibration2 = calibration.cameraCalibration2,
+        ) ?: return null
+        val whiteXy = neutralToXy(prepared, cameraNeutralFromWb(whiteBalanceGains)) ?: return null
+        val matrices = findXyzToCamera(prepared, whiteXy)
+        val cameraWhite = cameraWhiteForWhite(matrices.colorMatrix, whiteXy)
+        val cameraToPcs = cameraWhite?.let { cameraToPcsForWhite(prepared, whiteXy, matrices, it) }
+        val cameraToWorking = cameraToPcs?.let { toWorkingMatrix(it, workingColorSpace) }
+        return CaptureColor(cameraToWorking, cameraWhite, whiteXy)
+    }
+
     /** Maps a Planckian scene white to the calibrated sensor response. */
     class TemperatureCalibration(calibration: RawCameraCalibration) {
         private val profile = prepareProfile(
@@ -103,7 +134,7 @@ internal object DngSdkColorSpec {
             val cameraToPcs = multiplyMatrix3x3(multiplyMatrix3x3(
                 matrices.first, diagonalMatrix(referenceWhite.map { 1f / it }.toFloatArray()),
             ), individualToReference)
-            return multiplyMatrix3x3(computeXyzD50ToGamut(workingColorSpace) ?: return null, cameraToPcs)
+            return toWorkingMatrix(cameraToPcs, workingColorSpace)
         }
         return computeCameraToWorkingMatrix(
             colorMatrix1 = profile.colorMatrix1,
@@ -165,10 +196,10 @@ internal object DngSdkColorSpec {
             profile.calibrationIlluminant1, profile.calibrationIlluminant2,
             profile.analogBalance, profile.cameraCalibration1, profile.cameraCalibration2,
         ) ?: return null
-        val cameraToPcs = cameraToPcsForWhite(prepared, whiteXy) ?: return null
-        val cameraWhite = cameraWhiteForWhite(prepared, whiteXy) ?: return null
-        val workingFromPcs = computeXyzD50ToGamut(workingColorSpace) ?: return null
-        return multiplyMatrix3x3(workingFromPcs, cameraToPcs).also { matrix ->
+        val matrices = findXyzToCamera(prepared, whiteXy)
+        val cameraWhite = cameraWhiteForWhite(matrices.colorMatrix, whiteXy) ?: return null
+        val cameraToPcs = cameraToPcsForWhite(prepared, whiteXy, matrices, cameraWhite) ?: return null
+        return toWorkingMatrix(cameraToPcs, workingColorSpace)?.also { matrix ->
             for (row in 0..2) for (column in 0..2) {
                 matrix[row * 3 + column] *= cameraWhite[column]
             }
@@ -200,8 +231,7 @@ internal object DngSdkColorSpec {
             cameraCalibration1 = cameraCalibration1,
             cameraCalibration2 = cameraCalibration2
         ) ?: return null
-        val xyzToWorking = computeXyzD50ToGamut(workingColorSpace) ?: return null
-        return multiplyMatrix3x3(xyzToWorking, cameraToPcs)
+        return toWorkingMatrix(cameraToPcs, workingColorSpace)
     }
 
     fun computeCameraWhite(
@@ -229,7 +259,7 @@ internal object DngSdkColorSpec {
         ) ?: return null
 
         val whiteXy = neutralToXy(prepared, cameraNeutralFromWb(whiteBalanceGains)) ?: return null
-        return cameraWhiteForWhite(prepared, whiteXy)
+        return cameraWhiteForWhite(findXyzToCamera(prepared, whiteXy).colorMatrix, whiteXy)
     }
 
     fun computeWhiteXy(
@@ -295,7 +325,9 @@ internal object DngSdkColorSpec {
         ) ?: return null
 
         val whiteXy = neutralToXy(prepared, cameraNeutralFromWb(whiteBalanceGains)) ?: return null
-        return cameraToPcsForWhite(prepared, whiteXy)
+        val matrices = findXyzToCamera(prepared, whiteXy)
+        val cameraWhite = cameraWhiteForWhite(matrices.colorMatrix, whiteXy) ?: return null
+        return cameraToPcsForWhite(prepared, whiteXy, matrices, cameraWhite)
     }
 
     /** Build a single-illuminant DNG calibration for this capture's ISP color transform. */
@@ -553,21 +585,17 @@ internal object DngSdkColorSpec {
         )
     }
 
-    private fun cameraToPcsForWhite(profile: PreparedProfile, whiteXy: FloatArray): FloatArray? {
-        val matrices = findXyzToCamera(profile, whiteXy)
-        val cameraWhite = cameraWhiteForWhite(profile, whiteXy) ?: return null
+    private fun toWorkingMatrix(cameraToPcs: FloatArray, workingColorSpace: ColorSpace): FloatArray? {
+        val xyzToWorking = computeXyzD50ToGamut(workingColorSpace) ?: return null
+        return multiplyMatrix3x3(xyzToWorking, cameraToPcs)
+    }
 
-        val pcsToCamera = multiplyMatrix3x3(
-            matrices.colorMatrix,
-            mapWhiteMatrix(floatArrayOf(D50_X, D50_Y), whiteXy)
-        )
-        val pcsWhite = multiplyMatrixVector(pcsToCamera, PCS_TO_XYZ)
-        val scale = 1f / pcsWhite.maxOrNullValue().coerceAtLeast(EPSILON)
-        val scaledPcsToCamera = pcsToCamera.copyOf()
-        for (index in scaledPcsToCamera.indices) {
-            scaledPcsToCamera[index] *= scale
-        }
-
+    private fun cameraToPcsForWhite(
+        profile: PreparedProfile,
+        whiteXy: FloatArray,
+        matrices: MatrixForWhite,
+        cameraWhite: FloatArray,
+    ): FloatArray? {
         val forwardMatrix = matrices.forwardMatrix
         if (forwardMatrix != null) {
             val individualToReference = invertMatrix3x3(
@@ -585,13 +613,21 @@ internal object DngSdkColorSpec {
             return multiplyMatrix3x3(multiplyMatrix3x3(forwardMatrix, inverseWhite), individualToReference)
         }
 
-        return invertMatrix3x3(scaledPcsToCamera)
+        val pcsToCamera = multiplyMatrix3x3(
+            matrices.colorMatrix,
+            mapWhiteMatrix(floatArrayOf(D50_X, D50_Y), whiteXy)
+        )
+        val pcsWhite = multiplyMatrixVector(pcsToCamera, PCS_TO_XYZ)
+        val scale = 1f / pcsWhite.maxOrNullValue().coerceAtLeast(EPSILON)
+        for (index in pcsToCamera.indices) {
+            pcsToCamera[index] *= scale
+        }
+        return invertMatrix3x3(pcsToCamera)
     }
 
-    private fun cameraWhiteForWhite(profile: PreparedProfile, whiteXy: FloatArray): FloatArray? {
-        val matrices = findXyzToCamera(profile, whiteXy)
+    private fun cameraWhiteForWhite(colorMatrix: FloatArray, whiteXy: FloatArray): FloatArray? {
         val whiteXyz = xyToXyz(whiteXy) ?: return null
-        val cameraWhite = multiplyMatrixVector(matrices.colorMatrix, whiteXyz)
+        val cameraWhite = multiplyMatrixVector(colorMatrix, whiteXyz)
         val whiteScale = 1f / cameraWhite.maxOrNullValue().coerceAtLeast(EPSILON)
         for (index in cameraWhite.indices) {
             cameraWhite[index] = (cameraWhite[index] * whiteScale).coerceIn(0.001f, 1f)

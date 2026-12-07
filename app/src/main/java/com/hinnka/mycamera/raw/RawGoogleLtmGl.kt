@@ -5,13 +5,16 @@ import android.graphics.Rect
 import android.opengl.GLES30
 import android.opengl.GLES31
 import android.util.Size
+import com.hinnka.mycamera.lut.VideoRenderTiming
+import com.hinnka.mycamera.lut.compute
+import com.hinnka.mycamera.lut.cpu
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Shares one GPU gain computation between the viewfinder and the DNG gain-table exporter. */
-internal class RawGoogleLtmGl {
+internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
     data class Baked(
         val map: DngProfileGainTableMap,
         val textureId: Int,
@@ -21,10 +24,10 @@ internal class RawGoogleLtmGl {
 
     private data class Gain(val texture: Int, val width: Int, val height: Int)
 
-    private val inputs = RawGoogleLtmInputsGl()
-    private val planner = RawGoogleLtmPlanGl()
-    private val fusion = RawGoogleLtmFusionGl()
-    private val shadow = RawGoogleLtmShadowGl()
+    private val inputs = RawGoogleLtmInputsGl(timing)
+    private val planner = RawGoogleLtmPlanGl(timing)
+    private val fusion = RawGoogleLtmFusionGl(timing)
+    private val shadow = RawGoogleLtmShadowGl(timing)
     private val curve = RawGlesTexture()
     private val gain = RawGlesTexture()
     private val output = RawGlesTexture()
@@ -47,13 +50,17 @@ internal class RawGoogleLtmGl {
                 context, profileTexture, Rect(0, 0, width, height), toLinearSrgb, exposureTexture, baselineGain,
                 previewGrid,
             ) ?: return 0
-            if (applyProgram == 0) applyProgram = RawGlesProgram.compileCompute(APPLY_SHADER, "GOOGLE_LTM_APPLY")
+            if (applyProgram == 0) {
+                applyProgram = timing.cpu("raw.ltm.apply.init") {
+                    RawGlesProgram.compileCompute(APPLY_SHADER, "GOOGLE_LTM_APPLY")
+                }
+            }
             if (applyProgram == 0 || !output.ensure(width, height, GLES30.GL_RGBA16F)) return 0
             GLES31.glUseProgram(applyProgram)
             bind(applyProgram, "uSource", 0, profileTexture)
             bind(applyProgram, "uGain", 1, grid.texture)
             GLES31.glUniform2i(uniform(applyProgram, "uSize"), width, height)
-            dispatch(output.id, GLES30.GL_RGBA16F, width, height)
+            timing.compute("raw.ltm.apply") { dispatch(output.id, GLES30.GL_RGBA16F, width, height) }
             if (checkGl("preview apply")) output.id else 0
         } catch (error: RuntimeException) {
             PLog.e("RawGoogleLtmGl", "Google LTM preview failed", error)
@@ -110,7 +117,11 @@ internal class RawGoogleLtmGl {
         if (source == 0 || exposure == 0 || bounds.isEmpty || !baselineGain.isFinite() || baselineGain <= 0f ||
             matrix.size != 9 || !matrix.all(Float::isFinite)
         ) return null
-        if (gainProgram == 0) gainProgram = RawGlesProgram.compileCompute(GAIN_SHADER, "GOOGLE_LTM_GAIN")
+        if (gainProgram == 0) {
+            gainProgram = timing.cpu("raw.ltm.gain.init") {
+                RawGlesProgram.compileCompute(GAIN_SHADER, "GOOGLE_LTM_GAIN")
+            }
+        }
         if (gainProgram == 0 || !ensureOutputCurve()) return null
         val input = inputs.prepare(source, bounds, matrix, exposure, previewGrid) ?: return null
         val plan = planner.prepare(context, exposure) ?: return null
@@ -133,7 +144,9 @@ internal class RawGoogleLtmGl {
         GLES31.glUniform1f(uniform(gainProgram, "uBaselineGain"), baselineGain)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, matchBuffer)
         try {
-            dispatch(gain.id, GLES30.GL_RGBA32F, input.width, input.height)
+            timing.compute("raw.ltm.gain") {
+                dispatch(gain.id, GLES30.GL_RGBA32F, input.width, input.height)
+            }
         } finally {
             GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
         }

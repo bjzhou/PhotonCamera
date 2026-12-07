@@ -322,15 +322,11 @@ fun CameraPreviewGL(
                                 }
                             }
                         }
-                        val baselineColorRecipeEnabled = !baselineColorRecipeParams.isDefault()
                         // 更新 LUT 设置
                         glSurfaceView.setEnginePreview(enginePreviewSettings.value)
-                        glSurfaceView.setBaselineLut(baselineLut)
-                        glSurfaceView.setBaselineLutEnabled(baselineLut != null)
-                        glSurfaceView.setCreativeLook(currentLut, colorRecipeParams)
-                        glSurfaceView.setBaselineColorRecipeEnabled(baselineColorRecipeEnabled)
-
-                        glSurfaceView.setBaselineParams(baselineColorRecipeParams)
+                        glSurfaceView.setCameraPreviewLooks(
+                            baselineLut, baselineColorRecipeParams, currentLut, colorRecipeParams,
+                        )
 
                         glSurfaceView.setPreviewMetering(
                             previewMeteringPoint,
