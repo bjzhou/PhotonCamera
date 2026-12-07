@@ -39,7 +39,7 @@ A professional-grade color adjustment system allowing fine-tuning across multipl
 * **Raw Quality**: Directly bridges with the system camera for image capture while applying Photon Camera's LUT engine. This bypasses the typical "bad image quality" and "over-sharpening" issues found in standard third-party camera APIs.
 
 ### 8. AI Color Simulation
-* **Smart Stylization**: Utilizes **Google Nano Banana 2** technology to analyze reference photos, restore original colors, and extract color profiles to generate custom LUTs.
+* **Smart Stylization**: Utilizes **Google Nano Banana 2** technology to analyze reference photos, generate plausible colors, and extract color profiles to generate custom LUTs.
 
 ## 🛠️ Technology Stack
 * **UI**: Jetpack Compose
