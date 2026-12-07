@@ -28,8 +28,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -455,7 +457,7 @@ fun ColorRecipePanel(
                 .clip(containerShape)
                 .background(panelBgColor)
                 .border(0.5.dp, Color.White.copy(alpha = panelBorderAlpha), containerShape)
-                .padding(start = 12.dp, top = 10.dp, end = 12.dp, bottom = 10.dp),
+                .padding(start = 10.dp, top = 10.dp, end = 10.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // 宿主可选场景开关栏（如相册编辑的“同步到滤镜/实况视频”），独立成行不挤压导航
@@ -1029,26 +1031,34 @@ private fun RecipeBottomToolDock(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val scrollState = rememberScrollState()
+    val fontScale = density.fontScale.coerceAtLeast(1f)
+    val dockLabelStyle = TextStyle(
+        fontSize = 9.5.sp,
+        lineHeight = 11.5.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(42.dp),
+            .heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
+            modifier = Modifier.weight(1f)
         ) {
-            val fitAllOnScreen = tools.isNotEmpty() && (maxWidth / tools.size) >= 38.dp
+            // 仅在每个槽位足以完整容纳文案且无需省略号时均分铺满，否则按内容自然宽度紧凑排布并可横向滚动
+            val minFitSlotWidth = 42.dp * fontScale
+            val fitAllOnScreen = tools.isNotEmpty() && (maxWidth / tools.size) >= minFitSlotWidth
 
             @Composable
             fun DockToolButton(
                 tool: RecipeDockTool,
                 itemModifier: Modifier,
+                horizontalPadding: androidx.compose.ui.unit.Dp,
             ) {
                 val isSelected = tool == activeTool
                 val isDirty = isToolModified(tool)
@@ -1065,7 +1075,6 @@ private fun RecipeBottomToolDock(
 
                 Box(
                     modifier = itemModifier
-                        .fillMaxHeight()
                         .clip(RoundedCornerShape(9.dp))
                         .background(if (isSelected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
                         .pointerInput(tool) {
@@ -1080,12 +1089,12 @@ private fun RecipeBottomToolDock(
                                 }
                             )
                         }
-                        .padding(horizontal = 2.dp, vertical = 3.dp),
+                        .padding(horizontal = horizontalPadding, vertical = 5.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         RecipeToolVectorIcon(
                             icon = tool.icon,
@@ -1101,9 +1110,9 @@ private fun RecipeBottomToolDock(
                             color = when {
                                 isSelected -> Color.White
                                 isDirty -> Color.White.copy(alpha = 0.78f)
-                                else -> Color.White.copy(alpha = 0.46f)
+                                else -> Color.White.copy(alpha = 0.48f)
                             },
-                            fontSize = 8.5.sp,
+                            style = dockLabelStyle,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             softWrap = false,
@@ -1115,7 +1124,7 @@ private fun RecipeBottomToolDock(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 3.dp, end = 3.dp)
+                                .padding(top = 2.dp, end = 2.dp)
                                 .size(4.dp)
                                 .clip(CircleShape)
                                 .background(AccentColor)
@@ -1126,45 +1135,58 @@ private fun RecipeBottomToolDock(
 
             if (fitAllOnScreen) {
                 Row(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     tools.forEach { tool ->
-                        DockToolButton(tool = tool, itemModifier = Modifier.weight(1f))
+                        DockToolButton(
+                            tool = tool,
+                            itemModifier = Modifier.weight(1f),
+                            horizontalPadding = 1.dp,
+                        )
                     }
                 }
             } else {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .horizontalScroll(scrollState),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState)
+                        .padding(end = if (scrollState.canScrollForward) 12.dp else 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     tools.forEach { tool ->
-                        DockToolButton(tool = tool, itemModifier = Modifier.width(44.dp))
+                        DockToolButton(
+                            tool = tool,
+                            itemModifier = Modifier.widthIn(min = 40.dp),
+                            horizontalPadding = 4.dp,
+                        )
                     }
                 }
                 if (scrollState.canScrollForward) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .width(18.dp)
-                            .fillMaxHeight()
+                            .width(16.dp)
+                            .height(40.dp)
                             .background(
                                 Brush.horizontalGradient(
-                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
                                 )
                             ),
                         contentAlignment = Alignment.CenterEnd
                     ) {
                         Text(
                             text = "›",
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.72f),
+                            style = TextStyle(
+                                fontSize = 13.sp,
+                                lineHeight = 13.sp,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            ),
                             fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(end = 2.dp)
+                            modifier = Modifier.padding(end = 1.dp)
                         )
                     }
                 }
@@ -1173,18 +1195,22 @@ private fun RecipeBottomToolDock(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .width(14.dp)
-                            .fillMaxHeight()
+                            .height(40.dp)
                             .background(
                                 Brush.horizontalGradient(
-                                    colors = listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent)
+                                    colors = listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
                                 )
                             ),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
                             text = "‹",
-                            color = Color.White.copy(alpha = 0.55f),
-                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.65f),
+                            style = TextStyle(
+                                fontSize = 13.sp,
+                                lineHeight = 13.sp,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            ),
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(start = 1.dp)
                         )
@@ -1203,7 +1229,7 @@ private fun RecipeBottomToolDock(
 
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(28.dp)
                 .clip(CircleShape)
                 .background(
                     if (hasAnyModification) Color.White.copy(alpha = 0.09f) else Color.Transparent

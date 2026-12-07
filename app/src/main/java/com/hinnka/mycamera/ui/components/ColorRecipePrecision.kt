@@ -25,6 +25,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -609,8 +611,8 @@ internal fun <T> RecipeDialStrip(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(scrollState)
-            .padding(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 1.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         entries.forEach { entry ->
@@ -641,11 +643,14 @@ private fun <T> RecipeDialItem(
     onDoubleClick: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val accent = entry.accentColor
+    // 固定直径表盘内的数值采用按 dp 折算的字号，避免系统超大字号时撑破圆环
+    val ringValueFontSize = with(density) { 10.5.dp.toSp() }
 
     Column(
         modifier = Modifier
-            .width(54.dp)
+            .widthIn(min = 50.dp)
             .pointerInput(entry.id) {
                 detectTapGestures(
                     onTap = {
@@ -658,7 +663,7 @@ private fun <T> RecipeDialItem(
                     }
                 )
             }
-            .padding(vertical = 2.dp),
+            .padding(horizontal = 2.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -718,9 +723,13 @@ private fun <T> RecipeDialItem(
                     entry.isModified -> Color.White.copy(alpha = 0.94f)
                     else -> Color.White.copy(alpha = 0.55f)
                 },
-                fontSize = 11.sp,
-                fontWeight = if (isSelected || entry.isModified) FontWeight.SemiBold else FontWeight.Normal,
-                fontFamily = FontFamily.Monospace,
+                style = TextStyle(
+                    fontSize = ringValueFontSize,
+                    lineHeight = ringValueFontSize,
+                    fontWeight = if (isSelected || entry.isModified) FontWeight.SemiBold else FontWeight.Normal,
+                    fontFamily = FontFamily.Monospace,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                ),
                 maxLines = 1,
                 softWrap = false,
             )
@@ -731,12 +740,17 @@ private fun <T> RecipeDialItem(
             color = when {
                 isSelected -> Color.White
                 entry.isModified -> Color.White.copy(alpha = 0.72f)
-                else -> Color.White.copy(alpha = 0.44f)
+                else -> Color.White.copy(alpha = 0.48f)
             },
-            fontSize = 9.5.sp,
-            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-            textAlign = TextAlign.Center,
+            style = TextStyle(
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                textAlign = TextAlign.Center,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }
