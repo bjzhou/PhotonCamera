@@ -14,6 +14,7 @@ import com.hinnka.mycamera.camera.PreviewRawFrameChannel
 import com.hinnka.mycamera.lut.LutConfig
 import com.hinnka.mycamera.lut.LutRenderer
 import com.hinnka.mycamera.lut.RawThumbnailSnapshot
+import com.hinnka.mycamera.raw.RawEnginePreviewPlan
 import com.hinnka.mycamera.raw.RawEnginePreviewSettings
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.processor.PhotonExposureMeteringTuning
@@ -300,12 +301,22 @@ class CameraGLSurfaceView @JvmOverloads constructor(
     }
 
     private var currentEnginePreviewSettings: RawEnginePreviewSettings? = null
+    private var currentYuvEnginePreviewPlan: RawEnginePreviewPlan? = null
 
     fun setEnginePreview(settings: RawEnginePreviewSettings?) {
         if (currentEnginePreviewSettings == settings) return
         currentEnginePreviewSettings = settings
         queueEvent {
             renderer.setEnginePreview(settings)
+            requestPreviewDraw(PreviewRenderRequest.SETTINGS)
+        }
+    }
+
+    internal fun setYuvEnginePreview(plan: RawEnginePreviewPlan?) {
+        if (currentYuvEnginePreviewPlan === plan) return
+        currentYuvEnginePreviewPlan = plan
+        queueEvent {
+            renderer.setYuvEnginePreview(plan)
             requestPreviewDraw(PreviewRenderRequest.SETTINGS)
         }
     }

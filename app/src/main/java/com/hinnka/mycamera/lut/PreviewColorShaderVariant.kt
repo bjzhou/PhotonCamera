@@ -36,6 +36,7 @@ internal data class PreviewColorShaderVariant(
      */
     val recipeOps: Int = RecipeOps.ALL,
     val sceneLinearInput: Boolean = false,
+    val includeEnginePreview: Boolean = false,
 ) {
     val includePreviewBlur: Boolean
         get() = includeLiteClarity || includeLiteSoftLight ||

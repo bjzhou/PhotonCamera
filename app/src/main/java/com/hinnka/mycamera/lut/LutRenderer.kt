@@ -31,6 +31,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import com.hinnka.mycamera.raw.RawEnginePreviewPlan
 import com.hinnka.mycamera.raw.RawEnginePreviewSettings
 import com.hinnka.mycamera.raw.RawForwardPreviewEngineGl
 import com.hinnka.mycamera.raw.RawPreviewDemosaicGl
@@ -80,6 +81,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     }
 
     private val colorProgramCache = PreviewColorProgramCache()
+    private val yuvEnginePreview = RawEnginePreviewGl()
+    private var yuvEnginePreviewPlan: RawEnginePreviewPlan? = null
     private val previewTiming = VideoRenderTiming.create("viewfinder")
     private val eyeFocusReadback = PreviewEyeFocusReadbackGl(previewTiming)
     private val rawPreviewDemosaic = RawPreviewDemosaicGl(previewTiming)
@@ -688,6 +691,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
      */
     private fun resetGlResourceState() {
         colorProgramCache.reset()
+        yuvEnginePreview.reset()
         previewLiteEffects.reset()
         toneBase.reset()
         rawPreviewDemosaic.resetAfterContextLoss()
@@ -1005,6 +1009,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         params: com.hinnka.mycamera.model.ColorRecipeParams,
         enableVideoLog: Boolean,
         sceneLinearInput: Boolean = false,
+        includeEnginePreview: Boolean = false,
     ): ColorPassLocations? {
         val variant = PreviewColorShaderVariant.forPass(
             textureSource = textureSource,
@@ -1014,7 +1019,9 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             videoLogEnabled = enableVideoLog && videoLogProfile.isEnabled,
             previewLite = previewLiteEffectsEnabled,
         )
-        return colorProgramCache.get(variant.copy(sceneLinearInput = sceneLinearInput))
+        return colorProgramCache.get(
+            variant.copy(sceneLinearInput = sceneLinearInput, includeEnginePreview = includeEnginePreview)
+        )
     }
 
     private fun drawColorPass(
@@ -1099,6 +1106,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             GLES30.glUniform1f(locations.uPreviewRedHalationLocation, params.redHalation)
         }
         colorProgramCache.bindLogInput(locations)
+        yuvEnginePreview.bind(locations.uEnginePreviewLutLocation)
         if (shadowsHighlightsActive) {
             if (toneBaseOnly) {
                 toneBase.bindPlaceholders(locations.programId)
@@ -2023,9 +2031,12 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         preferBaselineLayer: Boolean = false,
         suppressBaselineLayer: Boolean = false,
         suppressCreativeLayer: Boolean = false,
+        suppressCameraEngine: Boolean = false,
         rawOutputChannel: PreviewRawFrameChannel? = null,
     ): Boolean {
         val sceneLinearInput = currentTextureIsRaw
+        val includeEnginePreview = !sceneLinearInput && !suppressCameraEngine &&
+            yuvEnginePreviewPlan?.let { yuvEnginePreview.prepare(it) } == true
         val baselineLayerAvailable = hasBaselineLayer() && !suppressBaselineLayer
         val creativeLayerAvailable = hasCreativeLayer() && !suppressCreativeLayer
         val useCreativeLayer = creativeLayerAvailable && (!preferBaselineLayer || !baselineLayerAvailable)
@@ -2069,6 +2080,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             params = layerParams,
             enableVideoLog = enableVideoLog,
             sceneLinearInput = sceneLinearInput,
+            includeEnginePreview = includeEnginePreview,
         ) ?: run {
             rawOutputChannel?.noteRenderFailure(rawStreamGeneration, "color program unavailable")
             return false
@@ -2966,6 +2978,10 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         rawPreviewEngine.setSettings(settings)
     }
 
+    internal fun setYuvEnginePreview(plan: RawEnginePreviewPlan?) {
+        yuvEnginePreviewPlan = plan
+    }
+
     private fun setBaselineLut(lutConfig: LutConfig?) {
         if (!surfaceReady) {
             currentBaselineLutConfig = lutConfig
@@ -3496,6 +3512,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                     targetMvpMatrix = if (request.usesViewportGeometry) mvpMatrix else buildMvpMatrix(targetWidth, targetHeight),
                     suppressBaselineLayer = suppressColorLayers,
                     suppressCreativeLayer = suppressColorLayers,
+                    suppressCameraEngine = suppressColorLayers,
                 )
             }
 
@@ -3643,6 +3660,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                     targetMvpMatrix = mvpMatrix,
                     suppressBaselineLayer = true,
                     suppressCreativeLayer = true,
+                    suppressCameraEngine = true,
                 )
             }
 
@@ -3964,6 +3982,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
 
         // 重置状态
         surfaceReady = false
+        yuvEnginePreviewPlan = null
         pendingLutConfig = null
         pendingBaselineLutConfig = null
         currentLutConfig = null
@@ -4105,6 +4124,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         sharedRgbPreviewRenderer.release()
         // 删除程序
         colorProgramCache.release()
+        yuvEnginePreview.release()
         GlUtils.deleteProgram(passthroughProgramId)
         passthroughProgramId = 0
         GlUtils.deleteProgram(copyProgramId)

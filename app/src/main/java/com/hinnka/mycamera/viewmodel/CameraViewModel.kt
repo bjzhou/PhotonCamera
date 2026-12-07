@@ -77,7 +77,10 @@ import com.hinnka.mycamera.raw.ColorSpace
 import com.hinnka.mycamera.raw.DcpProfileParser
 import com.hinnka.mycamera.raw.DcpInfo
 import com.hinnka.mycamera.raw.RawEnginePreviewAdjustments
+import com.hinnka.mycamera.raw.RawEnginePreviewPlan
+import com.hinnka.mycamera.raw.RawEnginePreviewResolver
 import com.hinnka.mycamera.raw.RawEnginePreviewSettings
+import com.hinnka.mycamera.raw.RawEnginePreviewSource
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
@@ -724,6 +727,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _currentEnginePreviewSettings = MutableStateFlow<RawEnginePreviewSettings?>(null)
     val currentEnginePreviewSettings = _currentEnginePreviewSettings.asStateFlow()
+    private var yuvEnginePreviewPlan: RawEnginePreviewPlan? = null
 
     private val _lutLookSelection = MutableStateFlow(CameraLookSelection("standard"))
     internal val lutLookSelection = _lutLookSelection.asStateFlow()
@@ -1623,6 +1627,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         .profile.exposureMetering,
                 )
                 view.setPreviewRawChannel(cameraController.previewRawChannel)
+                view.setYuvEnginePreview(yuvEnginePreviewPlan)
                 view.setAdaptivePreviewMode(
                     prefs.rawAdaptiveExposureModeForLens(camera.currentCameraId, sensorSizeGroup),
                     prefs.mlAeMaxHdrRatio,
@@ -2143,8 +2148,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }.distinctUntilChanged(),
             ) { prefs, dcps, (lens, isLinearRawCapture, rawCaptureEnabled) ->
-                if (resolvePreviewBaselineTarget(prefs, rawCaptureEnabled) == null) null else {
-                    val (lensId, sensorSizeGroup) = lens
+                val (lensId, sensorSizeGroup) = lens
+                val settings = if (resolvePreviewBaselineTarget(prefs, rawCaptureEnabled) == null) null else {
                     val film = resolveRawSpectralFilmSettings(prefs)
                     val engine = resolveCaptureRawRenderingEngine(prefs)
                     val dcpId = prefs.rawDcpIdForLens(lensId)
@@ -2167,9 +2172,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         isLinearRawCapture = isLinearRawCapture,
                     )
                 }
-            }.distinctUntilChanged().collect { selection ->
-                _currentEnginePreviewSettings.value = selection
-            }
+                lensId to settings
+            }.onEach { (_, settings) -> _currentEnginePreviewSettings.value = settings }
+                .map { (lensId, settings) ->
+                    lensId to settings?.copy(adjustments = RawEnginePreviewAdjustments.NEUTRAL, isLinearRawCapture = false)
+                }
+                .distinctUntilChanged()
+                .collectLatest { (lensId, selection) ->
+                    updateYuvEnginePreviewPlan(null)
+                    if (selection == null) return@collectLatest
+                    cameraController.yuvEnginePreviewSession.collectLatest { session ->
+                        updateYuvEnginePreviewPlan(null)
+                        if (session?.lensId == lensId) resolveYuvEnginePreviewPlan(selection, session)
+                    }
+                }
         }
 
         // 加载用户偏好设置
@@ -2855,11 +2871,53 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraController.setExposureCompensation(0)
     }
 
+    private fun updateYuvEnginePreviewPlan(plan: RawEnginePreviewPlan?) {
+        if (yuvEnginePreviewPlan === plan) return
+        yuvEnginePreviewPlan = plan
+        glSurfaceView?.setYuvEnginePreview(plan)
+    }
+
+    private suspend fun resolveYuvEnginePreviewPlan(
+        settings: RawEnginePreviewSettings,
+        session: Camera2Controller.YuvEnginePreviewSession,
+    ) {
+        try {
+            val resolver = withContext(Dispatchers.IO) { RawEnginePreviewResolver(getApplication(), settings) }
+            var lastFailure: String? = null
+            suspend fun resolve(source: RawEnginePreviewSource?) {
+                val result = withContext(Dispatchers.Default) { runCatching { resolver.resolve(source) } }
+                if (cameraController.yuvEnginePreviewSession.value !== session ||
+                    state.value.currentCameraId != session.lensId ||
+                    (resolver.needsCameraMetadata && source?.cameraId != session.source.value?.cameraId)
+                ) return
+                updateYuvEnginePreviewPlan(result.getOrNull())
+                val error = result.exceptionOrNull()
+                if (error != null && lastFailure != error.message) {
+                    PLog.e(TAG, "YUV engine preview ${settings.engine} rejected", error)
+                }
+                lastFailure = error?.message
+            }
+
+            if (resolver.needsCameraMetadata) {
+                // StateFlow conflates frame metadata while resolving so Auto WB changes cannot starve plan generation.
+                session.source.map { if (settings.engine.isLumix) it else it?.copy(iso = 100) }
+                    .distinctUntilChanged().collect { resolve(it) }
+            } else {
+                resolve(null)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            PLog.e(TAG, "Unable to prepare ${settings.engine} YUV preview", error)
+        }
+    }
+
     private fun restorePreviewLutAfterResume() {
         updateLut(reload = true)
         val look = currentLutLook.value
         glSurfaceView?.let { view ->
             view.setEnginePreview(currentEnginePreviewSettings.value)
+            view.setYuvEnginePreview(yuvEnginePreviewPlan)
             view.setCameraPreviewLooks(
                 currentBaselineLutConfig, currentBaselineRecipeParams.value, look.config, look.recipe,
             )

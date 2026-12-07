@@ -802,16 +802,27 @@ class Camera2Controller(private val context: Context) {
     @Volatile
     private var lastCaptureResult: TotalCaptureResult? = null
 
-    @Volatile
-    private var enginePreviewEnabled = false
-    private val _enginePreviewSource = MutableStateFlow<RawEnginePreviewSource?>(null)
-    val enginePreviewSource: StateFlow<RawEnginePreviewSource?> = _enginePreviewSource.asStateFlow()
-    private var latestEnginePreviewResult: TotalCaptureResult? = null
+    internal class YuvEnginePreviewSession(val lensId: String) {
+        private val _source = MutableStateFlow<RawEnginePreviewSource?>(null)
+        val source = _source.asStateFlow()
+        private var lastMetadataFailure: String? = null
 
-    fun setEnginePreviewMetadataEnabled(enabled: Boolean) {
-        enginePreviewEnabled = enabled
-        if (!enabled) _enginePreviewSource.value = null
+        val needsMetadata: Boolean
+            get() = _source.subscriptionCount.value > 0
+
+        fun publishSource(source: RawEnginePreviewSource?, error: Exception? = null) {
+            val failure = error?.toString()
+            if (failure != null && failure != lastMetadataFailure) {
+                PLog.e(TAG, "Cannot resolve YUV preview metadata for lens $lensId", error)
+            }
+            lastMetadataFailure = failure
+            _source.value = source
+        }
     }
+
+    private val _yuvEnginePreviewSession = MutableStateFlow<YuvEnginePreviewSession?>(null)
+    internal val yuvEnginePreviewSession = _yuvEnginePreviewSession.asStateFlow()
+    private var latestEnginePreviewResult: TotalCaptureResult? = null
 
     /** Snapshot metadata on its owning camera thread, without changing live-preview subscriptions. */
     fun captureEnginePreviewSource(onCaptured: (RawEnginePreviewSource?) -> Unit) {
@@ -829,9 +840,18 @@ class Camera2Controller(private val context: Context) {
 
     private fun updateEnginePreviewSource(result: TotalCaptureResult) {
         latestEnginePreviewResult = result
-        if (!enginePreviewEnabled) return
-        val source = resolveEnginePreviewSource(result)
-        if (enginePreviewEnabled) _enginePreviewSource.value = source
+        val session = _yuvEnginePreviewSession.value ?: return
+        if (!session.needsMetadata) return
+        try {
+            session.publishSource(resolveEnginePreviewSource(result))
+        } catch (error: Exception) {
+            session.publishSource(null, error)
+        }
+    }
+
+    private fun clearEnginePreviewSession() {
+        latestEnginePreviewResult = null
+        _yuvEnginePreviewSession.value = null
     }
 
     private fun resolveEnginePreviewSource(result: TotalCaptureResult): RawEnginePreviewSource? {
@@ -841,7 +861,7 @@ class Camera2Controller(private val context: Context) {
         val frame = physicalId?.let { result.physicalCameraResults[it] } ?: result
         val characteristics = getCameraCharacteristicsOrNull(cameraId, "Engine preview") ?: return null
         val gains = RawColorCalibrationPolicy.readCaptureWhiteBalanceGains(characteristics, frame)
-        val calibration = RawColorCalibrationPolicy.fromCapture(characteristics, frame)
+        val calibration = RawColorCalibrationPolicy.fromCapture(characteristics, frame, gains)
         val source = RawEnginePreviewSource(
             cameraId = cameraId,
             iso = frame.get(CaptureResult.SENSOR_SENSITIVITY) ?: result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100,
@@ -2468,8 +2488,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun clearCameraCapabilityCache() {
-        latestEnginePreviewResult = null
-        _enginePreviewSource.value = null
+        clearEnginePreviewSession()
         cachedCharacteristics = null
         cachedCharacteristicsCameraId = ""
         activeOpenCameraId = ""
@@ -2561,7 +2580,7 @@ class Camera2Controller(private val context: Context) {
         safeCloseCaptureSession(captureSession, reason)
         captureSession = null
         clearRawPreview()
-        _enginePreviewSource.value = null
+        clearEnginePreviewSession()
         previewRequestBuilder = null
         previewRawMeteringRequest = null
         previewEyeMeteringRequest = null
@@ -3905,6 +3924,9 @@ class Camera2Controller(private val context: Context) {
                     })
                 }
             }
+            val yuvEnginePreviewLensId = sessionState.currentCameraId.takeIf {
+                sessionState.isRawCaptureEnabled && surface === previewYuvReader?.surface
+            }
             val sessionConfig = SessionConfiguration(
                 ultraAttempt?.variant?.operationMode ?: SessionConfiguration.SESSION_REGULAR,
                 outputConfigs,
@@ -3920,7 +3942,9 @@ class Camera2Controller(private val context: Context) {
                             safeCloseCaptureSession(session, "stale preview session")
                             return
                         }
-                        onSessionConfigured(session, openGeneration, sessionGeneration, stabilizationInput)
+                        onSessionConfigured(
+                            session, openGeneration, sessionGeneration, stabilizationInput, yuvEnginePreviewLensId,
+                        )
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
@@ -4552,6 +4576,7 @@ class Camera2Controller(private val context: Context) {
         openGeneration: Long,
         sessionGeneration: Long,
         stabilizationInput: StabilizationImageReader?,
+        yuvEnginePreviewLensId: String? = null,
     ) {
         if (openGeneration != cameraOpenGeneration || sessionGeneration != previewSessionGeneration) {
             PLog.w(TAG, "Ignoring stale configured session")
@@ -4573,6 +4598,9 @@ class Camera2Controller(private val context: Context) {
             previewRequestBuilder?.let { builder ->
                 applyPhysicalApertureSettings(builder, _state.value)
                 startPreviewRepeatingRequest(session, builder)
+                _yuvEnginePreviewSession.value = yuvEnginePreviewLensId
+                    ?.takeUnless { previewRawChannel.isActive }
+                    ?.let(::YuvEnginePreviewSession)
             }
             if (rawPreviewReader != null) watchRawPreview(session, sessionGeneration)
             if (shouldUseAlgorithmicStabilization()) {
@@ -7283,7 +7311,7 @@ class Camera2Controller(private val context: Context) {
         refreshHyperfocalFocusDistanceIfEnabled(updatePreview = false)
         safeCloseCaptureSession(captureSession, "physical zoom output changed")
         captureSession = null
-        _enginePreviewSource.value = null
+        clearEnginePreviewSession()
         createPreviewSession(openGeneration = cameraOpenGeneration)
         return true
     }
@@ -10103,7 +10131,7 @@ class Camera2Controller(private val context: Context) {
         clearStabilizationInput()
         clearRawPreview()
         captureSession = null
-        _enginePreviewSource.value = null
+        clearEnginePreviewSession()
         previewRequestBuilder = null
         previewRawMeteringRequest = null
         previewEyeMeteringRequest = null
