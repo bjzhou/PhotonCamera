@@ -1,5 +1,7 @@
 package com.hinnka.mycamera.ui.camera
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -54,6 +56,12 @@ fun LutEditBottomSheet(
     var editingParams by remember { mutableStateOf(ColorRecipeParams.DEFAULT) }
     var saveJob by remember { mutableStateOf<Job?>(null) }
     var hasPendingLutSave by remember { mutableStateOf(false) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    val sheetBackgroundAlpha by animateFloatAsState(
+        targetValue = if (isScrubbing) 0f else 1f,
+        animationSpec = tween(140),
+        label = "lutEditSheetBgAlpha",
+    )
     val openingInitialParams = remember(lutId) { initialParams }
 
     fun loadParams(params: ColorRecipeParams) {
@@ -129,14 +137,16 @@ fun LutEditBottomSheet(
                 null
             },
             containerColor = if (backdrop != null) Color.Transparent else DefaultColorRecipePanelContainerColor,
+            onScrubbingChange = { isScrubbing = it },
             modifier = contentModifier
         )
     }
 
     if (backdrop == null) {
         AppModalBottomSheet(
-            containerColor = containerColor,
+            containerColor = containerColor.copy(alpha = containerColor.alpha * sheetBackgroundAlpha),
             style = AppSheetStyle.Translucent,
+            scrimColor = Color.Transparent,
             onDismissRequest = dismissEditor,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             modifier = modifier,
@@ -150,6 +160,7 @@ fun LutEditBottomSheet(
         CameraPanelBottomSheet(
             backdrop = backdrop,
             onDismissRequest = dismissEditor,
+            backgroundAlpha = { sheetBackgroundAlpha },
             modifier = modifier,
         ) {
             val scrollState = rememberScrollState()

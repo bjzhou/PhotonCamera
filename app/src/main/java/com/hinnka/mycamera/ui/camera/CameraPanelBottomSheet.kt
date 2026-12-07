@@ -65,6 +65,7 @@ internal fun CameraPanelBottomSheet(
     modifier: Modifier = Modifier,
     maxHeight: Dp = CameraPanelMaxHeight,
     dragHandle: @Composable (() -> Unit)? = null,
+    backgroundAlpha: () -> Float = { 1f },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val dragState = remember { AnchoredDraggableState(PanelAnchor.Closed) }
@@ -125,7 +126,8 @@ internal fun CameraPanelBottomSheet(
                     backdrop = backdrop,
                     cornerRadius = 28.dp,
                     openBottomEdge = true,
-                    style = CameraPanelGlassStyle
+                    style = CameraPanelGlassStyle,
+                    backgroundAlpha = backgroundAlpha,
                 )
                 .semantics {
                     isTraversalGroup = true

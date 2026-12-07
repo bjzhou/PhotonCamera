@@ -387,7 +387,6 @@ fun SettingsScreen(
         hdrPlusBracketExposureEnabled
     var multipleExposureCount by rememberPreference(UserPreferences::multipleExposureCount)
     var enableDevelopAnimation by rememberPreference(UserPreferences::enableDevelopAnimation)
-    var colorPaletteEnabled by rememberPreference(UserPreferences::colorPaletteEnabled)
     var autoRotateEnabled by rememberPreference(UserPreferences::autoRotateEnabled)
     val developAnimationStyle by preferenceValue { it.developAnimationStyle }
     var photoQuality by rememberPreference(UserPreferences::photoQuality)
@@ -2864,18 +2863,6 @@ fun SettingsScreen(
                             description = stringResource(R.string.settings_auto_rotate_description),
                             checked = autoRotateEnabled,
                             onCheckedChange = { autoRotateEnabled = it }
-                        )
-
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-
-                        SwitchSettingItem(
-                            title = stringResource(R.string.settings_color_palette),
-                            description = stringResource(R.string.settings_color_palette_description),
-                            checked = colorPaletteEnabled,
-                            onCheckedChange = { colorPaletteEnabled = it }
                         )
 
                         HorizontalDivider(

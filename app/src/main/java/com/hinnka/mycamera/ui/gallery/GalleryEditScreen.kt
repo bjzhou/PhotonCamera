@@ -1486,6 +1486,20 @@ fun GalleryEditScreen(
             }
 
             // 编辑控制区域
+            var isRecipeScrubbing by remember { mutableStateOf(false) }
+            LaunchedEffect(editTab) {
+                if (editTab != EDIT_TAB_ADJUSTMENTS) isRecipeScrubbing = false
+            }
+            val editPanelBgAlpha by animateFloatAsState(
+                targetValue = if (isRecipeScrubbing) 0f else 1f,
+                animationSpec = tween(140),
+                label = "galleryEditPanelBgAlpha",
+            )
+            val editHeaderAlpha by animateFloatAsState(
+                targetValue = if (isRecipeScrubbing) 0.06f else 1f,
+                animationSpec = tween(140),
+                label = "galleryEditHeaderAlpha",
+            )
             AnimatedVisibility(
                 visible = shouldShowEditPanel,
                 enter = slideInVertically(initialOffsetY = { it }) + expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
@@ -1497,6 +1511,7 @@ fun GalleryEditScreen(
                     cornerRadius = EditPanelCornerRadius,
                     openBottomEdge = true,
                     style = EditPanelGlassStyle,
+                    backgroundAlpha = { editPanelBgAlpha },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = EditPanelMaxHeight)
@@ -1508,20 +1523,22 @@ fun GalleryEditScreen(
                             .navigationBarsPadding()
                             .padding(bottom = if (areEditControlsHidden) 4.dp else 16.dp)
                     ) {
-                        EditPanelHeader(
-                            collapsed = areEditControlsHidden,
-                            selectedTab = editTab,
-                            isVideo = currentPhoto.isVideo,
-                            isRaw = isRaw,
-                            scrollState = editTabsScrollState,
-                            onTabSelected = { tab ->
-                                if (tab == EDIT_TAB_CROP && editTab != EDIT_TAB_CROP) {
-                                    cropPreviewBitmap = null
-                                }
-                                editTab = tab
-                            },
-                            onToggle = ::toggleEditControls,
-                        )
+                        Box(modifier = Modifier.graphicsLayer { alpha = editHeaderAlpha }) {
+                            EditPanelHeader(
+                                collapsed = areEditControlsHidden,
+                                selectedTab = editTab,
+                                isVideo = currentPhoto.isVideo,
+                                isRaw = isRaw,
+                                scrollState = editTabsScrollState,
+                                onTabSelected = { tab ->
+                                    if (tab == EDIT_TAB_CROP && editTab != EDIT_TAB_CROP) {
+                                        cropPreviewBitmap = null
+                                    }
+                                    editTab = tab
+                                },
+                                onToggle = ::toggleEditControls,
+                            )
+                        }
 
                         AnimatedVisibility(
                             visible = !areEditControlsHidden,
@@ -1747,6 +1764,7 @@ fun GalleryEditScreen(
                                                 null
                                             },
                                             containerColor = Color.Transparent,
+                                            onScrubbingChange = { isRecipeScrubbing = it },
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     }

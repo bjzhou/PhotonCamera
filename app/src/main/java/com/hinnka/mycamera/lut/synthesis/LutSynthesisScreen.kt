@@ -8,6 +8,8 @@ import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +32,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -560,11 +563,18 @@ fun LutSynthesisScreen(
         AppModalBottomSheet(
             containerColor = Color.Transparent,
             style = AppSheetStyle.Translucent,
+            scrimColor = Color.Transparent,
             onDismissRequest = { showBakeParamsSheet = false },
             sheetState = sheetState,
             contentColor = Color.White,
             dragHandle = null,
         ) {
+            var isRecipeScrubbing by remember { mutableStateOf(false) }
+            val sheetHeaderAlpha by animateFloatAsState(
+                targetValue = if (isRecipeScrubbing) 0.06f else 1f,
+                animationSpec = tween(140),
+                label = "lutSynthSheetHeaderAlpha",
+            )
 
             Column(
                 modifier = Modifier
@@ -574,6 +584,7 @@ fun LutSynthesisScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .alpha(sheetHeaderAlpha)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -621,6 +632,7 @@ fun LutSynthesisScreen(
                             )
                         },
                         hideNonBakeable = true,
+                        onScrubbingChange = { isRecipeScrubbing = it },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

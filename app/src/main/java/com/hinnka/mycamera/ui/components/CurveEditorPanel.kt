@@ -4,8 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -20,8 +22,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,10 +82,13 @@ fun CurveEditorPanel(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CurveChannel.entries.forEach { channel ->
+                val channelPoints = currentParams.getCurvePoints(channel)
+                val isModified = channelPoints != null && !CurveUtils.isIdentityCurve(channelPoints)
                 CurveChannelButton(
                     channel = channel,
                     isVisible = channel in visibleChannels,
                     isActive = activeChannel == channel,
+                    isModified = isModified,
                     onClick = {
                         when {
                             channel !in visibleChannels -> {
@@ -95,6 +102,9 @@ fun CurveEditorPanel(
                             }
                         }
                     },
+                    onDoubleClick = {
+                        onCurveChange(channel, null)
+                    }
                 )
             }
         }
@@ -129,28 +139,52 @@ private fun CurveChannelButton(
     channel: CurveChannel,
     isVisible: Boolean,
     isActive: Boolean,
+    isModified: Boolean,
     onClick: () -> Unit,
+    onDoubleClick: () -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .size(38.dp)
+            .clip(RoundedCornerShape(9.dp))
             .background(
                 when {
-                    isActive -> channel.color.copy(alpha = 0.28f)
-                    isVisible -> channel.color.copy(alpha = 0.12f)
-                    else -> Color.Transparent
+                    isActive -> channel.color.copy(alpha = 0.26f)
+                    isVisible -> channel.color.copy(alpha = 0.10f)
+                    else -> Color.White.copy(alpha = 0.03f)
                 }
             )
-            .clickable(onClick = onClick),
+            .pointerInput(channel) {
+                detectTapGestures(
+                    onTap = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    },
+                    onDoubleTap = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onDoubleClick()
+                    }
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = channel.label,
-            color = if (isVisible) channel.color else channel.color.copy(alpha = 0.45f),
+            color = if (isVisible) channel.color else channel.color.copy(alpha = 0.4f),
             fontSize = 12.sp,
-            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
         )
+        if (isModified) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(4.5.dp)
+                    .clip(CircleShape)
+                    .background(channel.color)
+            )
+        }
     }
 }
 

@@ -188,7 +188,6 @@ class UserPreferences internal constructor(
     var multipleExposureCount by int("multiple_exposure_count", 2, normalize = { it.coerceIn(2, 9) })  // 多重曝光张数
     var photoQuality by int("photo_quality", 95)  // 照片质量: 90, 95, 100
     var enableDevelopAnimation by bool("enable_develop_animation", false)  // 是否启用拍摄后的显影动画
-    var colorPaletteEnabled by bool("color_palette_enabled", false)
     var autoRotateEnabled by bool("auto_rotate_enabled", true)  // App 内界面元素是否跟随设备方向自适应旋转
     var applyUltraHDR by bool("apply_ultra_hdr", false)  // 是否应用 Ultra HDR 策略
     var useP010 by bool("use_p010", false)

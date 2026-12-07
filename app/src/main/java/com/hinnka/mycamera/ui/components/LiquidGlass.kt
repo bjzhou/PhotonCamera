@@ -145,6 +145,7 @@ fun LiquidGlassSurface(
     cornerRadius: Dp = 24.dp,
     openBottomEdge: Boolean = false,
     style: LiquidGlassStyle = LiquidGlassStyle(),
+    backgroundAlpha: () -> Float = { 1f },
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(
@@ -153,6 +154,7 @@ fun LiquidGlassSurface(
             cornerRadius = cornerRadius,
             openBottomEdge = openBottomEdge,
             style = style,
+            backgroundAlpha = backgroundAlpha,
         ),
         content = content,
     )
@@ -167,6 +169,7 @@ internal fun Modifier.liquidGlassBackground(
     openTopEdge: Boolean = false,
     style: LiquidGlassStyle = LiquidGlassStyle(),
     sampleBottomLeftInRoot: Offset? = null,
+    backgroundAlpha: () -> Float = { 1f },
 ): Modifier {
     var positionInRoot by remember { mutableStateOf(Offset.Unspecified) }
     val shaders = remember { if (LENS_SUPPORTED) GlassShaders() else null }
@@ -222,7 +225,9 @@ internal fun Modifier.liquidGlassBackground(
                 backdropSize == IntSize.Zero
             ) {
                 return@drawWithCache onDrawBehind {
-                    clipRect { drawPath(outline, style.fallbackColor) }
+                    val alpha = backgroundAlpha().coerceIn(0f, 1f)
+                    if (alpha <= 0.004f) return@onDrawBehind
+                    clipRect { drawPath(outline, style.fallbackColor.copy(alpha = style.fallbackColor.alpha * alpha)) }
                 }
             }
             if (width <= 0f || height <= 0f) {
@@ -243,7 +248,9 @@ internal fun Modifier.liquidGlassBackground(
             )
             if (layerSize.width <= 0 || layerSize.height <= 0) {
                 return@drawWithCache onDrawBehind {
-                    clipRect { drawPath(outline, style.fallbackColor) }
+                    val alpha = backgroundAlpha().coerceIn(0f, 1f)
+                    if (alpha <= 0.004f) return@onDrawBehind
+                    clipRect { drawPath(outline, style.fallbackColor.copy(alpha = style.fallbackColor.alpha * alpha)) }
                 }
             }
 
@@ -306,13 +313,17 @@ internal fun Modifier.liquidGlassBackground(
             }
 
             onDrawBehind {
+                val alpha = backgroundAlpha().coerceIn(0f, 1f)
+                if (alpha <= 0.004f) return@onDrawBehind
                 if (backdrop.usesImageFrames) {
                     recordBackdrop(backdrop.imageFrame, imageAlpha?.value ?: 1f)
                 }
+                glassLayer.alpha = alpha
+                highlightPaint.alpha = alpha
                 clipRect {
                     clipPath(outline) {
                         drawLayer(glassLayer)
-                        drawRect(style.tint)
+                        drawRect(style.tint.copy(alpha = style.tint.alpha * alpha))
                         drawIntoCanvas { it.drawPath(outline, highlightPaint) }
                     }
                 }
