@@ -42,6 +42,14 @@ Photon Camera 是一款专注于静态摄影的开源 Android 相机应用，旨
 ### 8. AI 仿色 (AI Color Simulation)
 * **智能色彩提取**：利用 **Google Nano Banana 2** 技术，通过分析样张快速还原并提取色彩信息，生成专属 LUT 滤镜。
 
+## RAW 调校
+
+通过 RAW 调校配置，可以调整专业模式和超清模式的拍摄帧数，以及 RAW 测光、噪声标定、多帧合成、降噪、锐化和超分辨率参数。两份模板均使用应用的内置配置作为初始值，注释说明了各参数的用途和取值范围。[简体中文模板](./docs/examples/raw-tuning-template.zh-CN.jsonc) · [英文模板](./docs/examples/raw-tuning-template.en.jsonc)
+
+下载任一模板，修改后保存为 UTF-8 编码的 `.jsonc` 文件。在应用中打开 **设置 → 专业模式设置 → 配置文件 → 导入（.jsonc）**，选择文件后应用会自动启用该配置。
+
+在 `common` 中设置通用参数，在 `lenses` 中按传感器尺寸分组或镜头的 Camera ID 覆盖所需字段。每个字段按镜头 ID、传感器尺寸分组、`common` 的顺序取值。[RAW 成像调参指南](./docs/photon-core-imaging-tuning.md)
+
 ## 🛠️ 技术框架
 * **UI**: Jetpack Compose
 * **相机底层**: Camera2 API

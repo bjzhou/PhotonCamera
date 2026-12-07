@@ -53,6 +53,14 @@ Photon Camera は、静止画撮影に重点を置いたオープンソースの
 
 * **スマートスタイライズ**：**Google Nano Banana 2** 技術を利用して参照画像を解析し、元の色を復元したうえでカラープロファイルを抽出し、カスタム LUT を生成します。
 
+## RAW チューニング
+
+RAW の設定ファイルを使うと、プロモードと超高解像度モードの撮影フレーム数、RAW 測光、ノイズキャリブレーション、マルチフレーム合成、ノイズ低減、シャープネス、超解像を調整できます。どちらのテンプレートにもアプリの既定値が入っており、各パラメーターの用途と設定範囲がコメントに記載されています。[英語テンプレート](./docs/examples/raw-tuning-template.en.jsonc) · [簡体字中国語テンプレート](./docs/examples/raw-tuning-template.zh-CN.jsonc)
+
+いずれかのテンプレートをダウンロードして編集し、UTF-8 の `.jsonc` ファイルとして保存します。アプリで **設定 → プロモード設定 → Configuration File → Import (.jsonc)** を開いてファイルを選ぶと、読み込んだ設定が自動的に適用されます。
+
+共通の値は `common` に指定し、センサーサイズのグループや Camera ID ごとに変更したい項目は `lenses` で上書きします。各項目は Camera ID、センサーサイズのグループ、`common` の順に参照されます。[RAW チューニングガイド（中国語）](./docs/photon-core-imaging-tuning.md)
+
 ## 🛠️ 技術スタック
 
 * **UI**：Jetpack Compose

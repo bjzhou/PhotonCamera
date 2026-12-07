@@ -41,6 +41,14 @@ A professional-grade color adjustment system allowing fine-tuning across multipl
 ### 8. AI Color Simulation
 * **Smart Stylization**: Utilizes **Google Nano Banana 2** technology to analyze reference photos, generate plausible colors, and extract color profiles to generate custom LUTs.
 
+## RAW Tuning
+
+Use a RAW tuning configuration to adjust frame counts in Professional and Ultra HD modes, as well as RAW metering, noise calibration, multi-frame merging, denoising, sharpening, and super-resolution. Both templates start with the app's built-in values and document each parameter and the values it accepts. [English template](./docs/examples/raw-tuning-template.en.jsonc) · [Simplified Chinese template](./docs/examples/raw-tuning-template.zh-CN.jsonc)
+
+Download either template, edit it, and save it as a UTF-8 `.jsonc` file. In the app, open **Settings → Professional mode settings → Configuration File → Import (.jsonc)** and select the file. The app applies it automatically after import.
+
+Set shared values in `common` and use `lenses` to override individual fields by sensor size group or Camera ID. The app looks up each field in order from Camera ID to sensor size group to `common`. [RAW tuning guide (Chinese)](./docs/photon-core-imaging-tuning.md)
+
 ## 🛠️ Technology Stack
 * **UI**: Jetpack Compose
 * **Camera API**: Camera2 API
