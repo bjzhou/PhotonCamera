@@ -62,7 +62,9 @@ import com.hinnka.mycamera.model.RecipeParam
 import com.hinnka.mycamera.model.SafeImage
 import com.hinnka.mycamera.model.toEffectParams
 import com.hinnka.mycamera.model.withoutIndependentEffects
+import com.hinnka.mycamera.ml.DepthModel
 import com.hinnka.mycamera.ml.DepthModelManager
+import com.hinnka.mycamera.ml.SharedDepthEstimator
 import com.hinnka.mycamera.phantom.PhantomWidgetProvider
 import com.hinnka.mycamera.preview.EyeFocusPreviewFrame
 import com.hinnka.mycamera.preview.PreviewEyeFocusProcessor
@@ -163,6 +165,7 @@ private data class CaptureSettingsSnapshot(
     val deviceRotation: Int,
     val blackBorderCrop: RawBlackBorderCrop,
     val multipleExposure: Boolean,
+    val computationalDepthModel: Deferred<String>?,
     val photoId: String = UUID.randomUUID().toString(),
     val galleryRegistration: CompletableDeferred<Unit> = CompletableDeferred(),
     // Exposure matching needs the unfiltered source; UI placeholders need the displayed look.
@@ -174,6 +177,8 @@ private data class CaptureSettingsSnapshot(
     @Volatile var processingFinished: Boolean = false,
     @Volatile var savedPhotoId: String? = null,
 ) {
+    val computationalAperture = state.virtualAperture.takeIf { state.isVirtualApertureEnabled }
+
     val rawTuningSettings = preferences.rawTuningConfiguration.settingsForLens(cameraId, sensorSizeGroup)
     val rawTuningImaging by lazy { preferences.rawTuningConfiguration.imagingForLens(cameraId, sensorSizeGroup) }
 
@@ -340,7 +345,7 @@ private data class PresetMatchSnapshot(
             frameId == preset.frameId
         if (!sharedSettingsMatch) return false
 
-        if (captureMode == CaptureMode.PHOTO && aspectRatio != preset.aspectRatio) {
+        if (captureMode.isPhoto && aspectRatio != preset.aspectRatio) {
             return false
         }
         if (!isProfessionalMode) return true
@@ -389,7 +394,7 @@ private data class PresetMatchSnapshot(
             }
             if (effects != preset.effects) add("effects current=$effects preset=${preset.effects}")
             if (frameId != preset.frameId) add("frameId current=$frameId preset=${preset.frameId}")
-            if (captureMode == CaptureMode.PHOTO && aspectRatio != preset.aspectRatio) {
+            if (captureMode.isPhoto && aspectRatio != preset.aspectRatio) {
                 add("aspectRatio current=$aspectRatio preset=${preset.aspectRatio}")
             }
             if (isProfessionalMode) {
@@ -647,6 +652,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private const val HDR_BRACKET_LOW_INDEX = 2
         private const val FIRST_PREVIEW_PREWARM_GRACE_MS = 1_000L
         private const val MIN_PREWARM_MEMORY_CLASS_MB = 384
+        private const val DEFAULT_PORTRAIT_APERTURE = 2f
         private const val EYE_FOCUS_MOVE_THRESHOLD = 0.035f
         private const val EYE_FOCUS_MAX_AF_TRIGGER_FPS = 15L
         private const val EYE_FOCUS_MIN_TRIGGER_INTERVAL_MS =
@@ -865,7 +871,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         return@withLock
                     }
                     val currentState = state.value
-                    val includePhotoSettings = currentState.captureMode == CaptureMode.PHOTO
+                    val includePhotoSettings = currentState.captureMode.isPhoto
                     val includeProfessionalSettings = currentState.isProfessionalMode
                     if (preset != null && !preset.isAvailableInMode(includeProfessionalSettings)) return@withLock
                     PLog.d(
@@ -1071,9 +1077,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (captureModeWillChange || ultraModeWillChange) {
-            cameraController.setCaptureMode(targetCaptureMode, targetUltraHighResolution)
+            cameraController.setCaptureMode(
+                targetCaptureMode,
+                targetUltraHighResolution,
+                virtualAperture = if (captureModeWillChange) {
+                    resolveDefaultVirtualAperture(targetCaptureMode, prefs.defaultVirtualAperture)
+                } else null,
+            )
         }
         if (captureModeWillChange) {
+            if (targetCaptureMode == CaptureMode.PORTRAIT) syncVisibleZoomRatio()
             if (targetCaptureMode == CaptureMode.VIDEO) {
                 // Photo mode disables the active Log profile without clearing the saved selection.
                 cameraController.setVideoLogProfile(prefs.videoLogProfile)
@@ -1277,7 +1290,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             colorRecipe = snapshot.colorRecipe.withoutIndependentEffects(),
             effects = snapshot.effects,
             frameId = snapshot.frameId,
-            aspectRatio = if (snapshot.captureMode == CaptureMode.PHOTO) snapshot.aspectRatio else preset.aspectRatio
+            aspectRatio = if (snapshot.captureMode.isPhoto) snapshot.aspectRatio else preset.aspectRatio
         )
     }
 
@@ -2025,7 +2038,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     cameraController.setMeteringMode(it.meteringMode)
                 }
                 cameraController.setVideoPipelineSettings(it.videoPipelineSettings)
-                cameraController.setCaptureMode(it.captureMode)
+                if (cameraController.state.value.captureMode != it.captureMode) {
+                    applyPreferredCaptureMode(it)
+                }
                 cameraController.setVideoResolution(it.videoResolution)
                 cameraController.setVideoFps(it.videoFps)
                 cameraController.setVideoAspectRatio(it.videoAspectRatio)
@@ -2208,7 +2223,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     // 如果保存的值无效，使用默认值
                 }
                 cameraController.setVideoPipelineSettings(prefs.videoPipelineSettings)
-                cameraController.setCaptureMode(prefs.captureMode)
+                applyPreferredCaptureMode(prefs)
                 cameraController.setVideoResolution(prefs.videoResolution)
                 cameraController.setVideoFps(prefs.videoFps)
                 cameraController.setVideoAspectRatio(prefs.videoAspectRatio)
@@ -2266,8 +2281,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraController.setHdrPlusLongFrameExposureEv(prefs.hdrPlusLongFrameExposureEv)
                 cameraController.setHdrPlusShortFrameExposureEv(prefs.hdrPlusShortFrameExposureEv)
                 cameraController.setUseLivePhoto(shouldEnableLivePhoto(prefs))
-                // 应用保存的虚拟光圈
-                applyDefaultVirtualAperture(userPreferencesRepository.latest().defaultVirtualAperture)
             } else {
                 // 如果没有任何偏好设置，使用配置文件中的默认 LUT（第一个）
                 val defaultLut = availableLutList.firstOrNull { it.isDefault }
@@ -2685,9 +2698,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     suspend fun prepareCamera(): Boolean {
         if (!cameraController.prepareCameras()) return false
         if (!hasAppliedDefaultFocalLength) {
-            val defaultFocalLength = userPreferencesRepository.latest().defaultFocalLength
-            if (defaultFocalLength != 0f) {
-                applyStartupDefaultFocalLength(defaultFocalLength)
+            if (cameraController.state.value.captureMode == CaptureMode.PORTRAIT) {
+                syncVisibleZoomRatio()
+            } else {
+                val defaultFocalLength = userPreferencesRepository.latest().defaultFocalLength
+                if (defaultFocalLength != 0f) {
+                    applyStartupDefaultFocalLength(defaultFocalLength)
+                }
             }
             hasAppliedDefaultFocalLength = true
         }
@@ -2786,7 +2803,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val currentState = state.value
             if (
                 !currentState.isPreviewActive ||
-                currentState.captureMode != CaptureMode.PHOTO ||
+                !currentState.captureMode.isPhoto ||
                 currentState.isCapturing
             ) {
                 PLog.d(
@@ -2958,7 +2975,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val rotation = (baseRotation + orientationOffset) % 360
         val shouldMirror = lensFacing == CameraCharacteristics.LENS_FACING_FRONT &&
             settings.preferences.mirrorFrontCamera
-        val aperture = if (settings.state.isVirtualApertureEnabled) settings.state.virtualAperture else null
 
         val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
             userPrefs, currentCameraId, settings.sensorSizeGroup,
@@ -2986,7 +3002,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             sharpening = sharpeningValue,
             noiseReduction = noiseReductionValue,
             chromaNoiseReduction = chromaNoiseReductionValue,
-            captureNoiseReductionLevel = settings.state.nrLevel,
+            captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
             rawDcpId = userPrefs?.rawDcpIdForLens(currentCameraId),
             rawHncsProfileId = userPrefs?.rawHncsProfileId,
             rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
@@ -3035,8 +3051,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             droMode = settings.preferences.droMode,
             isMirrored = shouldMirror,
             colorSpace = captureInfo.colorSpace,
-            computationalAperture = aperture,
+            computationalAperture = settings.computationalAperture,
             computationalBokehStyle = settings.preferences.defaultBokehStyle.persistedName,
+            computationalDepthModel = settings.computationalDepthModel?.await(),
             focusPointX = settings.state.focusPoint?.first,
             focusPointY = settings.state.focusPoint?.second,
             manualHdrEffectEnabled = defaultHdrEffectEnabled,
@@ -3355,6 +3372,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun snapshotCaptureSettings(): CaptureSettingsSnapshot {
         val look = currentLutLook.value
         val captureState = state.value
+        val computationalDepthModel = if (captureState.captureMode == CaptureMode.PORTRAIT &&
+            captureState.isVirtualApertureEnabled
+        ) {
+            // Retain one model selection for every metadata/render stage without blocking the shutter.
+            val preferredModel = SharedDepthEstimator.loadedModel
+            viewModelScope.async {
+                val model = DepthModelManager.findVerifiedInstalledEstimator(getApplication(), preferredModel)
+                (model ?: DepthModel.PORTRAIT_MATTE).persistedName
+            }
+        } else null
         return CaptureSettingsSnapshot(
             state = captureState,
             preferences = userPreferencesRepository.current,
@@ -3369,6 +3396,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             deviceRotation = OrientationObserver.captureRotationDegrees.toInt(),
             blackBorderCrop = currentRawBlackBorderCrop(),
             multipleExposure = multipleExposureState.enabled && !captureState.ultraHighResolutionEnabled,
+            computationalDepthModel = computationalDepthModel,
         )
     }
 
@@ -3627,7 +3655,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         reopenCamera(
             preserveVideoRecording = true
         )
-        zoomRatioByMain = 1f
+        if (cameraController.state.value.captureMode == CaptureMode.PORTRAIT) {
+            syncVisibleZoomRatio()
+        } else {
+            zoomRatioByMain = 1f
+        }
     }
 
     /**
@@ -3784,6 +3816,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return displayIntrinsicZoomRatio.takeIf { it > 0f }
             ?: intrinsicZoomRatio.takeIf { it > 0f }
             ?: 1f
+    }
+
+    private fun syncVisibleZoomRatio() {
+        val cameraState = cameraController.state.value
+        val lensRatio = cameraState.getCurrentCameraInfo()?.defaultVisibleZoomRatio() ?: 1f
+        zoomRatioByMain = lensRatio * cameraState.zoomRatio
     }
 
     private fun syncVendorCaptureSettingsToController() {
@@ -4782,7 +4820,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // RAWmax supports Live Photo. A saved JPGmax preference is inactive in RAW mode.
         val activeUseJpgMax = prefs.useJpgMax && !prefs.useRaw
         return prefs.useLivePhoto && !activeUseJpgMax && !prefs.useMultipleExposure &&
-            prefs.captureMode == CaptureMode.PHOTO
+            prefs.captureMode.isPhoto
     }
 
     /**
@@ -5495,7 +5533,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val shouldMirror = lensFacing == CameraCharacteristics.LENS_FACING_FRONT &&
                     settings.preferences.mirrorFrontCamera
 
-            val aperture = if (settings.state.isVirtualApertureEnabled) settings.state.virtualAperture else null
             val baselineTarget = if (isRawCapture) {
                 BaselineColorCorrectionTarget.RAW
             } else {
@@ -5535,7 +5572,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 chromaNoiseReduction = chromaNoiseReductionValue,
                 rawDenoiseValue = denoiseStrengths.bakedLuma,
                 rawChromaDenoiseValue = denoiseStrengths.bakedChroma,
-                captureNoiseReductionLevel = settings.state.nrLevel,
+                captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
                 rawDcpId = userPrefs?.rawDcpIdForLens(currentCameraId),
                 rawHncsProfileId = userPrefs?.rawHncsProfileId,
                 rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
@@ -5587,8 +5624,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 droMode = droModeString,
                 isMirrored = shouldMirror,
                 colorSpace = captureInfo.colorSpace,
-                computationalAperture = aperture,
+                computationalAperture = settings.computationalAperture,
                 computationalBokehStyle = settings.preferences.defaultBokehStyle.persistedName,
+                computationalDepthModel = settings.computationalDepthModel?.await(),
                 focusPointX = settings.state.focusPoint?.first,
                 focusPointY = settings.state.focusPoint?.second,
                 manualHdrEffectEnabled = defaultHdrEffectEnabled,
@@ -5925,7 +5963,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
-            val aperture = if (settings.state.isVirtualApertureEnabled) settings.state.virtualAperture else null
             val baselineTarget = if (isRawStack) {
                 BaselineColorCorrectionTarget.RAW
             } else {
@@ -5961,7 +5998,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 chromaNoiseReduction = chromaNoiseReductionValue,
                 rawDenoiseValue = denoiseStrengths.bakedLuma,
                 rawChromaDenoiseValue = denoiseStrengths.bakedChroma,
-                captureNoiseReductionLevel = settings.state.nrLevel,
+                captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
                 rawDcpId = userPrefs?.rawDcpIdForLens(currentCameraId),
                 rawHncsProfileId = userPrefs?.rawHncsProfileId,
                 rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
@@ -6013,8 +6050,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 droMode = droModeString,
                 isMirrored = shouldMirror,
                 colorSpace = captureInfo.colorSpace,
-                computationalAperture = aperture,
+                computationalAperture = settings.computationalAperture,
                 computationalBokehStyle = settings.preferences.defaultBokehStyle.persistedName,
+                computationalDepthModel = settings.computationalDepthModel?.await(),
                 focusPointX = settings.state.focusPoint?.first,
                 focusPointY = settings.state.focusPoint?.second,
                 manualHdrEffectEnabled = defaultHdrEffectEnabled,
@@ -6267,7 +6305,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val shouldMirror = lensFacing == CameraCharacteristics.LENS_FACING_FRONT &&
                 settings.preferences.mirrorFrontCamera
 
-        val aperture = if (settings.state.isVirtualApertureEnabled) settings.state.virtualAperture else null
         val baselineTarget = if (isRawCapture) {
             BaselineColorCorrectionTarget.RAW
         } else {
@@ -6298,7 +6335,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             chromaNoiseReduction = chromaNoiseReductionValue,
             rawDenoiseValue = denoiseStrengths.bakedLuma,
             rawChromaDenoiseValue = denoiseStrengths.bakedChroma,
-            captureNoiseReductionLevel = settings.state.nrLevel,
+            captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
             rawDcpId = userPrefs?.rawDcpIdForLens(currentCameraId),
             rawHncsProfileId = userPrefs?.rawHncsProfileId,
             rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
@@ -6345,8 +6382,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             aperture = captureInfo.formatAperture(),
             isMirrored = shouldMirror,
             colorSpace = captureInfo.colorSpace,
-            computationalAperture = aperture,
+            computationalAperture = settings.computationalAperture,
             computationalBokehStyle = settings.preferences.defaultBokehStyle.persistedName,
+            computationalDepthModel = settings.computationalDepthModel?.await(),
             focusPointX = settings.state.focusPoint?.first,
             focusPointY = settings.state.focusPoint?.second,
             manualHdrEffectEnabled = defaultHdrEffectEnabled
@@ -6513,16 +6551,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setDefaultVirtualAperture(aperture: Float) {
-        applyDefaultVirtualAperture(aperture)
+        val resolved = resolveDefaultVirtualAperture(cameraController.state.value.captureMode, aperture)
+        if (resolved > 0f) setAperture(resolved)
+        setVirtualApertureAuto(resolved > 0f)
         userPreferencesRepository.updateAsync { defaultVirtualAperture = aperture }
     }
 
-    private fun applyDefaultVirtualAperture(aperture: Float) {
-        val enabled = aperture > 0f && DepthModelManager.isInstalled(getApplication())
-        setVirtualApertureAuto(enabled)
-        if (enabled) {
-            setAperture(aperture)
-        }
+    private fun applyPreferredCaptureMode(prefs: UserPreferences) {
+        cameraController.setCaptureMode(
+            prefs.captureMode,
+            virtualAperture = resolveDefaultVirtualAperture(prefs.captureMode, prefs.defaultVirtualAperture),
+        )
+        if (prefs.captureMode == CaptureMode.PORTRAIT) syncVisibleZoomRatio()
+    }
+
+    private fun resolveDefaultVirtualAperture(mode: CaptureMode, aperture: Float): Float = when {
+        mode == CaptureMode.PORTRAIT -> aperture.takeIf { it > 0f } ?: DEFAULT_PORTRAIT_APERTURE
+        aperture > 0f && DepthModelManager.isInstalled(getApplication()) -> aperture
+        else -> 0f
     }
 
     /**

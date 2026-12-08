@@ -41,7 +41,6 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
-import kotlin.math.roundToInt
 import com.hinnka.mycamera.ui.icons.AppIcons
 
 
@@ -64,9 +63,8 @@ fun ZoomControlBarVerticel(
     val currentCamera = availableCameras.find { it.cameraId == currentCameraId }
     val isCameraReady = currentCamera != null
 
-    // 获取当前相机信息
-    val mainCamera =
-        availableCameras.find { it.lensType == if (currentCamera?.lensType == LensType.FRONT) LensType.FRONT else LensType.BACK_MAIN }
+    val frontCamera = currentCamera?.takeIf { it.lensType == LensType.FRONT }
+    val mainCamera = frontCamera ?: availableCameras.find { it.lensType == LensType.BACK_MAIN }
 
     // 根据可用相机计算变焦档位
     val customFocalLengths by preferenceValue { it.customFocalLengths }
@@ -79,11 +77,15 @@ fun ZoomControlBarVerticel(
     }
 
     val cameraState by viewModel.state.collectAsState()
-    val minZoom = remember(cameraState.availableCameras) {
-        cameraState.availableCameras.filter { it.lensType != LensType.FRONT }.minOfOrNull { it.minZoom * it.displayIntrinsicZoomRatio } ?: 1f
+    val frontZoomRatio = frontCamera?.let { cameraState.zoomRatio * it.frontDisplayZoomBase() }
+    val frontZoomRange = frontCamera?.frontDisplayZoomRange()
+    val minZoom = remember(cameraState.availableCameras, frontCamera) {
+        frontZoomRange?.start ?: cameraState.availableCameras.filter { it.lensType != LensType.FRONT }
+            .minOfOrNull { it.minZoom * it.displayIntrinsicZoomRatio } ?: 1f
     }
-    val maxZoom = remember(cameraState.availableCameras) {
-        cameraState.availableCameras.filter { it.lensType != LensType.FRONT }.maxOfOrNull { it.maxZoom * it.displayIntrinsicZoomRatio } ?: 20f
+    val maxZoom = remember(cameraState.availableCameras, frontCamera) {
+        frontZoomRange?.endInclusive ?: cameraState.availableCameras.filter { it.lensType != LensType.FRONT }
+            .maxOfOrNull { it.maxZoom * it.displayIntrinsicZoomRatio } ?: 20f
     }
 
     var isContinuousZooming by remember { mutableStateOf(false) }
@@ -107,16 +109,18 @@ fun ZoomControlBarVerticel(
             zoomStops = zoomStops,
             zoomRatio = internalZoomRatio
         )
-        customZoomStop = settlement.customZoomStop
+        customZoomStop = settlement.customZoomStop.takeIf { frontCamera == null }
         replacedStopIndex = settlement.replacedStopIndex
         originalStopRatio = settlement.originalStopRatio
         settlement.snapZoomStop?.let(onZoomChange)
     }
 
     // 当不处于拖拽状态且没有临时档位时，或者处于外部变焦（Pinch）过程中，同步外部变焦值
-    LaunchedEffect(zoomRatio, isDragging, isContinuousZooming, viewModel.isZooming) {
-        if (viewModel.isZooming || (!isDragging && !isContinuousZooming && customZoomStop == null)) {
-            internalZoomRatio = zoomRatio
+    val currentZoomRatio = frontZoomRatio ?: zoomRatio
+    LaunchedEffect(currentZoomRatio, isDragging, isContinuousZooming, viewModel.isZooming) {
+        val keepCustomZoomStop = frontCamera == null && customZoomStop != null
+        if (viewModel.isZooming || (!isDragging && !isContinuousZooming && !keepCustomZoomStop)) {
+            internalZoomRatio = currentZoomRatio
         }
     }
 
@@ -151,7 +155,7 @@ fun ZoomControlBarVerticel(
         modifier = modifier
             .padding(8.dp)
             .width(32.dp)
-            .pointerInput(isCameraReady, minZoom, maxZoom, zoomStops) {
+            .pointerInput(isCameraReady, minZoom, maxZoom, zoomStops, frontCamera?.cameraId) {
                 if (!isCameraReady) return@pointerInput
                 var dragAccumulated = 0f
                 detectVerticalDragGestures(
@@ -256,7 +260,7 @@ fun ZoomControlBarVerticel(
                 )
             } else if (isContinuousZooming) {
                 ZoomContinuousRulerVertical(
-                    zoomRatio = internalZoomRatio,
+                    zoomRatio = frontZoomRatio ?: internalZoomRatio,
                     minZoom = minZoom,
                     maxZoom = maxZoom,
                     mainCamera = mainCamera,
@@ -264,12 +268,16 @@ fun ZoomControlBarVerticel(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                val effectiveStops = remember(zoomStops, customZoomStop, replacedStopIndex) {
-                    buildEffectiveZoomStops(
-                        zoomStops = zoomStops,
-                        customZoomStop = customZoomStop,
-                        replacedStopIndex = replacedStopIndex
-                    )
+                val effectiveStops = remember(zoomStops, customZoomStop, replacedStopIndex, frontZoomRatio) {
+                    if (frontZoomRatio != null) {
+                        includeCurrentZoomStop(zoomStops, frontZoomRatio)
+                    } else {
+                        buildEffectiveZoomStops(
+                            zoomStops = zoomStops,
+                            customZoomStop = customZoomStop,
+                            replacedStopIndex = replacedStopIndex
+                        )
+                    }
                 }
                 val stopItems = remember(effectiveStops, availableCameras, currentCamera) {
                     buildZoomStopItems(
@@ -279,15 +287,17 @@ fun ZoomControlBarVerticel(
                     )
                 }
                 ZoomRulerVertical(
-                    zoomRatio = internalZoomRatio,
+                    zoomRatio = frontZoomRatio ?: internalZoomRatio,
                     stopItems = stopItems,
                     macroCameras = macroCameras,
                     currentCameraId = currentCameraIdState,
                     mainCamera = mainCamera,
                     displayMode = displayMode,
                     onZoomChange = { stop ->
-                        val targetStop = if (customZoomStop != null && stop == customZoomStop) originalStopRatio else stop
-                        onZoomStopClick(targetStop)
+                        if (frontZoomRatio == null || abs(stop - frontZoomRatio) > 0.01f) {
+                            val targetStop = if (customZoomStop != null && stop == customZoomStop) originalStopRatio else stop
+                            onZoomStopClick(targetStop)
+                        }
                         customZoomStop = null
                         replacedStopIndex = -1
                     },
@@ -330,8 +340,10 @@ private fun ZoomRulerVertical(
 ) {
     val activeColor = AccentColor
     val inactiveColor = Color.White
+    val showCurrentFrontZoom = mainCamera?.lensType == LensType.FRONT
 
     val stopsState by rememberUpdatedState(stopItems)
+    val onZoomChangeState by rememberUpdatedState(onZoomChange)
 
     BoxWithConstraints(
         modifier = modifier,
@@ -365,15 +377,16 @@ private fun ZoomRulerVertical(
             stopsState.forEachIndexed { index, item ->
                 val stop = item.zoomRatio
                 val isSelected = index == selectedStopIndex && abs(stop - zoomRatio) <= 0.01f
+                val displayedZoomRatio = if (showCurrentFrontZoom && isSelected) zoomRatio else stop
 
                 // 显示文本
                 val text = when (displayMode) {
                     ZoomDisplayMode.ZOOM_RATIO -> {
-                        formatZoomRatioLabel(stop)
+                        formatZoomRatioLabel(displayedZoomRatio)
                     }
 
                     ZoomDisplayMode.FOCAL_LENGTH -> {
-                        zoomRatioToFocalLengthV(stop, mainCamera)
+                        zoomRatioToFocalLength(displayedZoomRatio, mainCamera)
                     }
                 } + if (item.isCustomLensStop) "*" else ""
 
@@ -396,7 +409,7 @@ private fun ZoomRulerVertical(
                                 if (cameraId != null && cameraId != currentCameraId) {
                                     onLensSwitch(cameraId)
                                 } else {
-                                    onZoomChange(stop)
+                                    onZoomChangeState(stop)
                                 }
                             }
                         },
@@ -519,7 +532,7 @@ fun ZoomContinuousRulerVertical(
 
                     val text = when (displayMode) {
                         ZoomDisplayMode.ZOOM_RATIO -> formatZoomRatioLabel(stepValue)
-                        ZoomDisplayMode.FOCAL_LENGTH -> zoomRatioToFocalLengthV(stepValue, mainCamera)
+                        ZoomDisplayMode.FOCAL_LENGTH -> zoomRatioToFocalLength(stepValue, mainCamera)
                     }
 
                     val textLayoutResult = textMeasurer.measure(
@@ -587,7 +600,7 @@ fun ZoomContinuousRulerVertical(
             // 当前数值浮窗
             val currentText = when (displayMode) {
                 ZoomDisplayMode.ZOOM_RATIO -> formatZoomRatioLabel(zoomRatio)
-                ZoomDisplayMode.FOCAL_LENGTH -> zoomRatioToFocalLengthV(zoomRatio, mainCamera) + "mm"
+                ZoomDisplayMode.FOCAL_LENGTH -> zoomRatioToFocalLength(zoomRatio, mainCamera) + "mm"
             }
             val currentTextLayout = textMeasurer.measure(
                 text = currentText,
@@ -607,14 +620,4 @@ fun ZoomContinuousRulerVertical(
             )
         }
     }
-}
-
-/**
- * 变焦倍率转换为35mm等效焦距
- */
-private fun zoomRatioToFocalLengthV(zoomRatio: Float, mainCamera: CameraInfo?): String {
-    if (mainCamera == null || mainCamera.focalLength35mmEquivalent <= 0) {
-        return (23f * zoomRatio).toInt().toString()
-    }
-    return (mainCamera.focalLength35mmEquivalent * zoomRatio).roundToInt().toString()
 }

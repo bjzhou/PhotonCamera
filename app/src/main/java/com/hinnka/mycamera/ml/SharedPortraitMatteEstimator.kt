@@ -24,7 +24,7 @@ import org.tensorflow.lite.Tensor
 /** An image-aligned matte and its optional detail, each kept at its inference resolution. */
 internal data class PortraitMatte(val base: SubjectMask, val detail: SubjectMask? = null)
 
-/** Refines the depth guide with the bundled portrait model. */
+/** Refines the portrait guide from Vakunov, or the depth guide when available. */
 internal object SharedPortraitMatteEstimator {
     private const val TAG = "SharedPortraitMatte"
     private const val MODEL_ASSET = "portrait_matte/portrait_matte.tflite"
@@ -48,10 +48,12 @@ internal object SharedPortraitMatteEstimator {
     suspend fun estimateMask(
         context: Context,
         inputBitmap: Bitmap,
-        guide: SubjectMask,
+        depthGuide: SubjectMask? = null,
     ): PortraitMatte? =
         withContext(dispatcher) {
-            require(guide.region == SubjectMaskRegion.FULL) { "Portrait matte requires a full-image guide" }
+            require(depthGuide == null || depthGuide.region == SubjectMaskRegion.FULL) {
+                "Portrait matte requires a full-image guide"
+            }
             ensureActive()
             val loaded = model ?: PortraitModel().also { model = it }
             val appContext = context.applicationContext
@@ -63,10 +65,11 @@ internal object SharedPortraitMatteEstimator {
             }
             val wholeImage = PortraitMatteRefinement.Crop(0, 0, inputBitmap.width, inputBitmap.height)
             val portraitGuide = loaded.estimateGuide(appContext, inputBitmap, wholeImage, faces)
+            val fullGuide = portraitGuide ?: depthGuide ?: return@withContext null
             PLog.d(TAG, "Portrait matte full guide: source=${if (portraitGuide == null) "depth" else "Vakunov"} faces=${faces.size}")
             ensureActive()
             val full = try {
-                loaded.estimate(appContext, inputBitmap, portraitGuide ?: guide, wholeImage)
+                loaded.estimate(appContext, inputBitmap, fullGuide, wholeImage)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

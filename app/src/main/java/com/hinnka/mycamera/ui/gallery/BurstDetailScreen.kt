@@ -468,7 +468,7 @@ fun BurstDetailScreen(
                             coroutineScope.launch(Dispatchers.IO) {
                                 val bitmap = BitmapFactory.decodeFile(it.path)
                                 val suffix = "burst${pagerState.currentPage + 1}"
-                                viewModel.exportPhoto(photoData, bitmap, suffix = suffix) { success ->
+                                viewModel.exportPhoto(photoData, bitmap, suffix = suffix, bitmapIsBurstFrame = true) { success ->
                                     isSaving = false
                                     if (success) {
                                         Toast.makeText(context, R.string.export_success, Toast.LENGTH_SHORT).show()
@@ -514,7 +514,7 @@ fun BurstDetailScreen(
                                     val success = suspendCancellableCoroutine { continuation ->
                                         val bitmap = BitmapFactory.decodeFile(file.path)
                                         val suffix = "burst${index + 1}"
-                                        viewModel.exportPhoto(photoData, bitmap, suffix = suffix) { result ->
+                                        viewModel.exportPhoto(photoData, bitmap, suffix = suffix, bitmapIsBurstFrame = true) { result ->
                                             continuation.resume(result)
                                         }
                                     }
@@ -587,10 +587,16 @@ private fun ZoomableImage(
         LaunchedEffect(photo.id, metadataHash, showOrigin, refreshKey, photoFile, isActive) {
             val photoBitmap = withContext(Dispatchers.IO) {
                 BitmapFactory.decodeFile(photoFile.path)
+            } ?: run {
+                isLoading = false
+                return@LaunchedEffect
             }
             suspend fun loadBitmap() {
                 isLoading = bitmap == null
-                bitmap = viewModel.getPreviewBitmap(photo, showOrigin = showOrigin, bitmap = photoBitmap, ignoreDenoise = !isActive)
+                bitmap = viewModel.getPreviewBitmap(
+                    photo, showOrigin = showOrigin, bitmap = photoBitmap, ignoreDenoise = !isActive,
+                    burstFrame = photoFile,
+                )
                 if (bitmap == null) {
                     delay(500)
                     loadBitmap()

@@ -3845,7 +3845,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         ignoreFrame: Boolean = false,
         ignoreDenoise: Boolean = false,
         recipeParamsOverride: ColorRecipeParams? = null,
-        maxEdge: Int = FULL_QUALITY_PREVIEW_MAX_EDGE
+        maxEdge: Int = FULL_QUALITY_PREVIEW_MAX_EDGE,
+        burstFrame: File? = null,
     ): Bitmap? {
         if (photo.isVideo) return null
         return withContext(Dispatchers.IO) {
@@ -3960,7 +3961,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 // 使用多级缓存优化性能
-                val previewCacheKey = previewCacheKey(photo, finalMetadata, showOrigin, maxEdge)
+                val isolatedBurstFrame = burstFrame?.takeIf {
+                    bitmap != null && (finalMetadata.computationalAperture ?: 0f) > 0f
+                }
+                var previewCacheKey = previewCacheKey(photo, finalMetadata, showOrigin, maxEdge)
+                if (isolatedBurstFrame != null) {
+                    previewCacheKey += "_burst_${isolatedBurstFrame.name}_${isolatedBurstFrame.lastModified()}"
+                }
 
                 val cached = previewBitmapCache.get(previewCacheKey)
                 if (cached != null && !cached.isRecycled) {
@@ -3999,7 +4006,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
                 // 只在全分辨率路径下缓存原始底图（避免低分辨率污染 origin 缓存）
                 if (showOrigin && maxEdge >= FULL_QUALITY_PREVIEW_MAX_EDGE) {
-                    previewBitmapCache.put(previewCacheKey(photo, finalMetadata, true), currentBitmap)
+                    previewBitmapCache.put(previewCacheKey, currentBitmap)
                 }
 
                 if (showOrigin) {
@@ -4016,9 +4023,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
                     // 预览生成
                     val result = contentRepository.photoProcessor.processBitmap(
-                        context, photo.id, currentBitmap, previewMetadata,
-                        previewSharpening,
-                        false
+                        context = context,
+                        photoId = photo.id.takeIf { isolatedBurstFrame == null },
+                        input = currentBitmap,
+                        metadata = previewMetadata,
+                        sharpening = previewSharpening,
+                        useComputationalAperture = isolatedBurstFrame != null,
                     )
                     // 仅全分辨率路径写入渲染结果缓存，避免高频滑块中间帧冲爆 LRU
                     if (maxEdge >= FULL_QUALITY_PREVIEW_MAX_EDGE) {
@@ -4758,6 +4768,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         photo: MediaData,
         bitmap: Bitmap? = null,
         suffix: String? = null,
+        bitmapIsBurstFrame: Boolean = false,
         onComplete: (Boolean) -> Unit = {}
     ) {
         if (photo.isVideo) {
@@ -4775,7 +4786,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val context = getApplication<Application>()
             val success = GalleryManager.exportPhoto(
                 context, photoId, bitmap, contentRepository.photoProcessor, metadata,
-                null, 0f, 0f, userPreferencesRepository.latest().photoQuality, suffix
+                null, 0f, 0f, userPreferencesRepository.latest().photoQuality, suffix,
+                bitmapIsBurstFrame = bitmapIsBurstFrame,
             )
             if (success) {
                 exitEditMode()

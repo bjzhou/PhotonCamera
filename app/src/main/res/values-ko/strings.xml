@@ -7,6 +7,7 @@
     <string name="flash">플래시</string>
     <string name="timer">타이머</string>
     <string name="capture_mode_ultra_high_resolution">초고화질</string>
+    <string name="capture_mode_portrait">인물 사진</string>
     <string name="settings_section_ultra_high_resolution_mode">초고화질 모드 설정</string>
     <string name="camera_ultra_high_resolution_retry">초고화질 촬영이 완료되지 않았습니다. 셔터를 다시 눌러 주세요.</string>
     <string name="camera_ultra_high_resolution_unavailable">이 렌즈에서는 초고화질을 사용할 수 없어 표준 해상도로 전환했습니다.</string>

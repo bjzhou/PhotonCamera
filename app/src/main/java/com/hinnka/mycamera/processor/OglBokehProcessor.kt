@@ -26,7 +26,7 @@ import kotlin.math.round
 import kotlin.math.roundToInt
 
 /**
- * Lightroom Lens Blur's scalar-depth rendering path with DA3 as the depth source.
+ * Lightroom Lens Blur's scalar-depth rendering path with model depth or a portrait matte.
  *
  * 1. Guide the base depth with RGB and refine it with a discontinuity-weighted
  *    median. Use portrait alpha to mix in the estimated subject depth for
@@ -155,7 +155,7 @@ class OglBokehProcessor {
 
     internal fun applyBokeh(
         originalImage: Bitmap,
-        lowResDepthMap: RelativeDepthMap,
+        lowResDepthMap: RelativeDepthMap?,
         focusX: Float?,
         focusY: Float?,
         aperture: Float,
@@ -165,7 +165,11 @@ class OglBokehProcessor {
     ): Bitmap? {
         val startedAtMs = SystemClock.elapsedRealtime()
         try {
-            val focus = resolveFocus(lowResDepthMap, focusX, focusY, automaticSubject, portrait)
+            val focus = if (lowResDepthMap == null) {
+                FocusTarget.Matte(requireNotNull(portrait).focusRange)
+            } else {
+                resolveFocus(lowResDepthMap, focusX, focusY, automaticSubject, portrait)
+            }
             val halfFloatOutput = originalImage.config == Bitmap.Config.RGBA_F16
             val colorSpace = originalImage.colorSpace
             val linearInput = colorSpace?.id ==
@@ -195,26 +199,32 @@ class OglBokehProcessor {
 
             initEGL(originalImage.width, originalImage.height)
             gpuWindow = GlesGpuScheduler.PassWindow(TAG, GPU_SLICES_IN_FLIGHT)
-            initGL(DEPTH_MEDIAN_RADIUS, halfFloatOutput)
+            initGL(DEPTH_MEDIAN_RADIUS, halfFloatOutput, useModelDepth = lowResDepthMap != null)
             passTiming = BokehPassTiming.create()
             GLES30.glDisable(GLES30.GL_DITHER)
             GLES30.glDisable(GLES30.GL_BLEND)
 
             val inputTex = track(createTexture(originalImage))
-            val lowResDepthTex = track(createDepthTexture(lowResDepthMap))
+            val lowResDepthTex = track(if (lowResDepthMap != null) {
+                createDepthTexture(lowResDepthMap)
+            } else {
+                // The portrait matte supplies foreground coverage over a single far background plane.
+                createR8Texture(1, 1, GLES30.GL_LINEAR, "portrait background depth") { it.put(255.toByte()) }
+            })
             val renderStartedAtMs = SystemClock.elapsedRealtime()
 
             val fbo = IntArray(1)
             GLES30.glGenFramebuffers(1, fbo, 0)
             try {
                 val framebuffer = fbo[0]
-                val guideScale = min(1f, DEPTH_GUIDE_SHORT_EDGE.toFloat() / min(width, height))
-                val guidedWidth = max((width * guideScale).roundToInt(), 1)
-                val guidedHeight = max((height * guideScale).roundToInt(), 1)
-                val guidedDepthTex = renderGuidedDepth(
-                    inputTex, lowResDepthTex, guidedWidth, guidedHeight, log2(1f / guideScale), linearInput,
-                )
-                release(lowResDepthTex)
+                val guidedDepthTex = if (lowResDepthMap != null) {
+                    val guideScale = min(1f, DEPTH_GUIDE_SHORT_EDGE.toFloat() / min(width, height))
+                    val guidedWidth = max((width * guideScale).roundToInt(), 1)
+                    val guidedHeight = max((height * guideScale).roundToInt(), 1)
+                    renderGuidedDepth(
+                        inputTex, lowResDepthTex, guidedWidth, guidedHeight, log2(1f / guideScale), linearInput,
+                    ).also { release(lowResDepthTex) }
+                } else lowResDepthTex
                 val portraitTexture = portrait?.let {
                     PortraitTexture(
                         MatteTexture(track(createPortraitMatteTexture(it.matte.base)), it.matte.base.region),
@@ -231,7 +241,7 @@ class OglBokehProcessor {
                 }
                 PLog.d(TAG, "Lens blur focal range: $focalRange")
                 val depthSubmittedAtMs = SystemClock.elapsedRealtime()
-                val focalLayer = if (portraitTexture == null) {
+                val focalLayer = if (portraitTexture == null && lowResDepthMap != null) {
                     LensBlurFocalMatte.estimate(originalImage, lowResDepthMap, focalRange)
                         ?.let { layer ->
                             val rgbEncoding = when {
@@ -258,12 +268,14 @@ class OglBokehProcessor {
                 val targets = layout.domains.mapIndexed { index, domain ->
                     val domainWidth = ceilDiv(width, 1 shl domain.level)
                     val domainHeight = ceilDiv(height, 1 shl domain.level)
-                    val refinedDepth = renderRefinedDepth(guidedDepthTex, domainWidth, domainHeight, domain.level)
+                    val refinedDepth = if (lowResDepthMap != null) {
+                        renderRefinedDepth(guidedDepthTex, domainWidth, domainHeight, domain.level)
+                    } else guidedDepthTex
                     val cocTexture = renderCoc(
                         framebuffer, refinedDepth, domain, domainWidth, domainHeight, focalRange, params, layout,
                         portraitTexture, focalLayer, inputTex, width, height,
                     )
-                    release(refinedDepth)
+                    if (refinedDepth != guidedDepthTex) release(refinedDepth)
                     DomainTargets(
                         domain = domain,
                         width = domainWidth,
@@ -1515,7 +1527,7 @@ class OglBokehProcessor {
         check(maxComputeImages >= 3) { "Lens blur needs 3 compute image units" }
     }
 
-    private fun initGL(medianRadius: Int, halfFloatOutput: Boolean) {
+    private fun initGL(medianRadius: Int, halfFloatOutput: Boolean, useModelDepth: Boolean) {
         val vs = GlUtils.compileShader(GLES30.GL_VERTEX_SHADER, Shaders.SIMPLE_VERTEX_SHADER)
         check(vs != 0) { "Bokeh vertex shader compilation failed" }
         try {
@@ -1531,21 +1543,23 @@ class OglBokehProcessor {
         } finally {
             GLES30.glDeleteShader(vs)
         }
-        guidedPrefilterProgramId = createComputeProgram(BokehShaders.GUIDED_PREFILTER_COMPUTE_SHADER, "guide prefilter")
-        focalSamplesProgramId = createComputeProgram(BokehShaders.FOCAL_SAMPLES_COMPUTE_SHADER, "focal samples")
-        guidedMomentsProgramId = createComputeProgram(BokehShaders.GUIDED_MOMENTS_COMPUTE_SHADER, "guided depth moments")
-        guidedSolveProgramId = createComputeProgram(BokehShaders.GUIDED_SOLVE_COMPUTE_SHADER, "guided depth solve")
-        guidedMeanProgramId = createComputeProgram(BokehShaders.GUIDED_MEAN_COMPUTE_SHADER, "guided depth mean")
-        guidedApplyProgramId = createComputeProgram(BokehShaders.GUIDED_APPLY_COMPUTE_SHADER, "guided depth apply")
-        depthMedianMetaProgramId = createComputeProgram(
-            BokehShaders.DEPTH_MEDIAN_META_COMPUTE_SHADER, "depth median meta",
-        )
-        depthMedianSlidingProgramId = createComputeProgram(
-            BokehShaders.depthMedianSlidingComputeShader(medianRadius), "depth median sliding",
-        )
-        depthMedianTileProgramId = createComputeProgram(
-            BokehShaders.depthMedianTileComputeShader(medianRadius), "depth median tiles",
-        )
+        if (useModelDepth) {
+            guidedPrefilterProgramId = createComputeProgram(BokehShaders.GUIDED_PREFILTER_COMPUTE_SHADER, "guide prefilter")
+            focalSamplesProgramId = createComputeProgram(BokehShaders.FOCAL_SAMPLES_COMPUTE_SHADER, "focal samples")
+            guidedMomentsProgramId = createComputeProgram(BokehShaders.GUIDED_MOMENTS_COMPUTE_SHADER, "guided depth moments")
+            guidedSolveProgramId = createComputeProgram(BokehShaders.GUIDED_SOLVE_COMPUTE_SHADER, "guided depth solve")
+            guidedMeanProgramId = createComputeProgram(BokehShaders.GUIDED_MEAN_COMPUTE_SHADER, "guided depth mean")
+            guidedApplyProgramId = createComputeProgram(BokehShaders.GUIDED_APPLY_COMPUTE_SHADER, "guided depth apply")
+            depthMedianMetaProgramId = createComputeProgram(
+                BokehShaders.DEPTH_MEDIAN_META_COMPUTE_SHADER, "depth median meta",
+            )
+            depthMedianSlidingProgramId = createComputeProgram(
+                BokehShaders.depthMedianSlidingComputeShader(medianRadius), "depth median sliding",
+            )
+            depthMedianTileProgramId = createComputeProgram(
+                BokehShaders.depthMedianTileComputeShader(medianRadius), "depth median tiles",
+            )
+        }
         maxProgramId = createComputeProgram(BokehShaders.MAX_COMPUTE_SHADER, "lens blur maximum")
         bandCoverageProgramId = createComputeProgram(BokehShaders.BAND_COVERAGE_COMPUTE_SHADER, "lens blur band coverage")
         scatterProgramId = createComputeProgram(BokehShaders.SCATTER_COMPUTE_SHADER, "lens blur scatter")

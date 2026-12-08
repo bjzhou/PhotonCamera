@@ -7,19 +7,29 @@ enum class DepthOutputType(internal val persistedName: String) {
     INVERSE_DEPTH("inverse_depth"),
 }
 
-/** The depth models that can be selected for lens blur. */
+/** The sources of subject separation that can be selected for lens blur. */
 sealed class DepthModel {
     abstract val persistedName: String
     abstract val modelId: Long
-    abstract val outputType: DepthOutputType
-    internal abstract val sha256: String
+
+    object PORTRAIT_MATTE : DepthModel() {
+        override val persistedName = "PORTRAIT_MATTE"
+        override val modelId = 0L
+
+        override fun toString(): String = persistedName
+    }
+
+    sealed class Estimator : DepthModel() {
+        abstract val outputType: DepthOutputType
+        internal abstract val sha256: String
+    }
 
     sealed class BuiltIn(
         override val persistedName: String,
         internal val sizeBytes: Long,
         override val sha256: String,
         override val outputType: DepthOutputType,
-    ) : DepthModel() {
+    ) : Estimator() {
         override val modelId: Long = sha256.substring(0, 16).toULong(16).toLong()
 
         override fun toString(): String = persistedName
@@ -43,7 +53,7 @@ sealed class DepthModel {
         override val sha256: String,
         override val outputType: DepthOutputType,
         val displayName: String,
-    ) : DepthModel() {
+    ) : Estimator() {
         init {
             require(SHA256_PATTERN.matches(sha256) && displayName.isNotBlank())
         }
@@ -66,7 +76,8 @@ sealed class DepthModel {
         val builtIns: List<BuiltIn> by lazy { listOf(DEPTH_ANYTHING_V3, APPLE_DEPTH_PRO_2) }
 
         fun fromPersistedName(value: String?): DepthModel =
-            builtIns.firstOrNull { it.persistedName == value }
+            if (value == PORTRAIT_MATTE.persistedName) PORTRAIT_MATTE
+            else builtIns.firstOrNull { it.persistedName == value }
                 ?: value?.let(::parseImported)
                 ?: DEPTH_ANYTHING_V3
 

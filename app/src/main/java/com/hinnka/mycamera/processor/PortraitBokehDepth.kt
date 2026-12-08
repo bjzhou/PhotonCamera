@@ -16,6 +16,12 @@ internal object PortraitBokehDepth {
     private const val CORE_ALPHA = 0.5f
     private const val BINS = 256
 
+    fun fromSegmentation(matte: PortraitMatte): Result = Result(
+        matte = matte,
+        representativeDisparity = 1f,
+        focusRange = LensBlurFocalRange.forSubject(1f, 1f),
+    )
+
     fun fromMatte(depth: RelativeDepthMap, matte: PortraitMatte, fallbackDisparity: Float): Result? {
         require(fallbackDisparity in 0f..1f) { "Fallback disparity must be normalized" }
         val base = matte.base

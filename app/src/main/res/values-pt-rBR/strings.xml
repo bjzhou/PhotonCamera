@@ -7,6 +7,7 @@
     <string name="flash">Flash</string>
     <string name="timer">Temporizador</string>
     <string name="capture_mode_ultra_high_resolution">Ultra HD</string>
+    <string name="capture_mode_portrait">Retrato</string>
     <string name="settings_section_ultra_high_resolution_mode">Configurações do modo Ultra HD</string>
     <string name="camera_ultra_high_resolution_retry">A captura em Ultra HD não foi concluída. Pressione o obturador novamente.</string>
     <string name="camera_ultra_high_resolution_unavailable">Ultra HD está indisponível para esta lente. A câmera voltou à resolução padrão.</string>

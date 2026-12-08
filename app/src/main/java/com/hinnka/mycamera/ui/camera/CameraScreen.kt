@@ -141,6 +141,7 @@ enum class ActivePanel {
 private enum class CameraShootingMode {
     PROFESSIONAL,
     PHOTO,
+    PORTRAIT,
     ULTRA_HIGH_RESOLUTION,
     VIDEO
 }
@@ -506,7 +507,7 @@ fun CameraScreen(
     }
 
     LaunchedEffect(enableDevelopAnimation, state.captureMode) {
-        if (!enableDevelopAnimation || state.captureMode != CaptureMode.PHOTO) {
+        if (!enableDevelopAnimation || !state.captureMode.isPhoto) {
             pendingCaptureAnimationBitmap?.recycleIfAlive()
             pendingCaptureAnimationBitmap = null
             captureAnimationJob?.cancel()
@@ -525,7 +526,7 @@ fun CameraScreen(
     // 显影在拍摄请求完成时开始，不等待图像处理或保存。
     LaunchedEffect(Unit) {
         viewModel.captureCompletedEvent.collect { metadata ->
-            if (!enableDevelopAnimation || currentCaptureModeForEffects != CaptureMode.PHOTO) {
+            if (!enableDevelopAnimation || !currentCaptureModeForEffects.isPhoto) {
                 pendingCaptureAnimationBitmap?.recycleIfAlive()
                 pendingCaptureAnimationBitmap = null
                 captureAnimationSnapshot = null
@@ -538,7 +539,7 @@ fun CameraScreen(
 
             fun startCaptureAnimation(bitmap: Bitmap) {
                 if (sourceBounds == null || targetBounds == null || !scope.isActive ||
-                    !enableDevelopAnimation || currentCaptureModeForEffects != CaptureMode.PHOTO
+                    !enableDevelopAnimation || !currentCaptureModeForEffects.isPhoto
                 ) {
                     bitmap.recycleIfAlive()
                     return
@@ -727,11 +728,13 @@ fun CameraScreen(
             CameraShootingMode.PROFESSIONAL,
             CameraShootingMode.ULTRA_HIGH_RESOLUTION,
             CameraShootingMode.PHOTO -> CaptureMode.PHOTO
+            CameraShootingMode.PORTRAIT -> CaptureMode.PORTRAIT
             CameraShootingMode.VIDEO -> CaptureMode.VIDEO
         }
         val targetUseRaw = when (mode) {
             CameraShootingMode.PROFESSIONAL -> true
-            CameraShootingMode.PHOTO -> false
+            CameraShootingMode.PHOTO,
+            CameraShootingMode.PORTRAIT -> false
             CameraShootingMode.ULTRA_HIGH_RESOLUTION,
             CameraShootingMode.VIDEO -> null
         }
@@ -1277,11 +1280,11 @@ fun CameraScreen(
                                         viewModel.isZooming = true
                                         val zoom = event.calculateZoom()
                                         if (zoom != 1f) {
-                                            val nextZoom =
-                                                (viewModel.zoomRatioByMain * zoom).coerceIn(
-                                                    viewModel.globalMinZoom,
-                                                    viewModel.globalMaxZoom
-                                                )
+                                            val zoomRange = viewModel.state.value.getCurrentCameraInfo()
+                                                ?.takeIf { it.lensType == LensType.FRONT }
+                                                ?.frontDisplayZoomRange()
+                                                ?: viewModel.globalMinZoom..viewModel.globalMaxZoom
+                                            val nextZoom = (viewModel.zoomRatioByMain * zoom).coerceIn(zoomRange)
                                             setZoomWithPreviewTransition(nextZoom)
                                         }
                                         event.changes.forEach { it.consume() }
@@ -1633,7 +1636,7 @@ fun CameraScreen(
                             )
                         }
 
-                        if (useMultipleExposure && state.captureMode == CaptureMode.PHOTO) {
+                        if (useMultipleExposure && state.captureMode.isPhoto) {
                             MultipleExposureOverlay(
                                 state = multipleExposureState,
                                 onFinish = { viewModel.finishMultipleExposureSession() },
@@ -1842,10 +1845,10 @@ fun CameraScreen(
                         }
                     }
 
-                    if (enableDevelopAnimation && state.captureMode == CaptureMode.PHOTO) {
+                    if (enableDevelopAnimation && state.captureMode.isPhoto) {
                         viewModel.glSurfaceView?.capturePreviewFrame(maxLongEdge = 1440) { bitmap ->
                             if (scope.isActive && enableDevelopAnimation &&
-                                currentCaptureModeForEffects == CaptureMode.PHOTO
+                                currentCaptureModeForEffects.isPhoto
                             ) {
                                 pendingCaptureAnimationBitmap?.recycleIfAlive()
                                 pendingCaptureAnimationBitmap = bitmap
@@ -2308,9 +2311,9 @@ private fun Controls(
                     isVideoRecording = state.videoRecordingState.isRecording,
                     isVideoProcessing = state.videoRecordingState.isProcessing,
                     isPaused = state.videoRecordingState.isPaused,
-                    allowLongPress = state.captureMode == CaptureMode.PHOTO &&
+                    allowLongPress = state.captureMode.isPhoto &&
                         !useMultipleExposure && !state.ultraHighResolutionEnabled,
-                    multipleExposureEnabled = useMultipleExposure && state.captureMode == CaptureMode.PHOTO,
+                    multipleExposureEnabled = useMultipleExposure && state.captureMode.isPhoto,
                     multipleExposureProgress = multipleExposureState.capturedCount.toFloat() /
                             multipleExposureState.targetCount.coerceAtLeast(1).toFloat(),
                     customStyle = captureButtonStyle,
@@ -2399,6 +2402,7 @@ private fun Controls(
                     CaptureModeSwitcher(
                         shootingMode = when {
                             state.captureMode == CaptureMode.VIDEO -> CameraShootingMode.VIDEO
+                            state.captureMode == CaptureMode.PORTRAIT -> CameraShootingMode.PORTRAIT
                             state.ultraHighResolutionEnabled -> CameraShootingMode.ULTRA_HIGH_RESOLUTION
                             state.isProfessionalMode -> CameraShootingMode.PROFESSIONAL
                             else -> CameraShootingMode.PHOTO
@@ -2533,8 +2537,8 @@ fun CaptureButton(
     modifier: Modifier = Modifier
 ) {
     val progressColor = AccentColor
-    val showMultipleExposureProgress = captureMode == CaptureMode.PHOTO && multipleExposureEnabled
-    val showCaptureProgress = captureMode == CaptureMode.PHOTO && isCapturing
+    val showMultipleExposureProgress = captureMode.isPhoto && multipleExposureEnabled
+    val showCaptureProgress = captureMode.isPhoto && isCapturing
     val showVideoProcessingProgress = captureMode == CaptureMode.VIDEO && isVideoProcessing
     val showActivityProgress = showCaptureProgress || showVideoProcessingProgress
     val progressRingCount = (if (showMultipleExposureProgress) 1 else 0) +
@@ -2571,7 +2575,7 @@ fun CaptureButton(
     )
 
     val captureProgress = rememberPhotoCaptureProgress(
-        photoCaptureProgress.takeIf { isCapturing && captureMode == CaptureMode.PHOTO }
+        photoCaptureProgress.takeIf { isCapturing && captureMode.isPhoto }
     )
 
     val currentDisabled by rememberUpdatedState(
@@ -2880,6 +2884,7 @@ private val CameraShootingMode.labelRes: Int
     get() = when (this) {
         CameraShootingMode.PROFESSIONAL -> R.string.capture_mode_professional
         CameraShootingMode.PHOTO -> R.string.capture_mode_photo
+        CameraShootingMode.PORTRAIT -> R.string.capture_mode_portrait
         CameraShootingMode.ULTRA_HIGH_RESOLUTION -> R.string.capture_mode_ultra_high_resolution
         CameraShootingMode.VIDEO -> R.string.capture_mode_video
     }

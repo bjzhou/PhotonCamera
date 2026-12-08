@@ -271,7 +271,7 @@ fun CameraPreviewGL(
                         val previewStabilizationUseCase = when {
                             captureMode == CaptureMode.VIDEO &&
                                 videoPreviewStabilizationEnabled -> StabilizationUseCase.VIDEO
-                            captureMode == CaptureMode.PHOTO &&
+                            captureMode.isPhoto &&
                                 photoPreviewStabilizationEnabled -> StabilizationUseCase.PHOTO_PREVIEW
                             else -> null
                         }
@@ -334,7 +334,7 @@ fun CameraPreviewGL(
                             previewMeteringUsesEye,
                         )
                         glSurfaceView.setLivePhotoRecorder(
-                            livePhotoRecorder.takeIf { captureMode == CaptureMode.PHOTO }
+                            livePhotoRecorder.takeIf { captureMode.isPhoto }
                         )
                         glSurfaceView.setVideoLogProfile(videoLogProfile)
                         glSurfaceView.setAutoFocus(isAutoFocus)

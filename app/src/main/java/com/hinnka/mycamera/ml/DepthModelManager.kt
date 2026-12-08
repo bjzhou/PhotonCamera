@@ -92,7 +92,7 @@ object DepthModelManager {
         var verifiedStamp: Pair<Long, Long>? = null
     }
 
-    private val installations = ConcurrentHashMap<DepthModel, Installation>()
+    private val installations = ConcurrentHashMap<DepthModel.Estimator, Installation>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val importedModels = MutableStateFlow<List<DepthModel.Imported>>(emptyList())
     private val importedModelsState = importedModels.asStateFlow()
@@ -104,31 +104,66 @@ object DepthModelManager {
         .readTimeout(5, TimeUnit.MINUTES)
         .build()
 
-    private fun installationFor(model: DepthModel): Installation =
+    private fun installationFor(model: DepthModel.Estimator): Installation =
         installations.computeIfAbsent(model) { Installation() }
 
-    internal fun installationRevision(model: DepthModel): Long = installationFor(model).revision
+    internal fun installationRevision(model: DepthModel.Estimator): Long = installationFor(model).revision
 
     val state: StateFlow<DepthModelDownloadState> = installationFor(DepthModel.DEPTH_ANYTHING_V3).state
+    private val bundledModelState = MutableStateFlow<DepthModelDownloadState>(DepthModelDownloadState.Ready).asStateFlow()
 
     fun isDownloadAvailable(model: DepthModel): Boolean =
         model is DepthModel.BuiltIn && (model != DepthModel.APPLE_DEPTH_PRO_2 || BuildConfig.FLAVOR != "google")
 
     fun observe(context: Context, model: DepthModel = DepthModel.DEPTH_ANYTHING_V3): StateFlow<DepthModelDownloadState> {
+        if (model !is DepthModel.Estimator) return bundledModelState
         val installation = installationFor(model)
         initialize(context.applicationContext, model, installation)
         return installation.state
     }
 
     fun isInstalled(context: Context, model: DepthModel = DepthModel.DEPTH_ANYTHING_V3): Boolean {
+        if (model !is DepthModel.Estimator) return true
         val appContext = context.applicationContext
         initialize(appContext, model, installationFor(model))
         return installedModelFileOrNull(appContext, model) != null
     }
 
     /** Checks the size and header of the installed file without reading its contents. */
-    fun installedModelFileOrNull(context: Context, model: DepthModel = DepthModel.DEPTH_ANYTHING_V3): File? {
+    fun installedModelFileOrNull(context: Context, model: DepthModel.Estimator = DepthModel.DEPTH_ANYTHING_V3): File? {
         return modelFile(context.applicationContext, model).takeIf { hasModelHeader(it, model) }
+    }
+
+    internal suspend fun findVerifiedInstalledEstimator(
+        context: Context,
+        preferredModel: DepthModel.Estimator?,
+    ): DepthModel.Estimator? = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val builtIns = DepthModel.builtIns.filter(::isDownloadAvailable)
+        val preferredAndBuiltIns = (listOfNotNull(preferredModel) + builtIns).distinct()
+        preferredAndBuiltIns.firstOrNull { isVerifiedInstalled(appContext, it) }?.let {
+            return@withContext it
+        }
+
+        val imported = importMutex.withLock {
+            initializeImportedCatalog(appContext)
+            importedModels.value
+        }
+        imported.firstOrNull { it != preferredModel && isVerifiedInstalled(appContext, it) }
+    }
+
+    private fun isVerifiedInstalled(context: Context, model: DepthModel.Estimator): Boolean {
+        if (installedModelFileOrNull(context, model) == null) return false
+        return try {
+            requireVerifiedModelFile(context, model)
+            true
+        } catch (e: IOException) {
+            PLog.w(TAG, "Could not read the installed depth model $model", e)
+            false
+        } catch (e: IllegalStateException) {
+            PLog.w(TAG, "Could not verify the installed depth model $model", e)
+            false
+        }
     }
 
     /**
@@ -136,7 +171,7 @@ object DepthModelManager {
      * A mismatching file is removed and the state returns to missing.
      * Must not run on the main thread.
      */
-    internal fun requireVerifiedModelFile(context: Context, model: DepthModel = DepthModel.DEPTH_ANYTHING_V3): File {
+    internal fun requireVerifiedModelFile(context: Context, model: DepthModel.Estimator = DepthModel.DEPTH_ANYTHING_V3): File {
         val appContext = context.applicationContext
         val installation = installationFor(model)
         initialize(appContext, model, installation)
@@ -382,7 +417,7 @@ object DepthModelManager {
         }.take(200).trim().ifEmpty { checksum.take(12) }
     }
 
-    private fun initialize(context: Context, model: DepthModel, installation: Installation) {
+    private fun initialize(context: Context, model: DepthModel.Estimator, installation: Installation) {
         synchronized(installation.lock) {
             if (installation.initialized) {
                 return
@@ -529,7 +564,7 @@ object DepthModelManager {
         )
     }
 
-    private fun validateModel(file: File, model: DepthModel) {
+    private fun validateModel(file: File, model: DepthModel.Estimator) {
         if (!hasModelHeader(file, model)) {
             throw IOException("Depth model $model has an invalid size or TFLite header")
         }
@@ -560,7 +595,7 @@ object DepthModelManager {
         }
     }
 
-    private fun hasModelHeader(file: File, model: DepthModel): Boolean = file.isFile &&
+    private fun hasModelHeader(file: File, model: DepthModel.Estimator): Boolean = file.isFile &&
         (model !is DepthModel.BuiltIn || file.length() == model.sizeBytes) && hasTfliteHeader(file)
 
     private fun hasTfliteHeader(file: File): Boolean {
@@ -591,7 +626,7 @@ object DepthModelManager {
         (it.toInt() and 0xFF).toString(16).padStart(2, '0')
     }
 
-    private fun modelDirectory(context: Context, model: DepthModel): File = when (model) {
+    private fun modelDirectory(context: Context, model: DepthModel.Estimator): File = when (model) {
         DepthModel.DEPTH_ANYTHING_V3 -> File(context.filesDir, MODEL_DIRECTORY)
         DepthModel.APPLE_DEPTH_PRO_2 -> File(context.filesDir, DEPTH_PRO_2_DIRECTORY)
         is DepthModel.Imported -> File(importedModelRoot(context), model.cacheKey)
@@ -599,7 +634,7 @@ object DepthModelManager {
 
     private fun importedModelRoot(context: Context): File = File(context.filesDir, "ml_models/imported_depth")
 
-    private fun modelFile(context: Context, model: DepthModel): File = File(modelDirectory(context, model), MODEL_FILE_NAME)
+    private fun modelFile(context: Context, model: DepthModel.Estimator): File = File(modelDirectory(context, model), MODEL_FILE_NAME)
 
     private fun File.deleteIfExistsOrThrow() {
         if (exists() && !delete()) {

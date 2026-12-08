@@ -28,6 +28,7 @@
     <string name="take_photo">Tomar una foto</string>
     <string name="capture_mode_professional">Pro</string>
     <string name="capture_mode_photo">Foto</string>
+    <string name="capture_mode_portrait">Retrato</string>
     <string name="capture_mode_video">Vídeo</string>
 
     <!-- Exposure Controls -->

@@ -155,8 +155,10 @@ object GalleryManager {
     private const val THUMBNAIL_FILE = "thumbnail.jpg"
     private const val BOKEH_FILE = "bokeh.jpg"
     private const val DEPTH_PRO_BOKEH_FILE = "bokeh-depth-pro-2.jpg"
+    private const val PORTRAIT_BOKEH_FILE = "bokeh-portrait.jpg"
     private const val EDIT_BOKEH_FILE = "bokeh-edit.jpg"
     private const val EDIT_DEPTH_PRO_BOKEH_FILE = "bokeh-edit-depth-pro-2.jpg"
+    private const val EDIT_PORTRAIT_BOKEH_FILE = "bokeh-edit-portrait.jpg"
     private const val IMPORTED_BOKEH_PREFIX = "bokeh-imported-"
     private const val IMPORTED_EDIT_BOKEH_PREFIX = "bokeh-edit-imported-"
     private const val EXTERNAL_BOKEH_EDIT_CACHE = "external-bokeh-edits"
@@ -759,7 +761,7 @@ object GalleryManager {
     fun getFloatDepthFile(
         context: Context,
         photoId: String,
-        model: DepthModel = DepthModel.DEPTH_ANYTHING_V3,
+        model: DepthModel.Estimator = DepthModel.DEPTH_ANYTHING_V3,
     ): File = File(
         getPhotoDir(context, photoId),
         when (model) {
@@ -792,6 +794,7 @@ object GalleryManager {
         val name = when (depthModel) {
             DepthModel.DEPTH_ANYTHING_V3 -> BOKEH_FILE
             DepthModel.APPLE_DEPTH_PRO_2 -> DEPTH_PRO_BOKEH_FILE
+            DepthModel.PORTRAIT_MATTE -> PORTRAIT_BOKEH_FILE
             is DepthModel.Imported -> "$IMPORTED_BOKEH_PREFIX${depthModel.cacheKey}.jpg"
         }
         return File(getPhotoDir(context, photoId), name)
@@ -804,6 +807,7 @@ object GalleryManager {
         val name = when (depthModel) {
             DepthModel.DEPTH_ANYTHING_V3 -> EDIT_BOKEH_FILE
             DepthModel.APPLE_DEPTH_PRO_2 -> EDIT_DEPTH_PRO_BOKEH_FILE
+            DepthModel.PORTRAIT_MATTE -> EDIT_PORTRAIT_BOKEH_FILE
             is DepthModel.Imported -> "$IMPORTED_EDIT_BOKEH_PREFIX${depthModel.cacheKey}.jpg"
         }
         return File(directory, name)
@@ -878,8 +882,11 @@ object GalleryManager {
 
     private fun isBokehFileName(name: String, forEdit: Boolean): Boolean {
         val prefix = if (forEdit) IMPORTED_EDIT_BOKEH_PREFIX else IMPORTED_BOKEH_PREFIX
-        val builtIn = if (forEdit) name == EDIT_BOKEH_FILE || name == EDIT_DEPTH_PRO_BOKEH_FILE
-            else name == BOKEH_FILE || name == DEPTH_PRO_BOKEH_FILE
+        val builtIn = if (forEdit) {
+            name == EDIT_BOKEH_FILE || name == EDIT_DEPTH_PRO_BOKEH_FILE || name == EDIT_PORTRAIT_BOKEH_FILE
+        } else {
+            name == BOKEH_FILE || name == DEPTH_PRO_BOKEH_FILE || name == PORTRAIT_BOKEH_FILE
+        }
         return builtIn || (name.startsWith(prefix) && name.endsWith(".jpg"))
     }
 
@@ -2034,10 +2041,14 @@ object GalleryManager {
         preferJpeg444Export: Boolean? = null,
         bitmapComputationalBokehApplied: Boolean = false,
         bitmapIsRenderedRaw: Boolean = false,
+        bitmapIsBurstFrame: Boolean = false,
     ): Boolean {
+        if (bitmapIsBurstFrame && bitmap == null) return false
         return withContext(Dispatchers.IO) {
             val tempExportFile = File(context.cacheDir, "temp_export_${System.nanoTime()}.jpg")
             var storedRawHdrSource: GainmapSourceSet? = null
+            var burstFrameBokeh: Bitmap? = null
+            var burstFrameOutput: Bitmap? = null
             try {
                 val hasEncodingOverride =
                     preferHeicExport != null || preferJpeg444Export != null
@@ -2060,7 +2071,14 @@ object GalleryManager {
                     (exportPreferences?.useJpeg444Export ?: false) && !shouldPreferHeic
                 }
                 val exportDestination = resolvePhotoExportDestination(context)
-                val exportInputBitmap = bitmap
+                val renderBurstFrameBokeh = bitmap != null && bitmapIsBurstFrame &&
+                    (metadata.computationalAperture ?: 0f) > 0f
+                val exportInputBitmap = if (renderBurstFrameBokeh) {
+                    renderAndSaveBokehPhoto(context, null, metadata, checkNotNull(bitmap))
+                        .also { burstFrameBokeh = it }
+                } else {
+                    bitmap
+                }
 
                 if (
                     !shouldPreferHeic &&
@@ -2086,14 +2104,20 @@ object GalleryManager {
                 var ultraHdrSource = preparedUltraHdrSource
                 if (ultraHdrSource == null) {
                     val ultraHdrPrepareElapsed = measureTimeMillis {
-                        ultraHdrSource = photoProcessor.prepareUltraHdrSource(
-                            context = context,
-                            photoId = id,
-                            metadata = metadata,
-                            sharpening = sharpeningValue,
-                            noiseReduction = noiseReductionValue,
-                            chromaNoiseReduction = chromaNoiseReductionValue
-                        )
+                        ultraHdrSource = if (renderBurstFrameBokeh) {
+                            photoProcessor.prepareUltraHdrSourceFromProcessedSdr(
+                                context, id, checkNotNull(exportInputBitmap), metadata, sharpeningValue ?: 0f,
+                            ).also { burstFrameOutput = it?.sdrBase }
+                        } else {
+                            photoProcessor.prepareUltraHdrSource(
+                                context = context,
+                                photoId = id,
+                                metadata = metadata,
+                                sharpening = sharpeningValue,
+                                noiseReduction = noiseReductionValue,
+                                chromaNoiseReduction = chromaNoiseReductionValue
+                            )
+                        }
                     }
                     storedRawHdrSource = ultraHdrSource?.takeIf { it.rawHdrSidecarPixels != null }
                     PLog.d(TAG, "prepareUltraHdrSource took ${ultraHdrPrepareElapsed}ms")
@@ -2127,7 +2151,7 @@ object GalleryManager {
                 val sourceBitmap = ultraHdrSource
                     ?.takeUnless { it.sourceKind == SourceKind.SDR_BITMAP && metadata.hasEmbeddedGainmap }
                     ?.sdrBase
-                val processedBitmap = (sourceBitmap ?: if (metadata.hasAiDenoisedBase) {
+                val processedBitmap = (sourceBitmap ?: if (metadata.hasAiDenoisedBase && !renderBurstFrameBokeh) {
                     photoProcessor.process(
                         context, id, metadata,
                         sharpeningValue, noiseReductionValue, chromaNoiseReductionValue
@@ -2139,12 +2163,13 @@ object GalleryManager {
                         input = exportInputBitmap,
                         metadata = bitmapPostMetadata,
                         sharpening = bitmapSharpeningValue,
-                        useComputationalAperture = !bitmapComputationalBokehApplied,
+                        useComputationalAperture = !bitmapComputationalBokehApplied && !renderBurstFrameBokeh,
                     )
                 } ?: photoProcessor.process(
                     context, id, metadata,
                     sharpeningValue, noiseReductionValue, chromaNoiseReductionValue
                 )) ?: return@withContext false
+                if (renderBurstFrameBokeh && burstFrameOutput == null) burstFrameOutput = processedBitmap
 
                 PLog.d(
                     TAG,
@@ -2191,7 +2216,7 @@ object GalleryManager {
                         destination = exportDestination
                     )
                     if (heicExported) {
-                        outputBitmap.recycle()
+                        if (outputBitmap !== bitmap) outputBitmap.recycle()
                         return@withContext true
                     }
                     PLog.w(TAG, "HEIC export unavailable or failed, falling back to JPEG for photo $id")
@@ -2225,7 +2250,7 @@ object GalleryManager {
                         if (outputBitmap !== processedBitmap && !outputBitmap.isRecycled) {
                             outputBitmap.recycle()
                         }
-                        if (!processedBitmap.isRecycled) {
+                        if (processedBitmap !== bitmap && !processedBitmap.isRecycled) {
                             processedBitmap.recycle()
                         }
                         return@withContext false
@@ -2380,7 +2405,7 @@ object GalleryManager {
                 if (outputBitmap !== processedBitmap && !outputBitmap.isRecycled) {
                     outputBitmap.recycle()
                 }
-                processedBitmap.recycle()
+                if (processedBitmap !== bitmap) processedBitmap.recycle()
             } catch (e: Exception) {
                 PLog.e(TAG, "Failed to export photo", e)
             } finally {
@@ -2388,6 +2413,8 @@ object GalleryManager {
                     source.lutLuminanceGainMap?.bitmap?.takeUnless { it.isRecycled }?.recycle()
                     if (!source.sdrBase.isRecycled) source.sdrBase.recycle()
                 }
+                burstFrameOutput?.takeIf { it !== bitmap && it !== burstFrameBokeh && !it.isRecycled }?.recycle()
+                burstFrameBokeh?.takeIf { it !== bitmap && !it.isRecycled }?.recycle()
                 tempExportFile.delete()
             }
 
@@ -2803,14 +2830,14 @@ object GalleryManager {
 
     private suspend fun renderAndSaveBokehPhoto(
         context: Context,
-        photoId: String,
+        photoId: String?,
         metadata: MediaMetadata,
         bitmap: Bitmap,
         forEdit: Boolean = false,
     ): Bitmap {
         val aperture = metadata.computationalAperture ?: 0f
         if (aperture <= 0f) {
-            deleteBokehFiles(context, photoId)
+            if (photoId != null) deleteBokehFiles(context, photoId)
             return bitmap
         }
         val focusPointX = metadata.focusPointX
@@ -2830,7 +2857,7 @@ object GalleryManager {
             PLog.d(TAG, "Bokeh edit render finished: model=${metadata.bokehDepthModel} photo=$photoId " +
                 "render=${SystemClock.elapsedRealtime() - renderStartedAt}ms output=${bokeh !== bitmap}")
         }
-        if (bokeh === bitmap) return bitmap
+        if (photoId == null || bokeh === bitmap) return bokeh
         try {
             saveBokehPhoto(context, photoId, bokeh, metadata, forEdit)
         } catch (error: Throwable) {
@@ -2838,6 +2865,62 @@ object GalleryManager {
             throw error
         }
         return bokeh
+    }
+
+    private suspend fun finishBokehCapture(
+        context: Context,
+        photoId: String,
+        metadata: MediaMetadata,
+        bitmap: Bitmap,
+        photoProcessor: PhotoProcessor,
+        shouldAutoSave: Boolean,
+        photoQuality: Int,
+    ) {
+        val bokehBitmap = renderAndSaveBokehPhoto(context, photoId, metadata, bitmap)
+        var hdrSource: GainmapSourceSet? = null
+        var gainmapResult: GainmapResult? = null
+        try {
+            val sharpening = metadata.sharpening ?: 0f
+            hdrSource = photoProcessor.prepareUltraHdrSourceFromProcessedSdr(
+                context, photoId, bokehBitmap, metadata, sharpening,
+            )
+            gainmapResult = hdrSource?.let {
+                gainmapProducer.build(it, HdrGainmapStrength.coerce(metadata.hdrEffectStrength))
+            }
+            buildDetailHdrCache(
+                context = context,
+                photoId = photoId,
+                metadata = metadata,
+                sharpening = sharpening,
+                preparedUltraHdrSource = hdrSource,
+                preparedGainmapResult = gainmapResult,
+            )
+            updateThumbnail(context, photoId, photoProcessor, metadata, bokehBitmap)
+            if (shouldAutoSave) {
+                exportPhoto(
+                    context = context,
+                    id = photoId,
+                    bitmap = bokehBitmap,
+                    photoProcessor = photoProcessor,
+                    metadata = metadata,
+                    sharpeningValue = sharpening,
+                    noiseReductionValue = metadata.noiseReduction ?: 0f,
+                    chromaNoiseReductionValue = metadata.chromaNoiseReduction ?: 0f,
+                    photoQuality = photoQuality,
+                    preparedUltraHdrSource = hdrSource,
+                    preparedGainmapResult = gainmapResult,
+                    bitmapComputationalBokehApplied = true,
+                )
+            }
+        } finally {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                gainmapResult?.gainmap?.gainmapContents?.let { contents ->
+                    if (!contents.isRecycled) contents.recycle()
+                }
+            }
+            hdrSource?.sdrBase?.takeIf { it !== bitmap && it !== bokehBitmap && !it.isRecycled }?.recycle()
+            if (bokehBitmap !== bitmap && !bokehBitmap.isRecycled) bokehBitmap.recycle()
+        }
     }
 
     suspend fun generateBokehPhoto(
@@ -2929,7 +3012,9 @@ object GalleryManager {
             } else {
                 deleteDetailHdrFile(context, photoId)
             }
-//                updateThumbnail(context, photoId, photoProcessor, metadata)
+            if ((metadata.computationalAperture ?: 0f) > 0f) {
+                updateThumbnail(context, photoId, photoProcessor, metadata, bokehBitmap)
+            }
             if (shouldAutoSave) {
                 exportPhoto(
                     context = context,
@@ -3613,7 +3698,10 @@ object GalleryManager {
                 throw IOException("Failed to publish final bitmap JPEG for $photoId")
             }
             markProcessingPhotoDisplayReady(photoId, photoFile, metadata)
-//            generateBokehPhoto(context, photoId, metadata, bitmap)
+            if ((metadata.computationalAperture ?: 0f) > 0f) {
+                finishBokehCapture(context, photoId, metadata, bitmap, photoProcessor, shouldAutoSave, photoQuality)
+                return@withContext
+            }
             buildDetailHdrCache(
                 context = context,
                 photoId = photoId,
@@ -4054,7 +4142,16 @@ object GalleryManager {
             val originalFile = writeInternalOriginalPhoto(photoDir, previewBitmap, photoQuality) ?: return@withContext
             PLog.d(TAG, "saveYuvStackedPhoto internal original saved=${originalFile.name}")
             markProcessingPhotoDisplayReady(photoId, originalFile, metadata)
-            generateBokehPhoto(context, photoId, metadata, previewBitmap)
+            if ((metadata.computationalAperture ?: 0f) > 0f) {
+                try {
+                    finishBokehCapture(
+                        context, photoId, metadata, previewBitmap, photoProcessor, shouldAutoSave, photoQuality,
+                    )
+                } finally {
+                    if (!previewBitmap.isRecycled) previewBitmap.recycle()
+                }
+                return@withContext
+            }
             // Auto Save
             if (shouldAutoSave) {
                 val metadata = loadMetadata(context, photoId) ?: return@withContext
@@ -5656,6 +5753,17 @@ object GalleryManager {
                     try {
                         if (photoFile.exists()) {
                             photoFile.copyTo(mainPhotoFile, overwrite = true)
+                            if ((metadata.computationalAperture ?: 0f) > 0f) {
+                                val bitmap = loadOriginalBitmap(context, photoId) ?: return@withContext
+                                try {
+                                    finishBokehCapture(
+                                        context, photoId, metadata, bitmap, photoProcessor, shouldAutoSave, photoQuality,
+                                    )
+                                } finally {
+                                    if (!bitmap.isRecycled) bitmap.recycle()
+                                }
+                                return@withContext
+                            }
                             updateThumbnail(context, photoId, photoProcessor, metadata)
                             if (shouldAutoSave) {
                                 exportPhoto(
@@ -5768,7 +5876,23 @@ object GalleryManager {
 
                 if (burstFile.exists()) {
                     burstFile.copyTo(mainPhotoFile, overwrite = true)
-                    generateThumbnail(burstFile, thumbnailFile)
+                    val metadata = loadMetadata(context, photoId)
+                    if (metadata != null && (metadata.computationalAperture ?: 0f) > 0f) {
+                        deleteBokehFiles(context, photoId)
+                        deleteDetailHdrFile(context, photoId)
+                        photoDir.listFiles { file -> file.name.endsWith(".phdp") }?.forEach { it.delete() }
+                        val bitmap = loadOriginalBitmap(context, photoId) ?: return@withContext false
+                        try {
+                            finishBokehCapture(
+                                context, photoId, metadata, bitmap, ContentRepository.getInstance(context).photoProcessor,
+                                shouldAutoSave = false, photoQuality = 95,
+                            )
+                        } finally {
+                            if (!bitmap.isRecycled) bitmap.recycle()
+                        }
+                    } else {
+                        generateThumbnail(burstFile, thumbnailFile)
+                    }
                     true
                 } else {
                     false

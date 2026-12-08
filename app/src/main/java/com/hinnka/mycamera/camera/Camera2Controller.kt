@@ -113,6 +113,8 @@ class Camera2Controller(private val context: Context) {
         private const val ULTRA_HIGH_RESOLUTION_PREVIEW_MAX_IMAGES = 6
         private const val CAPTURE_IMAGE_DELIVERY_TIMEOUT_MS = 10_000L
         private const val BURST_CAPTURE_BATCH_SIZE = 8
+        private const val REAR_PORTRAIT_FOCAL_LENGTH_MM = 50f
+        private const val FRONT_PORTRAIT_FOCAL_LENGTH_MM = 25f
 
         // 拍照状态机常量
         private const val PRECAPTURE_TIMEOUT_MS = 3_000L
@@ -597,9 +599,6 @@ class Camera2Controller(private val context: Context) {
             rawPreviewCfaOverride(state)?.let { !RawMetadata.isQuadBayer(it) } != false
     }
 
-    // 降噪等级 (0=Off, 1=Fast, 2=High Quality, 3=ZSL, 4=Minimal)
-    private var nrLevel = NoiseReductionLevel.DEFAULT
-
     // 锐化等级 (0=Off, 1=Fast, 2=High Quality, 3=Zero Shutter Lag/Real-time)
     private var edgeLevel = 1
 
@@ -971,7 +970,7 @@ class Camera2Controller(private val context: Context) {
         reader: ImageReader,
         requested: PhotoCaptureOptions,
     ): PhotoCaptureOptions {
-        if (state.captureMode != CaptureMode.PHOTO || state.isProfessionalMode ||
+        if (!state.captureMode.isPhoto || state.isProfessionalMode ||
             ultraHighResolutionAttempt != null || isRawCaptureReader(reader)
         ) return PhotoCaptureOptions()
 
@@ -2432,7 +2431,7 @@ class Camera2Controller(private val context: Context) {
             } else {
                 val characteristics = getCameraCharacteristicsCached(cameraId)
                 val previewSize = when (state.captureMode) {
-                    CaptureMode.PHOTO -> CameraUtils.getFixedPreviewSize(
+                    CaptureMode.PHOTO, CaptureMode.PORTRAIT -> CameraUtils.getFixedPreviewSize(
                         characteristics,
                         state.aspectRatio,
                     )
@@ -2503,21 +2502,29 @@ class Camera2Controller(private val context: Context) {
             )
         }
 
-        // 默认选择主摄
-        val defaultCamera = cameras.firstOrNull { it.cameraId == preferredCameraId }
-            ?: cameras.firstOrNull { it.lensType == LensType.BACK_MAIN }
+        val preferredCamera = cameras.firstOrNull { it.cameraId == preferredCameraId }
+        val defaultCamera = cameras.firstOrNull { it.lensType == LensType.BACK_MAIN }
             ?: cameras.firstOrNull { it.lensFacing == CameraCharacteristics.LENS_FACING_BACK }
             ?: cameras.firstOrNull()
 
-        PLog.i(TAG, "选择默认摄像头: ${defaultCamera?.cameraId}, 类型: ${defaultCamera?.lensType}")
-
-        val state = _state.value
-        val selectedId = defaultCamera?.cameraId.orEmpty()
-        val selectedState = if (state.currentCameraId == selectedId) state else state.withoutPhysicalAperture()
-        _state.value = selectedState.copy(
-            availableCameras = cameras,
-            currentCameraId = selectedId,
-            currentLensType = defaultCamera?.lensType ?: LensType.BACK_MAIN
+        _state.update { state ->
+            val discovered = state.copy(availableCameras = cameras)
+            when {
+                preferredCamera != null -> discovered.withSelectedCamera(preferredCamera, state.zoomRatio)
+                defaultCamera == null -> discovered.withoutPhysicalAperture().copy(
+                    currentCameraId = "",
+                    currentLensType = LensType.BACK_MAIN,
+                )
+                state.captureMode == CaptureMode.PORTRAIT -> discovered
+                    .withSelectedCamera(defaultCamera, state.zoomRatio)
+                    .withPortraitDefaultLens(defaultCamera.lensFacing)
+                else -> discovered.withSelectedCamera(defaultCamera, state.zoomRatio)
+            }
+        }
+        val selected = _state.value
+        PLog.i(
+            TAG,
+            "选择默认摄像头: ${selected.currentCameraId}, 类型: ${selected.currentLensType}, zoom=${selected.zoomRatio}"
         )
     }
 
@@ -3181,7 +3188,7 @@ class Camera2Controller(private val context: Context) {
                     characteristics = capabilityCharacteristics,
                     timingCharacteristics = openCharacteristics,
                 )
-                if (_state.value.captureMode == CaptureMode.PHOTO &&
+                if (_state.value.captureMode.isPhoto &&
                     _state.value.isPhotoPreviewStabilizationEnabled &&
                     !realtimeStabilizationCoordinator.isCurrentCameraSupported
                 ) {
@@ -3273,7 +3280,10 @@ class Camera2Controller(private val context: Context) {
                 val resolvedVideoPreviewSize = refreshVideoCapabilities(openCharacteristics)
                 previewSize = when (captureMode) {
                     CaptureMode.VIDEO -> resolvedVideoPreviewSize
-                    CaptureMode.PHOTO -> CameraUtils.getFixedPreviewSize(openCharacteristics, _state.value.aspectRatio)
+                    CaptureMode.PHOTO, CaptureMode.PORTRAIT -> CameraUtils.getFixedPreviewSize(
+                        openCharacteristics,
+                        _state.value.aspectRatio,
+                    )
                 }
                 surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
 
@@ -3362,7 +3372,7 @@ class Camera2Controller(private val context: Context) {
                 videoPreviewSurfaceSize = previewSize
             }
 
-            if (captureMode == CaptureMode.PHOTO) {
+            if (captureMode.isPhoto) {
                 val aspectRatio = state.value.aspectRatio
                 val ultraProfile = ultraHighResolutionAttempt?.profile
                 val effectivelyUseRaw = requestedRawCaptureEnabled && isRawSupported
@@ -3913,7 +3923,7 @@ class Camera2Controller(private val context: Context) {
 
             val surfaces = mutableListOf(surface)
             videoSurface?.let(surfaces::add)
-            if (captureMode == CaptureMode.PHOTO) {
+            if (captureMode.isPhoto) {
                 val captureReader = reader ?: return
                 surfaces += captureReader.surface
             }
@@ -4280,7 +4290,7 @@ class Camera2Controller(private val context: Context) {
                 }
             }
 
-            state.captureMode == CaptureMode.PHOTO &&
+            state.captureMode.isPhoto &&
                 state.photoPreviewStabilizationEnabled -> {
                 PLog.e(TAG, "Disabling photo preview stabilization: $reason")
                 _state.value = state.copy(photoPreviewStabilizationEnabled = false)
@@ -4570,10 +4580,11 @@ class Camera2Controller(private val context: Context) {
         readerFormat: Int = imageReader?.imageFormat ?: NO_IMAGE_READER_FORMAT
     ): PhysicalOutputFailureKey? {
         val openCameraId = activeOpenCameraId.takeIf { it.isNotEmpty() } ?: return null
+        val captureMode = _state.value.captureMode
         return PhysicalOutputFailureKey(
             openCameraId = openCameraId,
             physicalCameraId = physicalCameraId,
-            captureMode = _state.value.captureMode,
+            captureMode = if (captureMode.isPhoto) CaptureMode.PHOTO else captureMode,
             readerFormat = readerFormat
         )
     }
@@ -4854,7 +4865,7 @@ class Camera2Controller(private val context: Context) {
         val reader = rawPreviewReader ?: return false
         val texture = previewSurfaceTexture ?: return false
         val state = _state.value
-        if (!state.isProfessionalMode || state.captureMode != CaptureMode.PHOTO ||
+        if (!state.isProfessionalMode || !state.captureMode.isPhoto ||
             rawPreviewLensId != state.currentCameraId || ultraHighResolutionAttempt != null ||
             isRawPreviewInterruptedByCapture()
         ) return false
@@ -4903,7 +4914,7 @@ class Camera2Controller(private val context: Context) {
      */
     private fun restartCameraForRawCaptureOutputMismatch(reason: String): Boolean {
         val currentState = _state.value
-        if (currentState.captureMode != CaptureMode.PHOTO || cameraDevice == null) return false
+        if (!currentState.captureMode.isPhoto || cameraDevice == null) return false
 
         val currentReader = imageReader ?: return false
         val currentFormat = currentReader.takeIf(::isRawCaptureReader)?.imageFormat
@@ -5153,9 +5164,14 @@ class Camera2Controller(private val context: Context) {
 
     private fun customVendorKeysFor(state: CameraState, target: CustomVendorKeyTarget): List<CustomVendorKey> {
         val keys = state.customVendorKeySettings.keysFor(cameraId = state.currentCameraId, target = target)
-        return if (Xiaomi17UltraOpticalZoom.supports(state.getCurrentCameraInfo())) {
-            keys.filterNot { Xiaomi17UltraOpticalZoom.ownsTag(it.keyName) }
+        val modeKeys = if (state.captureMode == CaptureMode.PORTRAIT) {
+            keys.filterNot { key ->
+                key.keyName == CaptureRequest.EDGE_MODE.name || key.keyName == CaptureRequest.NOISE_REDUCTION_MODE.name
+            }
         } else keys
+        return if (Xiaomi17UltraOpticalZoom.supports(state.getCurrentCameraInfo())) {
+            modeKeys.filterNot { Xiaomi17UltraOpticalZoom.ownsTag(it.keyName) }
+        } else modeKeys
     }
 
     private fun applyVendorCaptureSettings(builder: CaptureRequest.Builder, isCapture: Boolean) {
@@ -5605,7 +5621,7 @@ class Camera2Controller(private val context: Context) {
 
     private fun shouldUsePreviewStillFlashAeMode(state: CameraState): Boolean {
         return isFlashSupported &&
-            state.captureMode == CaptureMode.PHOTO &&
+            state.captureMode.isPhoto &&
             state.flashMode == CameraMetadata.FLASH_MODE_SINGLE &&
             usesCameraAutoExposure(state) &&
             availableAeModes.contains(CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH)
@@ -5630,7 +5646,7 @@ class Camera2Controller(private val context: Context) {
         val useCameraAe = usesCameraAutoExposure(state)
         val aeMode = when {
             !useCameraAe -> CaptureRequest.CONTROL_AE_MODE_OFF
-            state.captureMode == CaptureMode.PHOTO && state.flashMode == CameraMetadata.FLASH_MODE_SINGLE &&
+            state.captureMode.isPhoto && state.flashMode == CameraMetadata.FLASH_MODE_SINGLE &&
                 effectiveUseStillFlashAeMode -> resolveStillFlashAeMode()
             else -> resolveSupportedAeMode(CaptureRequest.CONTROL_AE_MODE_ON)
         }
@@ -5646,7 +5662,7 @@ class Camera2Controller(private val context: Context) {
 
             // 仅在实际长曝光超出预览帧周期时降低帧率范围，避免常规手动快门触发 sensor 模式切换
             if (isCapture &&
-                state.captureMode == CaptureMode.PHOTO &&
+                state.captureMode.isPhoto &&
                 state.shutterSpeed > getMaxPreviewExposureTime(state)
             ) {
                 try {
@@ -5717,7 +5733,7 @@ class Camera2Controller(private val context: Context) {
 
     private fun shouldApplyRawMinShutterLimit(state: CameraState): Boolean {
         return supportsManualSensorExposure &&
-                state.captureMode == CaptureMode.PHOTO &&
+                state.captureMode.isPhoto &&
                 state.rawMinShutterSpeedNs > 0L &&
                 state.isIsoAuto &&
                 state.isShutterSpeedAuto &&
@@ -5799,7 +5815,7 @@ class Camera2Controller(private val context: Context) {
         // 自动白平衡：拍照优先高质量色彩校正，预览维持快速路径
         if (isManualPostProcessingSupported || cctWhiteBalanceRange != null) {
             val colorCorrectionMode = if (
-                isCapture && state.captureMode == CaptureMode.PHOTO && isManualPostProcessingSupported
+                isCapture && state.captureMode.isPhoto && isManualPostProcessingSupported
             ) {
                 CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY
             } else {
@@ -6032,7 +6048,7 @@ class Camera2Controller(private val context: Context) {
         try {
             val enhancedSelected = when (state.captureMode) {
                 CaptureMode.VIDEO -> state.videoConfig.stabilizationMode == VideoStabilizationMode.ENHANCED
-                CaptureMode.PHOTO -> state.isPhotoPreviewStabilizationEnabled && !isCapture
+                CaptureMode.PHOTO, CaptureMode.PORTRAIT -> state.isPhotoPreviewStabilizationEnabled && !isCapture
             }
             if (enhancedSelected) {
                 // Some HALs advertise only OIS OFF while their preview template defaults to ON.
@@ -6141,10 +6157,14 @@ class Camera2Controller(private val context: Context) {
      */
     private fun applyEdgeSettings(builder: CaptureRequest.Builder, currentState: CameraState) {
         try {
-            val isVideo = currentState.captureMode == CaptureMode.VIDEO
-            val selectedEdgeLevel = if (isVideo) videoEdgeLevel else edgeLevel
-            val isBurst = !isVideo && currentState.requiresMultiFrameCaptureSequence
-            val effectiveEdgeLevel = if (isBurst && selectedEdgeLevel == 2) 1 else selectedEdgeLevel
+            val selectedEdgeLevel = when (currentState.captureMode) {
+                CaptureMode.VIDEO -> videoEdgeLevel
+                CaptureMode.PORTRAIT -> 0
+                CaptureMode.PHOTO -> edgeLevel
+            }
+            val useFastMultiFrameEdge = currentState.captureMode == CaptureMode.PHOTO &&
+                currentState.requiresMultiFrameCaptureSequence
+            val effectiveEdgeLevel = if (useFastMultiFrameEdge && selectedEdgeLevel == 2) 1 else selectedEdgeLevel
             val edgeMode = when (effectiveEdgeLevel) {
                 0 -> CaptureRequest.EDGE_MODE_OFF
                 1 -> CaptureRequest.EDGE_MODE_FAST
@@ -6168,7 +6188,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     /**
-     * 预览（含视频录制的重复请求）将高质量降噪限制为快速；实际拍照保留拍摄降噪策略。
+     * 预览（含视频录制的重复请求）将高质量降噪限制为快速。人像成片请求保留高质量降噪。
      * OFF、MINIMAL 和 ZERO_SHUTTER_LAG 保留各自语义，不能按枚举数值比较质量等级。
      */
     private fun applyNoiseReductionSettings(
@@ -6180,12 +6200,15 @@ class Camera2Controller(private val context: Context) {
             val isVideo = currentState.captureMode == CaptureMode.VIDEO
             val selectedNrLevel = if (isVideo) {
                 currentState.videoConfig.effectiveInputMode.resolveNoiseReduction(videoNrLevel)
-            } else nrLevel
-            val isBurst = !isVideo && currentState.requiresMultiFrameCaptureSequence
-            val effectiveNrLevel = when {
-                !isCapture && selectedNrLevel == NoiseReductionLevel.HIGH_QUALITY -> NoiseReductionLevel.FAST
-                isBurst && selectedNrLevel == NoiseReductionLevel.HIGH_QUALITY -> NoiseReductionLevel.FAST
-                else -> selectedNrLevel
+            } else currentState.photoNoiseReductionLevel
+            val useFastMultiFrameNr = currentState.captureMode == CaptureMode.PHOTO &&
+                currentState.requiresMultiFrameCaptureSequence
+            val effectiveNrLevel = if (selectedNrLevel == NoiseReductionLevel.HIGH_QUALITY &&
+                (!isCapture || useFastMultiFrameNr)
+            ) {
+                NoiseReductionLevel.FAST
+            } else {
+                selectedNrLevel
             }
             val noiseReductionMode = when (effectiveNrLevel) {
                 NoiseReductionLevel.OFF -> CaptureRequest.NOISE_REDUCTION_MODE_OFF
@@ -6223,7 +6246,7 @@ class Camera2Controller(private val context: Context) {
         state: CameraState,
         isCapture: Boolean
     ) {
-        if (!isCapture || state.captureMode != CaptureMode.PHOTO) {
+        if (!isCapture || !state.captureMode.isPhoto) {
             applyFastStillPostProcessingSettings(builder)
             return
         }
@@ -6320,8 +6343,7 @@ class Camera2Controller(private val context: Context) {
      */
     fun setNRLevel(level: Int) {
         val normalizedLevel = NoiseReductionLevel.normalize(level)
-        nrLevel = normalizedLevel
-        _state.value = _state.value.copy(nrLevel = normalizedLevel)
+        _state.update { it.copy(nrLevel = normalizedLevel) }
     }
 
     fun setVendorCaptureSettingsByLens(settingsByLens: VendorCaptureSettingsByLens) {
@@ -6545,7 +6567,17 @@ class Camera2Controller(private val context: Context) {
      * 切换摄像头（前后置切换）
      */
     fun switchCamera() {
-        val currentLensType = _state.value.currentLensType
+        val state = _state.value
+        val currentLensType = state.currentLensType
+        if (state.captureMode == CaptureMode.PORTRAIT) {
+            val targetFacing = if (currentLensType == LensType.FRONT) {
+                CameraCharacteristics.LENS_FACING_BACK
+            } else {
+                CameraCharacteristics.LENS_FACING_FRONT
+            }
+            _state.update { it.withPortraitDefaultLens(targetFacing) }
+            return
+        }
 
         val nextLensType = if (currentLensType == LensType.FRONT) {
             LensType.BACK_MAIN
@@ -6587,10 +6619,32 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun selectCamera(camera: CameraInfo) {
-        _state.update { state ->
-            val selected = if (state.currentCameraId == camera.cameraId) state else state.withoutPhysicalAperture()
-            selected.copy(currentCameraId = camera.cameraId, currentLensType = camera.lensType, zoomRatio = 1f)
+        _state.update { it.withSelectedCamera(camera, zoomRatio = 1f) }
+    }
+
+    private fun CameraState.withSelectedCamera(camera: CameraInfo, zoomRatio: Float): CameraState {
+        val selected = if (currentCameraId == camera.cameraId) this else withoutPhysicalAperture()
+        return selected.copy(currentCameraId = camera.cameraId, currentLensType = camera.lensType, zoomRatio = zoomRatio)
+    }
+
+    private fun CameraState.withPortraitDefaultLens(lensFacing: Int): CameraState {
+        val cameras = availableCameras.filter { it.lensFacing == lensFacing && !it.isVirtualIszLens }
+        if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
+            val camera = cameras.firstOrNull() ?: return this
+            val focalLength = camera.focalLength35mmEquivalent
+            val zoom = if (focalLength.isFinite() && focalLength > 0f) {
+                (FRONT_PORTRAIT_FOCAL_LENGTH_MM / focalLength).coerceIn(camera.minZoom, camera.maxZoom)
+            } else 1f
+            return withSelectedCamera(camera, zoom)
         }
+
+        val camera = cameras
+            .filter { it.focalLength35mmEquivalent.isFinite() && it.focalLength35mmEquivalent > 0f }
+            .minByOrNull { abs(it.focalLength35mmEquivalent - REAR_PORTRAIT_FOCAL_LENGTH_MM) }
+            ?: cameras.firstOrNull { it.lensType == LensType.BACK_MAIN }
+            ?: cameras.firstOrNull()
+            ?: return this
+        return withSelectedCamera(camera, zoomRatio = 1f)
     }
 
     private fun CameraState.withoutPhysicalAperture(): CameraState = copy(
@@ -7938,20 +7992,34 @@ class Camera2Controller(private val context: Context) {
         _state.value = _state.value.copy(isLogLutActive = isLogLut)
     }
 
-    fun setCaptureMode(mode: CaptureMode, ultraHighResolution: Boolean? = null) {
+    fun setCaptureMode(
+        mode: CaptureMode,
+        ultraHighResolution: Boolean? = null,
+        virtualAperture: Float? = null,
+    ) {
         val state = _state.value
         // Preference updates only select the base Camera2 mode. They leave an active Ultra HD mode intact.
         val enableUltraHighResolution = mode == CaptureMode.PHOTO &&
             (ultraHighResolution ?: state.ultraHighResolutionEnabled)
         val baseModeChanged = state.captureMode != mode
         val ultraModeChanged = state.ultraHighResolutionEnabled != enableUltraHighResolution
-        if ((!baseModeChanged && !ultraModeChanged) ||
+        val apertureEnabled = virtualAperture?.let { it > 0f }
+        val apertureValue = virtualAperture?.takeIf { it > 0f }
+        val apertureChanged = (apertureEnabled != null && apertureEnabled != state.isVirtualApertureEnabled) ||
+            (apertureValue != null && apertureValue != state.virtualAperture)
+        if ((!baseModeChanged && !ultraModeChanged && !apertureChanged) ||
             state.videoRecordingState.isRecording || state.videoRecordingState.isProcessing
         ) {
             return
         }
         _state.update { current ->
-            current.copy(
+            val withAperture = current.copy(
+                isVirtualApertureEnabled = apertureEnabled ?: current.isVirtualApertureEnabled,
+                virtualAperture = apertureValue ?: current.virtualAperture,
+            )
+            if (!baseModeChanged && !ultraModeChanged) return@update withAperture
+
+            withAperture.copy(
                 captureMode = mode,
                 ultraHighResolutionEnabled = enableUltraHighResolution,
                 videoConfig = if (mode == CaptureMode.VIDEO) current.videoConfig
@@ -7961,9 +8029,15 @@ class Camera2Controller(private val context: Context) {
                 isPreviewActive = if (ultraModeChanged) false else current.isPreviewActive,
                 previewFirstFrameTimestampNs = if (ultraModeChanged) null else current.previewFirstFrameTimestampNs,
             ).let { next ->
-                if (mode == CaptureMode.VIDEO) {
-                    next.copy(shutterSpeed = coerceManualShutterSpeed(next, next.shutterSpeed))
-                } else next
+                when {
+                    mode == CaptureMode.VIDEO ->
+                        next.copy(shutterSpeed = coerceManualShutterSpeed(next, next.shutterSpeed))
+                    baseModeChanged && mode == CaptureMode.PORTRAIT ->
+                        next.withPortraitDefaultLens(
+                            current.getCurrentCameraInfo()?.lensFacing ?: CameraCharacteristics.LENS_FACING_BACK
+                        )
+                    else -> next
+                }
             }
         }
         if (!baseModeChanged) return
@@ -7972,7 +8046,7 @@ class Camera2Controller(private val context: Context) {
             refreshVideoCapabilities()
         } else {
             stopVideoRecordingTicker()
-            _state.value = _state.value.copy(videoRecordingState = VideoRecordingState())
+            _state.update { it.copy(videoRecordingState = VideoRecordingState()) }
             if (_state.value.isLivePhotoEnabled) {
                 livePhotoRecorder.startRecording()
             }
@@ -8183,7 +8257,7 @@ class Camera2Controller(private val context: Context) {
         }
         if (_state.value.photoPreviewStabilizationEnabled == enabled) return
         _state.value = _state.value.copy(photoPreviewStabilizationEnabled = enabled)
-        if (_state.value.captureMode == CaptureMode.PHOTO &&
+        if (_state.value.captureMode.isPhoto &&
             cameraDevice != null && previewSurface != null
         ) {
             createPreviewSession(openGeneration = cameraOpenGeneration)
@@ -8383,7 +8457,7 @@ class Camera2Controller(private val context: Context) {
     private fun shouldUseAlgorithmicStabilization(): Boolean {
         val state = _state.value
         return when (state.captureMode) {
-            CaptureMode.PHOTO -> state.isPhotoPreviewStabilizationEnabled &&
+            CaptureMode.PHOTO, CaptureMode.PORTRAIT -> state.isPhotoPreviewStabilizationEnabled &&
                 realtimeStabilizationCoordinator.isCurrentCameraSupported
             CaptureMode.VIDEO -> shouldUseVideoEnhancedStabilization()
         }
@@ -8852,7 +8926,7 @@ class Camera2Controller(private val context: Context) {
         val currentState = _state.value
         if (currentState.currentCameraId != cameraId) return
         val state = currentState.withRawTuningFrameCounts(rawTuningConfiguration)
-        if (state.captureMode != CaptureMode.PHOTO) return
+        if (!state.captureMode.isPhoto) return
         if (state.ultraHighResolutionEnabled != (ultraHighResolutionAttempt != null)) return
         ultraHighResolutionAttempt?.let { attempt ->
             if (state.currentCameraId != attempt.cameraId) return
@@ -9492,7 +9566,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun shouldUseJpgMaxHdrCapture(state: CameraState, isRawCapture: Boolean): Boolean {
-        return state.captureMode == CaptureMode.PHOTO &&
+        return state.captureMode.isPhoto &&
                 state.isJpgMaxHdrEnabled &&
                 !isMultiFrameTorchCaptureActive &&
                 !isRawCapture &&

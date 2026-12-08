@@ -45,6 +45,10 @@ internal data class ZoomStopItem(
     }
 }
 
+internal fun includeCurrentZoomStop(stops: List<Float>, zoomRatio: Float): List<Float> {
+    return if (stops.any { abs(it - zoomRatio) <= 0.01f }) stops else (stops + zoomRatio).sorted()
+}
+
 internal fun buildZoomStopItems(
     stops: List<Float>,
     availableCameras: List<CameraInfo>,

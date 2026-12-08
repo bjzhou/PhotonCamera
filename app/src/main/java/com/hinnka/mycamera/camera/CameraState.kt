@@ -427,19 +427,22 @@ data class CameraState(
     val effectiveMeteringMode: MeteringMode
         get() = if (meteringPoint != null) MeteringMode.SPOT else meteringMode
 
+    val photoNoiseReductionLevel: Int
+        get() = if (captureMode == CaptureMode.PORTRAIT) NoiseReductionLevel.HIGH_QUALITY else nrLevel
+
     val canSetMeteringPoint: Boolean
         get() = supportsPointMetering ||
             (isRawCaptureEnabled && rawAdaptiveMeteringEnabled) ||
             (supportsManualSensorExposure && !isAutoExposure && (isIsoAuto || isShutterSpeedAuto))
 
     val isRawCaptureEnabled: Boolean
-        get() = captureMode == CaptureMode.PHOTO && (ultraHighResolutionEnabled || (useRaw && isRawSupported))
+        get() = captureMode.isPhoto && (ultraHighResolutionEnabled || (useRaw && isRawSupported))
 
     val isProfessionalMode: Boolean
         get() = isRawCaptureEnabled
 
     val isLivePhotoEnabled: Boolean
-        get() = captureMode == CaptureMode.PHOTO && useLivePhoto && !ultraHighResolutionEnabled
+        get() = captureMode.isPhoto && useLivePhoto && !ultraHighResolutionEnabled
 
     val isPhotoPreviewStabilizationEnabled: Boolean
         get() = photoPreviewStabilizationEnabled && !ultraHighResolutionEnabled
@@ -572,7 +575,7 @@ data class CameraState(
         val sensorRange = getShutterSpeedRange()
         val upper = when (captureMode) {
             CaptureMode.VIDEO -> sensorRange.upper.coerceAtMost(MAX_VIDEO_MANUAL_SHUTTER_SPEED_NS)
-            CaptureMode.PHOTO -> sensorRange.upper
+            CaptureMode.PHOTO, CaptureMode.PORTRAIT -> sensorRange.upper
         }.coerceAtLeast(sensorRange.lower)
         return Range(sensorRange.lower, upper)
     }
@@ -580,7 +583,7 @@ data class CameraState(
     fun getPreviewExposureTimeLimitNs(): Long {
         return when (captureMode) {
             CaptureMode.VIDEO -> MAX_VIDEO_MANUAL_SHUTTER_SPEED_NS
-            CaptureMode.PHOTO -> MAX_PHOTO_PREVIEW_SHUTTER_SPEED_NS
+            CaptureMode.PHOTO, CaptureMode.PORTRAIT -> MAX_PHOTO_PREVIEW_SHUTTER_SPEED_NS
         }
     }
 
@@ -624,7 +627,7 @@ data class CameraState(
 
     fun getPreviewAspectRatio(): Float {
         return when (captureMode) {
-            CaptureMode.PHOTO -> aspectRatio.getValue(isLandscape = false)
+            CaptureMode.PHOTO, CaptureMode.PORTRAIT -> aspectRatio.getValue(isLandscape = false)
             CaptureMode.VIDEO -> videoConfig.aspectRatio.getPortraitAspectRatio(
                 videoCapabilities.openGatePortraitAspectRatio
             )

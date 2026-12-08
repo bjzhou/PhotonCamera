@@ -129,6 +129,7 @@ fun DepthModelDownloadDialog(
 internal fun depthModelDisplayName(model: DepthModel): String = when (model) {
     DepthModel.DEPTH_ANYTHING_V3 -> stringResource(R.string.depth_model_da3_name)
     DepthModel.APPLE_DEPTH_PRO_2 -> stringResource(R.string.depth_model_apple_name)
+    DepthModel.PORTRAIT_MATTE -> stringResource(R.string.capture_mode_portrait)
     is DepthModel.Imported -> model.displayName
 }
 

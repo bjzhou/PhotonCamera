@@ -222,7 +222,7 @@ fun CameraTopSheet(
                     .weight(1f)
                     .verticalScroll(panelScrollState)
             ) {
-                val isPhoto = captureMode == CaptureMode.PHOTO
+                val isPhoto = captureMode.isPhoto
                 val aspectRatioMenu = if (isPhoto) {
                     quickSettingMenu(
                         id = QuickSettingMenuId.ASPECT_RATIO,

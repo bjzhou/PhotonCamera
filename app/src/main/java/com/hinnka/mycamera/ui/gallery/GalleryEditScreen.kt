@@ -254,13 +254,10 @@ fun GalleryEditScreen(
     }.collectAsState()
     val isDepthModelInstalled = depthModelState is DepthModelDownloadState.Ready
     val isSelectedImportedModelUnavailable = editDepthModel is DepthModel.Imported && !isDepthModelInstalled
-    val canSetPreviewFocus by rememberUpdatedState(!isSelectedImportedModelUnavailable)
+    val canSetPreviewFocus by rememberUpdatedState(!isSelectedImportedModelUnavailable && editDepthModel != DepthModel.PORTRAIT_MATTE)
     val importedDepthModels by remember(context.applicationContext) {
         DepthModelManager.observeImported(context)
     }.collectAsState()
-    val availableDepthModels = remember(importedDepthModels) {
-        DepthModel.builtIns.filter(DepthModelManager::isDownloadAvailable) + importedDepthModels
-    }
     val colorFmModelState by remember(context.applicationContext) {
         ColorFmModelManager.observe(context)
     }.collectAsState()
@@ -286,6 +283,15 @@ fun GalleryEditScreen(
     val currentPhotos by viewModel.currentPhotos.collectAsState()
     val currentPhoto = currentPhotos.getOrNull(viewModel.currentPhotoIndex)
     val editSourcePhoto = currentPhoto?.relatedPhoto ?: currentPhoto
+    val hasPortraitMatteSource = editDepthModel == DepthModel.PORTRAIT_MATTE ||
+        editSourcePhoto?.metadata?.bokehDepthModel == DepthModel.PORTRAIT_MATTE
+    val availableDepthModels = remember(hasPortraitMatteSource, importedDepthModels) {
+        buildList {
+            if (hasPortraitMatteSource) add(DepthModel.PORTRAIT_MATTE)
+            addAll(DepthModel.builtIns.filter(DepthModelManager::isDownloadAvailable))
+            addAll(importedDepthModels)
+        }
+    }
     var pendingDepthModel by remember(currentPhoto?.id, editSourcePhoto?.id) {
         mutableStateOf<PendingDepthModelDownload?>(null)
     }

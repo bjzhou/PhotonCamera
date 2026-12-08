@@ -19,7 +19,7 @@ import java.nio.channels.FileChannel
 import kotlin.math.roundToInt
 
 /** Runs a verified depth model and returns normalized disparity in the input image orientation. */
-class DepthEstimator(context: Context, private val model: DepthModel = DepthModel.DEPTH_ANYTHING_V3) {
+class DepthEstimator(context: Context, private val model: DepthModel.Estimator = DepthModel.DEPTH_ANYTHING_V3) {
     private var cpuInterpreter: Interpreter? = null
     private var gpuModel: LiteRtGpuModel? = null
     private var verifiedModelFile: File? = null

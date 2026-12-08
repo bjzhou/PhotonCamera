@@ -20,12 +20,15 @@ object SharedDepthEstimator {
         }
     }.asCoroutineDispatcher()
 
-    @Volatile
     private var estimator: DepthEstimator? = null
-    private var estimatorModel: DepthModel? = null
     private var estimatorInstallationRevision = -1L
 
-    suspend fun prewarm(context: Context, model: DepthModel = DepthModel.DEPTH_ANYTHING_V3) {
+    /** The initialized interpreter's model, without loading an interpreter or waiting for inference. */
+    @Volatile
+    var loadedModel: DepthModel.Estimator? = null
+        private set
+
+    suspend fun prewarm(context: Context, model: DepthModel.Estimator = DepthModel.DEPTH_ANYTHING_V3) {
         if (!DepthModelManager.isInstalled(context, model)) {
             throw IllegalStateException("Depth model $model is not installed")
         }
@@ -35,7 +38,7 @@ object SharedDepthEstimator {
     suspend fun estimateDepth(
         context: Context,
         inputBitmap: Bitmap,
-        model: DepthModel = DepthModel.DEPTH_ANYTHING_V3,
+        model: DepthModel.Estimator = DepthModel.DEPTH_ANYTHING_V3,
     ): RelativeDepthMap? {
         if (!DepthModelManager.isInstalled(context, model)) {
             return null
@@ -54,20 +57,19 @@ object SharedDepthEstimator {
 
     private suspend fun <T> withEstimator(
         context: Context,
-        model: DepthModel,
+        model: DepthModel.Estimator,
         block: (DepthEstimator) -> T
     ): T = withContext(estimatorDispatcher) {
         mutex.withLock {
             val currentRevision = DepthModelManager.installationRevision(model)
             // Keep one live interpreter so switching photos does not retain both model graphs.
-            if (estimatorModel != model || estimatorInstallationRevision != currentRevision) {
-                estimator?.let { previous ->
+            if (loadedModel != model || estimatorInstallationRevision != currentRevision) {
+                loadedModel?.let { previousModel ->
                     val releaseStarted = SystemClock.elapsedRealtime()
-                    previous.close()
-                    PLog.d(TAG, "Released depth model $estimatorModel for $model in " +
+                    closeEstimator()
+                    PLog.d(TAG, "Released depth model $previousModel for $model in " +
                         "${SystemClock.elapsedRealtime() - releaseStarted}ms")
                 }
-                estimator = null
             }
             val resolved = estimator ?: DepthEstimator(context.applicationContext, model).also { created ->
                 if (!created.isReady) {
@@ -75,8 +77,8 @@ object SharedDepthEstimator {
                     throw IllegalStateException("Depth model $model interpreter initialization failed")
                 }
                 estimator = created
-                estimatorModel = model
                 estimatorInstallationRevision = currentRevision
+                loadedModel = model
             }
             block(resolved)
         }
@@ -93,7 +95,7 @@ object SharedDepthEstimator {
     internal suspend fun uninstall(model: DepthModel.Imported, removeInstallation: () -> Unit) {
         withContext(estimatorDispatcher) {
             mutex.withLock {
-                if (estimatorModel == model) closeEstimator()
+                if (loadedModel == model) closeEstimator()
                 removeInstallation()
             }
         }
@@ -101,8 +103,8 @@ object SharedDepthEstimator {
 
     private fun closeEstimator() {
         val previous = estimator
+        loadedModel = null
         estimator = null
-        estimatorModel = null
         estimatorInstallationRevision = -1L
         previous?.close()
     }

@@ -28,6 +28,7 @@
     <string name="take_photo">Сделать снимок</string>
     <string name="capture_mode_professional">ПРО</string>
     <string name="capture_mode_photo">Фото</string>
+    <string name="capture_mode_portrait">Портрет</string>
     <string name="capture_mode_video">Видео</string>
 
     <!-- Exposure Controls -->

@@ -36,7 +36,7 @@ class DepthBokehProcessor(context: Context) {
      * from the detected portrait or the depth map when either coordinate is missing.
      * @param aperture The simulated f-number. Lower values increase blur.
      * @param bokehStyle The optical point-spread profile used for defocused highlights.
-     * @param depthModel The depth model selected for this photo.
+     * @param depthModel The depth model or portrait segmentation selected for this photo.
      * @return The rendered bitmap, or the input if bokeh is disabled or unavailable.
      */
     suspend fun applyHighQualityBokeh(
@@ -51,6 +51,9 @@ class DepthBokehProcessor(context: Context) {
     ): Bitmap = mutex.withLock {
         if (!aperture.isFinite() || aperture > 16.0f || aperture <= 0f) {
             return originalImage
+        }
+        if (depthModel !is DepthModel.Estimator) {
+            return@withLock applyPortraitBokeh(originalImage, aperture, bokehStyle)
         }
 
         val startedAt = SystemClock.elapsedRealtime()
@@ -106,6 +109,24 @@ class DepthBokehProcessor(context: Context) {
             "depth=${depthReadyAt - startedAt}ms subjectAndMatte=${renderStartedAt - depthReadyAt}ms " +
             "renderAndRelease=${finishedAt - renderStartedAt}ms total=${finishedAt - startedAt}ms")
         result ?: originalImage
+    }
+
+    private suspend fun applyPortraitBokeh(originalImage: Bitmap, aperture: Float, bokehStyle: BokehStyle): Bitmap {
+        val startedAt = SystemClock.elapsedRealtime()
+        val matte = SharedPortraitMatteEstimator.estimateMask(appContext, originalImage) ?: return originalImage
+        val renderStartedAt = SystemClock.elapsedRealtime()
+        val result = processor.applyBokeh(
+            originalImage,
+            lowResDepthMap = null,
+            focusX = null,
+            focusY = null,
+            aperture = aperture,
+            bokehStyle = bokehStyle,
+            portrait = PortraitBokehDepth.fromSegmentation(matte),
+        )
+        PLog.d(TAG, "Lens blur pipeline: model=${DepthModel.PORTRAIT_MATTE} " +
+            "portraitMatte=${renderStartedAt - startedAt}ms renderAndRelease=${SystemClock.elapsedRealtime() - renderStartedAt}ms")
+        return result ?: originalImage
     }
 
     fun close() = Unit

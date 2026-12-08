@@ -20,7 +20,11 @@ enum class VideoStabilizationMode(val displayName: String) {
 
 enum class CaptureMode {
     PHOTO,
-    VIDEO
+    VIDEO,
+    PORTRAIT;
+
+    val isPhoto: Boolean
+        get() = this != VIDEO
 }
 
 enum class VideoAspectRatio {
