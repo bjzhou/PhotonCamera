@@ -22,13 +22,33 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
     private var featuresA = 0
     private var featuresB = 0
     private var logitsBuffer = 0
+    private var singleLogitBuffer = 0
     private var models = emptyList<Model>()
     private var spatialUniforms = IntArray(0)
     private var headWeights = -1
     private val weightOffsets = IntArray(headCount)
 
     /** std430 floats in short, long, optional portrait order. */
-    fun run(meteringTexture: Int, sceneBuffer: Int): Int {
+    fun run(meteringTexture: Int, sceneBuffer: Int): Int =
+        execute(meteringTexture, sceneBuffer, dispatchHeads = headCount, targetLogitBuffer = logitsBuffer)
+
+    /** Evaluates only the long exposure head into a dedicated 1-float SSBO. */
+    fun runLong(meteringTexture: Int, sceneBuffer: Int): Int =
+        execute(
+            meteringTexture,
+            sceneBuffer,
+            dispatchHeads = 1,
+            targetLogitBuffer = singleLogitBuffer,
+            singleRoleIndex = LONG_ROLE_INDEX,
+        )
+
+    private fun execute(
+        meteringTexture: Int,
+        sceneBuffer: Int,
+        dispatchHeads: Int,
+        targetLogitBuffer: Int,
+        singleRoleIndex: Int = -1,
+    ): Int {
         if (!initialize()) return 0
         GLES31.glUseProgram(spatialProgram)
         GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
@@ -41,12 +61,16 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
         var output = featuresA
         val layers = models.first().layers
         for ((index, layer) in layers.withIndex()) {
-            for (role in weightOffsets.indices) weightOffsets[role] = models[role].layers[index].offset
+            if (singleRoleIndex >= 0) {
+                weightOffsets.fill(models[singleRoleIndex].layers[index].offset)
+            } else {
+                for (role in weightOffsets.indices) weightOffsets[role] = models[role].layers[index].offset
+            }
             GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, input)
             GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, output)
             GLES31.glUniform1iv(spatialUniforms[1], headCount, weightOffsets, 0)
             GLES31.glUniform2i(spatialUniforms[2], layer.type, layer.side)
-            GLES31.glDispatchCompute(layer.side / 8, layer.side / 8, headCount)
+            GLES31.glDispatchCompute(layer.side / 8, layer.side / 8, dispatchHeads)
             GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
             val previousInput = input
             input = output
@@ -54,16 +78,20 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
         }
         GLES31.glUseProgram(headProgram)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, input)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, logitsBuffer)
-        for (role in weightOffsets.indices) weightOffsets[role] = models[role].head
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, targetLogitBuffer)
+        if (singleRoleIndex >= 0) {
+            weightOffsets.fill(models[singleRoleIndex].head)
+        } else {
+            for (role in weightOffsets.indices) weightOffsets[role] = models[role].head
+        }
         GLES31.glUniform1iv(headWeights, headCount, weightOffsets, 0)
-        GLES31.glDispatchCompute(1, headCount, 1)
+        GLES31.glDispatchCompute(1, dispatchHeads, 1)
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
         for (binding in 0..3) GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, 0)
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
         val error = GLES31.glGetError()
-        if (error == GLES31.GL_NO_ERROR) return logitsBuffer
+        if (error == GLES31.GL_NO_ERROR) return targetLogitBuffer
         PLog.e(TAG, "Fast Moments exposure inference failed GL=$error")
         return 0
     }
@@ -98,17 +126,22 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
         headWeights = GLES31.glGetUniformLocation(headProgram, "uWeights[0]")
         val data = ByteBuffer.allocateDirect(constants.size * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
         data.asFloatBuffer().put(constants.toFloatArray())
-        val buffers = IntArray(4)
+        val buffers = IntArray(5)
         GLES31.glGenBuffers(buffers.size, buffers, 0)
         weightsBuffer = buffers[0]
         featuresA = buffers[1]
         featuresB = buffers[2]
         logitsBuffer = buffers[3]
+        singleLogitBuffer = buffers[4]
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, weightsBuffer)
         GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, data.capacity(), data, GLES31.GL_STATIC_DRAW)
         for (buffer in buffers.drop(1)) {
             GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, buffer)
-            val bytes = if (buffer == logitsBuffer) headCount * Float.SIZE_BYTES else featureBufferSizeBytes
+            val bytes = when (buffer) {
+                logitsBuffer -> headCount * Float.SIZE_BYTES
+                singleLogitBuffer -> Float.SIZE_BYTES
+                else -> featureBufferSizeBytes
+            }
             GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, bytes, null, GLES31.GL_DYNAMIC_COPY)
         }
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
@@ -230,17 +263,19 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
         featuresA = 0
         featuresB = 0
         logitsBuffer = 0
+        singleLogitBuffer = 0
         models = emptyList()
     }
 
     fun release() {
         for (program in intArrayOf(spatialProgram, headProgram)) if (program != 0) GLES31.glDeleteProgram(program)
-        GLES31.glDeleteBuffers(4, intArrayOf(weightsBuffer, featuresA, featuresB, logitsBuffer), 0)
+        GLES31.glDeleteBuffers(5, intArrayOf(weightsBuffer, featuresA, featuresB, logitsBuffer, singleLogitBuffer), 0)
         reset()
     }
 
     private companion object {
         const val TAG = "RawHdrNetExposureModel"
+        const val LONG_ROLE_INDEX = 1
         const val CONV_2D = 3
         const val DEPTHWISE_CONV_2D = 4
         const val FULLY_CONNECTED = 9
@@ -310,7 +345,7 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
                     outputFeatures[target + group] = type < 2 ? value / (1.0 + exp(-value)) : value;
                 }
             }
-        """.trimIndent()
+        """.trimIndent().trimStart()
 
         fun headShader(headCount: Int) = """
             #version 310 es
@@ -383,6 +418,6 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
                     headLogit[role] = result;
                 }
             }
-        """.trimIndent()
+        """.trimIndent().trimStart()
     }
 }

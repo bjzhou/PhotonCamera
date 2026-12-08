@@ -3,6 +3,7 @@ package com.hinnka.mycamera.raw
 import android.content.Context
 import android.graphics.Rect
 import android.opengl.GLES31
+import com.hinnka.mycamera.camera.MeteringMode
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -17,58 +18,68 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
     private var meterTexture = 0
     private var exposureTexture = 0
     private var captureCfaTexture = 0
+    private var captureFaceCfaTexture = 0
     private var partialBrightness = 0
     private var sceneBrightness = 0
+    private var faceSceneBrightness = 0
     private var meterUniforms = IntArray(0)
+    private var brightnessMeterUniform = -1
     private var brightnessExposureUniform = -1
+    private var brightnessMeasureHighlightUniform = -1
     private var finalExposureUniform = -1
     private var finalSourceBaselineGainUniform = -1
     private var compensationUniform = -1
+    private var modeAndFaceWeightUniform = -1
 
     /** Feeds the selected Bayer frame's calibrated box means into the same Fast Moments heads. */
     fun prepareCaptureCfa(
         source: RawCaptureCfaMeter,
         renderingMetadata: RawMetadata,
         maxHdrRatio: Float,
-        @Suppress("UNUSED_PARAMETER")
-        meteringPlan: RawExposureMeteringPlan? = null,
+        meteringPlan: RawExposureMeteringPlan = source.metadata.exposureMetering.resolve(
+            source.width, source.height, renderingMetadata.resolvedPhotonImagingTuning.exposureMetering,
+        ),
     ): Int {
         if (source.linearRgb.size != METER_SIZE * METER_SIZE * 3 || !initialize()) return 0
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
-        if (captureCfaTexture == 0) {
-            val texture = IntArray(1)
-            GLES31.glGenTextures(1, texture, 0)
-            captureCfaTexture = texture[0]
-            if (captureCfaTexture == 0) return 0
-            allocateTexture(captureCfaTexture, METER_SIZE)
+        captureCfaTexture = uploadCfa64(captureCfaTexture, source.linearRgb, "base CFA input upload")
+        if (captureCfaTexture == 0) return 0
+
+        val usePreCroppedPrimary = source.preCroppedPlan?.local != null
+        val preCroppedFaceTexture = if (
+            source.faceLinearRgb != null &&
+            source.faceLinearRgb.size == METER_SIZE * METER_SIZE * 3 &&
+            meteringPlan.faceBlendWeight > 0f &&
+            source.preCroppedPlan?.primaryFace == meteringPlan.primaryFace
+        ) {
+            captureFaceCfaTexture = uploadCfa64(captureFaceCfaTexture, source.faceLinearRgb, "face CFA input upload")
+            captureFaceCfaTexture
+        } else {
+            0
         }
-        val texels = ByteBuffer.allocateDirect(METER_SIZE * METER_SIZE * 4 * Float.SIZE_BYTES)
-            .order(ByteOrder.nativeOrder()).asFloatBuffer()
-        for (index in source.linearRgb.indices step 3) {
-            texels.put(source.linearRgb[index]).put(source.linearRgb[index + 1]).put(source.linearRgb[index + 2]).put(1f)
-        }
-        texels.flip()
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, captureCfaTexture)
-        GLES31.glBindBuffer(GLES31.GL_PIXEL_UNPACK_BUFFER, 0)
-        GLES31.glPixelStorei(GLES31.GL_UNPACK_ALIGNMENT, 4)
-        GLES31.glPixelStorei(GLES31.GL_UNPACK_ROW_LENGTH, 0)
-        GLES31.glPixelStorei(GLES31.GL_UNPACK_SKIP_PIXELS, 0)
-        GLES31.glPixelStorei(GLES31.GL_UNPACK_SKIP_ROWS, 0)
-        GLES31.glTexSubImage2D(
-            GLES31.GL_TEXTURE_2D, 0, 0, 0, METER_SIZE, METER_SIZE, GLES31.GL_RGBA, GLES31.GL_FLOAT, texels,
-        )
-        if (!checkGl("base CFA input upload")) return 0
+
         val meteringMetadata = source.metadata.copy(
             baselineExposure = renderingMetadata.baselineExposure,
             exposureCompensation = renderingMetadata.exposureCompensation,
         )
         PLog.i(TAG, "Capture AE source=base_cfa frame=${source.frameNumber} " +
             "size=${source.width}x${source.height} iso=${meteringMetadata.iso} shutterNs=${meteringMetadata.shutterSpeed} " +
-            "exposureNormalizationScale=${source.exposureNormalizationScale} baselineEv=${meteringMetadata.baselineExposure}")
-        return prepare(
-            captureCfaTexture, METER_SIZE, METER_SIZE, IDENTITY_COLOR_MATRIX, meteringMetadata, maxHdrRatio,
+            "exposureNormalizationScale=${source.exposureNormalizationScale} baselineEv=${meteringMetadata.baselineExposure} " +
+            "mode=${meteringPlan.mode} faceWeight=${meteringPlan.faceBlendWeight}")
+        return prepareInternal(
+            profileTexture = captureCfaTexture,
+            width = METER_SIZE,
+            height = METER_SIZE,
+            profileToLinearSrgb = IDENTITY_COLOR_MATRIX,
+            metadata = meteringMetadata,
+            maxHdrRatio = maxHdrRatio,
+            bounds = null,
+            boxedSourceWidth = METER_SIZE,
+            boxedSourceHeight = METER_SIZE,
             meteringPlan = meteringPlan,
+            flipSourceRows = false,
             meteringExposureNormalizationScale = source.exposureNormalizationScale,
+            usePreCroppedPrimary = usePreCroppedPrimary,
+            preCroppedFaceTexture = preCroppedFaceTexture,
         )
     }
 
@@ -87,10 +98,43 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         bounds: Rect? = null,
         boxedSourceWidth: Int = width,
         boxedSourceHeight: Int = height,
-        @Suppress("UNUSED_PARAMETER")
-        meteringPlan: RawExposureMeteringPlan? = null,
+        meteringPlan: RawExposureMeteringPlan = metadata.exposureMetering.resolve(
+            boxedSourceWidth, boxedSourceHeight, metadata.resolvedPhotonImagingTuning.exposureMetering,
+        ),
         flipSourceRows: Boolean = false,
         meteringExposureNormalizationScale: Float = 1f,
+    ): Int = prepareInternal(
+        profileTexture = profileTexture,
+        width = width,
+        height = height,
+        profileToLinearSrgb = profileToLinearSrgb,
+        metadata = metadata,
+        maxHdrRatio = maxHdrRatio,
+        bounds = bounds,
+        boxedSourceWidth = boxedSourceWidth,
+        boxedSourceHeight = boxedSourceHeight,
+        meteringPlan = meteringPlan,
+        flipSourceRows = flipSourceRows,
+        meteringExposureNormalizationScale = meteringExposureNormalizationScale,
+        usePreCroppedPrimary = false,
+        preCroppedFaceTexture = 0,
+    )
+
+    private fun prepareInternal(
+        profileTexture: Int,
+        width: Int,
+        height: Int,
+        profileToLinearSrgb: FloatArray,
+        metadata: RawMetadata,
+        maxHdrRatio: Float,
+        bounds: Rect?,
+        boxedSourceWidth: Int,
+        boxedSourceHeight: Int,
+        meteringPlan: RawExposureMeteringPlan,
+        flipSourceRows: Boolean,
+        meteringExposureNormalizationScale: Float,
+        usePreCroppedPrimary: Boolean,
+        preCroppedFaceTexture: Int,
     ): Int {
         if (profileTexture == 0 || width <= 0 || height <= 0 ||
             boxedSourceWidth <= 0 || boxedSourceHeight <= 0 ||
@@ -124,41 +168,78 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         // The CFA meter sees the unscaled reference frame. The output gains address the stored RAW.
         val meteringBaselineGain = sourceBaselineGain * meteringExposureNormalizationScale
 
-        GLES31.glMemoryBarrier(
-            GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
-                GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
-        )
-        GLES31.glUseProgram(meterProgram)
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
-        GLES31.glBindSampler(0, 0)
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, profileTexture)
-        GLES31.glUniform1i(meterUniforms[0], 0)
-        GLES31.glUniform4i(meterUniforms[1], left, top, right, bottom)
-        GLES31.glUniformMatrix3fv(
-            meterUniforms[2], 1, false, RawToneMappingGl.transposeMatrix3x3(profileToLinearSrgb), 0,
-        )
-        GLES31.glUniform4i(meterUniforms[3], boxedSourceWidth, boxedSourceHeight, width, height)
-        GLES31.glUniform1f(meterUniforms[4], meteringBaselineGain)
-        GLES31.glUniform1i(meterUniforms[5], if (flipSourceRows) 1 else 0)
-        GLES31.glBindImageTexture(0, meterTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, partialBrightness)
-        GLES31.glDispatchCompute(8, 8, 1)
-        GLES31.glMemoryBarrier(
-            GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
-        )
+        val fullBounds = Rect(left, top, right, bottom)
+        val flipRowSum = if (flipSourceRows) top + bottom - 1 else -1
+        val primaryBounds = if (usePreCroppedPrimary) fullBounds else meteringPlan.meteringPixelBounds(fullBounds)
+        val measureHighlight = meteringPlan.mode == MeteringMode.HIGHLIGHT_PRIORITY
 
-        GLES31.glUseProgram(brightnessProgram)
-        GLES31.glUniform1f(brightnessExposureUniform, exposureCoordinate)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, sceneBrightness)
-        GLES31.glDispatchCompute(1, 1, 1)
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
-        GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, 0)
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
+        dispatchMeter(
+            profileTexture = profileTexture,
+            width = width,
+            height = height,
+            profileToLinearSrgb = profileToLinearSrgb,
+            bounds = primaryBounds,
+            boxedSourceWidth = boxedSourceWidth,
+            boxedSourceHeight = boxedSourceHeight,
+            meteringBaselineGain = meteringBaselineGain,
+            flipRowSum = flipRowSum,
+        )
+        dispatchBrightness(
+            exposureCoordinate = exposureCoordinate,
+            measureHighlight = measureHighlight,
+            targetSceneBuffer = sceneBrightness,
+        )
 
         val heads = model.run(meterTexture, sceneBrightness)
         if (heads == 0) return 0
+
+        // Auxiliary single-head long inference on the primary face region in SYSTEM_DEFAULT mode.
+        var faceLongBuffer = 0
+        var activeFaceWeight = 0f
+        if (meteringPlan.faceBlendWeight > 0f && meteringPlan.primaryFace != null) {
+            if (preCroppedFaceTexture != 0) {
+                dispatchMeter(
+                    profileTexture = preCroppedFaceTexture,
+                    width = METER_SIZE,
+                    height = METER_SIZE,
+                    profileToLinearSrgb = IDENTITY_COLOR_MATRIX,
+                    bounds = FULL_METER_BOUNDS,
+                    boxedSourceWidth = METER_SIZE,
+                    boxedSourceHeight = METER_SIZE,
+                    meteringBaselineGain = meteringBaselineGain,
+                    flipRowSum = -1,
+                )
+                dispatchBrightness(
+                    exposureCoordinate = exposureCoordinate,
+                    measureHighlight = false,
+                    targetSceneBuffer = faceSceneBrightness,
+                )
+                faceLongBuffer = model.runLong(meterTexture, faceSceneBrightness)
+                if (faceLongBuffer != 0) activeFaceWeight = meteringPlan.faceBlendWeight
+            } else if (!usePreCroppedPrimary) {
+                val faceBounds = meteringPlan.facePixelBounds(fullBounds)
+                if (faceBounds != null) {
+                    dispatchMeter(
+                        profileTexture = profileTexture,
+                        width = width,
+                        height = height,
+                        profileToLinearSrgb = profileToLinearSrgb,
+                        bounds = faceBounds,
+                        boxedSourceWidth = boxedSourceWidth,
+                        boxedSourceHeight = boxedSourceHeight,
+                        meteringBaselineGain = meteringBaselineGain,
+                        flipRowSum = flipRowSum,
+                    )
+                    dispatchBrightness(
+                        exposureCoordinate = exposureCoordinate,
+                        measureHighlight = false,
+                        targetSceneBuffer = faceSceneBrightness,
+                    )
+                    faceLongBuffer = model.runLong(meterTexture, faceSceneBrightness)
+                    if (faceLongBuffer != 0) activeFaceWeight = meteringPlan.faceBlendWeight
+                }
+            }
+        }
 
         GLES31.glUseProgram(finalProgram)
         GLES31.glUniform4f(
@@ -169,17 +250,112 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             compensationUniform, metadata.exposureCompensation,
             RawSceneExposureMath.normalizeConfiguredMaxHdrRatio(maxHdrRatio),
         )
+        GLES31.glUniform2f(
+            modeAndFaceWeightUniform,
+            if (measureHighlight) 1f else 0f,
+            activeFaceWeight,
+        )
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, heads)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, sceneBrightness)
+        // Always bind a valid buffer to every declared SSBO slot across drivers.
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, if (faceLongBuffer != 0) faceLongBuffer else heads)
         GLES31.glBindImageTexture(0, exposureTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         GLES31.glDispatchCompute(1, 1, 1)
         GLES31.glMemoryBarrier(
             GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
                 GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
         )
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
+        for (binding in 0..2) GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, 0)
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         return if (checkGl("exposure dispatch")) exposureTexture else 0
+    }
+
+    private fun uploadCfa64(existingTexture: Int, rgb: FloatArray, label: String): Int {
+        GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+        var textureId = existingTexture
+        if (textureId == 0) {
+            val texture = IntArray(1)
+            GLES31.glGenTextures(1, texture, 0)
+            textureId = texture[0]
+            if (textureId == 0) return 0
+            allocateTexture(textureId, METER_SIZE)
+        }
+        val texels = ByteBuffer.allocateDirect(METER_SIZE * METER_SIZE * 4 * Float.SIZE_BYTES)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+        for (index in rgb.indices step 3) {
+            texels.put(rgb[index]).put(rgb[index + 1]).put(rgb[index + 2]).put(1f)
+        }
+        texels.flip()
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, textureId)
+        GLES31.glBindBuffer(GLES31.GL_PIXEL_UNPACK_BUFFER, 0)
+        GLES31.glPixelStorei(GLES31.GL_UNPACK_ALIGNMENT, 4)
+        GLES31.glPixelStorei(GLES31.GL_UNPACK_ROW_LENGTH, 0)
+        GLES31.glPixelStorei(GLES31.GL_UNPACK_SKIP_PIXELS, 0)
+        GLES31.glPixelStorei(GLES31.GL_UNPACK_SKIP_ROWS, 0)
+        GLES31.glTexSubImage2D(
+            GLES31.GL_TEXTURE_2D, 0, 0, 0, METER_SIZE, METER_SIZE, GLES31.GL_RGBA, GLES31.GL_FLOAT, texels,
+        )
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
+        return if (checkGl(label)) textureId else 0
+    }
+
+    private fun dispatchMeter(
+        profileTexture: Int,
+        width: Int,
+        height: Int,
+        profileToLinearSrgb: FloatArray,
+        bounds: Rect,
+        boxedSourceWidth: Int,
+        boxedSourceHeight: Int,
+        meteringBaselineGain: Float,
+        flipRowSum: Int,
+    ) {
+        GLES31.glMemoryBarrier(
+            GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
+                GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
+        )
+        GLES31.glUseProgram(meterProgram)
+        GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+        GLES31.glBindSampler(0, 0)
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, profileTexture)
+        GLES31.glUniform1i(meterUniforms[0], 0)
+        GLES31.glUniform4i(meterUniforms[1], bounds.left, bounds.top, bounds.right, bounds.bottom)
+        GLES31.glUniformMatrix3fv(
+            meterUniforms[2], 1, false, RawToneMappingGl.transposeMatrix3x3(profileToLinearSrgb), 0,
+        )
+        GLES31.glUniform4i(meterUniforms[3], boxedSourceWidth, boxedSourceHeight, width, height)
+        GLES31.glUniform1f(meterUniforms[4], meteringBaselineGain)
+        GLES31.glUniform1i(meterUniforms[5], flipRowSum)
+        GLES31.glBindImageTexture(0, meterTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, partialBrightness)
+        GLES31.glDispatchCompute(8, 8, 1)
+        GLES31.glMemoryBarrier(
+            GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
+        )
+        GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
+    }
+
+    private fun dispatchBrightness(
+        exposureCoordinate: Float,
+        measureHighlight: Boolean,
+        targetSceneBuffer: Int,
+    ) {
+        GLES31.glUseProgram(brightnessProgram)
+        GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+        GLES31.glBindSampler(0, 0)
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, meterTexture)
+        GLES31.glUniform1i(brightnessMeterUniform, 0)
+        GLES31.glUniform1f(brightnessExposureUniform, exposureCoordinate)
+        GLES31.glUniform1i(brightnessMeasureHighlightUniform, if (measureHighlight) 1 else 0)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, partialBrightness)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, targetSceneBuffer)
+        GLES31.glDispatchCompute(1, 1, 1)
+        GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, 0)
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
     }
 
     private fun initialize(): Boolean {
@@ -209,14 +385,17 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         finalProgram = RawGlesProgram.compileCompute(finalShader(model.headCount), "Fast Moments exposure finalizer")
         if (meterProgram != 0 && brightnessProgram != 0 && finalProgram != 0) {
             meterUniforms = arrayOf(
-                "uProfile", "uBounds", "uProfileToSrgb", "uBoxGeometry", "uMeteringBaselineGain", "uFlipSourceRows",
+                "uProfile", "uBounds", "uProfileToSrgb", "uBoxGeometry", "uMeteringBaselineGain", "uFlipRowSum",
             ).map {
                 GLES31.glGetUniformLocation(meterProgram, it)
             }.toIntArray()
+            brightnessMeterUniform = GLES31.glGetUniformLocation(brightnessProgram, "uMeter")
             brightnessExposureUniform = GLES31.glGetUniformLocation(brightnessProgram, "uNormalizedExposure")
+            brightnessMeasureHighlightUniform = GLES31.glGetUniformLocation(brightnessProgram, "uMeasureHighlight")
             finalExposureUniform = GLES31.glGetUniformLocation(finalProgram, "uExposure")
             finalSourceBaselineGainUniform = GLES31.glGetUniformLocation(finalProgram, "uSourceBaselineGain")
             compensationUniform = GLES31.glGetUniformLocation(finalProgram, "uCompensationAndRatio")
+            modeAndFaceWeightUniform = GLES31.glGetUniformLocation(finalProgram, "uModeAndFaceWeight")
             val textures = IntArray(2)
             GLES31.glGenTextures(textures.size, textures, 0)
             meterTexture = textures[0]
@@ -225,12 +404,14 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             allocateTexture(meterTexture, METER_SIZE)
             allocateTexture(exposureTexture, 1)
             GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
-            val buffers = IntArray(2)
+            val buffers = IntArray(3)
             GLES31.glGenBuffers(buffers.size, buffers, 0)
             partialBrightness = buffers[0]
             sceneBrightness = buffers[1]
+            faceSceneBrightness = buffers[2]
             allocateBuffer(partialBrightness, 64 * Float.SIZE_BYTES)
-            allocateBuffer(sceneBrightness, Float.SIZE_BYTES)
+            allocateBuffer(sceneBrightness, 2 * Float.SIZE_BYTES)
+            allocateBuffer(faceSceneBrightness, 2 * Float.SIZE_BYTES)
             GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
             if (textures.all { it != 0 } && buffers.all { it != 0 } && checkGl("resource allocation")) return true
         }
@@ -268,8 +449,10 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         meterTexture = 0
         exposureTexture = 0
         captureCfaTexture = 0
+        captureFaceCfaTexture = 0
         partialBrightness = 0
         sceneBrightness = 0
+        faceSceneBrightness = 0
         model.reset()
     }
 
@@ -277,8 +460,8 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         for (program in intArrayOf(meterProgram, brightnessProgram, finalProgram)) {
             if (program != 0) GLES31.glDeleteProgram(program)
         }
-        GLES31.glDeleteTextures(3, intArrayOf(meterTexture, exposureTexture, captureCfaTexture), 0)
-        GLES31.glDeleteBuffers(2, intArrayOf(partialBrightness, sceneBrightness), 0)
+        GLES31.glDeleteTextures(4, intArrayOf(meterTexture, exposureTexture, captureCfaTexture, captureFaceCfaTexture), 0)
+        GLES31.glDeleteBuffers(3, intArrayOf(partialBrightness, sceneBrightness, faceSceneBrightness), 0)
         model.release()
         reset()
     }
@@ -286,6 +469,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
     private companion object {
         const val TAG = "RawHdrNetExposureGl"
         const val METER_SIZE = RawCaptureCfaMeter.SIDE
+        val FULL_METER_BOUNDS = Rect(0, 0, METER_SIZE, METER_SIZE)
         val IDENTITY_COLOR_MATRIX = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
 
         val METER_SHADER = """
@@ -298,7 +482,7 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             uniform mat3 uProfileToSrgb;
             uniform ivec4 uBoxGeometry;
             uniform float uMeteringBaselineGain;
-            uniform bool uFlipSourceRows;
+            uniform int uFlipRowSum;
             layout(rgba32f, binding=0) writeonly uniform highp image2D uMeter;
             layout(std430, binding=0) writeonly buffer BrightnessTiles { float brightnessTiles[64]; };
             shared float sums[64];
@@ -317,9 +501,9 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 vec3 sum = vec3(0.0);
                 int count = 0;
                 for (int y = first.y; y < last.y; ++y) {
-                    int sourceY = uFlipSourceRows ? uBounds.y + (uBounds.w - 1 - y) : y;
-                    int rows = weighted ? (y + 1) * originalSize.y / reducedSize.y -
-                        y * originalSize.y / reducedSize.y : 1;
+                    int sourceY = uFlipRowSum >= 0 ? uFlipRowSum - y : y;
+                    int rows = weighted ? (sourceY + 1) * originalSize.y / reducedSize.y -
+                        sourceY * originalSize.y / reducedSize.y : 1;
                     for (int x = first.x; x < last.x; ++x) {
                         int columns = weighted ? (x + 1) * originalSize.x / reducedSize.x -
                             x * originalSize.x / reducedSize.x : 1;
@@ -328,9 +512,13 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                         count += area;
                     }
                 }
-                vec3 rgb = clamp((uProfileToSrgb * (sum / float(count))) * uMeteringBaselineGain, 0.0, 1.0);
-                rgb = floor(rgb * 32767.0 + 0.5) / 32768.0;
-                imageStore(uMeter, cell, vec4(rgb, 1.0));
+                vec3 calibrated = (uProfileToSrgb * (sum / float(count))) * uMeteringBaselineGain;
+                bool valid = !any(isnan(calibrated)) && !any(isinf(calibrated));
+                vec3 linear = valid ? max(calibrated, 0.0) : vec3(0.0);
+                float peak = max(linear.r, max(linear.g, linear.b));
+                vec3 rgb = floor(min(linear, 1.0) * 32767.0 + 0.5) / 32768.0;
+                // Fast Moments samples RGB only. Alpha retains overrange peak for highlight-priority metering.
+                imageStore(uMeter, cell, vec4(rgb, valid ? peak : -1.0));
                 int lane = int(gl_LocalInvocationIndex);
                 sums[lane] = log(max(max(rgb.r, rgb.g), rgb.b) + 10.0 / 32768.0);
                 barrier();
@@ -347,10 +535,23 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             precision highp float;
             precision highp int;
             layout(local_size_x=64) in;
+            uniform highp sampler2D uMeter;
             uniform float uNormalizedExposure;
+            uniform int uMeasureHighlight;
             layout(std430, binding=0) readonly buffer BrightnessTiles { float brightnessTiles[64]; };
-            layout(std430, binding=1) writeonly buffer Scene { float logSceneBrightness; };
+            layout(std430, binding=1) writeonly buffer Scene {
+                float logSceneBrightness;
+                float highlightPeak;
+            };
             shared float sums[64];
+            shared uint bins[256];
+            shared int selectedBin;
+            shared vec2 peakSums[64];
+
+            int peakBin(float peak) {
+                // Monotonic companding keeps resolution near white and includes overrange values.
+                return min(int((1.0 - 1.0 / (1.0 + peak)) * 256.0), 255);
+            }
 
             void main() {
                 int lane = int(gl_LocalInvocationIndex);
@@ -364,6 +565,49 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                     float signal = max(exp(sums[0] / 4096.0) - 10.0 / 32768.0, 0.0);
                     logSceneBrightness = log(signal / uNormalizedExposure + 1e-4);
                 }
+                if (uMeasureHighlight == 0) {
+                    if (lane == 0) highlightPeak = -1.0;
+                    return;
+                }
+                for (int bin = lane; bin < 256; bin += 64) bins[bin] = 0u;
+                barrier();
+                for (int row = 0; row < 64; ++row) {
+                    float peak = texelFetch(uMeter, ivec2(lane, row), 0).a;
+                    if (peak >= 0.0) atomicAdd(bins[peakBin(peak)], 1u);
+                }
+                barrier();
+                if (lane == 0) {
+                    uint total = 0u;
+                    for (int bin = 0; bin < 256; ++bin) total += bins[bin];
+                    // P99 ignores tiny specular pinpoints while catching real highlight areas.
+                    uint remaining = max(1u, (total + 99u) / 100u);
+                    selectedBin = -1;
+                    for (int bin = 255; bin >= 0; --bin) {
+                        if (bins[bin] >= remaining) {
+                            selectedBin = bin;
+                            break;
+                        }
+                        remaining -= bins[bin];
+                    }
+                }
+                barrier();
+                vec2 peakAndCount = vec2(0.0);
+                for (int row = 0; row < 64; ++row) {
+                    float peak = texelFetch(uMeter, ivec2(lane, row), 0).a;
+                    if (peak >= 0.0 && peakBin(peak) == selectedBin) {
+                        peakAndCount += vec2(peak, 1.0);
+                    }
+                }
+                peakSums[lane] = peakAndCount;
+                barrier();
+                for (int step = 32; step > 0; step /= 2) {
+                    if (lane < step) peakSums[lane] += peakSums[lane + step];
+                    barrier();
+                }
+                if (lane == 0) {
+                    vec2 peaks = peakSums[0];
+                    highlightPeak = peaks.y > 0.0 ? peaks.x / peaks.y : -1.0;
+                }
             }
         """.trimIndent().trimStart()
 
@@ -374,10 +618,16 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
             precision highp int;
             layout(local_size_x=1) in;
             layout(std430, binding=0) readonly buffer HeadResults { float headLogit[HEAD_COUNT]; };
+            layout(std430, binding=1) readonly buffer SceneExposure {
+                float logSceneBrightness;
+                float highlightPeak;
+            };
+            layout(std430, binding=2) readonly buffer FaceLongHead { float faceLongLogit; };
             layout(rgba32f, binding=0) writeonly uniform highp image2D uResult;
             uniform vec4 uExposure;
             uniform vec2 uCompensationAndRatio;
             uniform float uSourceBaselineGain;
+            uniform vec2 uModeAndFaceWeight;
 
             void main() {
                 float current = uExposure.x;
@@ -394,8 +644,16 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 float maximum = uExposure.z;
                 float compensation = exp2(uCompensationAndRatio.x);
                 float maxRatio = uCompensationAndRatio.y;
+                float effectiveLongIdeal = ideal.y;
+                float faceWeight = uModeAndFaceWeight.y;
+                if (faceWeight > 0.0 && ideal.y > 0.0) {
+                    float faceIdealLong = (exp(faceLongLogit) - 1e-6) * current;
+                    if (faceIdealLong > 0.0) {
+                        effectiveLongIdeal = ideal.y * pow(faceIdealLong / ideal.y, faceWeight);
+                    }
+                }
                 float shortTet = clamp(idealShort * compensation, minimum, maximum);
-                float longTet = clamp(ideal.y * compensation, minimum, maximum);
+                float longTet = clamp(effectiveLongIdeal * compensation, minimum, maximum);
                 float reduction = sqrt(max(longTet / (shortTet * maxRatio), 1.0));
                 shortTet *= reduction;
                 longTet /= reduction;
@@ -403,11 +661,27 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
                 float shortLimit = longTet;
                 float portraitGain = 0.0;
             #if HEAD_COUNT == 3
-                float portraitTet = clamp(ideal.z * (longTet / ideal.y), minimum, maximum);
+                float portraitTet = clamp(ideal.z * (longTet / max(ideal.y, 1e-6)), minimum, maximum);
                 shortLimit = min(longTet, portraitTet);
                 portraitGain = portraitTet / current;
             #endif
                 shortTet = min(min(shortTet, preserved), shortLimit);
+                // Highlight-priority metering only caps highlight clipping without replacing ML exposure.
+                if (uModeAndFaceWeight.x > 0.5 && highlightPeak > 0.0) {
+                    const float highlightHeadroom = 0.90;
+                    const float highlightLongAllowance = 2.0;
+                    float highlightCapTet = clamp(
+                        current * (highlightHeadroom / max(highlightPeak, 1e-6)) * compensation,
+                        minimum,
+                        maximum
+                    );
+                    shortTet = min(shortTet, highlightCapTet);
+                    longTet = min(longTet, min(shortTet * maxRatio, highlightCapTet * highlightLongAllowance));
+                    shortTet = min(shortTet, longTet);
+            #if HEAD_COUNT == 3
+                    portraitGain = clamp(ideal.z * (longTet / max(ideal.y, 1e-6)), minimum, maximum) / current;
+            #endif
+                }
                 // Keep sensor TET constraints in metering space and convert the solution back to RAW.
                 imageStore(uResult, ivec2(0), vec4(shortTet / current * uSourceBaselineGain,
                     longTet / shortTet, longTet / current * uSourceBaselineGain,

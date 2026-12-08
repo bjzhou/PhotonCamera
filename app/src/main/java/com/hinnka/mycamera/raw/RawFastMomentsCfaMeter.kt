@@ -12,10 +12,21 @@ class RawCaptureCfaMeter internal constructor(
     val height: Int,
     val frameNumber: Long?,
     internal val exposureNormalizationScale: Float = 1f,
+    internal val faceLinearRgb: FloatArray? = null,
+    internal val preCroppedPlan: RawExposureMeteringPlan? = null,
 ) {
     internal fun withExposureNormalizationScale(scale: Float): RawCaptureCfaMeter =
         if (scale == exposureNormalizationScale) this
-        else RawCaptureCfaMeter(linearRgb, metadata, width, height, frameNumber, scale)
+        else RawCaptureCfaMeter(
+            linearRgb = linearRgb,
+            metadata = metadata,
+            width = width,
+            height = height,
+            frameNumber = frameNumber,
+            exposureNormalizationScale = scale,
+            faceLinearRgb = faceLinearRgb,
+            preCroppedPlan = preCroppedPlan,
+        )
 
     companion object {
         const val SIDE = 64
@@ -77,32 +88,124 @@ internal object RawFastMomentsCfaMeter {
             ?: return null
         if (cameraToSrgb.size != 9 || cameraToSrgb.any { !it.isFinite() }) return null
 
-        val side = RawCaptureCfaMeter.SIDE
         val repeat = RawCfaCorrection.expandedBayerBlockSize(metadata.cfaPattern) * 2
         if (cropWidth < repeat || cropHeight < repeat) return null
         val colorAt = RawCfaCorrection.cfaPatternBytes(metadata.cfaPattern)
-        val group = if (cropWidth >= side * VECTOR_MIN_COLUMNS_PER_TILE && cropWidth % COLUMN_GROUP == 0) {
+        val shading = LensShading(metadata)
+        val offset = samples.position()
+
+        val plan = metadata.exposureMetering.resolve(
+            cropWidth, cropHeight, metadata.resolvedPhotonImagingTuning.exposureMetering,
+        )
+        val primaryBounds = ensureMinimumPeriod(plan.meteringPixelBounds(sourceBounds), sourceBounds, repeat)
+        val primaryRgb = binRegion(
+            samples = samples,
+            offset = offset,
+            rowStride = rowStride,
+            columnStride = columnStride,
+            targetBounds = primaryBounds,
+            fullBounds = sourceBounds,
+            cfaOriginX = cfaOriginX,
+            cfaOriginY = cfaOriginY,
+            repeat = repeat,
+            colorAt = colorAt,
+            pedestal = pedestal,
+            sensorRange = sensorRange,
+            whiteBalance = whiteBalance,
+            cameraToSrgb = cameraToSrgb,
+            shading = shading,
+        )
+        val faceRgb = plan.facePixelBounds(sourceBounds)?.let { faceBounds ->
+            val safeFaceBounds = ensureMinimumPeriod(faceBounds, sourceBounds, repeat)
+            binRegion(
+                samples = samples,
+                offset = offset,
+                rowStride = rowStride,
+                columnStride = columnStride,
+                targetBounds = safeFaceBounds,
+                fullBounds = sourceBounds,
+                cfaOriginX = cfaOriginX,
+                cfaOriginY = cfaOriginY,
+                repeat = repeat,
+                colorAt = colorAt,
+                pedestal = pedestal,
+                sensorRange = sensorRange,
+                whiteBalance = whiteBalance,
+                cameraToSrgb = cameraToSrgb,
+                shading = shading,
+            )
+        }
+        return RawCaptureCfaMeter(
+            linearRgb = primaryRgb,
+            metadata = metadata,
+            width = cropWidth,
+            height = cropHeight,
+            frameNumber = frameNumber,
+            faceLinearRgb = faceRgb,
+            preCroppedPlan = plan,
+        )
+    }
+
+    private fun ensureMinimumPeriod(bounds: Rect, container: Rect, period: Int): Rect {
+        var left = bounds.left
+        var right = bounds.right
+        if (right - left < period) {
+            left = ((left + right - period) / 2).coerceIn(container.left, container.right - period)
+            right = left + period
+        }
+        var top = bounds.top
+        var bottom = bounds.bottom
+        if (bottom - top < period) {
+            top = ((top + bottom - period) / 2).coerceIn(container.top, container.bottom - period)
+            bottom = top + period
+        }
+        return Rect(left, top, right, bottom)
+    }
+
+    private fun binRegion(
+        samples: ShortBuffer,
+        offset: Int,
+        rowStride: Int,
+        columnStride: Int,
+        targetBounds: Rect,
+        fullBounds: Rect,
+        cfaOriginX: Int,
+        cfaOriginY: Int,
+        repeat: Int,
+        colorAt: ByteArray,
+        pedestal: FloatArray,
+        sensorRange: Float,
+        whiteBalance: FloatArray,
+        cameraToSrgb: FloatArray,
+        shading: LensShading,
+    ): FloatArray {
+        val side = RawCaptureCfaMeter.SIDE
+        val regionWidth = targetBounds.width()
+        val regionHeight = targetBounds.height()
+        val fullWidth = fullBounds.width().toFloat()
+        val fullHeight = fullBounds.height().toFloat()
+        val group = if (regionWidth >= side * VECTOR_MIN_COLUMNS_PER_TILE && regionWidth % COLUMN_GROUP == 0) {
             COLUMN_GROUP
         } else {
             1
         }
         val xEdges = IntArray(side + 1) { cell ->
             val cells = side * group
-            sourceBounds.left + ((cell.toLong() * cropWidth + cells - 1) / cells).toInt() * group
+            targetBounds.left + ((cell.toLong() * regionWidth + cells - 1) / cells).toInt() * group
         }
         val yEdges = IntArray(side + 1) { cell ->
-            sourceBounds.top + (cell.toLong() * cropHeight / side).toInt()
+            targetBounds.top + (cell.toLong() * regionHeight / side).toInt()
         }
         val xBins = completeCfaBins(xEdges, repeat)
         val yBins = completeCfaBins(yEdges, repeat)
-        val shading = LensShading(metadata)
         val rgb = FloatArray(side * side * 3)
         val sums = LongArray(3)
         val counts = IntArray(3)
         val calibrated = FloatArray(3)
-        val offset = samples.position()
 
         for (cellY in 0 until side) {
+            val cellCenterY = (yEdges[cellY] + yEdges[cellY + 1]) * 0.5f
+            val v = ((cellCenterY - fullBounds.top) / fullHeight).coerceIn(0f, 1f)
             for (cellX in 0 until side) {
                 sums.fill(0)
                 counts.fill(0)
@@ -115,8 +218,8 @@ internal object RawFastMomentsCfaMeter {
                         counts[channel]++
                     }
                 }
-                val u = (cellX + 0.5f) / side
-                val v = (cellY + 0.5f) / side
+                val cellCenterX = (xEdges[cellX] + xEdges[cellX + 1]) * 0.5f
+                val u = ((cellCenterX - fullBounds.left) / fullWidth).coerceIn(0f, 1f)
                 for (channel in 0..2) {
                     val mean = sums[channel].toFloat() / counts[channel]
                     val signal = (mean - pedestal[channel]).coerceAtLeast(0f) / sensorRange
@@ -133,7 +236,7 @@ internal object RawFastMomentsCfaMeter {
                 }
             }
         }
-        return RawCaptureCfaMeter(rgb, metadata, cropWidth, cropHeight, frameNumber)
+        return rgb
     }
 
     // A very tight crop can place fewer than one CFA period in a nominal bin. Keep the
