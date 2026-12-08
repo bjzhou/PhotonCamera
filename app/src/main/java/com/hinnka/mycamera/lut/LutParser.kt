@@ -97,7 +97,8 @@ object LutParser {
                 title = title,
                 configDataType = if (dataType == 1) LutConfig.CONFIG_DATA_TYPE_UINT16 else LutConfig.CONFIG_DATA_TYPE_UINT8,
                 curve = curve,
-                colorSpace = colorSpace
+                colorSpace = colorSpace,
+                authoredCube = LutAuthoredCubeStorage.read(buffer, hasRecipe = version >= 4),
             )
         } else {
             // 未来可以支持 Float32

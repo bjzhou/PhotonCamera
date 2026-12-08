@@ -5,6 +5,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
 import android.util.Base64
+import com.hinnka.mycamera.hdr.RawHdrSidecarEncoding
 import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
 import com.hinnka.mycamera.raw.RawCaptureExposureCompensationMetadata
 import com.hinnka.mycamera.raw.RawDigitalZoomResampling
@@ -31,7 +32,10 @@ internal object RawHdrSidecarStore {
     private const val ORIGINAL_NOISE_PROFILE = "rawJpegNoiseProfile"
     private const val ORIGINAL_MGC_SHARPEN_ATTENUATION = "rawJpegMgcSharpenAttenuation"
     private const val MAGIC = 0x50485244 // PHRD
-    private const val VERSION = 1
+    private const val LUMINANCE_VERSION = 1
+    private const val INDEPENDENT_RGB_VERSION = 2
+    private const val RECOVERED_INDEPENDENT_RGB_VERSION = 3
+    private const val RGB_VERSION = 4
     private const val FINGERPRINT_BYTES = 32
     private const val HEADER_BYTES = 8L + 5 * 8 + 4 * 4 + FINGERPRINT_BYTES
     private const val BUFFER_BYTES = 64 * 1024
@@ -86,7 +90,7 @@ internal object RawHdrSidecarStore {
         val original = originalFile.stamp() ?: return false
         if (expectedOriginalGeneration != null && original.generationKey() != expectedOriginalGeneration) return false
         val size = Geometry(pixels.width, pixels.height, pixels.sdrWidth, pixels.sdrHeight)
-        if (size.payloadBytes() != pixels.bytes.size) return false
+        if (size.payloadBytes(pixels.encoding) != pixels.bytes.size) return false
         val sidecar = sidecarFile(originalFile)
         var tempFile: File? = null
         return try {
@@ -94,7 +98,10 @@ internal object RawHdrSidecarStore {
             tempFile = temp
             DataOutputStream(temp.outputStream().buffered(BUFFER_BYTES)).use { output ->
                 output.writeInt(MAGIC)
-                output.writeInt(VERSION)
+                output.writeInt(when (pixels.encoding) {
+                    RawHdrSidecarEncoding.LUMINANCE_F16 -> LUMINANCE_VERSION
+                    RawHdrSidecarEncoding.RGB_F16 -> RGB_VERSION
+                })
                 original.write(output)
                 size.write(output)
                 output.write(sourceFingerprint(metadata))
@@ -120,8 +127,9 @@ internal object RawHdrSidecarStore {
         }
     }
 
-    fun read(originalFile: File, metadata: MediaMetadata): RawHdrSidecarPixels? =
+    fun read(originalFile: File, metadata: MediaMetadata, requireCurrentRgb: Boolean = false): RawHdrSidecarPixels? =
         withMatchingSidecar(originalFile, metadata, logReadFailure = true) { header, input ->
+            if (requireCurrentRgb && header.version != RGB_VERSION) return@withMatchingSidecar null
             val bytes = ByteArray(header.payloadBytes)
             GZIPInputStream(input, BUFFER_BYTES).use { compressed ->
                 DataInputStream(compressed).readFully(bytes)
@@ -133,11 +141,16 @@ internal object RawHdrSidecarStore {
                 sdrWidth = header.geometry.sdrWidth,
                 sdrHeight = header.geometry.sdrHeight,
                 bytes = bytes,
+                encoding = header.encoding,
+                requiresExposureMatch = header.version == INDEPENDENT_RGB_VERSION ||
+                    header.version == RECOVERED_INDEPENDENT_RGB_VERSION,
             )
         }
 
-    fun hasMatchingSidecar(originalFile: File, metadata: MediaMetadata): Boolean =
-        withMatchingSidecar(originalFile, metadata) { _, _ -> true } == true
+    fun hasMatchingSidecar(originalFile: File, metadata: MediaMetadata, requireCurrentRgb: Boolean = false): Boolean =
+        withMatchingSidecar(originalFile, metadata) { header, _ ->
+            !requireCurrentRgb || header.version == RGB_VERSION
+        } == true
 
     private inline fun <T> withMatchingSidecar(
         originalFile: File,
@@ -176,16 +189,22 @@ internal object RawHdrSidecarStore {
         fileSize: Long,
     ): Header? {
         val compressedSize = fileSize - HEADER_BYTES
-        if (compressedSize < 18 || input.readInt() != MAGIC || input.readInt() != VERSION) return null
+        if (compressedSize < 18 || input.readInt() != MAGIC) return null
+        val version = input.readInt()
+        val encoding = when (version) {
+            LUMINANCE_VERSION -> RawHdrSidecarEncoding.LUMINANCE_F16
+            INDEPENDENT_RGB_VERSION, RECOVERED_INDEPENDENT_RGB_VERSION, RGB_VERSION -> RawHdrSidecarEncoding.RGB_F16
+            else -> return null
+        }
         val storedOriginal = FileStamp(input.readLong(), input.readLong(), input.readLong(), input.readLong(), input.readLong())
         if (storedOriginal != original) return null
         val geometry = Geometry(input.readInt(), input.readInt(), input.readInt(), input.readInt())
-        val payloadBytes = geometry.payloadBytes() ?: return null
+        val payloadBytes = geometry.payloadBytes(encoding) ?: return null
         if (compressedSize > payloadBytes + MAX_GZIP_OVERHEAD) return null
         val fingerprint = ByteArray(FINGERPRINT_BYTES)
         input.readFully(fingerprint)
         if (!fingerprint.contentEquals(sourceFingerprint(metadata))) return null
-        return Header(geometry, payloadBytes)
+        return Header(geometry, payloadBytes, encoding, version)
     }
 
     private fun sidecarFile(originalFile: File): File = File(originalFile.parentFile, FILE_NAME)
@@ -222,11 +241,12 @@ internal object RawHdrSidecarStore {
     }
 
     private data class Geometry(val width: Int, val height: Int, val sdrWidth: Int, val sdrHeight: Int) {
-        fun payloadBytes(): Int? {
+        fun payloadBytes(encoding: RawHdrSidecarEncoding): Int? {
             if (sdrWidth <= 0 || sdrHeight <= 0 ||
                 width != ceilHalf(sdrWidth) || height != ceilHalf(sdrHeight)
             ) return null
-            return (ceilHalf(width).toLong() * height * 4)
+            if (width.toLong() * height > MAX_PAYLOAD_BYTES / 2) return null
+            return (encoding.packedWidth(width).toLong() * height * 4)
                 .takeIf { it in 1..MAX_PAYLOAD_BYTES }
                 ?.toInt()
         }
@@ -241,7 +261,12 @@ internal object RawHdrSidecarStore {
         private fun ceilHalf(value: Int): Int = value / 2 + value % 2
     }
 
-    private data class Header(val geometry: Geometry, val payloadBytes: Int)
+    private data class Header(
+        val geometry: Geometry,
+        val payloadBytes: Int,
+        val encoding: RawHdrSidecarEncoding,
+        val version: Int,
+    )
 
     private fun sourceFingerprint(metadata: MediaMetadata): ByteArray = with(metadata) {
         val physicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(customProperties)

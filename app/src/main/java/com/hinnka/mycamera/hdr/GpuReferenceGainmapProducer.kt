@@ -19,6 +19,7 @@ import com.hinnka.mycamera.utils.PLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
 class GpuReferenceGainmapProducer : GainmapProducer {
@@ -33,6 +34,11 @@ class GpuReferenceGainmapProducer : GainmapProducer {
     private var rawLumaResidualProgram = 0
     private var sidecarResidualProgram = 0
     private var packGainmapProgram = 0
+    private var colorFitProgram = 0
+    private var colorResidualProgram = 0
+    private var colorRangeProgram = 0
+    private var colorRangeReadbackProgram = 0
+    private var colorEncodeProgram = 0
     private var isInitialized = false
 
     override suspend fun build(source: GainmapSourceSet, strength: Float): GainmapResult? {
@@ -45,28 +51,46 @@ class GpuReferenceGainmapProducer : GainmapProducer {
             return null
         }
         val expectedColorSpace = ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB)
-        val lut = source.lutLuminanceGainMap ?: return null
+        val colorReference = source.hdrColorReference
         val width = downsampleDimension(sdrBase.width, RAW_CONFIG.downsample)
         val height = downsampleDimension(sdrBase.height, RAW_CONFIG.downsample)
-        if (lut.encoding != LuminanceGainMapEncoding.LINEAR_RATIO ||
-            lut.bitmap.isRecycled ||
-            lut.bitmap.config != Bitmap.Config.RGBA_F16 ||
-            lut.bitmap.colorSpace?.id != expectedColorSpace.id ||
-            lut.bitmap.width != width || lut.bitmap.height != height
-        ) {
-            PLog.e(TAG, "Rejecting misaligned or incompatible RAW LUT luminance gainmap input")
-            return null
+        if (colorReference != null) {
+            val hdr = colorReference.bitmap
+            if (colorReference.encoding != HdrBufferEncoding.LINEAR_SRGB || hdr.isRecycled ||
+                hdr.config != Bitmap.Config.RGBA_F16 || hdr.colorSpace?.id != expectedColorSpace.id ||
+                !RawColorGainmap.hasAlignedGeometry(sdrBase.width, sdrBase.height, hdr.width, hdr.height)
+            ) {
+                PLog.e(TAG, "Rejecting misaligned or incompatible RAW HDR color reference")
+                return null
+            }
+        } else {
+            val lut = source.lutLuminanceGainMap ?: return null
+            if (lut.encoding != LuminanceGainMapEncoding.LINEAR_RATIO || lut.bitmap.isRecycled ||
+                lut.bitmap.config != Bitmap.Config.RGBA_F16 || lut.bitmap.colorSpace?.id != expectedColorSpace.id ||
+                lut.bitmap.width != width || lut.bitmap.height != height
+            ) {
+                PLog.e(TAG, "Rejecting misaligned or incompatible RAW LUT luminance gainmap input")
+                return null
+            }
         }
         val liveSidecar = source.rawHdrSidecarTexture
         val storedSidecar = source.rawHdrSidecarPixels
         val start = System.nanoTime()
         val reference = when {
+            colorReference != null -> "hdr_color"
             liveSidecar != null -> "hdr_luma_texture"
             storedSidecar != null -> "hdr_luma_pixels"
             else -> "full_reference"
         }
         val result = try {
             when {
+                colorReference != null -> withContext(dispatcher) {
+                    if (!ensureInitialized() || !ensureColorPrograms()) return@withContext null
+                    withBorrowedGlState {
+                        GLES30.glDisable(GLES30.GL_DITHER)
+                        renderColorGainmap(source, colorReference, width, height, strength)
+                    }
+                }
                 liveSidecar != null -> {
                     checkSidecarSize(liveSidecar.width, liveSidecar.height, liveSidecar.sdrWidth, liveSidecar.sdrHeight)
                     liveSidecar.withTexture { texture ->
@@ -149,6 +173,172 @@ class GpuReferenceGainmapProducer : GainmapProducer {
             width == downsampleDimension(sdrWidth, RAW_CONFIG.downsample) &&
             height == downsampleDimension(sdrHeight, RAW_CONFIG.downsample)
         ) { "RAW HDR sidecar size does not match its SDR base" }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun renderColorGainmap(
+        source: GainmapSourceSet,
+        hdr: HdrBuffer,
+        width: Int,
+        height: Int,
+        strength: Float,
+    ): GainmapResult? {
+        val (residual, exposure) = withBitmapTexture(source.sdrBase) { sdrTexture ->
+            withBitmapTexture(hdr.bitmap) hdrUpload@{ hdrTexture ->
+                // The SDR-derived HDR rendition already shares the SDR exposure anchor.
+                val alignedExposure = if (hdr.requiresExposureMatch) {
+                    val fitSize = RawColorGainmap.FIT_SIZE
+                    val fit = createRenderTarget(minOf(width, fitSize), minOf(height, fitSize))
+                    try {
+                        drawColorPair(fit, colorFitProgram, sdrTexture, hdrTexture, width, height)
+                        readColorPixels(fit) { RawColorGainmap.fitExposure(it, fit.width * fit.height) }
+                            ?: return@hdrUpload null
+                    } finally {
+                        fit.release()
+                    }
+                } else {
+                    1f
+                }
+                val colorResidual = createRenderTarget(width, height, GLES30.GL_RGBA16F)
+                try {
+                    drawColorPair(colorResidual, colorResidualProgram, sdrTexture, hdrTexture, width, height) {
+                        GLES30.glUniform1f(
+                            GLES30.glGetUniformLocation(colorResidualProgram, "uExposure"), alignedExposure,
+                        )
+                        GLES30.glUniform1f(
+                            GLES30.glGetUniformLocation(colorResidualProgram, "uStrength"),
+                            HdrGainmapStrength.coerce(strength),
+                        )
+                    }
+                    colorResidual to alignedExposure
+                } catch (failure: Throwable) {
+                    colorResidual.release()
+                    throw failure
+                }
+            }
+        } ?: return null
+
+        try {
+            val range = measureColorRange(residual) ?: return null
+            val encoded = createRenderTarget(width, height)
+            try {
+                drawColorPass(encoded, colorEncodeProgram) {
+                    bindSampler(colorEncodeProgram, "uSource", 0, residual.textureId)
+                    GLES30.glUniform2f(
+                        GLES30.glGetUniformLocation(colorEncodeProgram, "uGainRange"), range.minEv, range.maxEv,
+                    )
+                }
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888, false)
+                var complete = false
+                try {
+                    readColorPixels(encoded, bitmap.rowBytes) { bitmap.copyPixelsFromBuffer(it) } ?: return null
+                    val gainmap = Gainmap(bitmap).apply {
+                        setRatioMin(range.minRatio, range.minRatio, range.minRatio)
+                        setRatioMax(range.maxRatio, range.maxRatio, range.maxRatio)
+                        setGamma(1f, 1f, 1f)
+                        val offset = RawColorGainmap.OFFSET
+                        setEpsilonSdr(offset, offset, offset)
+                        setEpsilonHdr(offset, offset, offset)
+                        setMinDisplayRatioForHdrTransition(1f)
+                        setDisplayRatioForFullHdr(range.fullDisplayRatio)
+                    }
+                    complete = true
+                    PLog.d(TAG, "RAW RGB gainmap exposure=$exposure range=$range size=${width}x$height")
+                    return GainmapResult(gainmap, source.sourceKind, source.confidence)
+                } finally {
+                    if (!complete) bitmap.recycle()
+                }
+            } finally {
+                encoded.release()
+            }
+        } finally {
+            residual.release()
+        }
+    }
+
+    private fun measureColorRange(residual: RenderTarget): RawColorGainmap.Range? {
+        var previous = residual
+        try {
+            do {
+                val next = createRenderTarget(
+                    downsampleDimension(previous.width, RawColorGainmap.REDUCTION_BLOCK),
+                    downsampleDimension(previous.height, RawColorGainmap.REDUCTION_BLOCK),
+                    GLES30.GL_RGBA16F,
+                )
+                val input = previous
+                previous = next
+                try {
+                    drawColorPass(next, colorRangeProgram) {
+                        bindSampler(colorRangeProgram, "uSource", 0, input.textureId)
+                        GLES30.glUniform1i(
+                            GLES30.glGetUniformLocation(colorRangeProgram, "uReadResidual"),
+                            if (input === residual) 1 else 0,
+                        )
+                    }
+                } finally {
+                    if (input !== residual) input.release()
+                }
+            } while (previous.width > 1 || previous.height > 1)
+
+            val packed = createRenderTarget(2, 1)
+            try {
+                drawColorPass(packed, colorRangeReadbackProgram) {
+                    bindSampler(colorRangeReadbackProgram, "uSource", 0, previous.textureId)
+                }
+                return readColorPixels(packed, read = RawColorGainmap::readRange)
+            } finally {
+                packed.release()
+            }
+        } finally {
+            if (previous !== residual) previous.release()
+        }
+    }
+
+    private inline fun drawColorPair(
+        target: RenderTarget,
+        program: Int,
+        sdrTexture: Int,
+        hdrTexture: Int,
+        width: Int,
+        height: Int,
+        settings: () -> Unit = {},
+    ) = drawColorPass(target, program) {
+        bindSampler(program, "uSdr", 0, sdrTexture)
+        bindSampler(program, "uHdr", 1, hdrTexture)
+        GLES30.glUniform2i(GLES30.glGetUniformLocation(program, "uGridSize"), width, height)
+        GLES30.glUniform2i(GLES30.glGetUniformLocation(program, "uDrawSize"), target.width, target.height)
+        settings()
+    }
+
+    private inline fun drawColorPass(target: RenderTarget, program: Int, settings: () -> Unit) {
+        GLES30.glUseProgram(program)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.framebufferId)
+        GLES30.glViewport(0, 0, target.width, target.height)
+        settings()
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        checkGlError("drawRawColorGainmap")
+    }
+
+    private inline fun <T> readColorPixels(
+        target: RenderTarget,
+        rowBytes: Int = target.width * 4,
+        read: (ByteBuffer) -> T,
+    ): T? {
+        check(rowBytes % 4 == 0 && rowBytes / 4 >= target.width)
+        val pixels = LargeDirectBuffer.allocate(rowBytes.toLong() * target.height, "RAW RGB gainmap readback")
+            ?: return null
+        try {
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, target.framebufferId)
+            GLES30.glPixelStorei(GLES30.GL_PACK_ROW_LENGTH, rowBytes / 4)
+            GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0)
+            GLES30.glReadPixels(0, 0, target.width, target.height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
+            checkGlError("readRawColorGainmap")
+            pixels.position(0)
+            return read(pixels)
+        } finally {
+            GLES30.glPixelStorei(GLES30.GL_PACK_ROW_LENGTH, 0)
+            LargeDirectBuffer.free(pixels)
+        }
     }
 
     /**
@@ -416,19 +606,19 @@ class GpuReferenceGainmapProducer : GainmapProducer {
         return UploadBitmap(converted, isTemporary = true)
     }
 
-    private fun createRenderTarget(width: Int, height: Int): RenderTarget {
+    private fun createRenderTarget(width: Int, height: Int, format: Int = GLES30.GL_RGBA8): RenderTarget {
         val textures = IntArray(1)
         GLES30.glGenTextures(1, textures, 0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures[0])
         GLES30.glTexImage2D(
             GLES30.GL_TEXTURE_2D,
             0,
-            GLES30.GL_RGBA8,
+            format,
             width,
             height,
             0,
             GLES30.GL_RGBA,
-            GLES30.GL_UNSIGNED_BYTE,
+            if (format == GLES30.GL_RGBA16F) GLES30.GL_HALF_FLOAT else GLES30.GL_UNSIGNED_BYTE,
             null
         )
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
@@ -508,6 +698,26 @@ class GpuReferenceGainmapProducer : GainmapProducer {
         } finally {
             if (vertex != 0) GLES30.glDeleteShader(vertex)
         }
+    }
+
+    private fun ensureColorPrograms(): Boolean {
+        if (colorFitProgram == 0) {
+            colorFitProgram = createProgram(RawColorGainmap.EXPOSURE_FRAGMENT, "rawColorFit")
+        }
+        if (colorResidualProgram == 0) {
+            colorResidualProgram = createProgram(RawColorGainmap.RESIDUAL_FRAGMENT, "rawColorResidual")
+        }
+        if (colorRangeProgram == 0) {
+            colorRangeProgram = createProgram(RawColorGainmap.RANGE_FRAGMENT, "rawColorRange")
+        }
+        if (colorRangeReadbackProgram == 0) {
+            colorRangeReadbackProgram = createProgram(RawColorGainmap.RANGE_READBACK_FRAGMENT, "rawColorRangeReadback")
+        }
+        if (colorEncodeProgram == 0) {
+            colorEncodeProgram = createProgram(RawColorGainmap.ENCODE_FRAGMENT, "rawColorEncode")
+        }
+        return colorFitProgram != 0 && colorResidualProgram != 0 && colorRangeProgram != 0 &&
+            colorRangeReadbackProgram != 0 && colorEncodeProgram != 0
     }
 
     private inline fun <T> withBorrowedGlState(block: () -> T): T {

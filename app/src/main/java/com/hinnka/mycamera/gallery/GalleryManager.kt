@@ -167,6 +167,7 @@ object GalleryManager {
     /** 8-bit depth PNG of versions before the float cache; never read any more. */
     private const val LEGACY_DEPTH_CACHE_FILE = "depthmap.png"
     private const val DETAIL_HDR_FILE = "detail_hdr.jpg"
+    private const val RAW_HDR_TILE_RENDER_VERSION = 4
     private const val MULTIPLE_EXPOSURE_DIR = "multiple_exposure_sessions"
     private const val MULTIPLE_EXPOSURE_PREVIEW_FILE = "preview.jpg"
     private const val HDR_BRACKET_FRAME_COUNT = 3
@@ -964,7 +965,8 @@ object GalleryManager {
         } else {
             null
         }
-        return "${currentDetailHdrBuildGeneration(photoId)}:$originalStamp:$hasSidecar:$dngStamp:$aiStamp"
+        return "$RAW_HDR_TILE_RENDER_VERSION:${currentDetailHdrBuildGeneration(photoId)}:" +
+            "$originalStamp:$hasSidecar:$dngStamp:$aiStamp"
     }
 
     internal suspend fun writeRawHdrDetailTileFile(
@@ -1053,7 +1055,9 @@ object GalleryManager {
     }
 
     internal fun hasRawHdrSidecar(context: Context, photoId: String, metadata: MediaMetadata): Boolean =
-        supportsRawHdrSidecar(metadata) && RawHdrSidecarStore.hasMatchingSidecar(getPhotoFile(context, photoId), metadata)
+        supportsRawHdrSidecar(metadata) && RawHdrSidecarStore.hasMatchingSidecar(
+            getPhotoFile(context, photoId), metadata, requireCurrentRgb = getDngFile(context, photoId).isFile,
+        )
 
     internal fun rawHdrDetailGeneration(context: Context, photoId: String, metadata: MediaMetadata): String? {
         if (!supportsRawHdrSidecar(metadata)) return null
@@ -1061,7 +1065,9 @@ object GalleryManager {
         val generation = RawHdrSidecarStore.originalGeneration(original) ?: return null
         return generation.takeIf {
             getProcessingRawHdrSidecar(photoId, generation) != null ||
-                RawHdrSidecarStore.hasMatchingSidecar(original, metadata)
+                RawHdrSidecarStore.hasMatchingSidecar(
+                    original, metadata, requireCurrentRgb = getDngFile(context, photoId).isFile,
+                )
         }
     }
 
@@ -1138,7 +1144,9 @@ object GalleryManager {
         if (!supportsRawHdrSidecar(metadata)) return@withContext null
         val original = getPhotoFile(context, photoId)
         val generation = RawHdrSidecarStore.originalGeneration(original) ?: return@withContext null
-        val pixels = RawHdrSidecarStore.read(original, metadata)
+        val pixels = RawHdrSidecarStore.read(
+            original, metadata, requireCurrentRgb = getDngFile(context, photoId).isFile,
+        )
         val texture = if (pixels == null && allowProcessingTexture) getProcessingRawHdrSidecar(photoId, generation) else null
         if (pixels == null && texture == null) return@withContext null
         val sdr = loadBitmap(context, Uri.fromFile(original), maxEdge, maxByteCount = maxByteCount)
@@ -1174,6 +1182,8 @@ object GalleryManager {
         } else {
             prepareRawHdrSidecarSource(
                 context, photoId, metadata, photoProcessor, maxEdge, maxByteCount, allowProcessingTexture = true,
+            ) ?: prepareRawHdrSidecarSource(
+                context, photoId, metadata, photoProcessor, maxEdge, maxByteCount,
             )
         } ?: return null
         val bitmap = renderRawHdrDetailBitmap(source, photoProcessor, metadata, maxEdge, maxByteCount)
@@ -1227,7 +1237,7 @@ object GalleryManager {
             return bitmap
         } finally {
             source.lutLuminanceGainMap?.bitmap?.recycle()
-            source.hdrReference?.bitmap?.takeIf { it !== source.sdrBase }?.recycle()
+            source.referenceBitmap?.takeIf { it !== source.sdrBase }?.recycle()
             if (source.sdrBase !== output) source.sdrBase.recycle()
             framed?.bitmap?.takeIf { it !== output && it !== source.sdrBase }?.recycle()
             result?.gainmap?.gainmapContents?.let {
@@ -1500,6 +1510,11 @@ object GalleryManager {
         return EmbeddedGainmapReusePolicy.canReuse(metadata)
     }
 
+    private fun isRawColorGainmap(result: GainmapResult?): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            result?.sourceKind == SourceKind.RAW &&
+            result.gainmap.gainmapContents.config != Bitmap.Config.ALPHA_8
+
     private fun writeFinalJpeg(
         bitmap: Bitmap,
         outputStream: FileOutputStream,
@@ -1532,6 +1547,12 @@ object GalleryManager {
         gainmapResult: GainmapResult? = null,
         preferJpeg444: Boolean = false,
     ): Boolean {
+        if (isRawColorGainmap(gainmapResult)) {
+            // Keep the gain samples full resolution in color and write EXIF before MPF offsets.
+            return Jpeg444ExportEncoder.write(
+                bitmap, outputFile, quality, gainmapResult, captureInfo, use444Base = preferJpeg444,
+            )
+        }
         if (preferJpeg444) {
             val encoded = Jpeg444ExportEncoder.write(
                 bitmap = bitmap,
@@ -2046,7 +2067,7 @@ object GalleryManager {
         if (bitmapIsBurstFrame && bitmap == null) return false
         return withContext(Dispatchers.IO) {
             val tempExportFile = File(context.cacheDir, "temp_export_${System.nanoTime()}.jpg")
-            var storedRawHdrSource: GainmapSourceSet? = null
+            var ownedRawHdrSource: GainmapSourceSet? = null
             var burstFrameBokeh: Bitmap? = null
             var burstFrameOutput: Bitmap? = null
             try {
@@ -2119,7 +2140,7 @@ object GalleryManager {
                             )
                         }
                     }
-                    storedRawHdrSource = ultraHdrSource?.takeIf { it.rawHdrSidecarPixels != null }
+                    ownedRawHdrSource = ultraHdrSource?.takeIf { it.sourceKind == SourceKind.RAW }
                     PLog.d(TAG, "prepareUltraHdrSource took ${ultraHdrPrepareElapsed}ms")
                 } else {
                     PLog.d(TAG, "prepareUltraHdrSource reused in-memory source for export: $id")
@@ -2202,7 +2223,8 @@ object GalleryManager {
                 val baseFilename =
                     "PhotonCamera_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(date))}$withSuffix"
 
-                if (shouldPreferHeic && !isLivePhoto) {
+                // HeifWriter draws the base bitmap only; it cannot store our RGB auxiliary image.
+                if (shouldPreferHeic && !isLivePhoto && !isRawColorGainmap(outputGainmapResult)) {
                     val heicExported = exportEncodedPhotoToMediaStore(
                         context = context,
                         id = id,
@@ -2409,9 +2431,10 @@ object GalleryManager {
             } catch (e: Exception) {
                 PLog.e(TAG, "Failed to export photo", e)
             } finally {
-                storedRawHdrSource?.let { source ->
+                ownedRawHdrSource?.let { source ->
                     source.lutLuminanceGainMap?.bitmap?.takeUnless { it.isRecycled }?.recycle()
-                    if (!source.sdrBase.isRecycled) source.sdrBase.recycle()
+                    source.referenceBitmap?.takeIf { it !== bitmap && it !== source.sdrBase && !it.isRecycled }?.recycle()
+                    if (source.sdrBase !== bitmap && !source.sdrBase.isRecycled) source.sdrBase.recycle()
                 }
                 burstFrameOutput?.takeIf { it !== bitmap && it !== burstFrameBokeh && !it.isRecycled }?.recycle()
                 burstFrameBokeh?.takeIf { it !== bitmap && !it.isRecycled }?.recycle()
@@ -3034,7 +3057,7 @@ object GalleryManager {
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to savePhoto", e)
         } finally {
-            preparedUltraHdrSource?.hdrReference?.bitmap?.let { bitmap ->
+            preparedUltraHdrSource?.referenceBitmap?.let { bitmap ->
                 if (!bitmap.isRecycled) bitmap.recycle()
             }
             preparedUltraHdrSource?.lutLuminanceGainMap?.bitmap?.let { bitmap ->
@@ -3558,7 +3581,8 @@ object GalleryManager {
                     PLog.e(TAG, "RAW JPEG auto-export failed for photo $photoId")
                 }
             }
-            preparedUltraHdrSource?.hdrReference?.bitmap?.let {
+            rawResult.hdrReferenceBitmap?.takeIf { it !== preparedUltraHdrSource?.referenceBitmap }?.recycle()
+            preparedUltraHdrSource?.referenceBitmap?.let {
                 if (!it.isRecycled) {
                     it.recycle()
                 }
@@ -5136,7 +5160,8 @@ object GalleryManager {
                 }
             }
 
-            preparedUltraHdrSource?.hdrReference?.bitmap?.let {
+            rawResult.hdrReferenceBitmap?.takeIf { it !== preparedUltraHdrSource?.referenceBitmap }?.recycle()
+            preparedUltraHdrSource?.referenceBitmap?.let {
                 if (!it.isRecycled) {
                     it.recycle()
                 }
@@ -5337,7 +5362,8 @@ object GalleryManager {
                     bitmapIsRenderedRaw = true,
                 )
             }
-            preparedUltraHdrSource?.hdrReference?.bitmap?.let {
+            rawResult.hdrReferenceBitmap?.takeIf { it !== preparedUltraHdrSource?.referenceBitmap }?.recycle()
+            preparedUltraHdrSource?.referenceBitmap?.let {
                 if (!it.isRecycled) {
                     it.recycle()
                 }

@@ -25,6 +25,7 @@ object Jpeg444ExportEncoder {
         quality: Int,
         gainmapResult: GainmapResult? = null,
         captureInfo: CaptureInfo? = null,
+        use444Base: Boolean = true,
     ): Boolean {
         if (!isSupported || bitmap.isRecycled) return false
         val outputDirectory = outputFile.absoluteFile.parentFile ?: return false
@@ -42,6 +43,7 @@ object Jpeg444ExportEncoder {
                     quality = quality,
                     gainmapResult = gainmapResult,
                     captureInfo = captureInfo,
+                    use444Base = use444Base,
                 )
             }
             val success = encoded && outputFile.isNonEmptyFile()
@@ -62,6 +64,7 @@ object Jpeg444ExportEncoder {
         quality: Int,
         gainmapResult: GainmapResult? = null,
         captureInfo: CaptureInfo? = null,
+        use444Base: Boolean = true,
     ): Boolean {
         if (!isSupported || bitmap.isRecycled || outputFd < 0) return false
 
@@ -105,6 +108,7 @@ object Jpeg444ExportEncoder {
                     quality = clampedQuality,
                     iccProfile = iccProfile,
                     exif = exif,
+                    use444Base = use444Base,
                 )
             }
             val success = bytes > 0
@@ -136,6 +140,7 @@ object Jpeg444ExportEncoder {
         quality: Int,
         iccProfile: ByteArray?,
         exif: ByteArray?,
+        use444Base: Boolean,
     ): Long {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             return 0
@@ -185,6 +190,7 @@ object Jpeg444ExportEncoder {
                 displayRatioSdr = gainmap.minDisplayRatioForHdrTransition,
                 displayRatioHdr = gainmap.displayRatioForFullHdr,
                 useBaseColorSpace = true,
+                use444Base = use444Base,
             )
         } finally {
             convertedContents?.recycle()
@@ -208,6 +214,7 @@ object Jpeg444ExportEncoder {
         displayRatioSdr: Float,
         displayRatioHdr: Float,
         useBaseColorSpace: Boolean,
+        use444Base: Boolean,
     ): Long
 
     private external fun isJpegRNative(path: String): Boolean

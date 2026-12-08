@@ -24,6 +24,7 @@ data class LutConfig(
     val curve: TransferCurve = TransferCurve.SRGB,
     val colorSpace: ColorSpace = ColorSpace.SRGB,
     val outputColorSpace: android.graphics.ColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB),
+    val authoredCube: LutAuthoredCube? = null,
 ) {
     companion object {
         const val CONFIG_DATA_TYPE_UINT8 = 0

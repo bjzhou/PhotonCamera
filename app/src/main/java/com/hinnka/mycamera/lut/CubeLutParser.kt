@@ -30,6 +30,7 @@ object CubeLutParser {
         var domainMin = floatArrayOf(0f, 0f, 0f)
         var domainMax = floatArrayOf(1f, 1f, 1f)
         var data: FloatArray? = null
+        var authoredData: FloatArray? = null
         var dataIndex = 0
 
         // 临时存储 RGB 数据（只在找到 size 之前使用）
@@ -56,12 +57,14 @@ object CubeLutParser {
                         if (size > 0) {
                             // 找到 size 后，立即分配数组并写入已缓存的数据
                             data = FloatArray(size * size * size * 3)
+                            authoredData = if (size in 2..LutAuthoredCubeStorage.MAX_SIZE) FloatArray(data.size) else null
 
                             // 将临时数据写入数组
                             for (values in tempDataList) {
-                                data!![dataIndex++] = normalizeValue(values[0], domainMin[0], domainMax[0])
-                                data!![dataIndex++] = normalizeValue(values[1], domainMin[1], domainMax[1])
-                                data!![dataIndex++] = normalizeValue(values[2], domainMin[2], domainMax[2])
+                                authoredData?.let { values.copyInto(it, dataIndex) }
+                                data[dataIndex++] = normalizeValue(values[0], domainMin[0], domainMax[0])
+                                data[dataIndex++] = normalizeValue(values[1], domainMin[1], domainMax[1])
+                                data[dataIndex++] = normalizeValue(values[2], domainMin[2], domainMax[2])
                             }
                             tempDataList.clear()  // 释放临时列表内存
                         }
@@ -83,11 +86,12 @@ object CubeLutParser {
                     else -> {
                         val values = parseFloatTriple(trimmedLine)
                         if (values != null) {
-                            if (data != null && dataIndex < data!!.size) {
+                            if (data != null && dataIndex < data.size) {
                                 // 已经分配了数组，直接写入
-                                data!![dataIndex++] = normalizeValue(values[0], domainMin[0], domainMax[0])
-                                data!![dataIndex++] = normalizeValue(values[1], domainMin[1], domainMax[1])
-                                data!![dataIndex++] = normalizeValue(values[2], domainMin[2], domainMax[2])
+                                authoredData?.let { values.copyInto(it, dataIndex) }
+                                data[dataIndex++] = normalizeValue(values[0], domainMin[0], domainMax[0])
+                                data[dataIndex++] = normalizeValue(values[1], domainMin[1], domainMax[1])
+                                data[dataIndex++] = normalizeValue(values[2], domainMin[2], domainMax[2])
                             } else {
                                 // 还未分配数组，暂存数据
                                 tempDataList.add(values)
@@ -110,7 +114,10 @@ object CubeLutParser {
         return LutConfig(
             size = size,
             data = data!!,
-            title = title
+            title = title,
+            authoredCube = if (dataIndex == expectedDataSize) {
+                LutAuthoredCubeStorage.create(size, domainMin, domainMax, authoredData)
+            } else null,
         )
     }
 

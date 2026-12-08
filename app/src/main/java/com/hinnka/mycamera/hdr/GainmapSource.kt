@@ -25,6 +25,7 @@ data class HdrBuffer(
     val bitmap: Bitmap,
     val encoding: HdrBufferEncoding,
     val description: String? = null,
+    val requiresExposureMatch: Boolean = false,
 )
 
 data class GainmapSourceSet(
@@ -37,7 +38,11 @@ data class GainmapSourceSet(
     val displayHdrSdrRatio: Float = 0f,
     val rawHdrSidecarTexture: RawHdrSidecarTexture? = null,
     val rawHdrSidecarPixels: RawHdrSidecarPixels? = null,
-)
+    /** Graded HDR RGB in the same geometry as the final SDR bitmap. */
+    val hdrColorReference: HdrBuffer? = null,
+) {
+    internal val referenceBitmap: Bitmap? get() = hdrColorReference?.bitmap ?: hdrReference?.bitmap
+}
 
 data class GainmapResult(
     val gainmap: Gainmap,

@@ -21,6 +21,7 @@ import com.hinnka.mycamera.hdr.HdrBufferEncoding
 import com.hinnka.mycamera.hdr.LuminanceGainMap
 import com.hinnka.mycamera.hdr.LuminanceGainMapEncoding
 import com.hinnka.mycamera.hdr.RawGainmapMath
+import com.hinnka.mycamera.hdr.RawHdrSidecarEncoding
 import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
 import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
 import com.hinnka.mycamera.hdr.SourceKind
@@ -340,7 +341,9 @@ class PhotoProcessor(
                         sharpening = finalSharpening,
                         useComputationalAperture = true,
                         applyFrameWatermark = false,
-                        onLutLuminanceGainMap = { lutLuminanceGainBitmap = it },
+                        onLutLuminanceGainMap = if (source.hdrColorReference == null) {
+                            { lutLuminanceGainBitmap = it }
+                        } else null,
                         lutLuminanceGainDownsample = RawGainmapMath.DOWNSAMPLE,
                         persistBokeh = persistBokeh,
                         forDetailTiles = forDetailTiles,
@@ -443,6 +446,37 @@ class PhotoProcessor(
             (texture.sdrWidth != sdrBitmap.width || texture.sdrHeight != sdrBitmap.height)
         ) return null
         val colorCorrection = resolveColorCorrection(metadata)
+        if ((pixels?.encoding ?: texture?.encoding) == RawHdrSidecarEncoding.RGB_F16) {
+            val referencePixels = pixels ?: texture?.readPixels() ?: return null
+            val reference = referencePixels.toRgbBitmap() ?: return null
+            var sdr = sdrBitmap
+            var hdr = reference
+            var success = false
+            try {
+                sdr = lutImageProcessor.applyLutStack(
+                    sdrBitmap, colorCorrection.baselineLayer, colorCorrection.creativeLayer, forDetailTiles,
+                )
+                hdr = lutImageProcessor.applyHdrLutStack(
+                    reference, colorCorrection.baselineLayer, colorCorrection.creativeLayer,
+                )
+                success = true
+                return GainmapSourceSet(
+                    sdrBase = sdr,
+                    sourceKind = SourceKind.RAW,
+                    displayHdrSdrRatio = readDisplayHdrSdrRatio(),
+                    rawHdrSidecarTexture = texture,
+                    rawHdrSidecarPixels = pixels,
+                    hdrColorReference = HdrBuffer(
+                        hdr, HdrBufferEncoding.LINEAR_SRGB,
+                        requiresExposureMatch = referencePixels.requiresExposureMatch,
+                    ),
+                )
+            } finally {
+                if (!success && sdr !== sdrBitmap) sdr.recycle()
+                if (!success || hdr !== reference) reference.recycle()
+                if (!success && hdr !== reference) hdr.recycle()
+            }
+        }
         val rendered = lutImageProcessor.applyLutStackWithLuminanceGain(
             sdrBitmap,
             colorCorrection.baselineLayer,
@@ -481,104 +515,82 @@ class PhotoProcessor(
         forDetailTiles: Boolean = false,
     ): GainmapSourceSet? = withContext(Dispatchers.IO) {
         rawResult.hdrSidecarTexture?.let {
-            return@withContext prepareRawHdrSidecarSource(
+            prepareRawHdrSidecarSource(
                 preparedSdrBitmap ?: rawResult.sdrBitmap, metadata, texture = it, forDetailTiles = forDetailTiles,
-            )
+            )?.let { prepared -> return@withContext prepared }
         }
-        val displayHdrSdrRatio = readDisplayHdrSdrRatio()
-
+        val rawReference = rawResult.hdrReferenceBitmap ?: return@withContext null
         val colorCorrection = resolveColorCorrection(metadata)
-
-        var sdrBitmap = preparedSdrBitmap ?: rawResult.sdrBitmap
-        var hdrReferenceBitmap = normalizeRawHdrReferenceForGainmap(
-            rawResult = rawResult,
-            sdrBitmap = rawResult.sdrBitmap,
-            hdrReferenceBitmap = rawResult.hdrReferenceBitmap
-        )
-
-        if (applyMirror && metadata.isMirrored) {
-            if (preparedSdrBitmap == null) {
-                sdrBitmap = BitmapUtils.flipHorizontal(sdrBitmap)
+        val owned = mutableSetOf<Bitmap>()
+        var result: GainmapSourceSet? = null
+        fun retain(bitmap: Bitmap): Bitmap {
+            if (bitmap !== rawResult.sdrBitmap && bitmap !== rawReference && bitmap !== preparedSdrBitmap) {
+                owned.add(bitmap)
             }
-            hdrReferenceBitmap = hdrReferenceBitmap?.let { BitmapUtils.flipHorizontal(it) }
+            return bitmap
         }
+        fun releaseOwned(bitmap: Bitmap) {
+            if (owned.remove(bitmap) && !bitmap.isRecycled) bitmap.recycle()
+        }
+        fun replace(previous: Bitmap, next: Bitmap): Bitmap {
+            if (previous !== next) releaseOwned(previous)
+            return retain(next)
+        }
+        try {
+            val mirror = applyMirror && metadata.isMirrored
+            val guide = if (mirror) retain(BitmapUtils.flipHorizontal(rawResult.sdrBitmap)) else rawResult.sdrBitmap
+            var sdr = preparedSdrBitmap ?: guide
+            var hdr = retain(normalizeRawHdrReferenceForGainmap(rawResult, rawResult.sdrBitmap, rawReference))
+            if (mirror) hdr = replace(hdr, BitmapUtils.flipHorizontal(hdr))
 
-        metadata.computationalAperture?.let { aperture ->
-            if (preparedSdrBitmap == null) {
-                val unblurred = sdrBitmap
-                sdrBitmap = depthBokehProcessor.applyHighQualityBokeh(
-                    context,
-                    photoId,
-                    sdrBitmap,
-                    metadata.focusPointX,
-                    metadata.focusPointY,
-                    aperture,
+            metadata.computationalAperture?.let { aperture ->
+                suspend fun renderBokeh(input: Bitmap): Bitmap = retain(depthBokehProcessor.applyHighQualityBokeh(
+                    context, photoId, input, metadata.focusPointX, metadata.focusPointY, aperture,
                     BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
                     depthModel = metadata.bokehDepthModel,
-                )
-                if (persistBokeh && photoId != null && sdrBitmap !== unblurred) {
-                    GalleryManager.saveBokehPhoto(context, photoId, sdrBitmap, metadata)
+                    guideImage = guide,
+                ))
+                if (preparedSdrBitmap == null) {
+                    sdr = renderBokeh(guide)
+                    if (persistBokeh && photoId != null && sdr !== guide) {
+                        GalleryManager.saveBokehPhoto(context, photoId, sdr, metadata)
+                    }
+                }
+                hdr = replace(hdr, renderBokeh(hdr))
+            }
+            if (guide !== sdr) releaseOwned(guide)
+            hdr = replace(hdr, alignHdrReferenceSizeToSdr(sdr, hdr, "raw_pre_crop"))
+            sdr = replace(sdr, lutImageProcessor.applyLutStack(
+                sdr, colorCorrection.baselineLayer, colorCorrection.creativeLayer, forDetailTiles,
+            ))
+            hdr = replace(hdr, lutImageProcessor.applyHdrLutStack(
+                hdr, colorCorrection.baselineLayer, colorCorrection.creativeLayer,
+            ))
+            sdr = replace(sdr, applyPostEditGeometry(sdr, metadata, "raw_sdr", recycleIntermediates = true))
+            hdr = replace(hdr, applyPostEditGeometry(hdr, metadata, "raw_hdr", recycleIntermediates = true))
+            hdr = replace(hdr, alignHdrReferenceSizeToSdr(sdr, hdr, "raw_post_crop"))
+            result = GainmapSourceSet(
+                sdrBase = sdr,
+                sourceKind = SourceKind.RAW,
+                displayHdrSdrRatio = readDisplayHdrSdrRatio(),
+                hdrColorReference = HdrBuffer(hdr, HdrBufferEncoding.LINEAR_SRGB),
+            )
+            result
+        } finally {
+            for (bitmap in owned) {
+                if (bitmap !== result?.sdrBase && bitmap !== result?.referenceBitmap && !bitmap.isRecycled) {
+                    bitmap.recycle()
                 }
             }
-            hdrReferenceBitmap = hdrReferenceBitmap?.let {
-                depthBokehProcessor.applyHighQualityBokeh(
-                    context,
-                    photoId,
-                    it,
-                    metadata.focusPointX,
-                    metadata.focusPointY,
-                    aperture,
-                    BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
-                    depthModel = metadata.bokehDepthModel,
-                )
-            }
         }
-
-        val lutStackResult = lutImageProcessor.applyLutStackWithLuminanceGain(
-            sdrBitmap,
-            colorCorrection.baselineLayer,
-            colorCorrection.creativeLayer,
-            luminanceGainDownsample = RawGainmapMath.DOWNSAMPLE,
-            forDetailTiles = forDetailTiles,
-        )
-        sdrBitmap = lutStackResult.bitmap
-        var lutLuminanceGainBitmap = lutStackResult.luminanceGainMap
-
-        hdrReferenceBitmap = hdrReferenceBitmap?.let { alignHdrReferenceSizeToSdr(sdrBitmap, it, "raw_pre_crop") }
-        lutLuminanceGainBitmap = lutLuminanceGainBitmap?.let {
-            applyPostEditGeometry(it, metadata, "raw_lut_luminance_gain")
-        }
-        sdrBitmap = applyPostEditGeometry(sdrBitmap, metadata, "raw_sdr")
-        hdrReferenceBitmap = hdrReferenceBitmap?.let { applyPostEditGeometry(it, metadata, "raw_hdr") }
-        hdrReferenceBitmap = hdrReferenceBitmap?.let { alignHdrReferenceSizeToSdr(sdrBitmap, it, "raw_post_crop") }
-        lutLuminanceGainBitmap = lutLuminanceGainBitmap?.let {
-            alignLutLuminanceGainMapToSdr(sdrBitmap, it)
-        }
-
-        GainmapSourceSet(
-            sdrBase = sdrBitmap,
-            lutLuminanceGainMap = lutLuminanceGainBitmap?.let {
-                LuminanceGainMap(it, LuminanceGainMapEncoding.LINEAR_RATIO)
-            },
-            hdrReference = hdrReferenceBitmap?.let {
-                HdrBuffer(
-                    bitmap = it,
-                    encoding = HdrBufferEncoding.LINEAR_SRGB,
-                    description = "raw_linear_srgb_selected_engine_highlight_reference",
-                )
-            },
-            sourceKind = SourceKind.RAW,
-            confidence = 0.8f,
-            displayHdrSdrRatio = displayHdrSdrRatio
-        )
     }
 
     private fun normalizeRawHdrReferenceForGainmap(
         rawResult: RawHdrRenderResult,
         sdrBitmap: Bitmap,
-        hdrReferenceBitmap: Bitmap?,
-    ): Bitmap? {
-        val hdr = hdrReferenceBitmap ?: return null
+        hdrReferenceBitmap: Bitmap,
+    ): Bitmap {
+        val hdr = hdrReferenceBitmap
         if (hdr.width == sdrBitmap.width && hdr.height == sdrBitmap.height) {
             return hdr
         }
@@ -841,7 +853,7 @@ class PhotoProcessor(
                 rawResult.sdrBitmap.recycle()
             }
             rawResult.hdrReferenceBitmap?.let {
-                if (it !== prepared?.hdrReference?.bitmap && !it.isRecycled) it.recycle()
+                if (it !== prepared?.referenceBitmap && !it.isRecycled) it.recycle()
             }
         }
     }

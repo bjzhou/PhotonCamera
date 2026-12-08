@@ -24,6 +24,7 @@ import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.data.ContentRepository
 import com.hinnka.mycamera.data.RawTuningImagingCodec
 import com.hinnka.mycamera.hdr.RawGainmapMath
+import com.hinnka.mycamera.hdr.RawHdrSidecarEncoding
 import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
 import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
 import com.hinnka.mycamera.ml.SharedDepthEstimator
@@ -675,8 +676,17 @@ class RawDemosaicProcessor {
         }
     }
 
-    internal fun readHdrSidecarPixels(sidecar: RawHdrSidecarTexture): RawHdrSidecarPixels? {
-        val packedWidth = RawHdrSidecarPass.packedWidth(sidecar.width)
+    internal suspend fun snapshotHdrSidecarPixels(sidecar: RawHdrSidecarTexture): RawHdrSidecarPixels? =
+        withContext(glDispatcher) {
+            if (hdrSidecarTextures[sidecar.textureId] !== sidecar) return@withContext null
+            check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                "Unable to activate RAW HDR sidecar context"
+            }
+            readHdrSidecarPixels(sidecar)
+        }
+
+    private fun readHdrSidecarPixels(sidecar: RawHdrSidecarTexture): RawHdrSidecarPixels? {
+        val packedWidth = sidecar.encoding.packedWidth(sidecar.width)
         val byteCount = packedWidth.toLong() * sidecar.height * 4
         val buffer = LargeDirectBuffer.allocate(byteCount, "RAW HDR sidecar readback") ?: return null
         var framebuffer = 0
@@ -699,7 +709,10 @@ class RawDemosaicProcessor {
             PLog.i(TAG, "RAW HDR sidecar readback size=${sidecar.width}x${sidecar.height} " +
                 "bytes=$byteCount gpuQueueWaitMs=$gpuWaitMs readMs=$readMs " +
                 "readAndCopyMs=${(System.nanoTime() - startNs) / 1_000_000.0}")
-            return RawHdrSidecarPixels(sidecar.width, sidecar.height, sidecar.sdrWidth, sidecar.sdrHeight, bytes)
+            return RawHdrSidecarPixels(
+                sidecar.width, sidecar.height, sidecar.sdrWidth, sidecar.sdrHeight, bytes,
+                encoding = sidecar.encoding,
+            )
         } finally {
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
             MgcGlesSurfaces.deleteFramebuffers(framebuffer)
@@ -6763,7 +6776,10 @@ class RawDemosaicProcessor {
             return null
         }
         if (textureId == 0) return null
-        val sidecar = RawHdrSidecarTexture(width, height, sdrWidth, sdrHeight, textureId, this)
+        val sidecar = RawHdrSidecarTexture(
+            width, height, sdrWidth, sdrHeight, textureId, this,
+            encoding = RawHdrSidecarEncoding.RGB_F16,
+        )
         hdrSidecarTextures[textureId] = sidecar
         releaseOutputFramebuffer()
         PLog.i(TAG, "RAW HDR sidecar submitted size=${width}x$height " +

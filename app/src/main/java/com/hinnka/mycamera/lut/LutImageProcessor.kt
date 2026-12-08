@@ -99,6 +99,7 @@ class LutImageProcessor(context: Context? = null) {
     private var imageTextureId = 0
     private var lutTextureId = 0
     private var uploadedLutConfig: LutConfig? = null
+    private val hdrLutPass = HdrLutRenderPass()
 
     // 编辑页 GPU 实时直出预览专用资源（与离屏导出/缩略图隔离，避免互相覆盖）
     private var liveWindowSurface: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -833,6 +834,62 @@ class LutImageProcessor(context: Context? = null) {
                 colorRecipeParams = creativeLayer?.colorRecipeParams,
                 forDetailTiles = forDetailTiles,
             )
+        }
+    }
+
+    /** HDR looks take and return linear extended sRGB. The caller retains ownership of [bitmap]. */
+    internal suspend fun applyHdrLutStack(
+        bitmap: Bitmap,
+        baselineLayer: LutRenderLayer?,
+        creativeLayer: LutRenderLayer?,
+    ): Bitmap {
+        val layers = listOfNotNull(baselineLayer, creativeLayer).filter { HdrLutRenderPass.hasEffect(it) }
+        if (layers.isEmpty()) return bitmap
+        val linearSrgb = ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB)
+        require(!bitmap.isRecycled && bitmap.config == Bitmap.Config.RGBA_F16 &&
+            bitmap.colorSpace?.id == linearSrgb.id) { "HDR LUT requires linear extended sRGB RGBA_F16" }
+
+        return withContext(glDispatcher) {
+            currentCoroutineContext().ensureActive()
+            check(!isReleased && initialize()) { "Cannot initialize HDR LUT renderer" }
+            check(EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                "Cannot activate HDR LUT renderer"
+            }
+            var source = hdrLutPass.upload(bitmap)
+            var sourcePeak = 0
+            try {
+                sourcePeak = hdrLutPass.reducePeak(source, bitmap.width, bitmap.height)
+                for (layer in layers) {
+                    currentCoroutineContext().ensureActive()
+                    val next = hdrLutPass.render(
+                        source, bitmap.width, bitmap.height, layer,
+                        bindLut = { config ->
+                            uploadLutTexture(config)
+                            lutTextureId
+                        },
+                    ) { anchor, recipe ->
+                        setupFramebuffer(bitmap.width, bitmap.height, forDetailTiles = true)
+                        if (recipe.softLight > 0f) renderSoftLightBlur(anchor, bitmap.width, bitmap.height, true)
+                        performRenderToTexture(
+                            bitmap.width, bitmap.height, anchor,
+                            ColorSpace.get(ColorSpace.Named.SRGB), null, recipe,
+                            recipe.sharpness.coerceIn(-1f, 1f), 0,
+                            forDetailTiles = true,
+                        ).textureId
+                    }
+                    MgcGlesSurfaces.deleteTextures(source)
+                    source = next
+                }
+                currentCoroutineContext().ensureActive()
+                val output = hdrLutPass.compressChroma(source, sourcePeak, bitmap.width, bitmap.height)
+                try {
+                    hdrLutPass.read(output, bitmap.width, bitmap.height, linearSrgb)
+                } finally {
+                    MgcGlesSurfaces.deleteTextures(output)
+                }
+            } finally {
+                MgcGlesSurfaces.deleteTextures(sourcePeak, source)
+            }
         }
     }
 
@@ -3089,6 +3146,7 @@ void main() {
             lutTextureId = 0
         }
         uploadedLutConfig = null
+        hdrLutPass.release()
         previewEngine.release()
         if (rawThumbnailOutputProgram != 0) {
             GLES30.glDeleteProgram(rawThumbnailOutputProgram)

@@ -362,6 +362,7 @@ object LutConverter {
         var domainMin = floatArrayOf(0f, 0f, 0f)
         var domainMax = floatArrayOf(1f, 1f, 1f)
         var data: ShortArray? = null
+        var authoredData: FloatArray? = null
         var dataIndex = 0
 
         // 临时存储 RGB 数据（只在找到 size 之前使用）
@@ -409,9 +410,11 @@ object LutConverter {
                                 size = trimmed.substring(spaceIdx).trim().toInt()
                                 // 找到 size 后，立即分配数组并写入已缓存的数据
                                 data = ShortArray(size * size * size * 3)
+                                authoredData = if (size in 2..LutAuthoredCubeStorage.MAX_SIZE) FloatArray(data.size) else null
 
                                 // 将临时数据写入数组
                                 for (rgb in tempDataList) {
+                                    authoredData?.let { rgb.copyInto(it, dataIndex) }
                                     for (i in 0..2) {
                                         var value = (rgb[i] - domainMin[i]) / (domainMax[i] - domainMin[i])
                                         value = max(0f, min(1f, value))
@@ -442,12 +445,13 @@ object LutConverter {
                     !trimmed.startsWith("TITLE") && !trimmed.startsWith("LUT_1D_SIZE") -> {
                         // 尝试解析 RGB 数据
                         if (parseFloats(trimmed)) {
-                            if (data != null && dataIndex < data!!.size) {
+                            if (data != null && dataIndex < data.size) {
                                 // 已经分配了数组，直接写入
+                                authoredData?.let { floatValues.copyInto(it, dataIndex) }
                                 for (i in 0..2) {
                                     var value = (floatValues[i] - domainMin[i]) / (domainMax[i] - domainMin[i])
                                     value = max(0f, min(1f, value))
-                                    data!![dataIndex++] = (value * 65535f + 0.5f).toInt().toShort()
+                                    data[dataIndex++] = (value * 65535f + 0.5f).toInt().toShort()
                                 }
                             } else {
                                 // 还未分配数组，暂存数据
@@ -463,14 +467,18 @@ object LutConverter {
             throw IllegalArgumentException("Could not find LUT_3D_SIZE in .cube file")
         }
 
-        return CubeData(size, data!!)
+        val parsed = requireNotNull(data)
+        val authored = if (dataIndex == parsed.size) {
+            LutAuthoredCubeStorage.create(size, domainMin, domainMax, authoredData)
+        } else null
+        return CubeData(size, parsed, authored)
     }
 
     /**
      * 写入 .plut 文件
      */
     private fun writePLutFile(cubeData: CubeData, outputStream: OutputStream, colorSpace: ColorSpace, curve: TransferCurve) {
-        val buffer = ByteBuffer.allocate(24 + cubeData.data.size * 2)
+        val buffer = ByteBuffer.allocate(24 + cubeData.data.size * 2 + LutAuthoredCubeStorage.byteCount(cubeData.authored))
             .order(ByteOrder.LITTLE_ENDIAN)
 
         // Magic
@@ -494,6 +502,8 @@ object LutConverter {
         // Data
         val shortBuffer = buffer.asShortBuffer()
         shortBuffer.put(cubeData.data)
+        buffer.position(24 + cubeData.data.size * 2)
+        LutAuthoredCubeStorage.write(buffer, cubeData.authored)
 
         outputStream.write(buffer.array())
         outputStream.flush()
@@ -515,7 +525,9 @@ object LutConverter {
         val version = if (recipeBytes != null) VERSION_WITH_RECIPE else VERSION
         val recipeSection = if (recipeBytes != null) 4 + recipeBytes.size else 0
 
-        val outBuffer = ByteBuffer.allocate(24 + pixelBytes.size + recipeSection)
+        val outBuffer = ByteBuffer.allocate(
+            24 + pixelBytes.size + recipeSection + LutAuthoredCubeStorage.byteCount(lutConfig.authoredCube)
+        )
             .order(ByteOrder.LITTLE_ENDIAN)
         outBuffer.put(MAGIC_PLUT.toByteArray(Charsets.US_ASCII))
         outBuffer.putInt(version)
@@ -528,6 +540,7 @@ object LutConverter {
             outBuffer.putInt(recipeBytes.size)
             outBuffer.put(recipeBytes)
         }
+        LutAuthoredCubeStorage.write(outBuffer, lutConfig.authoredCube)
 
         outputStream.write(outBuffer.array())
         outputStream.flush()
@@ -556,9 +569,11 @@ object LutConverter {
             val dataByteCount = size * size * size * 3 * bytesPerComponent
             val dataBytes = ByteArray(dataByteCount)
             inBuffer.get(dataBytes)
+            val authored = LutAuthoredCubeStorage.read(inBuffer, hasRecipe = version >= VERSION_WITH_RECIPE)
 
             // 始终写为 v3（去掉 v4 的配方尾部）
-            val outBuffer = ByteBuffer.allocate(24 + dataByteCount).order(ByteOrder.LITTLE_ENDIAN)
+            val outBuffer = ByteBuffer.allocate(24 + dataByteCount + LutAuthoredCubeStorage.byteCount(authored))
+                .order(ByteOrder.LITTLE_ENDIAN)
             outBuffer.put(MAGIC_PLUT.toByteArray(Charsets.US_ASCII))
             outBuffer.putInt(VERSION)
             outBuffer.putInt(size)
@@ -566,6 +581,7 @@ object LutConverter {
             outBuffer.putInt(curveStorageId)
             outBuffer.putInt(colorSpaceOrdinal)
             outBuffer.put(dataBytes)
+            LutAuthoredCubeStorage.write(outBuffer, authored)
 
             outputStream.write(outBuffer.array())
             outputStream.flush()
@@ -618,7 +634,8 @@ object LutConverter {
      */
     private data class CubeData(
         val size: Int,
-        val data: ShortArray
+        val data: ShortArray,
+        val authored: LutAuthoredCube? = null,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true

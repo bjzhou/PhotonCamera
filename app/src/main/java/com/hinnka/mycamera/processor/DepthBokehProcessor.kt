@@ -37,6 +37,7 @@ class DepthBokehProcessor(context: Context) {
      * @param aperture The simulated f-number. Lower values increase blur.
      * @param bokehStyle The optical point-spread profile used for defocused highlights.
      * @param depthModel The depth model or portrait segmentation selected for this photo.
+     * @param guideImage The co-registered image used for depth and matte estimation.
      * @return The rendered bitmap, or the input if bokeh is disabled or unavailable.
      */
     suspend fun applyHighQualityBokeh(
@@ -48,12 +49,14 @@ class DepthBokehProcessor(context: Context) {
         aperture: Float,
         bokehStyle: BokehStyle = BokehStyle.NATURAL,
         depthModel: DepthModel = DepthModel.DEPTH_ANYTHING_V3,
+        guideImage: Bitmap = originalImage,
     ): Bitmap = mutex.withLock {
+        require(guideImage.width == originalImage.width && guideImage.height == originalImage.height)
         if (!aperture.isFinite() || aperture > 16.0f || aperture <= 0f) {
             return originalImage
         }
         if (depthModel !is DepthModel.Estimator) {
-            return@withLock applyPortraitBokeh(originalImage, aperture, bokehStyle)
+            return@withLock applyPortraitBokeh(originalImage, guideImage, aperture, bokehStyle)
         }
 
         val startedAt = SystemClock.elapsedRealtime()
@@ -74,7 +77,7 @@ class DepthBokehProcessor(context: Context) {
 
         val depthFromCache = depthMap != null
         if (depthMap == null) {
-            depthMap = SharedDepthEstimator.estimateDepth(appContext, originalImage, depthModel)
+            depthMap = SharedDepthEstimator.estimateDepth(appContext, guideImage, depthModel)
 
             if (depthMap != null && floatDepthFile != null) {
                 try {
@@ -88,7 +91,7 @@ class DepthBokehProcessor(context: Context) {
         val baseDepth = depthMap ?: return@withLock originalImage
         val depthReadyAt = SystemClock.elapsedRealtime()
         val detection = DepthBokehSubject.detectWithPrior(baseDepth)
-        val matte = SharedPortraitMatteEstimator.estimateMask(appContext, originalImage, detection.coarsePrior)
+        val matte = SharedPortraitMatteEstimator.estimateMask(appContext, guideImage, detection.coarsePrior)
         val portrait = matte?.let {
             val fallbackDisparity = (detection.range.minDisparity + detection.range.maxDisparity) * 0.5f
             PortraitBokehDepth.fromMatte(baseDepth, it, fallbackDisparity)
@@ -111,9 +114,14 @@ class DepthBokehProcessor(context: Context) {
         result ?: originalImage
     }
 
-    private suspend fun applyPortraitBokeh(originalImage: Bitmap, aperture: Float, bokehStyle: BokehStyle): Bitmap {
+    private suspend fun applyPortraitBokeh(
+        originalImage: Bitmap,
+        guideImage: Bitmap,
+        aperture: Float,
+        bokehStyle: BokehStyle,
+    ): Bitmap {
         val startedAt = SystemClock.elapsedRealtime()
-        val matte = SharedPortraitMatteEstimator.estimateMask(appContext, originalImage) ?: return originalImage
+        val matte = SharedPortraitMatteEstimator.estimateMask(appContext, guideImage) ?: return originalImage
         val renderStartedAt = SystemClock.elapsedRealtime()
         val result = processor.applyBokeh(
             originalImage,

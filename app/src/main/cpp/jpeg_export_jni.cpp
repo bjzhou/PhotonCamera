@@ -62,8 +62,8 @@ struct EncodedJpeg {
 };
 
 EncodedJpeg encodeJpeg(JNIEnv *env, jobject bitmap, jint quality,
-                       jbyteArray icc_profile, bool is_gainmap) {
-  const char *label = is_gainmap ? "Gain map JPEG" : "JPEG 4:4:4";
+                       jbyteArray icc_profile, bool is_gainmap, bool use444 = true) {
+  const char *label = is_gainmap ? "Gain map JPEG" : "Base JPEG";
   AndroidBitmapInfo info{};
   if (!bitmap ||
       AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
@@ -88,9 +88,10 @@ EncodedJpeg encodeJpeg(JNIEnv *env, jobject bitmap, jint quality,
   }
 
   const bool grayscale = info.format == ANDROID_BITMAP_FORMAT_A_8;
+  const int subsampling = grayscale ? TJSAMP_GRAY : (use444 ? TJSAMP_444 : TJSAMP_420);
   if (tj3Set(encoder.get(), TJPARAM_QUALITY,
              std::clamp(static_cast<int>(quality), 1, 100)) < 0 ||
-      tj3Set(encoder.get(), TJPARAM_SUBSAMP, grayscale ? TJSAMP_GRAY : TJSAMP_444) < 0 ||
+      tj3Set(encoder.get(), TJPARAM_SUBSAMP, subsampling) < 0 ||
       tj3Set(encoder.get(), TJPARAM_OPTIMIZE, 1) < 0) {
     LOGE("%s encode failed to configure libjpeg-turbo: %s", label,
          tj3GetErrorStr(encoder.get()));
@@ -208,7 +209,7 @@ Java_com_hinnka_mycamera_gallery_Jpeg444ExportEncoder_writeJpegRNative(
     jbyteArray exif, jint base_color_gamut, jfloatArray ratio_min,
     jfloatArray ratio_max, jfloatArray gamma, jfloatArray epsilon_sdr,
     jfloatArray epsilon_hdr, jfloat display_ratio_sdr,
-    jfloat display_ratio_hdr, jboolean use_base_color_space) {
+    jfloat display_ratio_hdr, jboolean use_base_color_space, jboolean use444_base) {
   try {
     photon::JpegRGainmapMetadata metadata;
     if (output_fd < 0 ||
@@ -225,7 +226,7 @@ Java_com_hinnka_mycamera_gallery_Jpeg444ExportEncoder_writeJpegRNative(
     metadata.use_base_color_space = use_base_color_space == JNI_TRUE;
 
     const auto base_start = Clock::now();
-    auto base = encodeJpeg(env, base_bitmap, quality, icc_profile, false);
+    auto base = encodeJpeg(env, base_bitmap, quality, icc_profile, false, use444_base == JNI_TRUE);
     if (!base.data) {
       return 0;
     }
