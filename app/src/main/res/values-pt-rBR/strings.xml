@@ -529,6 +529,17 @@
     <string name="depth_model_apple_download_description">O app baixará e verificará o modelo antes de salvá-lo no armazenamento privado.</string>
     <string name="depth_model_apple_research_notice">Apenas para pesquisa científica não comercial e desenvolvimento acadêmico.</string>
     <string name="depth_model_apple_license_action">Ver a licença do modelo da Apple</string>
+    <string name="depth_model_import_action">Importar modelo…</string>
+    <string name="depth_model_import_title">Importar modelo de profundidade</string>
+    <string name="depth_model_import_requirements">Use um modelo .tflite com uma entrada RGB de tamanho fixo normalizada pelo ImageNet (NCHW ou NHWC) e uma saída de profundidade de canal único. São aceitos tensores float32 e tensores quantizados uint8 ou int8.</string>
+    <string name="depth_model_output_depth">Profundidade (valores maiores indicam mais distância)</string>
+    <string name="depth_model_output_inverse_depth">Profundidade inversa (valores maiores indicam menos distância)</string>
+    <string name="depth_model_importing">Importando e verificando o modelo…</string>
+    <string name="depth_model_import_failed">Não foi possível importar o modelo. Verifique se o arquivo pode ser aberto e atende aos requisitos do modelo.</string>
+    <string name="depth_model_unavailable">Este modelo de profundidade está indisponível. Importe-o ou escolha outro modelo de profundidade.</string>
+    <string name="depth_model_delete_title">Excluir “%1$s”?</string>
+    <string name="depth_model_delete_message">Os resultados de desfoque já salvos são mantidos. Para recalcular o desfoque, importe este modelo novamente ou escolha outro.</string>
+    <string name="depth_model_delete_failed">Não foi possível excluir o modelo de profundidade.</string>
     <string name="settings_photo_capture_template">Modelo de captura</string>
     <string name="settings_photo_capture_template_description">Cria a solicitação de foto com o modelo Camera2 selecionado. Se ele não for compatível, a opção Captura de foto será usada.</string>
     <string name="settings_photo_capture_intent">Finalidade da captura</string>

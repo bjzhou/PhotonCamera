@@ -963,6 +963,17 @@
     <string name="depth_model_apple_download_description">モデルをダウンロードして検証した後、アプリの専用領域に保存します。</string>
     <string name="depth_model_apple_research_notice">非商用の科学研究および学術開発にのみ使用できます。</string>
     <string name="depth_model_apple_license_action">Apple のモデルライセンスを表示</string>
+    <string name="depth_model_import_action">モデルをインポート…</string>
+    <string name="depth_model_import_title">深度モデルをインポート</string>
+    <string name="depth_model_import_requirements">ImageNet の正規化を適用する固定サイズの RGB 入力（NCHW または NHWC）を 1 つと、1 チャンネルの深度出力を持つ .tflite モデルを使用してください。float32 および量子化された uint8、int8 テンソルに対応しています。</string>
+    <string name="depth_model_output_depth">深度（値が大きいほど遠い）</string>
+    <string name="depth_model_output_inverse_depth">逆深度（値が大きいほど近い）</string>
+    <string name="depth_model_importing">モデルをインポートして検証中…</string>
+    <string name="depth_model_import_failed">モデルをインポートできませんでした。ファイルを開けることと、モデルの要件を満たしていることを確認してください。</string>
+    <string name="depth_model_unavailable">この深度モデルは利用できません。モデルをインポートするか、別の深度モデルを選択してください。</string>
+    <string name="depth_model_delete_title">「%1$s」を削除しますか？</string>
+    <string name="depth_model_delete_message">保存済みのボケ処理結果は残ります。ボケを再計算するには、このモデルを再インポートするか、別のモデルを選択してください。</string>
+    <string name="depth_model_delete_failed">深度モデルを削除できませんでした。</string>
     <string name="depth_model_download_action">ダウンロード</string>
     <string name="depth_model_downloading">モデルをダウンロード中…</string>
     <string name="depth_model_downloading_progress">モデルをダウンロード中… %1$d%%</string>

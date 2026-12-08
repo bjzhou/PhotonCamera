@@ -15,7 +15,7 @@ import java.io.IOException
 object RelativeDepthMapFile {
     private const val MAGIC = 0x50484450 // "PHDP"
     private const val VERSION = 2
-    private const val MAX_PIXEL_COUNT = 16_777_216L
+    internal const val MAX_PIXEL_COUNT = 16_777_216L
 
     /** Whether [file] is a cache of this format made by [modelId]; reads the header only. */
     fun isFromModel(file: File, modelId: Long): Boolean {

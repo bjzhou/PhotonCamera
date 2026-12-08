@@ -126,12 +126,11 @@ fun DepthModelDownloadDialog(
 }
 
 @Composable
-internal fun depthModelDisplayName(model: DepthModel): String = stringResource(
-    when (model) {
-        DepthModel.DEPTH_ANYTHING_V3 -> R.string.depth_model_da3_name
-        DepthModel.APPLE_DEPTH_PRO_2 -> R.string.depth_model_apple_name
-    },
-)
+internal fun depthModelDisplayName(model: DepthModel): String = when (model) {
+    DepthModel.DEPTH_ANYTHING_V3 -> stringResource(R.string.depth_model_da3_name)
+    DepthModel.APPLE_DEPTH_PRO_2 -> stringResource(R.string.depth_model_apple_name)
+    is DepthModel.Imported -> model.displayName
+}
 
 @Composable
 private fun DepthProResearchNotice() {

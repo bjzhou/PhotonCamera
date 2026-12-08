@@ -157,6 +157,8 @@ object GalleryManager {
     private const val DEPTH_PRO_BOKEH_FILE = "bokeh-depth-pro-2.jpg"
     private const val EDIT_BOKEH_FILE = "bokeh-edit.jpg"
     private const val EDIT_DEPTH_PRO_BOKEH_FILE = "bokeh-edit-depth-pro-2.jpg"
+    private const val IMPORTED_BOKEH_PREFIX = "bokeh-imported-"
+    private const val IMPORTED_EDIT_BOKEH_PREFIX = "bokeh-edit-imported-"
     private const val EXTERNAL_BOKEH_EDIT_CACHE = "external-bokeh-edits"
     private const val DEPTH_CACHE_FILE = "depthmap.phdp"
     private const val DEPTH_PRO_2_CACHE_FILE = "depthmap-depth-pro-2.phdp"
@@ -763,12 +765,13 @@ object GalleryManager {
         when (model) {
             DepthModel.DEPTH_ANYTHING_V3 -> DEPTH_CACHE_FILE
             DepthModel.APPLE_DEPTH_PRO_2 -> DEPTH_PRO_2_CACHE_FILE
+            is DepthModel.Imported -> "depthmap-imported-${model.cacheKey}.phdp"
         },
     )
 
     /**
-     * Removes every photo's former 8-bit depth cache and each float depth cache for which
-     * [isStale] holds. Returns the number of removed files.
+     * Removes every photo's former 8-bit depth cache and stale float caches at the original
+     * DA3 path. Returns the number of removed files.
      */
     fun removeDepthCaches(context: Context, isStale: (File) -> Boolean): Int {
         var removed = 0
@@ -789,6 +792,7 @@ object GalleryManager {
         val name = when (depthModel) {
             DepthModel.DEPTH_ANYTHING_V3 -> BOKEH_FILE
             DepthModel.APPLE_DEPTH_PRO_2 -> DEPTH_PRO_BOKEH_FILE
+            is DepthModel.Imported -> "$IMPORTED_BOKEH_PREFIX${depthModel.cacheKey}.jpg"
         }
         return File(getPhotoDir(context, photoId), name)
     }
@@ -796,16 +800,24 @@ object GalleryManager {
     private fun getEditBokehFile(context: Context, photoId: String, depthModel: DepthModel): File {
         val photoDir = getPhotoDir(context, photoId)
         val directory = if (photoDir.isDirectory) photoDir
-            else File(context.cacheDir, EXTERNAL_BOKEH_EDIT_CACHE).resolve(photoId)
+            else getExternalEditBokehDirectory(context, photoId)
         val name = when (depthModel) {
             DepthModel.DEPTH_ANYTHING_V3 -> EDIT_BOKEH_FILE
             DepthModel.APPLE_DEPTH_PRO_2 -> EDIT_DEPTH_PRO_BOKEH_FILE
+            is DepthModel.Imported -> "$IMPORTED_EDIT_BOKEH_PREFIX${depthModel.cacheKey}.jpg"
         }
         return File(directory, name)
     }
 
+    private fun getExternalEditBokehDirectory(context: Context, photoId: String): File =
+        File(context.cacheDir, EXTERNAL_BOKEH_EDIT_CACHE).resolve(photoId)
+
     private fun bokehSettingsKey(metadata: MediaMetadata): String = with(metadata) {
-        "photon-bokeh-v1|${bokehDepthModel.persistedName}|${computationalAperture?.toBits()}|" +
+        val modelKey = when (val model = bokehDepthModel) {
+            is DepthModel.Imported -> model.cacheKey
+            else -> model.persistedName
+        }
+        "photon-bokeh-v1|$modelKey|${computationalAperture?.toBits()}|" +
             "${BokehStyle.fromPersistedName(computationalBokehStyle).persistedName}|" +
             "${focusPointX?.toBits()}|${focusPointY?.toBits()}|$hasAiDenoisedBase"
     }
@@ -864,19 +876,32 @@ object GalleryManager {
         return committed.takeIf { legacyDa3 || legacyDepthPro2 || legacyFocus }
     }
 
-    internal fun denoiseSourceName(file: File): String = when (file.name) {
-        EDIT_BOKEH_FILE, EDIT_DEPTH_PRO_BOKEH_FILE, DEPTH_PRO_BOKEH_FILE -> BOKEH_FILE
-        else -> file.name
+    private fun isBokehFileName(name: String, forEdit: Boolean): Boolean {
+        val prefix = if (forEdit) IMPORTED_EDIT_BOKEH_PREFIX else IMPORTED_BOKEH_PREFIX
+        val builtIn = if (forEdit) name == EDIT_BOKEH_FILE || name == EDIT_DEPTH_PRO_BOKEH_FILE
+            else name == BOKEH_FILE || name == DEPTH_PRO_BOKEH_FILE
+        return builtIn || (name.startsWith(prefix) && name.endsWith(".jpg"))
     }
 
+    internal fun denoiseSourceName(file: File): String =
+        if (isBokehFileName(file.name, forEdit = true) || isBokehFileName(file.name, forEdit = false)) BOKEH_FILE
+        else file.name
+
     internal fun deleteBokehFiles(context: Context, photoId: String) {
-        DepthModel.entries.forEach { model -> getBokehFile(context, photoId, model).delete() }
+        deleteBokehFiles(getPhotoDir(context, photoId), forEdit = false)
         deleteEditBokehFile(context, photoId)
     }
 
     internal fun deleteEditBokehFile(context: Context, photoId: String) {
-        DepthModel.entries.forEach { model -> getEditBokehFile(context, photoId, model).delete() }
-        File(context.cacheDir, EXTERNAL_BOKEH_EDIT_CACHE).resolve(photoId).delete()
+        deleteBokehFiles(getPhotoDir(context, photoId), forEdit = true)
+        val externalDirectory = getExternalEditBokehDirectory(context, photoId)
+        deleteBokehFiles(externalDirectory, forEdit = true)
+        externalDirectory.delete()
+    }
+
+    private fun deleteBokehFiles(directory: File, forEdit: Boolean) {
+        directory.listFiles { file -> file.isFile && isBokehFileName(file.name, forEdit) }
+            ?.forEach(File::delete)
     }
 
     internal fun publishEditBokehFile(context: Context, photoId: String, metadata: MediaMetadata): Boolean {

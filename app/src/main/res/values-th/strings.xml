@@ -1149,6 +1149,17 @@
     <string name="depth_model_apple_download_description">แอปจะดาวน์โหลดและตรวจสอบโมเดล จากนั้นจึงบันทึกไว้ในพื้นที่จัดเก็บส่วนตัวของแอป</string>
     <string name="depth_model_apple_research_notice">สำหรับการวิจัยทางวิทยาศาสตร์ที่ไม่ใช่เชิงพาณิชย์และการพัฒนาทางวิชาการเท่านั้น</string>
     <string name="depth_model_apple_license_action">ดูใบอนุญาตโมเดลของ Apple</string>
+    <string name="depth_model_import_action">นำเข้าโมเดล…</string>
+    <string name="depth_model_import_title">นำเข้าโมเดลความลึก</string>
+    <string name="depth_model_import_requirements">ใช้โมเดล .tflite ที่มีอินพุต RGB ขนาดคงที่หนึ่งอินพุตซึ่งปรับมาตรฐานตาม ImageNet (NCHW หรือ NHWC) และเอาต์พุตความลึกช่องเดียว รองรับเทนเซอร์ float32 และเทนเซอร์ uint8 หรือ int8 แบบควอนไทซ์</string>
+    <string name="depth_model_output_depth">ความลึก (ค่ายิ่งมากยิ่งไกล)</string>
+    <string name="depth_model_output_inverse_depth">ความลึกผกผัน (ค่ายิ่งมากยิ่งใกล้)</string>
+    <string name="depth_model_importing">กำลังนำเข้าและตรวจสอบโมเดล…</string>
+    <string name="depth_model_import_failed">นำเข้าโมเดลไม่ได้ โปรดตรวจสอบว่าเปิดไฟล์ได้และโมเดลตรงตามข้อกำหนด</string>
+    <string name="depth_model_unavailable">โมเดลความลึกนี้ใช้งานไม่ได้ โปรดนำเข้าโมเดลหรือเลือกโมเดลความลึกอื่น</string>
+    <string name="depth_model_delete_title">ลบ “%1$s” หรือไม่</string>
+    <string name="depth_model_delete_message">ผลการเบลอที่บันทึกไว้จะยังคงอยู่ หากต้องการคำนวณเอฟเฟกต์เบลอใหม่ ให้นำเข้าโมเดลนี้อีกครั้งหรือเลือกโมเดลอื่น</string>
+    <string name="depth_model_delete_failed">ลบโมเดลความลึกไม่ได้</string>
     <string name="settings_photo_capture_template">เทมเพลตการถ่าย</string>
     <string name="settings_photo_capture_template_description">สร้างคำขอถ่ายภาพด้วยเทมเพลต Camera2 ที่เลือก หากกล้องไม่รองรับ จะใช้การถ่ายภาพนิ่ง</string>
     <string name="settings_photo_capture_intent">วัตถุประสงค์การถ่าย</string>

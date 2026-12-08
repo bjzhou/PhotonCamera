@@ -528,6 +528,17 @@
     <string name="depth_model_apple_download_description">Aplikasi akan mengunduh dan memverifikasi model, lalu menyimpannya di penyimpanan privat aplikasi.</string>
     <string name="depth_model_apple_research_notice">Khusus untuk penelitian ilmiah nonkomersial dan pengembangan akademis.</string>
     <string name="depth_model_apple_license_action">Lihat lisensi model Apple</string>
+    <string name="depth_model_import_action">Impor model…</string>
+    <string name="depth_model_import_title">Impor model kedalaman</string>
+    <string name="depth_model_import_requirements">Gunakan model .tflite dengan satu input RGB berukuran tetap yang dinormalisasi dengan ImageNet (NCHW atau NHWC) dan output kedalaman satu kanal. Jenis tensor yang didukung adalah float32 serta uint8 atau int8 terkuantisasi.</string>
+    <string name="depth_model_output_depth">Kedalaman (nilai lebih besar berarti lebih jauh)</string>
+    <string name="depth_model_output_inverse_depth">Kedalaman invers (nilai lebih besar berarti lebih dekat)</string>
+    <string name="depth_model_importing">Mengimpor dan memverifikasi model…</string>
+    <string name="depth_model_import_failed">Model tidak dapat diimpor. Pastikan file dapat dibuka dan memenuhi persyaratan model.</string>
+    <string name="depth_model_unavailable">Model kedalaman ini tidak tersedia. Impor model tersebut atau pilih model kedalaman lain.</string>
+    <string name="depth_model_delete_title">Hapus “%1$s”?</string>
+    <string name="depth_model_delete_message">Hasil efek buram yang telah disimpan akan tetap tersimpan. Untuk menghitung ulang efek buram, impor kembali model ini atau pilih model lain.</string>
+    <string name="depth_model_delete_failed">Model kedalaman tidak dapat dihapus.</string>
     <string name="settings_photo_capture_template">Templat pengambilan</string>
     <string name="settings_photo_capture_template_description">Memulai permintaan foto dengan templat Camera2 yang dipilih. Jika templat tidak didukung, Pengambilan foto akan digunakan.</string>
     <string name="settings_photo_capture_intent">Tujuan pengambilan</string>

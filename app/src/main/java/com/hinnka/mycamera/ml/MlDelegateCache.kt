@@ -17,12 +17,12 @@ internal object MlDelegateCacheFactory {
         cacheName: String,
         modelAssetName: String,
         modelSizeBytes: Int,
-        modelFingerprint: String? = null
+        modelFingerprint: String? = null,
+        cacheRoot: File? = null,
     ): MlDelegateCache? {
         return try {
-            val directory = File(context.noBackupFilesDir, "${cacheName}_delegate_cache").apply {
-                mkdirs()
-            }
+            val directory = File(cacheRoot ?: context.noBackupFilesDir, "${cacheName}_delegate_cache")
+            directory.mkdirs()
             if (!directory.isDirectory) {
                 PLog.w(tag, "ML delegate cache directory is unavailable: ${directory.absolutePath}")
                 return null

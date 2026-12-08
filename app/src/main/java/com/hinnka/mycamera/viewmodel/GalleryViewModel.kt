@@ -56,6 +56,7 @@ import com.hinnka.mycamera.lut.getVideoExportOptions as resolveVideoExportOption
 import com.hinnka.mycamera.lut.isVideoTransformerExportSupported
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.ml.DepthModel
+import com.hinnka.mycamera.ml.DepthModelManager
 import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.toEffectParams
@@ -496,7 +497,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private set
     var editBokehStyle = MutableStateFlow(userPreferencesRepository.current.defaultBokehStyle)
         private set
-    var editDepthModel = MutableStateFlow(DepthModel.DEPTH_ANYTHING_V3)
+    var editDepthModel = MutableStateFlow<DepthModel>(DepthModel.DEPTH_ANYTHING_V3)
         private set
     var editFocusPointX = MutableStateFlow<Float?>(null)
         private set
@@ -2976,7 +2977,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (isSavingEditMetadata) return null
         val copied = copiedEditSettings ?: return null
         val settings = copied.metadata
-        val canPasteBokeh = isPurchased.value
+        val canPasteBokeh = canPasteBokehSettings(settings)
 
         viewModelScope.launch {
             flushPendingEditLutRecipeSync()
@@ -4052,7 +4053,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     ): String {
         return "${photoId}_${refreshKey}_${showOrigin}_${maxEdge}_${includeEdit}_" +
             "${metadata.computationalAperture}_${metadata.computationalBokehStyle}_" +
-            "${metadata.bokehDepthModel}_${metadata.focusPointX}_${metadata.focusPointY}_" +
+            "${metadata.bokehDepthModel.modelId}_${metadata.focusPointX}_${metadata.focusPointY}_" +
             "${metadata.hasAiDenoisedBase}_${denoise?.first}_${denoise?.second}"
     }
 
@@ -4910,13 +4911,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun canPasteBokehSettings(settings: MediaMetadata): Boolean {
+        val model = settings.bokehDepthModel
+        return isPurchased.value && (model !is DepthModel.Imported || DepthModelManager.isInstalled(getApplication(), model))
+    }
+
     private fun applyCopiedEditSettings(
         current: MediaMetadata,
         copied: CopiedEditSettings,
         copyDetailProcessing: Boolean
     ): MediaMetadata {
         val settings = copied.metadata
-        val canPasteBokeh = isPurchased.value
+        val canPasteBokeh = canPasteBokehSettings(settings)
         val (cropWidth, cropHeight) = PostEditGeometry.editedDimensions(
             current.width,
             current.height,

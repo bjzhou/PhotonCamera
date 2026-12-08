@@ -3,13 +3,14 @@ package com.hinnka.mycamera.ml
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.Tensor
+import java.io.File
+import kotlin.math.sqrt
 
 /**
  * Tensor contract required by the app's monocular depth pipeline.
  *
- * Model architecture and version are deliberately not part of the contract. Any
- * TFLite model that accepts one RGB image and exposes a single-channel depth map
- * can be used by [DepthEstimator].
+ * The app provides one fixed-size, ImageNet-normalized RGB image and reads a
+ * single-channel depth or inverse-depth map from a FLOAT32 or affine-quantized tensor.
  */
 internal data class DepthModelContract(
     val inputWidth: Int,
@@ -20,7 +21,15 @@ internal data class DepthModelContract(
     val outputWidth: Int,
     val outputHeight: Int,
     val outputDataType: DataType,
-)
+    val outputTensorCount: Int = 1,
+    val inputQuantization: DepthTensorQuantization? = null,
+    val outputQuantization: DepthTensorQuantization? = null,
+) {
+    val supportsGpu: Boolean
+        get() = outputTensorCount == 1 && inputDataType == DataType.FLOAT32 && outputDataType == DataType.FLOAT32
+}
+
+internal data class DepthTensorQuantization(val scale: Float, val zeroPoint: Int)
 
 // The manager verifies the exact SHA-256 of this export before it reaches the GPU path.
 internal val depthPro2Contract = DepthModelContract(
@@ -34,8 +43,16 @@ internal val depthPro2Contract = DepthModelContract(
     outputDataType = DataType.FLOAT32,
 )
 
+internal fun inspectImportedDepthModel(file: File): DepthModelContract =
+    Interpreter(file, Interpreter.Options().setUseXNNPACK(true)).use { interpreter ->
+        interpreter.allocateTensors()
+        inspectDepthModelContract(interpreter, imported = true)
+    }
+
 internal fun inspectDepthModelContract(interpreter: Interpreter, model: DepthModel): DepthModelContract {
-    val contract = inspectDepthModelContract(interpreter)
+    val imported = model is DepthModel.Imported
+    val contract = inspectDepthModelContract(interpreter, imported)
+    if (imported) return contract
     require(contract.inputDataType == DataType.FLOAT32 &&
         contract.outputDataType == DataType.FLOAT32 && interpreter.outputTensorCount == 1
     ) { "Depth model $model requires a FLOAT32 RGB input and one FLOAT32 depth output" }
@@ -48,7 +65,7 @@ internal fun inspectDepthModelContract(interpreter: Interpreter, model: DepthMod
     return contract
 }
 
-internal fun inspectDepthModelContract(interpreter: Interpreter): DepthModelContract {
+private fun inspectDepthModelContract(interpreter: Interpreter, imported: Boolean): DepthModelContract {
     require(interpreter.inputTensorCount == 1) {
         "Depth model must have exactly one input tensor"
     }
@@ -66,73 +83,125 @@ internal fun inspectDepthModelContract(interpreter: Interpreter): DepthModelCont
         "Depth model input must contain three RGB channels, " +
             "actual=${inputShape.contentToString()}"
     }
+    require(!imported || !(inputChannelsFirst && inputChannelsLast)) {
+        "Cannot identify the channel axis of the depth model input: ${inputShape.contentToString()}"
+    }
 
     val inputHeight = if (inputChannelsFirst) inputShape[2] else inputShape[1]
     val inputWidth = if (inputChannelsFirst) inputShape[3] else inputShape[2]
-    require(inputWidth > 0 && inputHeight > 0) {
+    require(inputWidth > 0 && inputHeight > 0 && (!imported || inputTensor.hasFixedShape(inputShape))) {
         "Depth model input dimensions must be fixed and positive"
     }
-    require(inputTensor.dataType() in SUPPORTED_INPUT_TYPES) {
+    val inputType = inputTensor.dataType()
+    require(inputType in SUPPORTED_TENSOR_TYPES) {
         "Unsupported depth model input type: ${inputTensor.dataType()}"
     }
+    require(inputWidth.toLong() * inputHeight <= Int.MAX_VALUE / (RGB_CHANNEL_COUNT * Float.SIZE_BYTES)) {
+        "Depth model input is too large: ${inputShape.contentToString()}"
+    }
+    val inputQuantization = inputTensor.depthQuantization()
+    require(inputType == DataType.FLOAT32 || inputQuantization != null) {
+        "Integer depth model input must have valid affine quantization"
+    }
 
-    val outputCandidate = (0 until interpreter.outputTensorCount)
+    val outputCandidates = (0 until interpreter.outputTensorCount)
         .mapNotNull { index ->
-            createOutputCandidate(index, interpreter.getOutputTensor(index))
+            createOutputCandidate(index, interpreter.getOutputTensor(index), imported)
         }
-        .maxWithOrNull(
-            compareBy<DepthOutputCandidate> { it.namePriority }
-                .thenBy { it.width.toLong() * it.height.toLong() }
-        )
+        .sortedWith(compareByDescending<DepthOutputCandidate> { it.namePriority }.thenByDescending { it.pixelCount })
+    val outputCandidate = outputCandidates.firstOrNull()
         ?: throw IllegalArgumentException(
             "Depth model must expose a FLOAT32, UINT8, or INT8 single-channel depth output"
         )
+    if (imported && outputCandidates.size > 1) {
+        val next = outputCandidates[1]
+        require(outputCandidate.namePriority != next.namePriority || outputCandidate.pixelCount != next.pixelCount) {
+            "Cannot identify the depth tensor among competing model outputs"
+        }
+    }
 
     return DepthModelContract(
         inputWidth = inputWidth,
         inputHeight = inputHeight,
         inputChannelsFirst = inputChannelsFirst,
-        inputDataType = inputTensor.dataType(),
+        inputDataType = inputType,
         outputTensorIndex = outputCandidate.index,
         outputWidth = outputCandidate.width,
         outputHeight = outputCandidate.height,
         outputDataType = outputCandidate.dataType,
+        outputTensorCount = interpreter.outputTensorCount,
+        inputQuantization = inputQuantization,
+        outputQuantization = outputCandidate.quantization,
     )
 }
 
-private fun createOutputCandidate(index: Int, tensor: Tensor): DepthOutputCandidate? {
-    if (tensor.dataType() !in SUPPORTED_OUTPUT_TYPES) return null
-    val spatialSize = resolveSingleChannelSpatialSize(tensor.shape()) ?: return null
+private fun createOutputCandidate(index: Int, tensor: Tensor, imported: Boolean): DepthOutputCandidate? {
+    val dataType = tensor.dataType()
+    if (dataType !in SUPPORTED_TENSOR_TYPES) return null
+    val shape = tensor.shape()
+    if (imported && !tensor.hasFixedShape(shape)) return null
+    val (width, height) = resolveSingleChannelSpatialSize(shape) ?: return null
+    if (width.toLong() * height > RelativeDepthMapFile.MAX_PIXEL_COUNT) return null
+    val quantization = tensor.depthQuantization()
+    if (dataType != DataType.FLOAT32 && quantization == null) return null
     val normalizedName = tensor.name().lowercase()
+    val isConfidence = CONFIDENCE_OUTPUT_NAME_HINTS.any(normalizedName::contains)
+    if (imported && isConfidence) return null
     val namePriority = when {
+        isConfidence -> 0
         DEPTH_OUTPUT_NAME_HINTS.any(normalizedName::contains) -> 2
-        CONFIDENCE_OUTPUT_NAME_HINTS.any(normalizedName::contains) -> 0
         else -> 1
     }
     return DepthOutputCandidate(
         index = index,
-        width = spatialSize.first,
-        height = spatialSize.second,
-        dataType = tensor.dataType(),
+        width = width,
+        height = height,
+        dataType = dataType,
+        quantization = quantization,
         namePriority = namePriority,
     )
 }
 
 private fun resolveSingleChannelSpatialSize(shape: IntArray): Pair<Int, Int>? {
-    if (shape.isEmpty() || shape.any { it <= 0 }) return null
-    val nonSingletonDimensions = shape.filter { it > 1 }
-    val (height, width) = when (nonSingletonDimensions.size) {
-        2 -> nonSingletonDimensions[0] to nonSingletonDimensions[1]
-        1 -> {
-            val side = kotlin.math.sqrt(nonSingletonDimensions[0].toDouble()).toInt()
-            if (side * side != nonSingletonDimensions[0]) return null
-            side to side
+    if (shape.any { it <= 0 }) return null
+    return when (shape.size) {
+        1 -> resolveFlattenedSquare(shape[0])
+        2 -> if (shape[0] == 1) resolveFlattenedSquare(shape[1]) ?: (shape[1] to 1) else shape[1] to shape[0]
+        3 -> when {
+            shape[0] == 1 -> shape[2] to shape[1]
+            shape[2] == 1 -> shape[1] to shape[0]
+            else -> null
         }
+        4 -> when {
+            shape[0] != 1 -> null
+            shape[1] == 1 -> shape[3] to shape[2]
+            shape[3] == 1 -> shape[2] to shape[1]
+            else -> null
+        }
+        else -> null
+    }
+}
+
+private fun resolveFlattenedSquare(elementCount: Int): Pair<Int, Int>? {
+    val side = sqrt(elementCount.toDouble()).toInt()
+    return if (side * side == elementCount) side to side else null
+}
+
+private fun Tensor.hasFixedShape(shape: IntArray): Boolean = shape.contentEquals(shapeSignature())
+
+private fun Tensor.depthQuantization(): DepthTensorQuantization? {
+    val zeroPointRange = when (dataType()) {
+        DataType.UINT8 -> 0..255
+        DataType.INT8 -> -128..127
         else -> return null
     }
-    val elementCount = shape.fold(1L) { count, dimension -> count * dimension.toLong() }
-    if (elementCount != width.toLong() * height.toLong()) return null
-    return width to height
+    val params = quantizationParams()
+    val scale = params.scale
+    return if (scale.isFinite() && scale > 0f && params.zeroPoint in zeroPointRange) {
+        DepthTensorQuantization(scale, params.zeroPoint)
+    } else {
+        null
+    }
 }
 
 private data class DepthOutputCandidate(
@@ -140,11 +209,13 @@ private data class DepthOutputCandidate(
     val width: Int,
     val height: Int,
     val dataType: DataType,
+    val quantization: DepthTensorQuantization?,
     val namePriority: Int,
-)
+) {
+    val pixelCount: Long get() = width.toLong() * height
+}
 
 private const val RGB_CHANNEL_COUNT = 3
-private val SUPPORTED_INPUT_TYPES = setOf(DataType.FLOAT32, DataType.UINT8, DataType.INT8)
-private val SUPPORTED_OUTPUT_TYPES = setOf(DataType.FLOAT32, DataType.UINT8, DataType.INT8)
+private val SUPPORTED_TENSOR_TYPES = setOf(DataType.FLOAT32, DataType.UINT8, DataType.INT8)
 private val DEPTH_OUTPUT_NAME_HINTS = listOf("depth", "disparity", "inverse_depth", "inv_depth")
 private val CONFIDENCE_OUTPUT_NAME_HINTS = listOf("confidence", "conf", "uncertainty")

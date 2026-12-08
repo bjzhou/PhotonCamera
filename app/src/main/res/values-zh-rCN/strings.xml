@@ -1127,6 +1127,17 @@
     <string name="depth_model_apple_download_description">应用会下载并校验此模型，然后将其保存在应用的私有目录中。</string>
     <string name="depth_model_apple_research_notice">仅限非商业科学研究和学术开发。</string>
     <string name="depth_model_apple_license_action">查看 Apple 模型许可</string>
+    <string name="depth_model_import_action">导入模型…</string>
+    <string name="depth_model_import_title">导入深度模型</string>
+    <string name="depth_model_import_requirements">请选择 .tflite 模型。模型须有一个经 ImageNet 归一化的固定尺寸 RGB 输入（NCHW 或 NHWC），以及单通道深度输出。支持 float32 和量化的 uint8、int8 张量。</string>
+    <string name="depth_model_output_depth">深度（数值越大表示越远）</string>
+    <string name="depth_model_output_inverse_depth">逆深度（数值越大表示越近）</string>
+    <string name="depth_model_importing">正在导入并校验模型…</string>
+    <string name="depth_model_import_failed">无法导入模型。请确认文件可打开且符合模型要求。</string>
+    <string name="depth_model_unavailable">此深度模型不可用。请导入模型或选择其他深度模型。</string>
+    <string name="depth_model_delete_title">删除“%1$s”？</string>
+    <string name="depth_model_delete_message">已保存的虚化效果会保留。如需重新计算虚化，请重新导入此模型或选择其他模型。</string>
+    <string name="depth_model_delete_failed">无法删除深度模型。</string>
     <string name="depth_model_download_action">下载</string>
     <string name="depth_model_downloading">正在下载模型…</string>
     <string name="depth_model_downloading_progress">正在下载模型… %1$d%%</string>

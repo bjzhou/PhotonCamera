@@ -1303,6 +1303,17 @@
     <string name="depth_model_apple_download_description">L’application télécharge et vérifie le modèle, puis l’enregistre dans son espace privé.</string>
     <string name="depth_model_apple_research_notice">Réservé à la recherche scientifique non commerciale et au développement universitaire.</string>
     <string name="depth_model_apple_license_action">Consulter la licence du modèle d’Apple</string>
+    <string name="depth_model_import_action">Importer un modèle…</string>
+    <string name="depth_model_import_title">Importer un modèle de profondeur</string>
+    <string name="depth_model_import_requirements">Utilisez un modèle .tflite avec une entrée RVB de taille fixe normalisée selon ImageNet (NCHW ou NHWC) et une sortie de profondeur à un seul canal. Les tenseurs float32 et les tenseurs quantifiés uint8 ou int8 sont pris en charge.</string>
+    <string name="depth_model_output_depth">Profondeur (les valeurs élevées sont plus éloignées)</string>
+    <string name="depth_model_output_inverse_depth">Profondeur inverse (les valeurs élevées sont plus proches)</string>
+    <string name="depth_model_importing">Importation et vérification du modèle…</string>
+    <string name="depth_model_import_failed">Impossible d’importer le modèle. Vérifiez que le fichier peut être ouvert et qu’il répond aux exigences du modèle.</string>
+    <string name="depth_model_unavailable">Ce modèle de profondeur est indisponible. Importez-le ou choisissez un autre modèle de profondeur.</string>
+    <string name="depth_model_delete_title">Supprimer « %1$s » ?</string>
+    <string name="depth_model_delete_message">Les résultats de flou enregistrés sont conservés. Pour recalculer le flou, réimportez ce modèle ou choisissez-en un autre.</string>
+    <string name="depth_model_delete_failed">Impossible de supprimer le modèle de profondeur.</string>
     <string name="depth_model_download_action">Télécharger</string>
     <string name="depth_model_downloading">Téléchargement du modèle…</string>
     <string name="depth_model_downloading_progress">Téléchargement du modèle… %1$d %%</string>

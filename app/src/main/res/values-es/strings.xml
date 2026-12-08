@@ -1121,6 +1121,17 @@
     <string name="depth_model_apple_download_description">La aplicación descargará y verificará el modelo antes de guardarlo en su almacenamiento privado.</string>
     <string name="depth_model_apple_research_notice">Solo para investigación científica no comercial y desarrollo académico.</string>
     <string name="depth_model_apple_license_action">Ver la licencia del modelo de Apple</string>
+    <string name="depth_model_import_action">Importar modelo…</string>
+    <string name="depth_model_import_title">Importar modelo de profundidad</string>
+    <string name="depth_model_import_requirements">Usa un modelo .tflite con una entrada RGB de tamaño fijo normalizada con ImageNet (NCHW o NHWC) y una salida de profundidad de un solo canal. Se admiten tensores float32 y tensores cuantizados uint8 o int8.</string>
+    <string name="depth_model_output_depth">Profundidad (los valores mayores indican más distancia)</string>
+    <string name="depth_model_output_inverse_depth">Profundidad inversa (los valores mayores indican menos distancia)</string>
+    <string name="depth_model_importing">Importando y verificando el modelo…</string>
+    <string name="depth_model_import_failed">No se pudo importar el modelo. Comprueba que el archivo se pueda abrir y cumpla los requisitos del modelo.</string>
+    <string name="depth_model_unavailable">Este modelo de profundidad no está disponible. Impórtalo o elige otro modelo de profundidad.</string>
+    <string name="depth_model_delete_title">¿Eliminar «%1$s»?</string>
+    <string name="depth_model_delete_message">Se conservan los resultados de desenfoque guardados. Para volver a calcular el desenfoque, importa de nuevo este modelo o elige otro.</string>
+    <string name="depth_model_delete_failed">No se pudo eliminar el modelo de profundidad.</string>
     <string name="depth_model_download_action">Descargar</string>
     <string name="depth_model_downloading">Descargando modelo…</string>
     <string name="depth_model_downloading_progress">Descargando modelo… %1$d%%</string>

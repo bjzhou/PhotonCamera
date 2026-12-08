@@ -528,6 +528,17 @@
     <string name="depth_model_apple_download_description">Die App lädt das Modell herunter, überprüft es und speichert es im privaten App-Speicher.</string>
     <string name="depth_model_apple_research_notice">Ausschließlich für nichtkommerzielle wissenschaftliche Forschung und akademische Entwicklung.</string>
     <string name="depth_model_apple_license_action">Apple-Modelllizenz anzeigen</string>
+    <string name="depth_model_import_action">Modell importieren…</string>
+    <string name="depth_model_import_title">Tiefenmodell importieren</string>
+    <string name="depth_model_import_requirements">Verwende ein .tflite-Modell mit einem ImageNet-normalisierten RGB-Eingang fester Größe (NCHW oder NHWC) und einer einkanaligen Tiefenausgabe. Unterstützt werden float32 sowie quantisierte uint8- oder int8-Tensoren.</string>
+    <string name="depth_model_output_depth">Tiefe (größere Werte sind weiter entfernt)</string>
+    <string name="depth_model_output_inverse_depth">Inverse Tiefe (größere Werte sind näher)</string>
+    <string name="depth_model_importing">Modell wird importiert und überprüft…</string>
+    <string name="depth_model_import_failed">Das Modell konnte nicht importiert werden. Prüfe, ob sich die Datei öffnen lässt und die Modellanforderungen erfüllt.</string>
+    <string name="depth_model_unavailable">Dieses Tiefenmodell ist nicht verfügbar. Importiere es oder wähle ein anderes Tiefenmodell.</string>
+    <string name="depth_model_delete_title">„%1$s“ löschen?</string>
+    <string name="depth_model_delete_message">Gespeicherte Ergebnisse bleiben erhalten. Importiere dieses Modell erneut oder wähle ein anderes, um die Unschärfe neu zu berechnen.</string>
+    <string name="depth_model_delete_failed">Das Tiefenmodell konnte nicht gelöscht werden.</string>
     <string name="settings_photo_capture_template">Aufnahmevorlage</string>
     <string name="settings_photo_capture_template_description">Erstellt die Fotoanfrage mit der gewählten Camera2-Vorlage. Bei nicht unterstützten Vorlagen wird „Fotoaufnahme“ verwendet.</string>
     <string name="settings_photo_capture_intent">Aufnahmezweck</string>

@@ -12,12 +12,11 @@ import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.utils.StartupTrace
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
-import com.google.ai.edge.litert.support.tensorbuffer.TensorBuffer
 import java.io.File
 import java.io.FileInputStream
-import java.nio.ByteBuffer
 import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
+import kotlin.math.roundToInt
 
 /** Runs a verified depth model and returns normalized disparity in the input image orientation. */
 class DepthEstimator(context: Context, private val model: DepthModel = DepthModel.DEPTH_ANYTHING_V3) {
@@ -40,9 +39,10 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
             val verifiedAt = SystemClock.elapsedRealtime()
             contract = when (model) {
                 DepthModel.APPLE_DEPTH_PRO_2 -> depthPro2Contract
-                DepthModel.DEPTH_ANYTHING_V3 -> {
+                else -> {
                     StartupTrace.measure("DepthEstimator.inspectModel", model.persistedName) {
-                        Interpreter(mapModelFile(modelFile), Interpreter.Options().setUseXNNPACK(false)).use {
+                        val options = Interpreter.Options().setUseXNNPACK(model is DepthModel.Imported)
+                        Interpreter(mapModelFile(modelFile), options).use {
                             inspectDepthModelContract(it, model)
                         }
                     }
@@ -51,7 +51,7 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
             val contractReadyAt = SystemClock.elapsedRealtime()
             PLog.d(TAG, "Depth model $model preparing GPU: verify=${verifiedAt - startedAt}ms, " +
                 "contract=${contractReadyAt - verifiedAt}ms")
-            gpuModel = createGpuModel(context, modelFile)
+            if (contract.supportsGpu) gpuModel = createGpuModel(context, modelFile)
             val gpuReadyAt = SystemClock.elapsedRealtime()
             if (gpuModel == null) {
                 cpuInterpreter = createCpuInterpreter(modelFile)
@@ -67,17 +67,21 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
         } catch (e: Exception) {
             close()
             PLog.e(TAG, "Error initializing depth model $model", e)
+        } catch (e: OutOfMemoryError) {
+            close()
+            PLog.e(TAG, "Not enough memory to initialize depth model $model", e)
         }
     }
 
     private fun createGpuModel(context: Context, file: File): LiteRtGpuModel? {
         val precision = when (model) {
             DepthModel.DEPTH_ANYTHING_V3 -> CompiledModel.GpuOptions.Precision.FP16
-            DepthModel.APPLE_DEPTH_PRO_2 -> CompiledModel.GpuOptions.Precision.FP32
+            else -> CompiledModel.GpuOptions.Precision.FP32
         }
         val cacheName = when (model) {
             DepthModel.DEPTH_ANYTHING_V3 -> "depth_fp16"
             DepthModel.APPLE_DEPTH_PRO_2 -> "depth_pro_2_fp32"
+            is DepthModel.Imported -> "depth_import_fp32"
         }
         return try {
             val cache = MlDelegateCacheFactory.create(
@@ -87,6 +91,7 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
                 modelAssetName = file.name,
                 modelSizeBytes = file.length().toInt(),
                 modelFingerprint = model.sha256,
+                cacheRoot = file.parentFile.takeIf { model is DepthModel.Imported },
             )
             StartupTrace.measure("DepthEstimator.CompiledModel(GPU)", model.persistedName) {
                 LiteRtGpuModel.fromFile(
@@ -143,14 +148,17 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
         return try {
             val input = floatInput(readModelInputPixels(inputBitmap, rotate))
             val raw = runGpu(input) ?: runCpu(input)
-            val disparity = when (model) {
-                DepthModel.DEPTH_ANYTHING_V3 -> depthToDisparity(raw)
-                DepthModel.APPLE_DEPTH_PRO_2 -> raw
+            val disparity = when (model.outputType) {
+                DepthOutputType.DEPTH -> depthToDisparity(raw)
+                DepthOutputType.INVERSE_DEPTH -> raw
             }
             val map = normalize(disparity, contract.outputWidth, contract.outputHeight)
             if (rotate) rotateBack(map) else map
         } catch (e: Exception) {
             PLog.e(TAG, "Error during inference for depth model $model", e)
+            null
+        } catch (e: OutOfMemoryError) {
+            PLog.e(TAG, "Not enough memory to run depth model $model", e)
             null
         }
     }
@@ -180,9 +188,10 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
             if (value < min) min = value
             if (value > max) max = value
         }
-        val valid = when (model) {
-            DepthModel.DEPTH_ANYTHING_V3 -> finite && max > min
-            DepthModel.APPLE_DEPTH_PRO_2 -> finite && min >= 0f
+        val valid = when {
+            model == DepthModel.DEPTH_ANYTHING_V3 -> finite && max > min
+            model.outputType == DepthOutputType.DEPTH -> finite && min > 0f
+            else -> finite && min >= 0f
         }
         if (valid) return output
         PLog.e(TAG, "Invalid GPU output for $model (finite=$finite min=$min max=$max), switching to CPU")
@@ -198,20 +207,47 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
 
     private fun runCpu(input: FloatArray): FloatArray {
         val interpreter = cpuInterpreter ?: error("CPU depth interpreter is not available")
-        val outputBuffer = TensorBuffer.createFixedSize(
-            interpreter.getOutputTensor(contract.outputTensorIndex).shape(),
-            DataType.FLOAT32,
-        )
-        val inputBuffer = LargeDirectBuffer.allocate(input.size.toLong() * Float.SIZE_BYTES, "Depth model input")
+        val inputBytes = input.size.toLong() * contract.inputDataType.byteSize()
+        val inputBuffer = LargeDirectBuffer.allocate(inputBytes, "Depth model input")
             ?: throw OutOfMemoryError("Failed to allocate depth model input buffer")
         try {
-            inputBuffer.asFloatBuffer().put(input)
+            val inputQuantization = contract.inputQuantization
+            if (inputQuantization == null) {
+                inputBuffer.asFloatBuffer().put(input)
+            } else {
+                val unsigned = contract.inputDataType == DataType.UINT8
+                val min = if (unsigned) 0f else -128f
+                val max = if (unsigned) 255f else 127f
+                for (value in input) {
+                    val quantized = value / inputQuantization.scale + inputQuantization.zeroPoint
+                    inputBuffer.put(quantized.coerceIn(min, max).roundToInt().toByte())
+                }
+            }
             inputBuffer.rewind()
-            interpreter.run(inputBuffer, outputBuffer.buffer)
+            // Read the selected output directly from the interpreter before its next invocation.
+            interpreter.runForMultipleInputsOutputs(arrayOf(inputBuffer), emptyMap())
+            val outputTensor = interpreter.getOutputTensor(contract.outputTensorIndex)
+            val elementCount = contract.outputWidth * contract.outputHeight
+            val outputBuffer = outputTensor.asReadOnlyBuffer()
+            check(outputBuffer.remaining() == elementCount * contract.outputDataType.byteSize()) {
+                "Unexpected output buffer size for depth model $model"
+            }
+            val output = FloatArray(elementCount)
+            val outputQuantization = contract.outputQuantization
+            if (outputQuantization == null) {
+                outputBuffer.asFloatBuffer().get(output)
+            } else {
+                val unsigned = contract.outputDataType == DataType.UINT8
+                for (index in output.indices) {
+                    val sample = outputBuffer.get().toInt()
+                    val quantized = if (unsigned) sample and 0xff else sample
+                    output[index] = (quantized - outputQuantization.zeroPoint) * outputQuantization.scale
+                }
+            }
+            return output
         } finally {
             LargeDirectBuffer.free(inputBuffer)
         }
-        return outputBuffer.floatArray
     }
 
     /**
@@ -242,10 +278,11 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
                 }
             }
         }
-        val pixels = IntArray(width * height)
-        prepared.getPixels(pixels, 0, width, 0, 0, width, height)
-        if (prepared !== inputBitmap) prepared.recycle()
-        return pixels
+        return try {
+            IntArray(width * height).also { prepared.getPixels(it, 0, width, 0, 0, width, height) }
+        } finally {
+            if (prepared !== inputBitmap) prepared.recycle()
+        }
     }
 
     /** ImageNet-normalized RGB channel value. */
@@ -273,11 +310,11 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
         return out
     }
 
-    /** DA3 outputs positive depth. Its reciprocal is disparity. */
+    /** The reciprocal of positive depth is disparity. */
     private fun depthToDisparity(depth: FloatArray): FloatArray {
         return FloatArray(depth.size) { i ->
             val d = depth[i]
-            if (d > 0f) 1f / d else Float.NaN
+            if (d.isFinite() && d > 0f) 1f / d else Float.NaN
         }
     }
 
@@ -290,6 +327,7 @@ class DepthEstimator(context: Context, private val model: DepthModel = DepthMode
             if (value.isFinite() && value >= 0f) validValues[validCount++] = value
         }
         if (validCount == 0) {
+            check(model !is DepthModel.Imported) { "Depth model $model produced no valid ${model.outputType} values" }
             PLog.e(TAG, "Depth output has no finite values")
             return RelativeDepthMap(width, height, normalizedValues)
         }

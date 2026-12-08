@@ -47,10 +47,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -251,6 +253,14 @@ fun GalleryEditScreen(
         DepthModelManager.observe(context, editDepthModel)
     }.collectAsState()
     val isDepthModelInstalled = depthModelState is DepthModelDownloadState.Ready
+    val isSelectedImportedModelUnavailable = editDepthModel is DepthModel.Imported && !isDepthModelInstalled
+    val canSetPreviewFocus by rememberUpdatedState(!isSelectedImportedModelUnavailable)
+    val importedDepthModels by remember(context.applicationContext) {
+        DepthModelManager.observeImported(context)
+    }.collectAsState()
+    val availableDepthModels = remember(importedDepthModels) {
+        DepthModel.builtIns.filter(DepthModelManager::isDownloadAvailable) + importedDepthModels
+    }
     val colorFmModelState by remember(context.applicationContext) {
         ColorFmModelManager.observe(context)
     }.collectAsState()
@@ -279,6 +289,20 @@ fun GalleryEditScreen(
     var pendingDepthModel by remember(currentPhoto?.id, editSourcePhoto?.id) {
         mutableStateOf<PendingDepthModelDownload?>(null)
     }
+    var depthModelToDelete by remember { mutableStateOf<DepthModel.Imported?>(null) }
+    var deletingDepthModel by remember { mutableStateOf(false) }
+    var depthImportPhotoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var depthImportSourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var depthModelImportUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val depthModelImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        depthModelImportUri = uri.takeIf {
+            currentPhoto?.id == depthImportPhotoId &&
+                editSourcePhoto?.id == depthImportSourceId &&
+                isPurchased
+        }
+    }
     fun applyDepthModel(model: DepthModel, apertureToEnable: Float?) {
         viewModel.setDepthModel(model) {
             Toast.makeText(context, R.string.refresh_failed, Toast.LENGTH_SHORT).show()
@@ -292,8 +316,10 @@ fun GalleryEditScreen(
         if (DepthModelManager.isInstalled(context, model)) {
             pendingDepthModel = null
             applyDepthModel(model, apertureToEnable)
-        } else {
+        } else if (DepthModelManager.isDownloadAvailable(model)) {
             pendingDepthModel = PendingDepthModelDownload(photo.id, source.id, model, apertureToEnable)
+        } else {
+            Toast.makeText(context, R.string.depth_model_unavailable, Toast.LENGTH_SHORT).show()
         }
     }
     val editLook by viewModel.editLook.collectAsState()
@@ -1205,6 +1231,7 @@ fun GalleryEditScreen(
                                                 toggleEditControls()
                                             } else if (
                                                 editTab == EDIT_TAB_DETAIL &&
+                                                canSetPreviewFocus &&
                                                 viewModel.editComputationalAperture.value?.let { it > 0f } == true &&
                                                 previewBitmap != null
                                             ) {
@@ -2024,9 +2051,27 @@ fun GalleryEditScreen(
                                             val canAdjustBokeh = isPurchased && isDepthModelInstalled && bokehEnabled
                                             DepthModelSelector(
                                                 selectedModel = editDepthModel,
+                                                models = availableDepthModels,
                                                 onModelSelected = { requestDepthModel(it) },
-                                                enabled = !isSaving,
+                                                onDeleteModel = { depthModelToDelete = it },
+                                                onImport = {
+                                                    if (viewModel.requireEditPurchase()) {
+                                                        depthImportPhotoId = currentPhoto.id
+                                                        depthImportSourceId = currentEditSourcePhoto.id
+                                                        depthModelImportUri = null
+                                                        depthModelImportLauncher.launch(arrayOf("*/*"))
+                                                    }
+                                                },
+                                                enabled = !isSaving && !deletingDepthModel,
                                             )
+                                            if (isSelectedImportedModelUnavailable) {
+                                                Text(
+                                                    text = stringResource(R.string.depth_model_unavailable),
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    modifier = Modifier.padding(bottom = 8.dp),
+                                                )
+                                            }
                                             ApertureScaleSettingItem(
                                                 title = stringResource(
                                                     R.string.gallery_large_aperture_blur_title
@@ -2454,6 +2499,70 @@ fun GalleryEditScreen(
         )
     }
 
+    val modelImportUri = depthModelImportUri
+    if (isPurchased && modelImportUri != null && currentPhoto.id == depthImportPhotoId &&
+        currentEditSourcePhoto.id == depthImportSourceId
+    ) {
+        val photoId = depthImportPhotoId
+        val sourceId = depthImportSourceId
+        DepthModelImportDialog(
+            uri = modelImportUri,
+            onDismiss = { depthModelImportUri = null },
+            onImported = { model ->
+                depthModelImportUri = null
+                val activePhoto = viewModel.currentPhotos.value.getOrNull(viewModel.currentPhotoIndex)
+                val activeSource = activePhoto?.relatedPhoto ?: activePhoto
+                if (activePhoto?.id == photoId && activeSource?.id == sourceId && viewModel.isPurchased.value) {
+                    pendingDepthModel = null
+                    applyDepthModel(model, apertureToEnable = null)
+                }
+            },
+        )
+    }
+
+    depthModelToDelete?.let { model ->
+        AlertDialog(
+            onDismissRequest = { if (!deletingDepthModel) depthModelToDelete = null },
+            title = { Text(stringResource(R.string.depth_model_delete_title, model.displayName)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(model.outputType.labelResId), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.depth_model_delete_message))
+                    if (deletingDepthModel) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deletingDepthModel && !isSaving,
+                    onClick = {
+                        if (deletingDepthModel || isSaving) return@TextButton
+                        deletingDepthModel = true
+                        scope.launch {
+                            try {
+                                DepthModelManager.deleteImportedModel(context, model)
+                                depthModelToDelete = null
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                PLog.w("GalleryEditScreen", "Could not delete imported depth model $model", e)
+                                Toast.makeText(context, R.string.depth_model_delete_failed, Toast.LENGTH_SHORT).show()
+                            } finally {
+                                deletingDepthModel = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !deletingDepthModel, onClick = { depthModelToDelete = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
     val depthRequest = pendingDepthModel
     if (depthRequest != null) {
         val requestedModelState by remember(context.applicationContext, depthRequest.model) {
@@ -2502,7 +2611,10 @@ private fun Context.findActivity(): Activity? {
 @Composable
 private fun DepthModelSelector(
     selectedModel: DepthModel,
+    models: List<DepthModel>,
     onModelSelected: (DepthModel) -> Unit,
+    onDeleteModel: (DepthModel.Imported) -> Unit,
+    onImport: () -> Unit,
     enabled: Boolean,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -2514,22 +2626,66 @@ private fun DepthModelSelector(
         )
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-                Text(depthModelDisplayName(selectedModel), modifier = Modifier.weight(1f))
+                Text(
+                    text = depthModelDisplayName(selectedModel),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Icon(Icons.Default.ArrowDropDown, contentDescription = null)
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                DepthModel.entries.forEach { model ->
+                models.forEach { model ->
                     DropdownMenuItem(
-                        text = { Text(depthModelDisplayName(model)) },
+                        text = {
+                            Column {
+                                Text(
+                                    depthModelDisplayName(model),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (model is DepthModel.Imported) {
+                                    Text(
+                                        text = stringResource(model.outputType.labelResId),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        },
                         onClick = {
                             expanded = false
                             onModelSelected(model)
                         },
                         trailingIcon = {
-                            if (model == selectedModel) Icon(Icons.Default.Check, contentDescription = null)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (model == selectedModel) Icon(Icons.Default.Check, contentDescription = null)
+                                if (model is DepthModel.Imported) {
+                                    IconButton(
+                                        enabled = enabled,
+                                        onClick = {
+                                            expanded = false
+                                            onDeleteModel(model)
+                                        },
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = stringResource(R.string.depth_model_delete_title, model.displayName),
+                                        )
+                                    }
+                                }
+                            }
                         },
                     )
                 }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.depth_model_import_action)) },
+                    onClick = {
+                        expanded = false
+                        onImport()
+                    },
+                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                )
             }
         }
     }

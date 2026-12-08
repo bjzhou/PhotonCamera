@@ -1,8 +1,12 @@
 package com.hinnka.mycamera.ml
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.hinnka.mycamera.BuildConfig
 import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.utils.PLog
+import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -12,16 +16,23 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.tensorflow.lite.Interpreter
@@ -39,7 +50,7 @@ sealed interface DepthModelDownloadState {
     data object Failed : DepthModelDownloadState
 }
 
-/** Owns download, verification, and atomic installation for each supported depth model. */
+/** Owns download, import, verification, and installation of lens blur depth models. */
 object DepthModelManager {
     private const val TAG = "DepthModelManager"
     private const val MODEL_DIRECTORY = "ml_models/depth"
@@ -81,26 +92,37 @@ object DepthModelManager {
         var verifiedStamp: Pair<Long, Long>? = null
     }
 
-    private val installations = DepthModel.entries.associateWith { Installation() }
+    private val installations = ConcurrentHashMap<DepthModel, Installation>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val importedModels = MutableStateFlow<List<DepthModel.Imported>>(emptyList())
+    private val importedModelsState = importedModels.asStateFlow()
+    private val importMutex = Mutex()
+    private val importedCatalogRequested = AtomicBoolean()
+    private var importedCatalogLoaded = false
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES)
         .build()
 
-    internal fun installationRevision(model: DepthModel): Long = installations.getValue(model).revision
+    private fun installationFor(model: DepthModel): Installation =
+        installations.computeIfAbsent(model) { Installation() }
 
-    val state: StateFlow<DepthModelDownloadState> = installations.getValue(DepthModel.DEPTH_ANYTHING_V3).state
+    internal fun installationRevision(model: DepthModel): Long = installationFor(model).revision
+
+    val state: StateFlow<DepthModelDownloadState> = installationFor(DepthModel.DEPTH_ANYTHING_V3).state
+
+    fun isDownloadAvailable(model: DepthModel): Boolean =
+        model is DepthModel.BuiltIn && (model != DepthModel.APPLE_DEPTH_PRO_2 || BuildConfig.FLAVOR != "google")
 
     fun observe(context: Context, model: DepthModel = DepthModel.DEPTH_ANYTHING_V3): StateFlow<DepthModelDownloadState> {
-        val installation = installations.getValue(model)
+        val installation = installationFor(model)
         initialize(context.applicationContext, model, installation)
         return installation.state
     }
 
     fun isInstalled(context: Context, model: DepthModel = DepthModel.DEPTH_ANYTHING_V3): Boolean {
         val appContext = context.applicationContext
-        initialize(appContext, model, installations.getValue(model))
+        initialize(appContext, model, installationFor(model))
         return installedModelFileOrNull(appContext, model) != null
     }
 
@@ -110,13 +132,13 @@ object DepthModelManager {
     }
 
     /**
-     * The installed model after its SHA-256 matched the official model, hashed once per
-     * installed file. A mismatching file is removed and the state returns to missing.
+     * Checks the installed file against its expected SHA-256 once per file revision.
+     * A mismatching file is removed and the state returns to missing.
      * Must not run on the main thread.
      */
     internal fun requireVerifiedModelFile(context: Context, model: DepthModel = DepthModel.DEPTH_ANYTHING_V3): File {
         val appContext = context.applicationContext
-        val installation = installations.getValue(model)
+        val installation = installationFor(model)
         initialize(appContext, model, installation)
         // Hashing takes a separate lock so that UI calls of [isInstalled] never wait for it.
         synchronized(installation.verificationLock) {
@@ -130,6 +152,9 @@ object DepthModelManager {
                 installation.verifiedStamp = null
                 installation.revision++
                 installation.mutableState.value = DepthModelDownloadState.Missing
+                if (model is DepthModel.Imported) {
+                    scope.launch { importMutex.withLock { refreshImportedCatalog(appContext) } }
+                }
                 throw IllegalStateException("The installed depth model failed verification")
             }
             installation.verifiedStamp = stamp
@@ -138,8 +163,9 @@ object DepthModelManager {
     }
 
     fun download(context: Context, source: HfModelSource, model: DepthModel = DepthModel.DEPTH_ANYTHING_V3) {
+        if (model !is DepthModel.BuiltIn || !isDownloadAvailable(model)) return
         val appContext = context.applicationContext
-        val installation = installations.getValue(model)
+        val installation = installationFor(model)
         initialize(appContext, model, installation)
         synchronized(installation.lock) {
             if (installedModelFileOrNull(appContext, model) != null) {
@@ -174,6 +200,186 @@ object DepthModelManager {
             }
             newJob.start()
         }
+    }
+
+    fun observeImported(context: Context): StateFlow<List<DepthModel.Imported>> {
+        if (importedCatalogRequested.compareAndSet(false, true)) {
+            val appContext = context.applicationContext
+            scope.launch { importMutex.withLock { initializeImportedCatalog(appContext) } }
+        }
+        return importedModelsState
+    }
+
+    suspend fun importModel(context: Context, uri: Uri, outputType: DepthOutputType): DepthModel.Imported =
+        withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext
+            importMutex.withLock {
+                initializeImportedCatalog(appContext)
+                val root = importedModelRoot(appContext)
+                Files.createDirectories(root.toPath())
+                val staging = Files.createTempDirectory(root.toPath(), IMPORT_STAGING_PREFIX).toFile()
+                try {
+                    val part = File(staging, MODEL_FILE_NAME)
+                    val checksum = copyImportedModel(appContext, uri, part)
+                    val proposed = DepthModel.Imported(
+                        checksum, outputType, importedDisplayName(appContext, uri, checksum),
+                    )
+                    val directory = modelDirectory(appContext, proposed)
+                    val existing = readImportedDescriptor(directory)
+                    val model = existing ?: proposed
+
+                    try {
+                        inspectImportedDepthModel(part)
+                    } catch (e: OutOfMemoryError) {
+                        throw IOException("Not enough memory to validate depth model $model", e)
+                    }
+                    currentCoroutineContext().ensureActive()
+                    installImportedModel(model, staging, directory, writeDescriptor = existing == null)
+                    refreshImportedCatalog(appContext)
+                    model
+                } finally {
+                    if (staging.exists() && !staging.deleteRecursively()) {
+                        PLog.w(TAG, "Cannot remove staged depth model at ${staging.absolutePath}")
+                    }
+                }
+            }
+        }
+
+    suspend fun deleteImportedModel(context: Context, model: DepthModel.Imported) {
+        withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext
+            importMutex.withLock {
+                initializeImportedCatalog(appContext)
+                val directory = modelDirectory(appContext, model)
+                val staging = if (directory.exists()) {
+                    Files.createTempDirectory(importedModelRoot(appContext).toPath(), IMPORT_STAGING_PREFIX).toFile()
+                } else null
+                try {
+                    SharedDepthEstimator.uninstall(model) {
+                        val installation = installationFor(model)
+                        synchronized(installation.lock) {
+                            synchronized(installation.verificationLock) {
+                                if (staging != null) installAtomically(directory, File(staging, model.cacheKey))
+                                installation.verifiedStamp = null
+                                installation.revision++
+                                installation.initialized = true
+                                installation.mutableState.value = DepthModelDownloadState.Missing
+                            }
+                        }
+                    }
+                } finally {
+                    refreshImportedCatalog(appContext)
+                    if (staging != null && !staging.deleteRecursively()) {
+                        PLog.w(TAG, "Cannot remove staged depth model at ${staging.absolutePath}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun installImportedModel(model: DepthModel.Imported, staging: File, directory: File, writeDescriptor: Boolean) {
+        val descriptor = File(staging, IMPORT_DESCRIPTOR_NAME)
+        if (writeDescriptor) {
+            FileOutputStream(descriptor).use { output ->
+                output.write(model.persistedName.toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+        }
+        val installed = File(directory, MODEL_FILE_NAME)
+        val installation = installationFor(model)
+        synchronized(installation.lock) {
+            synchronized(installation.verificationLock) {
+                if (directory.exists()) {
+                    if (writeDescriptor) installAtomically(descriptor, File(directory, IMPORT_DESCRIPTOR_NAME))
+                    installAtomically(File(staging, MODEL_FILE_NAME), installed)
+                } else {
+                    installAtomically(staging, directory)
+                }
+                installation.verifiedStamp = installed.length() to installed.lastModified()
+                installation.revision++
+                installation.initialized = true
+                installation.mutableState.value = DepthModelDownloadState.Ready
+            }
+        }
+    }
+
+    private fun initializeImportedCatalog(context: Context) {
+        if (importedCatalogLoaded) return
+        // Imported models now keep their delegate cache inside their installation directory.
+        val formerCache = File(context.noBackupFilesDir, "depth_import_fp32_delegate_cache")
+        if (formerCache.exists() && !formerCache.deleteRecursively()) {
+            PLog.w(TAG, "Cannot remove legacy imported depth delegate cache at ${formerCache.absolutePath}")
+        }
+        importedModelRoot(context).listFiles()?.filter { it.name.startsWith(IMPORT_STAGING_PREFIX) }
+            ?.forEach { file ->
+                if (!file.deleteRecursively()) PLog.w(TAG, "Cannot remove stale depth model import at ${file.absolutePath}")
+            }
+        refreshImportedCatalog(context)
+        importedCatalogLoaded = true
+    }
+
+    private fun refreshImportedCatalog(context: Context) {
+        importedModels.value = importedModelRoot(context).listFiles().orEmpty()
+            .asSequence()
+            .filter { it.isDirectory && !it.name.startsWith(IMPORT_STAGING_PREFIX) }
+            .mapNotNull(::readImportedDescriptor)
+            .filter { installedModelFileOrNull(context, it) != null }
+            .sortedWith(compareBy(DepthModel.Imported::displayName, DepthModel.Imported::cacheKey))
+            .toList()
+    }
+
+    private fun readImportedDescriptor(directory: File): DepthModel.Imported? {
+        val descriptor = File(directory, IMPORT_DESCRIPTOR_NAME)
+        if (!descriptor.isFile) return null
+        return try {
+            DepthModel.parseImported(descriptor.readText())?.takeIf { it.cacheKey == directory.name }
+        } catch (e: IOException) {
+            PLog.w(TAG, "Cannot read imported depth model descriptor at ${directory.absolutePath}", e)
+            null
+        }
+    }
+
+    private suspend fun copyImportedModel(context: Context, uri: Uri, destination: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open depth model")
+        DataInputStream(stream).use { input ->
+            val header = ByteArray(TFLITE_HEADER_SIZE)
+            input.readFully(header)
+            if (!isTfliteHeader(header)) throw IOException("The imported file is not a TFLite model")
+            FileOutputStream(destination).use { output ->
+                digest.update(header)
+                output.write(header)
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var size = header.size.toLong()
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    size += count
+                    if (size > Int.MAX_VALUE) throw IOException("Depth model exceeds the memory-mapped file limit")
+                    digest.update(buffer, 0, count)
+                    output.write(buffer, 0, count)
+                }
+                output.fd.sync()
+            }
+        }
+        return digest.hexDigest()
+    }
+
+    private fun importedDisplayName(context: Context, uri: Uri, checksum: String): String {
+        val displayNameColumn = OpenableColumns.DISPLAY_NAME
+        val name = try {
+            context.contentResolver.query(uri, arrayOf(displayNameColumn), null, null, null)?.use { cursor ->
+                val index = cursor.getColumnIndex(displayNameColumn)
+                if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+            }
+        } catch (e: RuntimeException) {
+            PLog.w(TAG, "Cannot read the imported depth model name", e)
+            null
+        }
+        return name.orEmpty().trim().let {
+            if (it.endsWith(".tflite", ignoreCase = true)) it.substringBeforeLast('.') else it
+        }.take(200).trim().ifEmpty { checksum.take(12) }
     }
 
     private fun initialize(context: Context, model: DepthModel, installation: Installation) {
@@ -231,7 +437,7 @@ object DepthModelManager {
         try {
             if (marker.isFile && marker.readText() == modelId) return
             val removed = GalleryManager.removeDepthCaches(context) { file ->
-                DepthModel.entries.none { RelativeDepthMapFile.isFromModel(file, it.modelId) }
+                DepthModel.builtIns.none { RelativeDepthMapFile.isFromModel(file, it.modelId) }
             }
             marker.writeText(modelId)
             PLog.d(TAG, "Removed $removed depth caches of former depth models")
@@ -240,7 +446,7 @@ object DepthModelManager {
         }
     }
 
-    private fun downloadAndInstall(context: Context, source: HfModelSource, model: DepthModel, installation: Installation) {
+    private fun downloadAndInstall(context: Context, source: HfModelSource, model: DepthModel.BuiltIn, installation: Installation) {
         val modelDirectory = modelDirectory(context, model)
         if (!modelDirectory.isDirectory && !modelDirectory.mkdirs()) {
             throw IOException("Cannot create depth model directory: ${modelDirectory.absolutePath}")
@@ -272,7 +478,7 @@ object DepthModelManager {
         }
     }
 
-    private fun downloadModel(url: String, target: File, model: DepthModel, installation: Installation) {
+    private fun downloadModel(url: String, target: File, model: DepthModel.BuiltIn, installation: Installation) {
         val request = Request.Builder()
             .url(url)
             .get()
@@ -354,17 +560,19 @@ object DepthModelManager {
         }
     }
 
-    private fun hasModelHeader(file: File, model: DepthModel): Boolean =
-        file.isFile && file.length() == model.sizeBytes && hasTfliteHeader(file)
+    private fun hasModelHeader(file: File, model: DepthModel): Boolean = file.isFile &&
+        (model !is DepthModel.BuiltIn || file.length() == model.sizeBytes) && hasTfliteHeader(file)
 
     private fun hasTfliteHeader(file: File): Boolean {
         val header = ByteArray(TFLITE_HEADER_SIZE)
         return runCatching {
-            FileInputStream(file).use { input ->
-                input.read(header) == header.size
-            } && header.copyOfRange(4, 8).contentEquals(TFLITE_FILE_IDENTIFIER)
+            DataInputStream(FileInputStream(file)).use { it.readFully(header) }
+            isTfliteHeader(header)
         }.getOrDefault(false)
     }
+
+    private fun isTfliteHeader(header: ByteArray): Boolean =
+        header.copyOfRange(4, 8).contentEquals(TFLITE_FILE_IDENTIFIER)
 
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -376,15 +584,20 @@ object DepthModelManager {
                 digest.update(buffer, 0, read)
             }
         }
-        return digest.digest().joinToString("") {
-            (it.toInt() and 0xFF).toString(16).padStart(2, '0')
-        }
+        return digest.hexDigest()
     }
 
-    private fun modelDirectory(context: Context, model: DepthModel): File = File(context.filesDir, when (model) {
-        DepthModel.DEPTH_ANYTHING_V3 -> MODEL_DIRECTORY
-        DepthModel.APPLE_DEPTH_PRO_2 -> DEPTH_PRO_2_DIRECTORY
-    })
+    private fun MessageDigest.hexDigest(): String = digest().joinToString("") {
+        (it.toInt() and 0xFF).toString(16).padStart(2, '0')
+    }
+
+    private fun modelDirectory(context: Context, model: DepthModel): File = when (model) {
+        DepthModel.DEPTH_ANYTHING_V3 -> File(context.filesDir, MODEL_DIRECTORY)
+        DepthModel.APPLE_DEPTH_PRO_2 -> File(context.filesDir, DEPTH_PRO_2_DIRECTORY)
+        is DepthModel.Imported -> File(importedModelRoot(context), model.cacheKey)
+    }
+
+    private fun importedModelRoot(context: Context): File = File(context.filesDir, "ml_models/imported_depth")
 
     private fun modelFile(context: Context, model: DepthModel): File = File(modelDirectory(context, model), MODEL_FILE_NAME)
 
@@ -403,6 +616,8 @@ object DepthModelManager {
     private const val DEFAULT_BUFFER_SIZE = 64 * 1024
     private const val PROGRESS_UPDATE_BYTES = 256 * 1024L
     private const val TFLITE_HEADER_SIZE = 8
+    private const val IMPORT_STAGING_PREFIX = ".import-"
+    private const val IMPORT_DESCRIPTOR_NAME = "model"
     private val TFLITE_FILE_IDENTIFIER =
         "TFL3".toByteArray(StandardCharsets.US_ASCII)
 }

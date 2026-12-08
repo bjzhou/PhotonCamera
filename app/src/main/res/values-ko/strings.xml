@@ -529,6 +529,17 @@
     <string name="depth_model_apple_download_description">앱이 모델을 다운로드하고 검증한 후 앱의 비공개 저장소에 저장합니다.</string>
     <string name="depth_model_apple_research_notice">비상업적 과학 연구와 학술 개발에만 사용할 수 있습니다.</string>
     <string name="depth_model_apple_license_action">Apple 모델 라이선스 보기</string>
+    <string name="depth_model_import_action">모델 가져오기…</string>
+    <string name="depth_model_import_title">깊이 모델 가져오기</string>
+    <string name="depth_model_import_requirements">ImageNet 방식으로 정규화된 고정 크기 RGB 입력(NCHW 또는 NHWC) 하나와 단일 채널 깊이 출력을 가진 .tflite 모델을 사용하세요. float32와 양자화된 uint8 또는 int8 텐서를 지원합니다.</string>
+    <string name="depth_model_output_depth">깊이(값이 클수록 멀리 있음)</string>
+    <string name="depth_model_output_inverse_depth">역깊이(값이 클수록 가까이 있음)</string>
+    <string name="depth_model_importing">모델을 가져와 확인하는 중…</string>
+    <string name="depth_model_import_failed">모델을 가져올 수 없습니다. 파일을 열 수 있고 모델 요구사항을 충족하는지 확인하세요.</string>
+    <string name="depth_model_unavailable">이 깊이 모델을 사용할 수 없습니다. 모델을 가져오거나 다른 깊이 모델을 선택하세요.</string>
+    <string name="depth_model_delete_title">‘%1$s’을(를) 삭제할까요?</string>
+    <string name="depth_model_delete_message">저장된 흐림 효과 결과는 유지됩니다. 흐림 효과를 다시 계산하려면 이 모델을 다시 가져오거나 다른 모델을 선택하세요.</string>
+    <string name="depth_model_delete_failed">깊이 모델을 삭제할 수 없습니다.</string>
     <string name="settings_photo_capture_template">촬영 템플릿</string>
     <string name="settings_photo_capture_template_description">선택한 Camera2 템플릿으로 사진 촬영 요청을 만듭니다. 지원되지 않는 템플릿을 선택하면 ‘정지 사진 촬영’이 사용됩니다.</string>
     <string name="settings_photo_capture_intent">촬영 용도</string>

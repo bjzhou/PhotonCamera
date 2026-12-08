@@ -1121,6 +1121,17 @@
     <string name="depth_model_apple_download_description">Приложение загрузит и проверит модель, затем сохранит её в закрытом хранилище приложения.</string>
     <string name="depth_model_apple_research_notice">Только для некоммерческих научных исследований и академических разработок.</string>
     <string name="depth_model_apple_license_action">Посмотреть лицензию модели Apple</string>
+    <string name="depth_model_import_action">Импортировать модель…</string>
+    <string name="depth_model_import_title">Импорт модели глубины</string>
+    <string name="depth_model_import_requirements">Используйте модель .tflite с одним RGB-входом фиксированного размера с нормализацией ImageNet (NCHW или NHWC) и одноканальным выходом глубины. Поддерживаются тензоры float32 и квантованные тензоры uint8 или int8.</string>
+    <string name="depth_model_output_depth">Глубина (большее значение означает большее расстояние)</string>
+    <string name="depth_model_output_inverse_depth">Обратная глубина (большее значение означает меньшее расстояние)</string>
+    <string name="depth_model_importing">Импорт и проверка модели…</string>
+    <string name="depth_model_import_failed">Не удалось импортировать модель. Убедитесь, что файл открывается и соответствует требованиям к модели.</string>
+    <string name="depth_model_unavailable">Эта модель глубины недоступна. Импортируйте её или выберите другую модель глубины.</string>
+    <string name="depth_model_delete_title">Удалить «%1$s»?</string>
+    <string name="depth_model_delete_message">Сохранённые результаты размытия останутся. Чтобы пересчитать размытие, импортируйте эту модель заново или выберите другую.</string>
+    <string name="depth_model_delete_failed">Не удалось удалить модель глубины.</string>
     <string name="depth_model_download_action">Скачать</string>
     <string name="depth_model_downloading">Загрузка модели…</string>
     <string name="depth_model_downloading_progress">Загрузка модели… %1$d%%</string>

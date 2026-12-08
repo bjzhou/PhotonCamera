@@ -1154,6 +1154,17 @@
     <string name="depth_model_apple_download_description">The app will download and verify the model, then store it privately.</string>
     <string name="depth_model_apple_research_notice">For non-commercial scientific research and academic development only.</string>
     <string name="depth_model_apple_license_action">View Apple’s model license</string>
+    <string name="depth_model_import_action">Import model…</string>
+    <string name="depth_model_import_title">Import depth model</string>
+    <string name="depth_model_import_requirements">Use a .tflite model with one fixed-size, ImageNet-normalized RGB input (NCHW or NHWC) and a single-channel depth output. Supported tensor types are float32 and quantized uint8 or int8.</string>
+    <string name="depth_model_output_depth">Depth (larger values are farther)</string>
+    <string name="depth_model_output_inverse_depth">Inverse depth (larger values are nearer)</string>
+    <string name="depth_model_importing">Importing and verifying the model…</string>
+    <string name="depth_model_import_failed">The model could not be imported. Check that the file can be opened and meets the model requirements.</string>
+    <string name="depth_model_unavailable">This depth model is unavailable. Import it or choose another depth model.</string>
+    <string name="depth_model_delete_title">Delete “%1$s”?</string>
+    <string name="depth_model_delete_message">Saved blur renders are kept. To recalculate blur, reimport this model or choose another one.</string>
+    <string name="depth_model_delete_failed">Could not delete the depth model.</string>
     <string name="depth_model_download_action">Download</string>
     <string name="depth_model_downloading">Downloading model…</string>
     <string name="depth_model_downloading_progress">Downloading model… %1$d%%</string>

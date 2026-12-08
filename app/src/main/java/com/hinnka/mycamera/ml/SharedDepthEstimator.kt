@@ -85,11 +85,25 @@ object SharedDepthEstimator {
     suspend fun close() {
         withContext(estimatorDispatcher) {
             mutex.withLock {
-                estimator?.close()
-                estimator = null
-                estimatorModel = null
-                estimatorInstallationRevision = -1L
+                closeEstimator()
             }
         }
+    }
+
+    internal suspend fun uninstall(model: DepthModel.Imported, removeInstallation: () -> Unit) {
+        withContext(estimatorDispatcher) {
+            mutex.withLock {
+                if (estimatorModel == model) closeEstimator()
+                removeInstallation()
+            }
+        }
+    }
+
+    private fun closeEstimator() {
+        val previous = estimator
+        estimator = null
+        estimatorModel = null
+        estimatorInstallationRevision = -1L
+        previous?.close()
     }
 }
