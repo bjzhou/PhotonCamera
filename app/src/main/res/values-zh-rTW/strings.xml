@@ -951,10 +951,6 @@
     <string name="settings_raw_photon_hdr">動態範圍最佳化</string>
     <string name="settings_raw_photon_hdr_edit_description">為目前匯入的 RAW 套用 HDRNet 動態範圍最佳化，預設關閉。</string>
     <string name="settings_raw_adaptive_exposure_mode">動態範圍最佳化</string>
-    <string name="settings_raw_short_exposure_target_ev">短曝光目標 EV</string>
-    <string name="settings_raw_long_exposure_target_ev">長曝光目標 EV</string>
-    <string name="settings_raw_short_exposure_target_ev_description">調低可減少亮部過曝，保留更多高光細節。調高可讓高光更亮。點兩下滑桿即可恢復調校值。</string>
-    <string name="settings_raw_long_exposure_target_ev_description">調高可提亮中間調和暗部，調低可壓暗這些區域。點兩下滑桿即可恢復調校值。</string>
     <string name="settings_raw_tuning_modified">已修改</string>
     <string name="settings_raw_tuning_reapply">重新套用</string>
     <string name="settings_raw_adaptive_exposure_mode_description">用於專業模式即時預覽與 RAW 相片顯影的曝光及局部色調處理。</string>

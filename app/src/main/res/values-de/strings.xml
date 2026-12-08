@@ -298,10 +298,6 @@
     <string name="refresh_failed">Vorschau konnte nicht aktualisiert werden</string>
     <string name="settings_dro_mode">RAW Dynamic Range Optimizer (DRO)</string>
     <string name="settings_raw_adaptive_exposure_mode">Dynamikbereichsoptimierung</string>
-    <string name="settings_raw_short_exposure_target_ev">EV-Ziel für kurze Belichtung</string>
-    <string name="settings_raw_long_exposure_target_ev">EV-Ziel für lange Belichtung</string>
-    <string name="settings_raw_short_exposure_target_ev_description">Ein niedrigerer Wert schützt helle Bildpartien vor dem Ausbrennen. Ein höherer Wert hellt sie auf. Tippe zweimal auf den Regler, um den RAW-Tuning-Wert wiederherzustellen.</string>
-    <string name="settings_raw_long_exposure_target_ev_description">Ein höherer Wert hellt Mitteltöne und Schatten auf, ein niedrigerer dunkelt sie ab. Tippe zweimal auf den Regler, um den RAW-Tuning-Wert wiederherzustellen.</string>
     <string name="settings_raw_tuning_modified">Geändert</string>
     <string name="settings_raw_tuning_reapply">Erneut anwenden</string>
     <string name="settings_dro_off">Aus</string>

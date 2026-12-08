@@ -106,7 +106,6 @@ import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.processor.MgcRawMaxMode
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
-import com.hinnka.mycamera.raw.RawExposureTargetOverrides
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.RawSceneExposureMath
@@ -384,8 +383,6 @@ fun SettingsScreen(
     val hdrPlusLongFrameExposureEv by preferenceValue { it.hdrPlusLongFrameExposureEv }
     val hdrPlusShortFrameExposureEv by preferenceValue { it.hdrPlusShortFrameExposureEv }
     val mlAeMaxHdrRatio by preferenceValue { it.mlAeMaxHdrRatio }
-    val rawShortExposureTargetEv by preferenceValue { it.rawShortExposureTargetEv }
-    val rawLongExposureTargetEv by preferenceValue { it.rawLongExposureTargetEv }
     val effectiveHdrPlusBracketExposure = hdrPlusMergeMode.supportsBracketExposure &&
         hdrPlusBracketExposureEnabled
     var multipleExposureCount by rememberPreference(UserPreferences::multipleExposureCount)
@@ -2344,49 +2341,6 @@ fun SettingsScreen(
                                 onValueChangeFinished = { preferencesRepository.updateAsync { this.mlAeMaxHdrRatio = mlAeMaxHdrRatioUi } },
                                 resetValue = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
                                 valueTextFormatter = { String.format(Locale.getDefault(), "%.1f×", it) },
-                            )
-                            val targetEvFormat = stringResource(R.string.settings_raw_exposure_target_ev_value)
-                            val targetTuning = rawTuningConfiguration.imagingForLens(
-                                state.currentCameraId,
-                                state.getCurrentCameraInfo()?.sensorSizeGroup,
-                            ).profile.exposureMetering
-                            val effectiveShortEv = rawShortExposureTargetEv ?: targetTuning.shortExposureTargetEv
-                            val effectiveLongEv = rawLongExposureTargetEv ?: targetTuning.longExposureTargetEv
-                            var shortEvUi by remember(effectiveShortEv) { mutableStateOf(effectiveShortEv) }
-                            var longEvUi by remember(effectiveLongEv) { mutableStateOf(effectiveLongEv) }
-                            SliderSettingItem(
-                                title = stringResource(R.string.settings_raw_short_exposure_target_ev),
-                                description = stringResource(R.string.settings_raw_short_exposure_target_ev_description),
-                                value = shortEvUi,
-                                valueRange = RawExposureTargetOverrides.EV_RANGE,
-                                onValueChange = { shortEvUi = (it * 10f).roundToInt() / 10f },
-                                onValueChangeFinished = {
-                                    val value = shortEvUi
-                                    preferencesRepository.updateAsync { this.rawShortExposureTargetEv = value }
-                                },
-                                resetValue = targetTuning.shortExposureTargetEv,
-                                onResetValue = { value ->
-                                    shortEvUi = value
-                                    preferencesRepository.updateAsync { this.rawShortExposureTargetEv = null }
-                                },
-                                valueTextFormatter = { String.format(Locale.getDefault(), targetEvFormat, it) },
-                            )
-                            SliderSettingItem(
-                                title = stringResource(R.string.settings_raw_long_exposure_target_ev),
-                                description = stringResource(R.string.settings_raw_long_exposure_target_ev_description),
-                                value = longEvUi,
-                                valueRange = RawExposureTargetOverrides.EV_RANGE,
-                                onValueChange = { longEvUi = (it * 10f).roundToInt() / 10f },
-                                onValueChangeFinished = {
-                                    val value = longEvUi
-                                    preferencesRepository.updateAsync { this.rawLongExposureTargetEv = value }
-                                },
-                                resetValue = targetTuning.longExposureTargetEv,
-                                onResetValue = { value ->
-                                    longEvUi = value
-                                    preferencesRepository.updateAsync { this.rawLongExposureTargetEv = null }
-                                },
-                                valueTextFormatter = { String.format(Locale.getDefault(), targetEvFormat, it) },
                             )
                         }
 

@@ -27,7 +27,6 @@ import com.hinnka.mycamera.processor.photonLegacySharpenTuning
 import com.hinnka.mycamera.processor.photonSharpenContrastKnots
 import com.hinnka.mycamera.processor.photonV25SharpenSnrNodes
 import com.hinnka.mycamera.raw.MgcSharpenCurveBuilder
-import com.hinnka.mycamera.raw.RawExposureTargetOverrides
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import java.util.TreeMap
 
@@ -309,7 +308,7 @@ internal object RawTuningImagingCodec {
     ): PhotonExposureMeteringTuning {
         json.requireKeys(
             "center_weight", "spot_weight", "spot_size_fraction", "highlight_weight", "highlight_luma_strength",
-            FACE_SHORT_FRACTION, FACE_LONG_FRACTION, "short_exposure_target_ev", "long_exposure_target_ev",
+            FACE_SHORT_FRACTION, FACE_LONG_FRACTION,
         )
         return stock.copy(
             centerWeight = json.number("center_weight", 1f..250f) ?: stock.centerWeight,
@@ -319,10 +318,6 @@ internal object RawTuningImagingCodec {
             highlightLumaStrength = json.number("highlight_luma_strength", unit) ?: stock.highlightLumaStrength,
             faceShortFraction = json.number(FACE_SHORT_FRACTION, unit) ?: stock.faceShortFraction,
             faceLongFraction = json.number(FACE_LONG_FRACTION, unit) ?: stock.faceLongFraction,
-            shortExposureTargetEv = json.number("short_exposure_target_ev", RawExposureTargetOverrides.EV_RANGE)
-                ?: stock.shortExposureTargetEv,
-            longExposureTargetEv = json.number("long_exposure_target_ev", RawExposureTargetOverrides.EV_RANGE)
-                ?: stock.longExposureTargetEv,
         )
     }
 

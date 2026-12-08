@@ -67,12 +67,7 @@ data class RawExposureMeteringContext internal constructor(
         )
     }
 
-    internal fun resolve(
-        width: Int,
-        height: Int,
-        tuning: PhotonExposureMeteringTuning,
-        targetOverrides: RawExposureTargetOverrides? = null,
-    ): RawExposureMeteringPlan {
+    internal fun resolve(width: Int, height: Int, tuning: PhotonExposureMeteringTuning): RawExposureMeteringPlan {
         val activeEye = eye?.takeIf { (x, y) -> x in 0f..1f && y in 0f..1f }
         val eyeTargetUnavailable = target == RawMeteringTarget.EYE && activeEye == null
         val resolvedTarget = when {
@@ -122,8 +117,7 @@ data class RawExposureMeteringContext internal constructor(
                     .orEmpty()
             }
         }
-        val effectiveTuning = targetOverrides?.applyTo(tuning) ?: tuning
-        return RawExposureMeteringPlan(mode, resolvedTarget, local, meteredFaces, effectiveTuning)
+        return RawExposureMeteringPlan(mode, resolvedTarget, local, meteredFaces, tuning)
     }
 }
 

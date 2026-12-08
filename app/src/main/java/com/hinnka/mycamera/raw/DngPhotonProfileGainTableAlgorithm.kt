@@ -153,11 +153,8 @@ internal class DngPhotonProfileGainTableAlgorithm {
         /** Total BaselineExposure used by DNG ProfileGainTableMap lookup. */
         val rendererBaselineExposureEv: Float,
         val hdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
-        val targetOverrides: RawExposureTargetOverrides = RawExposureTargetOverrides(),
         val savedExposureOverride: Pair<Float, Float>? = null,
         val captureCfaMeter: RawCaptureCfaMeter? = null,
-        /** Bayer texture in the DNG image coordinates used by [statsBounds]. */
-        val cfaTexture: Int = 0,
         val colorCorrectionMatrix: FloatArray,
         val warpRectilinear: FloatArray? = null,
         val installProfileGainTableTexture: (DngProfileGainTableMap, Int) -> Unit,
@@ -175,48 +172,14 @@ internal class DngPhotonProfileGainTableAlgorithm {
     private val hdrNet = RawHdrNetGl()
     private val hdrNetExport = RawHdrNetPgtmExportGl()
     private val googleLtm = RawGoogleLtmGl()
-    private val uploadedExposure = RawGlesTexture()
-    private var exposureMeter: RawExposureMeterGl? = null
+    private val savedExposure = RawGlesTexture()
+    private var googleExposure: RawHdrNetExposureGl? = null
+    private var qualcommExposure: RawHdrNetExposureGl? = null
     private val qualcommStats = RawAdrcPreviewStatsGl()
     private val qualcommTmc = RawAdrcPreviewTmcGl()
     private val qualcommLtm = RawAdrcPreviewLtmGl()
     private val qualcommExport = RawAdrcPgtmExportGl()
-    private val textureTransfer = RawFloatTextureTransfer()
-
-    /** Solves on the matched burst reference before stacking can release its Bayer texture. */
-    fun measureCaptureReference(
-        context: Context,
-        textureId: Int,
-        metadata: RawMetadata,
-        maxHdrRatio: Float,
-        frameNumber: Long?,
-        targetOverrides: RawExposureTargetOverrides,
-    ): RawCaptureCfaMeter? {
-        val meter = exposureMeter ?: RawExposureMeterGl(context).also { exposureMeter = it }
-        val bounds = Rect(0, 0, metadata.width, metadata.height)
-        val plan = metadata.exposureMetering.resolve(
-            metadata.width, metadata.height, metadata.resolvedPhotonImagingTuning.exposureMetering, targetOverrides,
-        )
-        return try {
-            val texture = meter.prepareCaptureBayer(
-                textureId, bounds, metadata, maxHdrRatio, plan, sourceBaselineGain = 1f,
-            )
-            if (texture == 0) return null
-            var shortGain = 0f
-            var ratio = 0f
-            // Keep the gain and ratio after the selected Bayer frame and its texture are released.
-            GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_FRAMEBUFFER_BARRIER_BIT)
-            textureTransfer.read(texture, 1, 1, label = "RAW capture reference exposure", writable = false) { buffer ->
-                shortGain = buffer.getFloat(0)
-                ratio = buffer.getFloat(Float.SIZE_BYTES)
-            }
-            if (!shortGain.isFinite() || shortGain <= 0f || !ratio.isFinite() || ratio < 1f) return null
-            RawCaptureCfaMeter(shortGain, ratio, metadata, metadata.width, metadata.height, frameNumber)
-        } catch (error: RuntimeException) {
-            PLog.e(TAG, "Unable to measure RAW capture reference exposure", error)
-            null
-        }
-    }
+    private val replayTransfer = RawFloatTextureTransfer()
 
     fun execute(input: Input): Output? {
         if (input.linearRgbTextureId == 0 || input.width <= 0 || input.height <= 0 ||
@@ -234,39 +197,28 @@ internal class DngPhotonProfileGainTableAlgorithm {
         if (!sourceBounds.intersect(Rect(0, 0, input.linearRgbTextureWidth, input.linearRgbTextureHeight)) ||
             sourceBounds.isEmpty
         ) return null
-        val samplingArea = samplingAreaFor(stage3Bounds, input.width, input.height)
+        val samplingArea = PhotonPgtmSamplingArea(
+            originH = stage3Bounds.left.toDouble() / input.width,
+            originV = stage3Bounds.top.toDouble() / input.height,
+            extentH = stage3Bounds.width().toDouble() / input.width,
+            extentV = stage3Bounds.height().toDouble() / input.height,
+        )
         val colorMatrix = input.colorCorrectionMatrix.takeIf { matrix ->
             matrix.size >= 9 && (0..8).all { matrix[it].isFinite() }
         } ?: return null
+        if (input.mode != Mode.GOOGLE_LTM && !prepareCaptureInput(input, sourceBounds, colorMatrix)) return null
+
         return try {
-            val cfaBounds = if (input.cfaTexture != 0) {
-                RawDefaultCropOverride.alignToBayerPhase(
-                    stage3Bounds, input.width, input.height,
-                    phasePeriod = 2 * RawCfaCorrection.expandedBayerBlockSize(input.metadata.cfaPattern),
-                )
-            } else null
-            val meteringPlan = if (input.savedExposureOverride == null) {
-                resolveMeteringPlan(input, cfaBounds, sourceBounds, samplingArea)
-            } else {
-                null
-            }
-            val sourceBaselineGain = DngBaselineExposure.exactGain(input.metadata.baselineExposure)
-            val storedExposure = input.savedExposureOverride ?: input.captureCfaMeter?.storedExposure(sourceBaselineGain)
-            val toLinearSrgb = DngSdkColorSpec.multiplyMatrix3x3(PROFILE_TO_LINEAR_SRGB, colorMatrix)
-            val exposureTexture = if (storedExposure != null) {
-                uploadExposure(storedExposure.first, storedExposure.second)
-            } else {
-                measureExposure(
-                    input, cfaBounds, sourceBounds, toLinearSrgb, checkNotNull(meteringPlan), sourceBaselineGain,
-                )
-            }
-            if (exposureTexture == 0) return null
-            if (input.mode != Mode.GOOGLE_LTM && !prepareCaptureInput(input, sourceBounds, colorMatrix)) return null
+            val exposureTexture = input.savedExposureOverride?.let { (shortGain, ratio) ->
+                val texture = uploadSavedExposure(shortGain, ratio)
+                if (texture == 0) return null
+                texture
+            } ?: 0
             when (input.mode) {
                 Mode.QUALCOMM_ADRC ->
-                    generateQualcommAdrc(input, stage3Bounds, samplingArea, colorMatrix, exposureTexture, meteringPlan)
-                Mode.HDR_NET -> generateHdrNet(input, samplingArea, exposureTexture, meteringPlan)
-                Mode.GOOGLE_LTM -> generateGoogleLtm(input, samplingArea, sourceBounds, toLinearSrgb, exposureTexture)
+                    generateQualcommAdrc(input, stage3Bounds, sourceBounds, samplingArea, colorMatrix, exposureTexture)
+                Mode.HDR_NET -> generateHdrNet(input, samplingArea, sourceBounds, exposureTexture)
+                Mode.GOOGLE_LTM -> generateGoogleLtm(input, samplingArea, sourceBounds, colorMatrix, exposureTexture)
             }
         } catch (error: RuntimeException) {
             PLog.e(TAG, "${input.mode} DNG ProfileGainTableMap generation failed", error)
@@ -274,68 +226,17 @@ internal class DngPhotonProfileGainTableAlgorithm {
         }
     }
 
-    private fun resolveMeteringPlan(
-        input: Input,
-        cfaBounds: Rect?,
-        sourceBounds: Rect,
-        samplingArea: PhotonPgtmSamplingArea,
-    ): RawExposureMeteringPlan {
-        val tuning = input.metadata.resolvedPhotonImagingTuning.exposureMetering
-        input.captureCfaMeter?.let { captured ->
-            return captured.metadata.exposureMetering.resolve(
-                captured.width, captured.height, tuning, input.targetOverrides,
-            )
-        }
-        val bounds = cfaBounds ?: sourceBounds
-        val meteringArea = cfaBounds?.let { samplingAreaFor(it, input.width, input.height) } ?: samplingArea
-        return input.metadata.exposureMetering.inSamplingArea(meteringArea)
-            .resolve(bounds.width(), bounds.height(), tuning, input.targetOverrides)
-    }
-
-    private fun measureExposure(
-        input: Input,
-        cfaBounds: Rect?,
-        sourceBounds: Rect,
-        toLinearSrgb: FloatArray,
-        meteringPlan: RawExposureMeteringPlan,
-        sourceBaselineGain: Float,
-    ): Int {
-        val meter = exposureMeter ?: RawExposureMeterGl(input.context).also { exposureMeter = it }
-        return if (cfaBounds != null) {
-            meter.prepareCaptureBayer(
-                textureId = input.cfaTexture,
-                sourceBounds = cfaBounds,
-                metadata = input.metadata,
-                maxHdrRatio = input.hdrNetMaxRatio,
-                plan = meteringPlan,
-                sourceBaselineGain = sourceBaselineGain,
-            )
-        } else {
-            meter.prepareDeveloped(
-                profileTexture = input.linearRgbTextureId,
-                width = input.linearRgbTextureWidth,
-                height = input.linearRgbTextureHeight,
-                profileToLinearSrgb = toLinearSrgb,
-                metadata = input.metadata,
-                maxHdrRatio = input.hdrNetMaxRatio,
-                plan = meteringPlan,
-                sourceBounds = sourceBounds,
-                sourceBaselineGain = sourceBaselineGain,
-            )
-        }
-    }
-
-    private fun uploadExposure(shortGain: Float, ratio: Float): Int {
+    private fun uploadSavedExposure(shortGain: Float, ratio: Float): Int {
         val longGain = shortGain * ratio
         if (!shortGain.isFinite() || shortGain <= 0f || !ratio.isFinite() || ratio < 1f ||
-            !longGain.isFinite() || !uploadedExposure.ensure(1, 1, GLES30.GL_RGBA32F)
+            !longGain.isFinite() || !savedExposure.ensure(1, 1, GLES30.GL_RGBA32F)
         ) return 0
         val buffer = directFloats(4)
         buffer.put(shortGain).put(ratio).put(longGain).put(0f).position(0)
-        upload(uploadedExposure.id, 1, 1, GLES30.GL_RGBA, buffer)
+        upload(savedExposure.id, 1, 1, GLES30.GL_RGBA, buffer)
         val error = GLES30.glGetError()
-        if (error == GLES30.GL_NO_ERROR) return uploadedExposure.id
-        PLog.e(TAG, "Exposure upload failed, GL error 0x${error.toString(16)}")
+        if (error == GLES30.GL_NO_ERROR) return savedExposure.id
+        PLog.e(TAG, "Saved exposure upload failed, GL error 0x${error.toString(16)}")
         return 0
     }
 
@@ -343,14 +244,36 @@ internal class DngPhotonProfileGainTableAlgorithm {
         input: Input,
         area: PhotonPgtmSamplingArea,
         bounds: Rect,
-        toLinearSrgb: FloatArray,
-        exposureTexture: Int,
+        colorMatrix: FloatArray,
+        savedExposureTexture: Int,
     ): Output? {
+        val exposureTexture = if (savedExposureTexture != 0) savedExposureTexture else {
+            val meter = googleExposure ?: RawHdrNetExposureGl(input.context)
+                .also { googleExposure = it }
+            val meteringPlan = meteringPlan(input, area, bounds)
+            val cfa = input.captureCfaMeter
+            if (cfa != null) {
+                meter.prepareCaptureCfa(cfa, input.metadata, input.hdrNetMaxRatio, meteringPlan)
+            } else {
+                if (!prepareCaptureInput(input, bounds, colorMatrix)) return null
+                meter.prepare(
+                    profileTexture = captureInputTexture,
+                    width = CAPTURE_INPUT_WIDTH,
+                    height = CAPTURE_INPUT_HEIGHT,
+                    profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
+                    metadata = input.metadata,
+                    maxHdrRatio = input.hdrNetMaxRatio,
+                    boxedSourceWidth = bounds.width(),
+                    boxedSourceHeight = bounds.height(),
+                    meteringPlan = meteringPlan,
+                )
+            }
+        }
         val baked = googleLtm.bake(
             context = input.context,
             sourceTexture = input.linearRgbTextureId,
             bounds = bounds,
-            toLinearSrgb = toLinearSrgb,
+            toLinearSrgb = DngSdkColorSpec.multiplyMatrix3x3(PROFILE_TO_LINEAR_SRGB, colorMatrix),
             exposureTexture = exposureTexture,
             baselineGain = DngBaselineExposure.exactGain(input.rendererBaselineExposureEv),
             samplingArea = area,
@@ -369,16 +292,24 @@ internal class DngPhotonProfileGainTableAlgorithm {
     private fun generateHdrNet(
         input: Input,
         samplingArea: PhotonPgtmSamplingArea,
-        exposureTexture: Int,
-        meteringPlan: RawExposureMeteringPlan?,
+        sourceBounds: Rect,
+        savedExposureTexture: Int,
     ): Output? {
+        val meteringPlan = if (savedExposureTexture != 0) null else meteringPlan(input, samplingArea, sourceBounds)
         val prepared = hdrNet.prepare(
             context = input.context,
             profileTexture = captureInputTexture,
             width = CAPTURE_INPUT_WIDTH,
             height = CAPTURE_INPUT_HEIGHT,
-            exposureTexture = exposureTexture,
+            profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
+            metadata = input.metadata,
+            maxHdrRatio = input.hdrNetMaxRatio,
+            savedExposureTexture = savedExposureTexture,
             profileAlphaHasPeak = true,
+            boxedSourceWidth = sourceBounds.width(),
+            boxedSourceHeight = sourceBounds.height(),
+            meteringPlan = meteringPlan,
+            captureCfaMeter = input.captureCfaMeter,
         ) ?: return null
         val baked = hdrNetExport.bake(hdrNet, prepared, input.rendererBaselineExposureEv, samplingArea)
             ?: return null
@@ -402,22 +333,44 @@ internal class DngPhotonProfileGainTableAlgorithm {
     private fun generateQualcommAdrc(
         input: Input,
         stage3Bounds: Rect,
+        sourceBounds: Rect,
         samplingArea: PhotonPgtmSamplingArea,
         colorMatrix: FloatArray,
-        exposureTexture: Int,
-        meteringPlan: RawExposureMeteringPlan?,
+        savedExposureTexture: Int,
     ): Output? {
         val rendererBaselineGain = DngBaselineExposure.exactGain(input.rendererBaselineExposureEv)
         val sourceBaselineGain = DngBaselineExposure.exactGain(input.metadata.baselineExposure)
-        val exposureMetadata = input.captureCfaMeter?.takeIf { input.savedExposureOverride == null }?.metadata
-            ?: input.metadata
+        val meteringPlan = if (savedExposureTexture != 0) null else meteringPlan(input, samplingArea, sourceBounds)
+        val exposureTexture = if (meteringPlan == null) {
+            savedExposureTexture
+        } else {
+            val exposure = qualcommExposure ?: RawHdrNetExposureGl(input.context, includePortrait = false)
+                .also { qualcommExposure = it }
+            val captureCfaMeter = input.captureCfaMeter
+            if (captureCfaMeter != null) {
+                exposure.prepareCaptureCfa(captureCfaMeter, input.metadata, input.hdrNetMaxRatio, meteringPlan)
+            } else {
+                exposure.prepare(
+                    profileTexture = captureInputTexture,
+                    width = CAPTURE_INPUT_WIDTH,
+                    height = CAPTURE_INPUT_HEIGHT,
+                    profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
+                    metadata = input.metadata,
+                    maxHdrRatio = input.hdrNetMaxRatio,
+                    boxedSourceWidth = sourceBounds.width(),
+                    boxedSourceHeight = sourceBounds.height(),
+                    meteringPlan = meteringPlan,
+                )
+            }
+        }
+        if (exposureTexture == 0) return null
         val faces = DngQualcommAdrcPgtm.facesInSamplingArea(input.metadata.faceRects, samplingArea)
         if (!qualcommStats.prepareCapture(
                 captureInputTexture, rendererBaselineGain,
                 PROFILE_TO_LINEAR_SRGB, exposureTexture, faces,
             ) || !qualcommTmc.prepare(
                 qualcommStats.statisticsBuffer, exposureTexture, rendererBaselineGain, sourceBaselineGain,
-                exposureMetadata,
+                input.metadata,
             )
         ) return null
         val guideTexture = qualcommLtm.prepareGuide(
@@ -459,6 +412,21 @@ internal class DngPhotonProfileGainTableAlgorithm {
             return Output(map, diag.longGain / diag.shortGain, diag.shortGain)
         } finally {
             if (!installed) GLES30.glDeleteTextures(1, intArrayOf(baked.textureId), 0)
+        }
+    }
+
+    private fun meteringPlan(
+        input: Input,
+        samplingArea: PhotonPgtmSamplingArea,
+        sourceBounds: Rect,
+    ): RawExposureMeteringPlan {
+        val tuning = input.metadata.resolvedPhotonImagingTuning.exposureMetering
+        val source = input.captureCfaMeter
+        return if (source != null) {
+            source.metadata.exposureMetering.resolve(source.width, source.height, tuning)
+        } else {
+            input.metadata.exposureMetering.inSamplingArea(samplingArea)
+                .resolve(sourceBounds.width(), sourceBounds.height(), tuning)
         }
     }
 
@@ -544,10 +512,10 @@ internal class DngPhotonProfileGainTableAlgorithm {
     fun release() {
         hdrNet.release()
         hdrNetExport.release()
-        uploadedExposure.release()
-        exposureMeter?.release()
-        exposureMeter = null
+        savedExposure.release()
+        googleExposure?.release()
         googleLtm.release()
+        qualcommExposure?.release()
         if (captureInputProgram != 0) GLES31.glDeleteProgram(captureInputProgram)
         captureInputProgram = 0
         if (captureInputTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(captureInputTexture), 0)
@@ -556,7 +524,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
         qualcommTmc.release()
         qualcommLtm.release()
         qualcommExport.release()
-        textureTransfer.release()
+        replayTransfer.release()
     }
 
     private fun recordQualcommReplay(
@@ -572,7 +540,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
         val width = RawAdrcPreviewStatsGl.WIDTH
         val height = RawAdrcPreviewStatsGl.HEIGHT
         try {
-            textureTransfer.read(captureInputTexture, width, height, label = "ADRC replay input", writable = false) { buffer ->
+            replayTransfer.read(captureInputTexture, width, height, label = "ADRC replay input", writable = false) { buffer ->
                 val linearRgba = FloatArray(width * height * 4)
                 buffer.asFloatBuffer().get(linearRgba)
                 RawAdrcReplayCapture.recordPreparedAdrcInput(
@@ -669,13 +637,6 @@ internal class DngPhotonProfileGainTableAlgorithm {
             it.intersect(imageBounds) && it.width() >= 2 && it.height() >= 2
         }
     }
-
-    private fun samplingAreaFor(bounds: Rect, width: Int, height: Int) = PhotonPgtmSamplingArea(
-        originH = bounds.left.toDouble() / width,
-        originV = bounds.top.toDouble() / height,
-        extentH = bounds.width().toDouble() / width,
-        extentV = bounds.height().toDouble() / height,
-    )
 
     private companion object {
         const val TAG = "PhotonPGTM"

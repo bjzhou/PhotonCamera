@@ -833,10 +833,6 @@
     <string name="settings_raw_photon_hdr">ダイナミックレンジ最適化</string>
     <string name="settings_raw_photon_hdr_edit_description">読み込んだDNGにHDRNetのダイナミックレンジ最適化を適用</string>
     <string name="settings_raw_adaptive_exposure_mode">ダイナミックレンジ最適化</string>
-    <string name="settings_raw_short_exposure_target_ev">短時間露光の目標 EV</string>
-    <string name="settings_raw_long_exposure_target_ev">長時間露光の目標 EV</string>
-    <string name="settings_raw_short_exposure_target_ev_description">値を下げるとハイライトの白飛びを抑え、上げるとハイライトが明るくなります。スライダーをダブルタップすると RAW チューニング値に戻ります。</string>
-    <string name="settings_raw_long_exposure_target_ev_description">値を上げると中間調とシャドウが明るくなり、下げると暗くなります。スライダーをダブルタップすると RAW チューニング値に戻ります。</string>
     <string name="settings_raw_tuning_modified">変更済み</string>
     <string name="settings_raw_tuning_reapply">再適用</string>
     <string name="settings_raw_adaptive_exposure_mode_description">プロモードのライブプレビューと RAW 現像で、露出と局所的な階調を調整します。</string>

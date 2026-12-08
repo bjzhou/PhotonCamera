@@ -683,10 +683,6 @@
     <string name="settings_raw_auto_exposure">การเปิดรับแสงอัตโนมัติ</string>
     <string name="settings_raw_auto_exposure_description">การวัดแสงอัตโนมัติและการประยุกต์ใช้การชดเชยแสงกับข้อมูลเชิงเส้น RAW ขณะกำลังพัฒนา</string>
     <string name="settings_raw_adaptive_exposure_mode">การเพิ่มประสิทธิภาพช่วงไดนามิก</string>
-    <string name="settings_raw_short_exposure_target_ev">EV เป้าหมายสำหรับการรับแสงสั้น</string>
-    <string name="settings_raw_long_exposure_target_ev">EV เป้าหมายสำหรับการรับแสงยาว</string>
-    <string name="settings_raw_short_exposure_target_ev_description">ลดค่าเพื่อรักษารายละเอียดในส่วนสว่าง เพิ่มค่าเพื่อให้ส่วนสว่างมีความสว่างมากขึ้น แตะแถบเลื่อนสองครั้งเพื่อคืนค่าการปรับแต่ง RAW</string>
-    <string name="settings_raw_long_exposure_target_ev_description">เพิ่มค่าเพื่อให้โทนกลางและส่วนมืดสว่างขึ้น ลดค่าเพื่อให้บริเวณเหล่านี้มืดลง แตะแถบเลื่อนสองครั้งเพื่อคืนค่าการปรับแต่ง RAW</string>
     <string name="settings_raw_tuning_modified">แก้ไขแล้ว</string>
     <string name="settings_raw_tuning_reapply">นำไปใช้อีกครั้ง</string>
     <string name="settings_raw_adaptive_exposure_mode_description">ปรับการรับแสงและโทนเฉพาะส่วนในการแสดงตัวอย่างสดของโหมดมืออาชีพและการประมวลผลภาพ RAW</string>

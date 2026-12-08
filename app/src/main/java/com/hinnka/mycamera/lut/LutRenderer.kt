@@ -1746,11 +1746,13 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             streamAspectRatio = stabilizationAspect,
             isCurrent = { channel.isMonitoring(raw.sessionGeneration) },
         )
-        if (source == null && rawPreviewDemosaic.hasFailedInitialization) {
-            channel.noteRenderFailure(raw.sessionGeneration, "demosaic compute program unavailable")
+        if (source == null) {
+            if (rawPreviewDemosaic.hasFailedInitialization) {
+                channel.noteRenderFailure(raw.sessionGeneration, "demosaic compute program unavailable")
+            }
+            return
         }
-        // A new upload ends the previous Bayer frame's lifetime, even if development fails.
-        currentRawPreview = source?.let { RawPreview(it, raw.sessionGeneration, raw.cameraId, raw.timestampNs, matrix) }
+        currentRawPreview = RawPreview(source, raw.sessionGeneration, raw.cameraId, raw.timestampNs, matrix)
     }
 
     private fun developRawPreview(channel: PreviewRawFrameChannel, stabilize: Boolean) {
@@ -1772,14 +1774,16 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         val adaptedTexture = adaptivePreview.prepare(
             timestampNs = input.timestampNs,
             frame = prepared,
-            source = source,
+            width = source.width,
+            height = source.height,
+            metadata = metadata,
+            faceSamplingArea = source.faceSamplingArea,
             mode = selection.mode,
             streamId = input.sessionGeneration,
             cameraId = input.cameraId,
             maxHdrRatio = selection.maxHdrRatio,
             meteringPlan = meteringPlan,
         )
-        if (selection.mode != RawAdaptiveExposureMode.OFF && adaptedTexture == 0) return
         if (!channel.isMonitoring(input.sessionGeneration)) return
         val gainRevision = if (adaptedTexture != 0) adaptivePreview.outputRevision else 0L
         val texture = if (lastDevelopedRawInput === prepared && lastDevelopedRawGainRevision == gainRevision) {

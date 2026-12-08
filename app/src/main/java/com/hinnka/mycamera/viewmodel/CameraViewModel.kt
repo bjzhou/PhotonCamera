@@ -1624,10 +1624,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val prefs = userPreferencesRepository.current
                 val camera = state.value
                 val sensorSizeGroup = camera.getCurrentCameraInfo()?.sensorSizeGroup
-                val meteringTuning = prefs.rawExposureTargetOverrides.applyTo(
-                    prefs.rawTuningConfiguration.imagingForLens(camera.currentCameraId, sensorSizeGroup)
-                        .profile.exposureMetering,
-                )
+                val meteringTuning = prefs.rawTuningConfiguration.imagingForLens(
+                    camera.currentCameraId,
+                    sensorSizeGroup,
+                ).profile.exposureMetering
                 view.setPreviewRawChannel(cameraController.previewRawChannel)
                 view.setYuvEnginePreview(yuvEnginePreviewPlan)
                 view.setAdaptivePreviewMode(
@@ -2124,9 +2124,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     camera.currentCameraId to camera.getCurrentCameraInfo()?.sensorSizeGroup
                 }.distinctUntilChanged(),
             ) { prefs, (cameraId, sensorGroup) ->
-                val meteringTuning = prefs.rawExposureTargetOverrides.applyTo(
-                    prefs.rawTuningConfiguration.imagingForLens(cameraId, sensorGroup).profile.exposureMetering,
-                )
+                val meteringTuning = prefs.rawTuningConfiguration.imagingForLens(cameraId, sensorGroup)
+                    .profile.exposureMetering
                 Triple(prefs.rawAdaptiveExposureModeForLens(cameraId, sensorGroup), prefs.mlAeMaxHdrRatio, meteringTuning)
             }
                 .distinctUntilChanged()

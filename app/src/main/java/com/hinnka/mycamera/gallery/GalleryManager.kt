@@ -74,6 +74,7 @@ import com.hinnka.mycamera.raw.RawDigitalZoomResampling
 import com.hinnka.mycamera.raw.RawDemosaicProcessor
 import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.raw.RawCaptureCfaMeter
+import com.hinnka.mycamera.raw.RawFastMomentsCfaMeter
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
 import com.hinnka.mycamera.raw.SingleImageDenoiseTuning
@@ -83,7 +84,6 @@ import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawCaptureProfileCoordinator
 import com.hinnka.mycamera.raw.RawSceneExposureMath
-import com.hinnka.mycamera.raw.RawExposureTargetOverrides
 import com.hinnka.mycamera.raw.RawPhotonHdrMetadata
 import com.hinnka.mycamera.raw.RawProfileToneMapMode
 import com.hinnka.mycamera.raw.SpectralFilmTuning
@@ -4214,22 +4214,14 @@ object GalleryManager {
             }
             val applyRawLensShading = resolveRawLensShadingCorrectionEnabled(context, metadata)
             val captureExposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode
-            val exposureSettings = readRawCaptureExposureSettings(context)
-            val processor = RawDemosaicProcessor.getInstance()
             var selectedCaptureCfaMeter: RawCaptureCfaMeter? = null
             val prepareBaseFrame: ((RawStackFrame) -> Boolean)? = if (
                 captureExposureMode.generatesProfileGainTableMap &&
                     stackCfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_QUAD_8X8_BGGR
             ) {
-                val requestedBounds = Rect(captureProcessingBounds).apply {
+                val meteringBounds = Rect(captureProcessingBounds).apply {
                     offset(physicalRawCrop.sourceBounds.left, physicalRawCrop.sourceBounds.top)
                 }
-                val meteringBounds = RawDefaultCropOverride.alignToBayerPhase(
-                    requestedBounds, physicalRawCrop.sourceWidth, physicalRawCrop.sourceHeight,
-                    phaseOriginX = physicalRawCrop.activeSourceBounds.left,
-                    phaseOriginY = physicalRawCrop.activeSourceBounds.top,
-                    phasePeriod = RawCfaCorrection.expandedBayerBlockSize(stackCfaPattern) * 2,
-                ) ?: return@withContext
                 val meteringCrop = physicalRawCrop.withSourceBounds(meteringBounds)
                 val prepare: (RawStackFrame) -> Boolean = prepare@{ frame ->
                     val baseCaptureResult = frame.captureResult ?: captureResult.takeIf {
@@ -4237,7 +4229,12 @@ object GalleryManager {
                     } ?: return@prepare false
                     val image = frame.image
                     val plane = image.planes.singleOrNull() ?: return@prepare false
-                    if (plane.pixelStride != Short.SIZE_BYTES || plane.rowStride % Short.SIZE_BYTES != 0) return@prepare false
+                    val pixelStride = plane.pixelStride
+                    if (pixelStride <= 0 || pixelStride % Short.SIZE_BYTES != 0 ||
+                        plane.rowStride % Short.SIZE_BYTES != 0
+                    ) {
+                        return@prepare false
+                    }
                     val frameMetadata = RawMetadata.create(
                         width = image.width,
                         height = image.height,
@@ -4264,15 +4261,19 @@ object GalleryManager {
                         minimumSensitivityIso = frame.minimumSensitivityIso.takeIf { it > 0 }
                             ?: frameMetadata.minimumSensitivityIso,
                     )
-                    selectedCaptureCfaMeter = processor.measureCaptureCfa(
-                        context = context,
-                        pixels = plane.buffer,
-                        rowStride = plane.rowStride,
+                    val samples = plane.buffer.duplicate().order(ByteOrder.nativeOrder())
+                    samples.rewind()
+                    selectedCaptureCfaMeter = RawFastMomentsCfaMeter.prepare(
+                        samples = samples.asShortBuffer(),
+                        width = image.width,
+                        height = image.height,
                         sourceBounds = meteringBounds,
                         metadata = meteringMetadata,
-                        maxHdrRatio = exposureSettings.maxHdrRatio,
                         frameNumber = baseCaptureResult.frameNumber,
-                        targetOverrides = exposureSettings.targetOverrides,
+                        rowStride = plane.rowStride / Short.SIZE_BYTES,
+                        columnStride = pixelStride / Short.SIZE_BYTES,
+                        cfaOriginX = physicalRawCrop.activeSourceBounds.left,
+                        cfaOriginY = physicalRawCrop.activeSourceBounds.top,
                     )
                     selectedCaptureCfaMeter != null
                 }
@@ -4310,6 +4311,7 @@ object GalleryManager {
                     )
                 }
             }
+            val processor = RawDemosaicProcessor.getInstance()
             stackProcessor = processor
             DngCaptureDiagnostics.put("merge.outputMode", rawMaxSpatialOutputMode.name)
             DngCaptureDiagnostics.put("merge.outputScale", rawStackOutputScale)
@@ -4609,7 +4611,6 @@ object GalleryManager {
                     ) == CameraCharacteristics.LENS_FACING_FRONT,
                     viewfinderPreviewToCaptureRotationDegrees =
                         viewfinderPreviewToCaptureRotationDegrees(rotation, characteristics),
-                    captureExposureSettings = exposureSettings,
                 )
                 // The written pixels are the merge output: their DNG NoiseProfile is the merge's
                 // output noise model, not the reference frame's single-frame Camera2 model.
@@ -5504,20 +5505,6 @@ object GalleryManager {
         }
     }
 
-    private data class RawCaptureExposureSettings(
-        val maxHdrRatio: Float,
-        val targetOverrides: RawExposureTargetOverrides,
-    )
-
-    private suspend fun readRawCaptureExposureSettings(context: Context): RawCaptureExposureSettings {
-        val preferences = ContentRepository.getInstance(context)
-            .userPreferencesRepository.userPreferences.firstOrNull()
-        return RawCaptureExposureSettings(
-            preferences?.mlAeMaxHdrRatio ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
-            preferences?.rawExposureTargetOverrides ?: RawExposureTargetOverrides(),
-        )
-    }
-
     private suspend fun rawDngProfilePreparationOptions(
         context: Context,
         metadata: MediaMetadata,
@@ -5530,9 +5517,10 @@ object GalleryManager {
         capturePreviewThumbnail: Bitmap?,
         viewfinderMirroredHorizontally: Boolean,
         viewfinderPreviewToCaptureRotationDegrees: Int,
-        captureExposureSettings: RawCaptureExposureSettings? = null,
     ): RawDngProfilePreparationOptions {
-        val exposureSettings = captureExposureSettings ?: readRawCaptureExposureSettings(context)
+        val mlAeMaxHdrRatio = ContentRepository.getInstance(context)
+            .userPreferencesRepository.userPreferences.firstOrNull()?.mlAeMaxHdrRatio
+            ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
         val exposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode
         val generatePhotonPgtm = exposureMode.generatesProfileGainTableMap
         val blackBorderDefaultCrop =
@@ -5568,8 +5556,7 @@ object GalleryManager {
                     ),
                     rawBlackBorderCrop = metadata.rawBlackBorderCrop,
                     rawNoiseProfileId = resolveRawNoiseProfileId(context, metadata),
-                    maxHdrRatio = exposureSettings.maxHdrRatio,
-                    targetOverrides = exposureSettings.targetOverrides,
+                    maxHdrRatio = mlAeMaxHdrRatio,
                 )
             }
         } else {
@@ -6749,8 +6736,7 @@ object GalleryManager {
                     rawRenderingEngine = updatedMetadata?.rawRenderingEngine ?: MediaMetadata().rawRenderingEngine,
                     rawToneMappingParameters = updatedMetadata?.rawToneMappingParameters ?: MediaMetadata().rawToneMappingParameters,
                     forceRegeneratePhotonPgtm = forceRegeneratePhotonPgtm,
-                    refreshLegacyExposure = refreshLegacyExposure &&
-                        !RawPhotonHdrMetadata.hasCurrentExposure(rawMetadata.customProperties),
+                    refreshLegacyExposure = refreshLegacyExposure,
                     photonHdrRatio = RawPhotonHdrMetadata.read(
                         rawMetadata.customProperties,
                     ),

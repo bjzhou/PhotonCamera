@@ -19,7 +19,6 @@ import android.opengl.GLES31
 import android.os.Build
 import android.util.Size
 import androidx.core.graphics.createBitmap
-import androidx.exifinterface.media.ExifInterface
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.data.ContentRepository
@@ -618,57 +617,6 @@ class RawDemosaicProcessor {
                 check(source.textureId != 0)
                 exportedStackTextureIds += source.textureId
             }
-        }
-    }
-
-    /** Called while the stacker still owns the selected reference frame on this EGL context. */
-    internal fun measureCaptureCfa(
-        context: Context,
-        pixels: ByteBuffer,
-        rowStride: Int,
-        sourceBounds: Rect,
-        metadata: RawMetadata,
-        maxHdrRatio: Float,
-        frameNumber: Long?,
-        targetOverrides: RawExposureTargetOverrides,
-    ): RawCaptureCfaMeter? {
-        val texture = RawGlesTexture()
-        val width = sourceBounds.width()
-        val height = sourceBounds.height()
-        val start = sourceBounds.top * rowStride.toLong() + sourceBounds.left * Short.SIZE_BYTES
-        val end = start + (height - 1) * rowStride.toLong() + width * Short.SIZE_BYTES
-        if (sourceBounds.isEmpty || start < 0L || end > pixels.limit() ||
-            rowStride % Short.SIZE_BYTES != 0 || rowStride.toLong() < sourceBounds.right.toLong() * Short.SIZE_BYTES ||
-            !texture.ensure(width, height, GLES30.GL_R16UI)
-        ) return null
-        try {
-            val region = pixels.duplicate().order(ByteOrder.nativeOrder()).apply {
-                limit(end.toInt())
-                position(start.toInt())
-            }.slice().order(ByteOrder.nativeOrder()).asShortBuffer()
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture.id)
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0)
-            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, Short.SIZE_BYTES)
-            GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, rowStride / Short.SIZE_BYTES)
-            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, 0)
-            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, 0)
-            try {
-                GLES30.glTexSubImage2D(
-                    GLES30.GL_TEXTURE_2D, 0, 0, 0, width, height,
-                    GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, region,
-                )
-            } finally {
-                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
-                GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
-            }
-            if (GLES30.glGetError() != GLES30.GL_NO_ERROR) return null
-            return profileGainTableAlgorithm.measureCaptureReference(
-                context, texture.id, metadata, maxHdrRatio, frameNumber, targetOverrides,
-            )
-        } finally {
-            texture.release()
         }
     }
 
@@ -2050,7 +1998,6 @@ class RawDemosaicProcessor {
         cropRegion: Rect?,
         rotation: Int,
         hdrNetMaxRatio: Float,
-        targetOverrides: RawExposureTargetOverrides,
         exposureMode: RawAdaptiveExposureMode,
         statsBounds: Rect?,
         rawBlackPointCorrection: Float = 0f,
@@ -2062,6 +2009,39 @@ class RawDemosaicProcessor {
         var preparedResult: RawDngCaptureProfileResult? = null
         try {
             val captureMetadata = input.metadata
+            val singleCfa = exposureMode.generatesProfileGainTableMap && captureMetadata.captureCfaMeter == null &&
+                input.samplesPerPixel == 1 &&
+                captureMetadata.cfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_QUAD_8X8_BGGR
+            val captureCfaMeter = if (singleCfa) {
+                val requested = statsBounds ?: calculateOutputSourceBounds(
+                    input.width, input.height, aspectRatio, cropRegion, captureMetadata.defaultCrop,
+                )
+                val phasePeriod = RawCfaCorrection.expandedBayerBlockSize(captureMetadata.cfaPattern) * 2
+                val bounds = RawDefaultCropOverride.alignToBayerPhase(
+                    requested, input.width, input.height, phasePeriod = phasePeriod,
+                )
+                    ?: return@withContext null
+                val source = input.rawData?.duplicate()?.order(ByteOrder.nativeOrder())?.asShortBuffer()
+                    ?: return@withContext null
+                val metadataForMeter = if (applyLensShadingCorrection) captureMetadata
+                    else captureMetadata.copy(lensShadingMap = null)
+                val croppedMetadata = RawPhysicalCrop(
+                    sourceBounds = bounds,
+                    sourceWidth = input.width,
+                    sourceHeight = input.height,
+                    activeSourceBounds = Rect(0, 0, input.width, input.height),
+                    sensorOriginX = bounds.left,
+                    sensorOriginY = bounds.top,
+                    activeSensorWidth = input.width,
+                    activeSensorHeight = input.height,
+                ).rebase(metadataForMeter)
+                RawFastMomentsCfaMeter.prepare(
+                    source, input.width, input.height, bounds, croppedMetadata,
+                    frameNumber = input.captureFrameNumber, rowStride = input.rowStride / Short.SIZE_BYTES,
+                ) ?: return@withContext null
+            } else {
+                captureMetadata.captureCfaMeter
+            }
             processInternal(
                 context = context,
                 rawData = input.rawData,
@@ -2070,7 +2050,7 @@ class RawDemosaicProcessor {
                 rowStride = input.rowStride,
                 samplesPerPixel = input.samplesPerPixel,
                 gpuLinearRgbSource = input.gpuLinearRgbSource,
-                metadata = captureMetadata.copy(profileGainTableMap = null),
+                metadata = captureMetadata.copy(profileGainTableMap = null, captureCfaMeter = captureCfaMeter),
                 aspectRatio = aspectRatio,
                 cropRegion = cropRegion,
                 rotation = rotation,
@@ -2091,7 +2071,6 @@ class RawDemosaicProcessor {
                 ).withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF),
                 rawBlackBorderCrop = rawBlackBorderCrop,
                 captureHdrNetMaxRatio = hdrNetMaxRatio,
-                captureExposureTargetOverrides = targetOverrides,
                 captureProfilePreparationRequested = true,
                 captureExposureMode = exposureMode,
                 captureProfileStatsBounds = statsBounds,
@@ -2456,7 +2435,6 @@ class RawDemosaicProcessor {
         includeHdrReference: Boolean = false,
         includeHdrSidecar: Boolean = false,
         captureHdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
-        captureExposureTargetOverrides: RawExposureTargetOverrides = RawExposureTargetOverrides(),
         captureProfilePreparationRequested: Boolean = false,
         captureExposureMode: RawAdaptiveExposureMode = RawAdaptiveExposureMode.OFF,
         captureProfileStatsBounds: Rect? = null,
@@ -3504,10 +3482,6 @@ class RawDemosaicProcessor {
                 }
             }
 
-            val meterCfaTexture = rawTextureId.takeIf {
-                actualSamplesPerPixel == 1 && rawRenderTiles.isEmpty() && borrowedDemosaicSource == null &&
-                    actualMetadata.cfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_QUAD_8X8_BGGR
-            } ?: 0
             if (captureProfilePass) {
                 val capturePgtmMode = when (captureExposureMode) {
                     RawAdaptiveExposureMode.HDR_NET -> DngPhotonProfileGainTableAlgorithm.Mode.HDR_NET
@@ -3530,16 +3504,11 @@ class RawDemosaicProcessor {
                         height = actualHeight,
                         linearRgbTextureWidth = demosaicWidth,
                         linearRgbTextureHeight = demosaicHeight,
-                        metadata = actualMetadata.copy(
-                            profileGainTableMap = null,
-                            lensShadingMap = actualMetadata.lensShadingMap.takeIf { applyLensShadingCorrection },
-                        ),
+                        metadata = actualMetadata.copy(profileGainTableMap = null),
                         statsBounds = processingBounds,
                         captureCfaMeter = actualMetadata.captureCfaMeter,
-                        cfaTexture = meterCfaTexture,
                         rendererBaselineExposureEv = initialBaselineExposureEv + dcpBaselineExposureOffsetEv,
                         hdrNetMaxRatio = captureHdrNetMaxRatio,
-                        targetOverrides = captureExposureTargetOverrides,
                         colorCorrectionMatrix = linearColorCorrectionMatrix,
                         warpRectilinear = null,
                     )
@@ -3550,9 +3519,13 @@ class RawDemosaicProcessor {
                 val captureSummaryText = if (
                     selectedCaptureSourceToShortGain != null && selectedCaptureHdrRatio != null
                 ) {
-                    RawPhotonHdrMetadata.captureSummary(
-                        selectedCaptureSourceToShortGain, selectedCaptureHdrRatio, actualMetadata.captureCfaMeter,
-                    )
+                    buildString {
+                        appendLine("PhotonCamera RAW AE SummaryText v1")
+                        appendLine("hdrNetExposureTarget=GPU_AE")
+                        appendLine("hdrNetFinalShortGain=$selectedCaptureSourceToShortGain")
+                        appendLine("hdrNetFinalLongGain=${selectedCaptureSourceToShortGain * selectedCaptureHdrRatio}")
+                        append("hdrNetFinalHdrRatio=$selectedCaptureHdrRatio")
+                    }
                 } else {
                     null
                 }
@@ -3593,47 +3566,31 @@ class RawDemosaicProcessor {
                     regenerateQualcommAdrcPgtm -> DngPhotonProfileGainTableAlgorithm.Mode.QUALCOMM_ADRC
                     else -> DngPhotonProfileGainTableAlgorithm.Mode.HDR_NET
                 }
-                // A standalone DNG can carry the exposure and the original burst reference in XMP.
-                val embeddedExposure = dngFile?.let { file ->
-                    runCatching {
-                        RawPhotonHdrMetadata.readSummary(DngCameraRawProfileXmp.readSceneExposureSummary(
-                            ExifInterface(file).getAttribute(ExifInterface.TAG_XMP),
-                        ))
-                    }.getOrNull()
-                }
-                val storedRatio = photonHdrRatio?.takeIf { it.isFinite() && it >= 1f }
-                val storedShortGain = photonSourceToShortGain?.takeIf { it.isFinite() && it > 0f }
-                val persistedExposure = if (storedRatio != null && storedShortGain != null) {
-                    storedShortGain to storedRatio
-                } else {
-                    embeddedExposure?.let { it.shortGain to it.hdrRatio }
-                }
+                // All adaptive tone maps can use the exposure solved from the capture frame.
+                val persistedHdrRatio = photonHdrRatio?.takeIf { it.isFinite() && it >= 1f }
+                val persistedSourceToShortGain = photonSourceToShortGain
+                    ?.takeIf { it.isFinite() && it > 0f }
                 val canMeterExposure = actualMetadata.iso > 0 && actualMetadata.shutterSpeed > 0L &&
                     actualMetadata.aperture.isFinite() && actualMetadata.aperture > 0f &&
                     actualMetadata.exposureCompensation.isFinite()
                 // Explicit refresh re-meters sources whose saved gain may predate
                 // source-baseline calibration. Ordinary rendering can reuse the saved profile.
                 val refreshSourceExposure = refreshLegacyExposure && canMeterExposure &&
-                    embeddedExposure?.usesCurrentSolver != true &&
                     DngBaselineExposure.sanitize(actualMetadata.baselineExposure) != 0f
                 val exposureOverride = when {
-                    persistedExposure != null && !refreshSourceExposure -> persistedExposure
+                    persistedSourceToShortGain != null && persistedHdrRatio != null && !refreshSourceExposure ->
+                        persistedSourceToShortGain to persistedHdrRatio
                     // Old recipes can contain a ratio alone. Preserve their default short gain
                     // when the source DNG also lacks the physical exposure needed for metering.
-                    storedRatio != null && !canMeterExposure -> 1f to storedRatio
+                    persistedHdrRatio != null && !canMeterExposure -> 1f to persistedHdrRatio
                     else -> null
                 }
-                val exposurePreferences = if (exposureOverride == null) {
+                val maxHdrRatio = if (exposureOverride == null) {
                     ContentRepository.getInstance(context)
-                        .userPreferencesRepository.userPreferences.firstOrNull()
+                        .userPreferencesRepository.userPreferences.firstOrNull()?.mlAeMaxHdrRatio
                 } else {
                     null
-                }
-                val profileMetadata = actualMetadata.copy(
-                    profileGainTableMap = null,
-                    lensShadingMap = actualMetadata.lensShadingMap.takeIf { applyLensShadingCorrection },
-                )
-                val referenceExposure = embeddedExposure?.takeIf { it.usesCurrentSolver && exposureOverride != null }
+                } ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
                 val regeneratedPhotonPgtm = generateProfileGainTableMapOnGpu(
                     mode = mode,
                     context = context.applicationContext,
@@ -3642,15 +3599,12 @@ class RawDemosaicProcessor {
                     height = actualHeight,
                     linearRgbTextureWidth = demosaicWidth,
                     linearRgbTextureHeight = demosaicHeight,
-                    metadata = referenceExposure?.withReferenceExposure(profileMetadata) ?: profileMetadata,
+                    metadata = actualMetadata.copy(profileGainTableMap = null),
                     statsBounds = outputSourceBounds,
                     rendererBaselineExposureEv = actualMetadata.baselineExposure +
                         dcpBaselineExposureOffsetOrZero(activeDcpRenderPlan),
-                    hdrNetMaxRatio = exposurePreferences?.mlAeMaxHdrRatio
-                        ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
-                    targetOverrides = exposurePreferences?.rawExposureTargetOverrides ?: RawExposureTargetOverrides(),
+                    hdrNetMaxRatio = maxHdrRatio,
                     savedExposureOverride = exposureOverride,
-                    cfaTexture = meterCfaTexture,
                     colorCorrectionMatrix = linearColorCorrectionMatrix,
                     warpRectilinear = null,
                 )
@@ -5063,11 +5017,9 @@ class RawDemosaicProcessor {
         rendererBaselineExposureEv: Float,
         colorCorrectionMatrix: FloatArray,
         hdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
-        targetOverrides: RawExposureTargetOverrides = RawExposureTargetOverrides(),
         savedExposureOverride: Pair<Float, Float>? = null,
         warpRectilinear: FloatArray? = null,
         captureCfaMeter: RawCaptureCfaMeter? = null,
-        cfaTexture: Int = 0,
     ): DngPhotonProfileGainTableAlgorithm.Output? {
         return profileGainTableAlgorithm.execute(
             DngPhotonProfileGainTableAlgorithm.Input(
@@ -5082,10 +5034,8 @@ class RawDemosaicProcessor {
                 statsBounds = statsBounds,
                 rendererBaselineExposureEv = rendererBaselineExposureEv,
                 hdrNetMaxRatio = hdrNetMaxRatio,
-                targetOverrides = targetOverrides,
                 savedExposureOverride = savedExposureOverride,
                 captureCfaMeter = captureCfaMeter,
-                cfaTexture = cfaTexture,
                 colorCorrectionMatrix = colorCorrectionMatrix,
                 warpRectilinear = warpRectilinear,
                 installProfileGainTableTexture = ::installProfileGainTableTexture,

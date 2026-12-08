@@ -62,7 +62,7 @@ private data class AdrcReplayManifest(
     val frameCount: Int,
     val faceRects: List<FloatArray>,
     val aeMeteringPlan: RawExposureMeteringPlan?,
-    val captureReferenceExposure: AdrcReplayReferenceExposure?,
+    val baseCfaMeter: AdrcReplayCfaMeter?,
     val colorCorrectionMatrix: FloatArray?,
     val whiteBalanceGains: FloatArray?,
     val cameraWhite: FloatArray?,
@@ -75,19 +75,18 @@ private data class AdrcReplayManifest(
     val linearInputHeight: Int?,
 ) {
     companion object {
-        const val SCHEMA_VERSION = 3
+        const val SCHEMA_VERSION = 2
     }
 }
 
-private data class AdrcReplayReferenceExposure(
+private data class AdrcReplayCfaMeter(
+    val file: String,
     val frameNumber: Long?,
     val sourceWidth: Int,
     val sourceHeight: Int,
     val iso: Int,
     val shutterSpeedNs: Long,
     val exposureNormalizationScale: Float,
-    val shortGainAtReference: Float,
-    val hdrRatio: Float,
 )
 
 /**
@@ -189,6 +188,7 @@ internal object RawAdrcReplayCapture {
             val sdrName = sdrJpegFile?.takeIf { it.exists() && it.length() > 0L }?.let { "capture_sdr.jpg" }
             val linearName = snapshot?.let { "linear_input_${it.inputWidth}x${it.inputHeight}.f32le" }
             val cfaMeter = snapshot?.captureCfaMeter
+            val cfaName = cfaMeter?.let { "base_cfa_meter_rgb_64x64.f32le" }
 
             val effectiveRawMeta = snapshot?.metadata ?: rawMetadata
             val exposureMode = mediaMetadata.rawToneMappingParameters.adaptiveExposureMode
@@ -223,16 +223,15 @@ internal object RawAdrcReplayCapture {
                     floatArrayOf(r.left, r.top, r.right, r.bottom)
                 },
                 aeMeteringPlan = snapshot?.aeMeteringPlan,
-                captureReferenceExposure = cfaMeter?.let { source ->
-                    AdrcReplayReferenceExposure(
+                baseCfaMeter = cfaMeter?.let { source ->
+                    AdrcReplayCfaMeter(
+                        file = checkNotNull(cfaName),
                         frameNumber = source.frameNumber,
                         sourceWidth = source.width,
                         sourceHeight = source.height,
                         iso = source.metadata.iso,
                         shutterSpeedNs = source.metadata.shutterSpeed,
                         exposureNormalizationScale = source.exposureNormalizationScale,
-                        shortGainAtReference = source.shortGainAtReference,
-                        hdrRatio = source.hdrRatio,
                     )
                 },
                 colorCorrectionMatrix = snapshot?.colorCorrectionMatrix
@@ -282,6 +281,14 @@ internal object RawAdrcReplayCapture {
                     val bytes = ByteBuffer.allocate(snapshot.linearRgba.size * Float.SIZE_BYTES)
                         .order(ByteOrder.LITTLE_ENDIAN)
                     bytes.asFloatBuffer().put(snapshot.linearRgba)
+                    archive.write(bytes.array())
+                    archive.closeEntry()
+                }
+                if (cfaMeter != null && cfaName != null) {
+                    archive.putNextEntry(ZipEntry(cfaName))
+                    val bytes = ByteBuffer.allocate(cfaMeter.linearRgb.size * Float.SIZE_BYTES)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                    bytes.asFloatBuffer().put(cfaMeter.linearRgb)
                     archive.write(bytes.array())
                     archive.closeEntry()
                 }

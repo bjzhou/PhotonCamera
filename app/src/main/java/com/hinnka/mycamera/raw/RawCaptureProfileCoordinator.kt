@@ -22,7 +22,6 @@ internal object RawCaptureProfileCoordinator {
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
         rawNoiseProfileId: String = RawNoiseProfileManager.DEFAULT_PROFILE_ID,
         maxHdrRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
-        targetOverrides: RawExposureTargetOverrides = RawExposureTargetOverrides(),
     ): RawDngCaptureProfileResult? {
         return renderer.prepareCaptureProfile(
             context = context,
@@ -31,7 +30,6 @@ internal object RawCaptureProfileCoordinator {
             cropRegion = cropRegion,
             rotation = rotation,
             hdrNetMaxRatio = maxHdrRatio,
-            targetOverrides = targetOverrides,
             exposureMode = mode,
             statsBounds = statsBounds,
             rawBlackPointCorrection = rawBlackPointCorrection,

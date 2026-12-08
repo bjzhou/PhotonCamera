@@ -12,7 +12,7 @@ import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Evaluates HDRNet tone mapping on the GL context that owns the calibrated RAW texture. */
+/** Evaluates Fast Moments HDRNet on the GL context that owns the calibrated RAW texture. */
 internal class RawHdrNetGl(private val timing: VideoRenderTiming? = null) {
     class Prepared internal constructor(
         val modelInputTexture: Int,
@@ -21,6 +21,7 @@ internal class RawHdrNetGl(private val timing: VideoRenderTiming? = null) {
         val profileStatsTexture: Int,
     )
 
+    private var exposure: RawHdrNetExposureGl? = null
     private val coefficients = RawHdrNetCoefficientsGl(timing)
     private val quad = RawFullscreenQuad()
     private var inputProgram = 0
@@ -37,10 +38,18 @@ internal class RawHdrNetGl(private val timing: VideoRenderTiming? = null) {
         profileTexture: Int,
         width: Int,
         height: Int,
-        exposureTexture: Int,
+        profileToLinearSrgb: FloatArray,
+        metadata: RawMetadata,
+        maxHdrRatio: Float,
+        savedExposureTexture: Int = 0,
         profileAlphaHasPeak: Boolean = false,
+        boxedSourceWidth: Int = width,
+        boxedSourceHeight: Int = height,
+        meteringPlan: RawExposureMeteringPlan? = null,
+        captureCfaMeter: RawCaptureCfaMeter? = null,
+        flipSourceRows: Boolean = false,
     ): Prepared? {
-        if (exposureTexture == 0 || profileTexture == 0 || width <= 0 || height <= 0 ||
+        if (profileTexture == 0 || width <= 0 || height <= 0 ||
             (profileAlphaHasPeak && (width != INPUT_WIDTH || height != INPUT_HEIGHT))
         ) return null
         if (inputProgram == 0) {
@@ -51,6 +60,27 @@ internal class RawHdrNetGl(private val timing: VideoRenderTiming? = null) {
         if (inputProgram == 0) return null
         if (modelInputTexture == 0) modelInputTexture = createTexture(INPUT_WIDTH, INPUT_HEIGHT, GLES31.GL_RGBA32F)
         if (modelInputTexture == 0 || !ensureOutputCurve()) return null
+        val exposureTexture = if (savedExposureTexture != 0) {
+            savedExposureTexture
+        } else {
+            val solver = exposure ?: RawHdrNetExposureGl(context.applicationContext).also { exposure = it }
+            if (captureCfaMeter != null) {
+                val plan = meteringPlan ?: captureCfaMeter.metadata.exposureMetering.resolve(
+                    captureCfaMeter.width, captureCfaMeter.height, metadata.resolvedPhotonImagingTuning.exposureMetering,
+                )
+                solver.prepareCaptureCfa(captureCfaMeter, metadata, maxHdrRatio, plan)
+            } else {
+                solver.prepare(
+                    profileTexture, width, height, profileToLinearSrgb, metadata, maxHdrRatio,
+                    boxedSourceWidth = boxedSourceWidth, boxedSourceHeight = boxedSourceHeight,
+                    meteringPlan = meteringPlan ?: metadata.exposureMetering.resolve(
+                        boxedSourceWidth, boxedSourceHeight, metadata.resolvedPhotonImagingTuning.exposureMetering,
+                    ),
+                    flipSourceRows = flipSourceRows,
+                )
+            }
+        }
+        if (exposureTexture == 0) return null
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
         GLES31.glUseProgram(inputProgram)
         bindTexture(inputProgram, "uProfile", 0, GLES31.GL_TEXTURE_2D, profileTexture)
@@ -170,6 +200,7 @@ internal class RawHdrNetGl(private val timing: VideoRenderTiming? = null) {
     }
 
     fun reset() {
+        exposure?.reset()
         coefficients.reset()
         inputProgram = 0
         modelInputTexture = 0
@@ -182,6 +213,7 @@ internal class RawHdrNetGl(private val timing: VideoRenderTiming? = null) {
     }
 
     fun release() {
+        exposure?.release()
         coefficients.release()
         if (inputProgram != 0) GLES30.glDeleteProgram(inputProgram)
         if (renderProgram != 0) GLES30.glDeleteProgram(renderProgram)

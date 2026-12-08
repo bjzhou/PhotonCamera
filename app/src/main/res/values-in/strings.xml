@@ -298,10 +298,6 @@
     <string name="refresh_failed">Gagal menyegarkan pratinjau</string>
     <string name="settings_dro_mode">Pengoptimal Rentang Dinamis RAW (DRO)</string>
     <string name="settings_raw_adaptive_exposure_mode">Pengoptimalan rentang dinamis</string>
-    <string name="settings_raw_short_exposure_target_ev">EV target eksposur singkat</string>
-    <string name="settings_raw_long_exposure_target_ev">EV target eksposur panjang</string>
-    <string name="settings_raw_short_exposure_target_ev_description">Turunkan nilai untuk menjaga detail sorotan. Naikkan untuk mencerahkan sorotan. Ketuk dua kali penggeser untuk mengembalikan nilai penyesuaian RAW.</string>
-    <string name="settings_raw_long_exposure_target_ev_description">Naikkan nilai untuk mencerahkan nada tengah dan bayangan. Turunkan untuk menggelapkannya. Ketuk dua kali penggeser untuk mengembalikan nilai penyesuaian RAW.</string>
     <string name="settings_raw_tuning_modified">Diubah</string>
     <string name="settings_raw_tuning_reapply">Terapkan ulang</string>
     <string name="settings_dro_off">Mati</string>

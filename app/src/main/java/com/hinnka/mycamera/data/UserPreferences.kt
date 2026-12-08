@@ -44,7 +44,6 @@ import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
-import com.hinnka.mycamera.raw.RawExposureTargetOverrides
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.RawProcessingPreferences
@@ -272,7 +271,7 @@ class UserPreferences internal constructor(
     }
 
     internal fun isRawTuningModified(baseline: RawTuningConfiguration): Boolean {
-        if (rawAdaptiveExposureModeOverride != null || rawShortExposureTargetEv != null || rawLongExposureTargetEv != null) {
+        if (rawAdaptiveExposureModeOverride != null) {
             return true
         }
         val aliases = iszLensIdAliases.legacyIszIdRemaps()
@@ -283,8 +282,6 @@ class UserPreferences internal constructor(
         rawTuningProfileId = profileId
         rawTuningConfiguration = configuration
         rawAdaptiveExposureModeOverride = null
-        rawShortExposureTargetEv = null
-        rawLongExposureTargetEv = null
         mutablePreferences().removeLegacyRawTuningKeys()
     }
 
@@ -542,11 +539,6 @@ class UserPreferences internal constructor(
             p[K.ML_AE_MAX_HDR_RATIO] ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
         )
     }) { p, v -> p[K.ML_AE_MAX_HDR_RATIO] = RawSceneExposureMath.normalizeConfiguredMaxHdrRatio(v) }
-    var rawShortExposureTargetEv by rawExposureTargetOverride("raw_short_exposure_target_ev")
-    var rawLongExposureTargetEv by rawExposureTargetOverride("raw_long_exposure_target_ev")
-    val rawExposureTargetOverrides: RawExposureTargetOverrides
-        get() = RawExposureTargetOverrides(rawShortExposureTargetEv, rawLongExposureTargetEv)
-
     /** RAWmax 输出放大算法。RAISR 自带放大倍率，选中时把输出倍率锁定到该倍率。 */
     var rawOutputUpscaleMode: RawOutputUpscaleMode by commonRawTuning(RawTuningSettings::rawOutputUpscaleMode) { value ->
         copy(rawOutputUpscaleMode = value)
@@ -859,16 +851,6 @@ private fun long(key: String, default: Long): ReadWriteProperty<UserPreferences,
 
 private fun float(key: String, default: Float, normalize: (Float) -> Float = { it }): ReadWriteProperty<UserPreferences, Float> =
     KeyField(floatPreferencesKey(key), default, normalize, normalize)
-
-private fun rawExposureTargetOverride(key: String): ReadWriteProperty<UserPreferences, Float?> {
-    val preferenceKey = floatPreferencesKey(key)
-    return stored({ preferences ->
-        preferences[preferenceKey]?.takeIf { it in RawExposureTargetOverrides.EV_RANGE }
-    }) { preferences, value ->
-        if (value == null || !value.isFinite()) preferences.remove(preferenceKey)
-        else preferences[preferenceKey] = RawExposureTargetOverrides.normalizeEv(value)
-    }
-}
 
 private fun string(key: String, default: String): ReadWriteProperty<UserPreferences, String> =
     KeyField(stringPreferencesKey(key), default, { it }, { it })

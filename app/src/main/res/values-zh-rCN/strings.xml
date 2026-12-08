@@ -972,10 +972,6 @@
     <string name="settings_raw_photon_hdr">动态范围优化</string>
     <string name="settings_raw_photon_hdr_edit_description">对当前导入的 RAW 应用 HDRNet 动态范围优化，默认关闭。</string>
     <string name="settings_raw_adaptive_exposure_mode">动态范围优化</string>
-    <string name="settings_raw_short_exposure_target_ev">短曝光目标 EV</string>
-    <string name="settings_raw_long_exposure_target_ev">长曝光目标 EV</string>
-    <string name="settings_raw_short_exposure_target_ev_description">调低可减少亮部过曝，保留更多高光细节。调高可让高光更亮。双击滑块恢复调校值。</string>
-    <string name="settings_raw_long_exposure_target_ev_description">调高可提亮中间调和暗部，调低可压暗这些区域。双击滑块恢复调校值。</string>
     <string name="settings_raw_adaptive_exposure_mode_description">用于专业模式实时预览和 RAW 成片的曝光与局部影调处理。</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">高通 ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
