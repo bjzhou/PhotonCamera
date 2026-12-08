@@ -12,7 +12,7 @@ internal class RawHdrReferencePass(
 ) {
     data class Input(
         val engineInput: RawEngineTonePass.Input,
-        val sceneExposureGain: Float,
+        val sceneExposureGain: Float?,
         val coordinateInput: RawEngineTonePass.HdrCoordinateInput? = null,
     )
 

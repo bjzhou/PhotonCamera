@@ -1646,7 +1646,7 @@ class RawDemosaicProcessor {
         val outputGeometry: RawOutputGeometry,
         val rotation: Int,
         val includeHdrReference: Boolean,
-        val hdrReferenceSceneExposureGain: Float,
+        val hdrReferenceSceneExposureGain: Float?,
         val chromaDenoiseValue: Float?,
         val denoiseValue: Float?,
         val sharpeningValue: Float,
@@ -2835,6 +2835,7 @@ class RawDemosaicProcessor {
         val photonHdrRequested = normalizedToneMappingParameters.usePhotonHdr
         val qualcommAdrcRequested = normalizedToneMappingParameters.useQualcommAdrc
         val googleLtmRequested = normalizedToneMappingParameters.useGoogleLtm
+        val adaptiveExposureMode = normalizedToneMappingParameters.adaptiveExposureMode
         val googleLtmProfileMap = embeddedDngProfiles.firstOrNull {
             it.hasSceneLinearGoogleLtm && it.hasProfileGainTableMap
         }
@@ -3570,7 +3571,7 @@ class RawDemosaicProcessor {
                 return@withContext null
             }
 
-            var hdrNetSceneExposureGain = if (photonHdrRequested || googleLtmRequested) {
+            var hdrSceneLongGain = if (renderHdrReference && adaptiveExposureMode.generatesProfileGainTableMap) {
                 RawHdrReferenceMath.hdrNetSceneExposureGain(photonHdrRatio, photonSourceToShortGain)
             } else null
             if (regeneratePhotonPgtm || regenerateGoogleLtmPgtm || regenerateQualcommAdrcPgtm) {
@@ -3629,12 +3630,15 @@ class RawDemosaicProcessor {
                     profileGainTableMap = regeneratedPhotonPgtm.map,
                 )
                 hasProfileGainTableMap = true
-                hdrNetSceneExposureGain = if (mode == DngPhotonProfileGainTableAlgorithm.Mode.QUALCOMM_ADRC) null else {
+                // A ratio-only legacy recipe can replay its SDR table with a default short gain,
+                // but that default cannot put the HDR reference on the original exposure scale.
+                val hasAbsoluteExposure = exposureOverride == null || persistedSourceToShortGain != null
+                hdrSceneLongGain = if (renderHdrReference && hasAbsoluteExposure) {
                     RawHdrReferenceMath.hdrNetSceneExposureGain(
                         regeneratedPhotonPgtm.hdrRatio,
                         regeneratedPhotonPgtm.sourceToShortGain,
                     )
-                }
+                } else null
                 PLog.i(
                     TAG,
                     "$mode PGTM regenerated for RAW refresh: " +
@@ -3670,13 +3674,21 @@ class RawDemosaicProcessor {
                 applyDngBaselineExposure = applyProfileDngBaselineExposure,
                 useRamp = useProfileExposureRamp
             )
-            // HDRNet's PGTM includes its input exposure and short -> long response. Keep the
-            // physical long gain and recipe EV explicit for the HDR scene reference rather
-            // than inferring either from PGTM weights; apply the user's edit EV once.
-            val hdrReferenceSceneExposureGain = hdrNetSceneExposureGain
-                ?.takeIf { (photonHdrRequested || googleLtmRequested) && hasProfileGainTableMap }
-                ?.let { it * 2f.pow(profileExposureCompensation) }
-                ?: profileExposureUniforms.linearGain
+            // The AE gains already describe the unscaled RAW source. Apply only the recipe EV
+            // here so the long reference and the PGTM output use the same exposure edit.
+            val hdrReferenceSceneExposureGain = hdrSceneLongGain
+                ?.takeIf { hasProfileGainTableMap }
+                ?.let { longGain ->
+                    (longGain * 2f.pow(profileExposureCompensation)).takeIf { it.isFinite() && it > 0f }
+                }
+            if (renderHdrReference) {
+                PLog.d(
+                    TAG,
+                    "RAW HDR exposure mode=$adaptiveExposureMode engine=$colorEngine " +
+                        "pgtm=$hasProfileGainTableMap longGain=$hdrSceneLongGain " +
+                        "recipeEv=$profileExposureCompensation referenceGain=$hdrReferenceSceneExposureGain",
+                )
+            }
             val shadowsHighlightsParams = ShadowsHighlightsParams(
                 highlights = effectiveHighlightsAdjustment,
                 shadows = rawShadowsAdjustment,
@@ -3948,14 +3960,11 @@ class RawDemosaicProcessor {
                             profileExposureUniforms = combinedProfileExposureUniforms,
                             sceneExposureGain = hdrReferenceSceneExposureGain,
                             rawToneMappingParameters = rawToneMappingParameters,
-                            applyProfileGainTableMap = hasProfileGainTableMap,
-                            applyDcpHueSatMap = deferDcpHueSatUntilAfterPgtm,
-                            coordinateInput = if (hasProfileGainTableMap) {
+                            applyProfileGainTableMap = false,
+                            coordinateInput = if (hdrReferenceSceneExposureGain != null) {
                                 RawEngineTonePass.HdrCoordinateInput(
                                     textureId = demosaicTextureId,
                                     profileToEngineTransform = profileToEngineTransform,
-                                    profileExposureLinearGain =
-                                        profileExposureUniforms.linearGain,
                                 )
                             } else {
                                 null
@@ -7460,7 +7469,7 @@ class RawDemosaicProcessor {
         outputWorkingColorSpace: ColorSpace,
         profileToEngineTransform: FloatArray,
         profileExposureUniforms: ProfileExposureUniforms,
-        sceneExposureGain: Float,
+        sceneExposureGain: Float?,
         rawToneMappingParameters: RawToneMappingParameters,
         applyProfileGainTableMap: Boolean,
         applyDcpHueSatMap: Boolean = false,
@@ -7476,25 +7485,6 @@ class RawDemosaicProcessor {
             outputWorkingColorSpace,
             ColorSpace.SRGB,
         )
-        if (applyProfileGainTableMap) {
-            metadata.profileGainTableMap?.takeIf { it.isValid }?.let { map ->
-                val exposureGain = coordinateInput?.profileExposureLinearGain
-                    ?: profileExposureUniforms.linearGain
-                val lookupGain = map.mapInputWeights.sum() * DngBaselineExposure.exactGain(
-                    DngBaselineExposure.sanitize(metadata.baselineExposure) +
-                        dcpBaselineExposureOffsetOrZero(dcpRenderPlan),
-                )
-                PLog.d(
-                    TAG,
-                    "RAW HDR PGTM coordinates engine=$colorEngine " +
-                        "renderExposureGain=$exposureGain sceneExposureGain=$sceneExposureGain " +
-                        "recoveryWhiteGain=${sceneExposureGain / exposureGain} " +
-                        "neutralLookupGain=$lookupGain " +
-                        "lookupPerSceneUnit=${lookupGain / sceneExposureGain} gamma=${map.gamma} " +
-                        "sceneShoulder=${RawHdrReferenceMath.PGTM_LINEAR_EXTENSION_START}",
-                )
-            }
-        }
         checkNotNull(
             hdrReferencePass.render(
                 RawHdrReferencePass.Input(

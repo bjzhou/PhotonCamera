@@ -167,7 +167,7 @@ object GalleryManager {
     /** 8-bit depth PNG of versions before the float cache; never read any more. */
     private const val LEGACY_DEPTH_CACHE_FILE = "depthmap.png"
     private const val DETAIL_HDR_FILE = "detail_hdr.jpg"
-    private const val RAW_HDR_TILE_RENDER_VERSION = 4
+    private const val RAW_HDR_TILE_RENDER_VERSION = 5
     private const val MULTIPLE_EXPOSURE_DIR = "multiple_exposure_sessions"
     private const val MULTIPLE_EXPOSURE_PREVIEW_FILE = "preview.jpg"
     private const val HDR_BRACKET_FRAME_COUNT = 3

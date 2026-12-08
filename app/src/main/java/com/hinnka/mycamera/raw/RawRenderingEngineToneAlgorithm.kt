@@ -5,6 +5,7 @@ import android.util.Half
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.pow
 
 internal data class RawEngineToneShaderDefinition(
     val engineUniforms: String,
@@ -37,11 +38,12 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         ).also { program = it }
     }
 
-    private fun ensureHdrReferenceProgram(): Int {
+    private fun ensureHdrReferenceProgram(input: RawEngineTonePass.Input): Int {
         if (hdrReferenceProgram != 0) return hdrReferenceProgram
         return quad.createProgram(
             RawEngineTonePass.hdrReferenceFragmentShader(
                 shaderDefinition = shaderDefinition,
+                isHncs = input.colorEngine.isHncs,
             ),
             "rawHdrReference${javaClass.simpleName}",
         ).also { hdrReferenceProgram = it }
@@ -102,10 +104,10 @@ internal abstract class RawRenderingEngineToneAlgorithm(
 
     fun renderHdrReference(
         input: RawEngineTonePass.Input,
-        sceneExposureGain: Float,
+        sceneExposureGain: Float?,
         coordinateInput: RawEngineTonePass.HdrCoordinateInput?,
     ): RawEngineTonePass.Output? {
-        val activeProgram = ensureHdrReferenceProgram()
+        val activeProgram = ensureHdrReferenceProgram(input)
         if (activeProgram == 0) return null
         val curveExtension = analyzeHdrBaseCurve(input) ?: return null
 
@@ -124,14 +126,20 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         )
         bindSharedPipelineResources(activeProgram, input)
         bindHdrCoordinateInput(activeProgram, input, coordinateInput)
-        require(sceneExposureGain.isFinite() && sceneExposureGain > 0f)
         GLES30.glUniform1f(
             location(activeProgram, "uHdrSceneExposureGain"),
-            sceneExposureGain,
+            sceneExposureGain?.takeIf { it.isFinite() && it > 0f } ?: 0f,
         )
-        GLES30.glUniform1i(
-            location(activeProgram, "uHdrCurveExtendsBase"),
-            if (curveExtension.extendsBaseCurve) 1 else 0,
+        GLES30.glUniform1f(
+            location(activeProgram, "uHdrBaseCurveMaxInput"),
+            curveExtension.maxInput,
+        )
+        GLES30.glUniformMatrix3fv(
+            location(activeProgram, "uHdrEngineToLinearSrgb"),
+            1,
+            false,
+            transpose3x3(input.outputTransform),
+            0,
         )
         GLES30.glUniform1f(
             location(activeProgram, "uHdrCurveJoinInput"),
@@ -144,18 +152,6 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         GLES30.glUniform1f(
             location(activeProgram, "uHdrCurveJoinSlope"),
             curveExtension.joinSlope,
-        )
-        GLES30.glUniform1f(
-            location(activeProgram, "uHdrCurveQuadratic"),
-            curveExtension.quadraticCoefficient,
-        )
-        GLES30.glUniform1f(
-            location(activeProgram, "uHdrCurveWhiteOutput"),
-            curveExtension.whiteOutput,
-        )
-        GLES30.glUniform1f(
-            location(activeProgram, "uHdrCurveWhiteSlope"),
-            curveExtension.whiteSlope,
         )
         // Resource binders may leave another texture unit active; restore all pass inputs.
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -203,10 +199,6 @@ internal abstract class RawRenderingEngineToneAlgorithm(
                 transpose3x3(input.profileToEngineTransform),
                 0,
             )
-            GLES30.glUniform1f(
-                location(program, "uHdrCoordinateExposureGain"),
-                input.profileExposure.linearGain,
-            )
             return
         }
 
@@ -227,12 +219,6 @@ internal abstract class RawRenderingEngineToneAlgorithm(
             transpose3x3(coordinateInput.profileToEngineTransform),
             0,
         )
-        GLES30.glUniform1f(
-            location(program, "uHdrCoordinateExposureGain"),
-            coordinateInput.profileExposureLinearGain
-                .takeIf { it.isFinite() && it > 0f }
-                ?: 1f,
-        )
     }
 
     private fun analyzeHdrBaseCurve(
@@ -240,6 +226,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
     ): RawHdrReferenceMath.CurveExtension? {
         val activeProgram = ensureHdrBaseCurveProgram(input)
         if (activeProgram == 0 || !ensureHdrBaseCurveTarget()) return null
+        val maxInput = hdrBaseCurveMaxInput(input)
 
         GLES30.glUseProgram(activeProgram)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrBaseCurveFramebufferId)
@@ -257,6 +244,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
             location(activeProgram, "uHdrBaseCurveSampleCount"),
             RawHdrReferenceMath.BASE_CURVE_SAMPLE_COUNT.toFloat(),
         )
+        GLES30.glUniform1f(location(activeProgram, "uHdrBaseCurveMaxInput"), maxInput)
         quad.bindIdentityTextureMatrix(activeProgram)
         quad.draw(activeProgram)
 
@@ -287,7 +275,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         }
         val samples = RawHdrReferenceMath.sanitizeCurve(measuredSamples)
         if (!uploadHdrBaseCurve(samples)) return null
-        return runCatching { RawHdrReferenceMath.solve(samples) }
+        return runCatching { RawHdrReferenceMath.solve(samples, maxInput) }
             .onFailure { PLog.e(TAG, "Unable to solve ${javaClass.simpleName} HDR curve", it) }
             .getOrNull()
             ?.also { curve ->
@@ -295,11 +283,25 @@ internal abstract class RawRenderingEngineToneAlgorithm(
                     TAG,
                     "RAW HDR curve engine=${input.colorEngine} " +
                         "profileHighlights=${if (shaderDefinition.includeAdobeProfilePipeline) "unclipped" else "engine"} " +
-                        "join=${curve.joinInput}/${curve.joinOutput} " +
-                        "joinSlope=${curve.joinSlope} white=${curve.whiteOutput} " +
-                        "whiteSlope=${curve.whiteSlope} extendsBase=${curve.extendsBaseCurve}",
+                        "domainMax=${curve.maxInput} join=${curve.joinInput}/${curve.joinOutput} " +
+                        "joinSlope=${curve.joinSlope}",
                 )
             }
+    }
+
+    private fun hdrBaseCurveMaxInput(input: RawEngineTonePass.Input): Float {
+        val params = input.toneMappingParameters.normalized()
+        val endpoint = when (input.colorEngine) {
+            // Measure through each engine's configured scene-white or authored LUT limit.
+            RawRenderingEngine.AgX -> 0.18f * 2f.pow(params.agxWhiteRelativeExposure)
+            RawRenderingEngine.DarktableFilmic -> 0.1845f * 2f.pow(params.filmicWhiteRelativeExposure)
+            RawRenderingEngine.Spektrafilm -> input.spectralFilmLut?.inputScale ?: 1f
+            // Canon remaps its 14-bit white code into a 16-bit input before clamping.
+            RawRenderingEngine.Canon -> 65535f / 16383f
+            RawRenderingEngine.Lumix -> input.lumixRenderPlan?.let { 1f / LumixToneShader.inputGain(it.tables.style) } ?: 1f
+            else -> 1f
+        }
+        return endpoint.takeIf { it.isFinite() && it >= 1f } ?: 1f
     }
 
     private fun uploadHdrBaseCurve(samples: FloatArray): Boolean {
@@ -330,7 +332,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         if (error != GLES30.GL_NO_ERROR) {
             PLog.e(
                 TAG,
-                "Unable to upload monotonic HDR base curve: " +
+                "Unable to upload measured HDR base curve: " +
                     "glError=0x${Integer.toHexString(error)}",
             )
             return false

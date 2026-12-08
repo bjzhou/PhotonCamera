@@ -3,8 +3,18 @@ package com.hinnka.mycamera.raw
 import android.opengl.GLES30
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.pow
 
 internal object LumixToneShader {
+    // The original S9 Standard-to-style exposure transition before the cube lookup.
+    fun inputGain(style: LumixPhotoStyle): Float = 2.0.pow(
+        when (style) {
+            LumixPhotoStyle.CinelikeD2, LumixPhotoStyle.CinelikeV2 -> -7.0 / 6.0
+            LumixPhotoStyle.VLog -> -8.0 / 3.0
+            else -> 0.0
+        },
+    ).toFloat()
+
     val DEFINITION = RawEngineToneShaderDefinition(
         engineUniforms = """
             uniform highp sampler2D uLumixCurve;
@@ -74,14 +84,7 @@ internal class LumixToneAlgorithm(quad: RawFullscreenQuad) :
         }
         GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLumixHighWeight"), plan.highWeight)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLumixOutputClip"), plan.outputClip)
-        // Source camera RGB uses the Standard-family exposure scale. These offsets are
-        // S9's original STD -> target-family transitions, not a fitted brightness correction.
-        val styleEv = when (plan.tables.style) {
-            LumixPhotoStyle.CinelikeD2, LumixPhotoStyle.CinelikeV2 -> -7.0 / 6.0
-            LumixPhotoStyle.VLog -> -8.0 / 3.0
-            else -> 0.0
-        }
-        GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLumixStyleGain"), Math.pow(2.0, styleEv).toFloat())
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLumixStyleGain"), LumixToneShader.inputGain(plan.tables.style))
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         RawGlesProgram.logErrors("LumixToneAlgorithm.bindEngineResources")
     }

@@ -66,65 +66,16 @@ internal object DngProfileGainTableRenderShader {
 
         $LOOKUP_GLSL
 
-        float profileGainTableLinearInput(vec3 profileRgb) {
-            return profileGainTableLinearInput(profileRgb, uProfileGainWeights0, uProfileGainWeightMax, uProfileGainBaselineGain);
-        }
-
-        float profileGainTableInput(vec3 profileRgb) {
-            return profileGainTableInput(
-                profileRgb, uProfileGainWeights0, uProfileGainWeightMax, uProfileGainBaselineGain, uProfileGainGamma
-            );
-        }
-
-        float profileGainTableGainAtInput(float normalizedInput) {
-            if (uProfileGainEnabled == 0) return 1.0;
-            vec2 globalUv = uGlobalUvOrigin + vTexCoord * uGlobalUvScale;
-            return sampleProfileGainTable(uProfileGainTableMap, uProfileGainTableSize, uProfileGainGrid, globalUv, normalizedInput);
-        }
-
         vec3 applyProfileGainTableMap(vec3 profileRgb) {
             if (uProfileGainEnabled == 0) return profileRgb;
-            float gain = profileGainTableGainAtInput(profileGainTableInput(profileRgb));
+            float tableInput = profileGainTableInput(
+                profileRgb, uProfileGainWeights0, uProfileGainWeightMax, uProfileGainBaselineGain, uProfileGainGamma
+            );
+            vec2 globalUv = uGlobalUvOrigin + vTexCoord * uGlobalUvScale;
+            float gain = sampleProfileGainTable(
+                uProfileGainTableMap, uProfileGainTableSize, uProfileGainGrid, globalUv, tableInput
+            );
             return profileRgb * gain;
-        }
-
-        vec3 applyProfileGainTableMapWithLinearHighlights(
-            vec3 profileRgb,
-            float linearStart,
-            float exposureGain,
-            float sceneExposureGain
-        ) {
-            if (uProfileGainEnabled == 0) return profileRgb;
-            // The N axis is an arbitrary weighted lookup coordinate. HDRNet stores short-
-            // exposure values there, independently of render exposure. Test the shoulder in
-            // profile RGB at the HDR scene exposure, then map its anchors back onto N along
-            // this pixel's RGB ray. SDR preparation retains its own render exposure.
-            float linearInput = max(max(profileRgb.r, profileRgb.g), profileRgb.b) * sceneExposureGain;
-            float tableLinearInput = profileGainTableLinearInput(profileRgb);
-            float tableInput = pow(clamp(tableLinearInput, 0.0, 1.0), uProfileGainGamma);
-            float shoulderLinearInput = clamp(linearStart, 0.0, 1.0);
-            if (linearInput <= shoulderLinearInput) {
-                return profileRgb * profileGainTableGainAtInput(tableInput);
-            }
-
-            float tableInputScale = tableLinearInput / linearInput;
-            float shoulderTableInput = pow(
-                clamp(shoulderLinearInput * tableInputScale, 0.0, 1.0), uProfileGainGamma);
-            float shoulderGain = profileGainTableGainAtInput(shoulderTableInput);
-            float shoulderOutput = shoulderLinearInput * shoulderGain;
-            float whiteTableInput = pow(clamp(tableInputScale, 0.0, 1.0), uProfileGainGamma);
-            float mappedWhiteGain = profileGainTableGainAtInput(whiteTableInput);
-            // PGTM gains are applied before render exposure. Reconstruct the captured long
-            // exposure, not sensor white: undo the pending render gain in this multiplier.
-            float recoveryWhiteGain = sceneExposureGain / exposureGain;
-            float whiteGain = max(max(shoulderGain, mappedWhiteGain), recoveryWhiteGain);
-            float recoverySlope = (whiteGain - shoulderOutput) /
-                max(1.0 - shoulderLinearInput, 0.000001);
-            float extendedOutput = linearInput <= 1.0
-                ? shoulderOutput + recoverySlope * (linearInput - shoulderLinearInput)
-                : linearInput * whiteGain;
-            float extendedGain = extendedOutput / max(linearInput, 0.000001);
-            return profileRgb * max(extendedGain, 0.0);
         }
     """.trimIndent()
 }

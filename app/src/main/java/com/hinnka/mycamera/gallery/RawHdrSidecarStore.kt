@@ -35,7 +35,8 @@ internal object RawHdrSidecarStore {
     private const val LUMINANCE_VERSION = 1
     private const val INDEPENDENT_RGB_VERSION = 2
     private const val RECOVERED_INDEPENDENT_RGB_VERSION = 3
-    private const val RGB_VERSION = 4
+    private const val SHOULDER_EXTENDED_RGB_VERSION = 4
+    private const val RGB_VERSION = 5
     private const val FINGERPRINT_BYTES = 32
     private const val HEADER_BYTES = 8L + 5 * 8 + 4 * 4 + FINGERPRINT_BYTES
     private const val BUFFER_BYTES = 64 * 1024
@@ -193,7 +194,8 @@ internal object RawHdrSidecarStore {
         val version = input.readInt()
         val encoding = when (version) {
             LUMINANCE_VERSION -> RawHdrSidecarEncoding.LUMINANCE_F16
-            INDEPENDENT_RGB_VERSION, RECOVERED_INDEPENDENT_RGB_VERSION, RGB_VERSION -> RawHdrSidecarEncoding.RGB_F16
+            INDEPENDENT_RGB_VERSION, RECOVERED_INDEPENDENT_RGB_VERSION, SHOULDER_EXTENDED_RGB_VERSION,
+            RGB_VERSION -> RawHdrSidecarEncoding.RGB_F16
             else -> return null
         }
         val storedOriginal = FileStamp(input.readLong(), input.readLong(), input.readLong(), input.readLong(), input.readLong())
