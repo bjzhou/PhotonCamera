@@ -30,7 +30,7 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
 
     /** std430 floats in short, long, optional portrait order. */
     fun run(meteringTexture: Int, sceneBuffer: Int): Int =
-        execute(meteringTexture, sceneBuffer, dispatchHeads = headCount, targetLogitBuffer = logitsBuffer)
+        execute(meteringTexture, sceneBuffer, dispatchHeads = headCount, singleRoleIndex = -1)
 
     /** Evaluates only the long exposure head into a dedicated 1-float SSBO. */
     fun runLong(meteringTexture: Int, sceneBuffer: Int): Int =
@@ -38,7 +38,6 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
             meteringTexture,
             sceneBuffer,
             dispatchHeads = 1,
-            targetLogitBuffer = singleLogitBuffer,
             singleRoleIndex = LONG_ROLE_INDEX,
         )
 
@@ -46,10 +45,11 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
         meteringTexture: Int,
         sceneBuffer: Int,
         dispatchHeads: Int,
-        targetLogitBuffer: Int,
-        singleRoleIndex: Int = -1,
+        singleRoleIndex: Int,
     ): Int {
         if (!initialize()) return 0
+        val targetLogitBuffer = if (singleRoleIndex >= 0) singleLogitBuffer else logitsBuffer
+        if (targetLogitBuffer == 0) return 0
         GLES31.glUseProgram(spatialProgram)
         GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, meteringTexture)
@@ -97,7 +97,7 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
     }
 
     private fun initialize(): Boolean {
-        if (initialized) return logitsBuffer != 0
+        if (initialized) return logitsBuffer != 0 && singleLogitBuffer != 0
         initialized = true
         val constants = ArrayList<Float>()
         models = runCatching {
