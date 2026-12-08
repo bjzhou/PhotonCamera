@@ -60,6 +60,9 @@ RG 分别保存 `floor(gray/16)` 和余数；两分量可在 FP16 中精确表�
 
 ## HardwareBuffer 输入
 
+本节记录早期实测。当前实现按相机缓冲的 usage 选择输入，实测用到的 `0x20003` 缓冲现在走
+YUV 平面上传。[GPU 采样用途契约](gles-driver-compatibility.md#相机-yuv-hardwarebuffer-采样需要-gpu-用途标记)
+
 后续输入改为 `Image.hardwareBuffer -> EGLImage -> GL_TEXTURE_EXTERNAL_OES`，通过
 `GL_EXT_YUV_target` 的高精度原始 YUV sampler 读取。P010 和 YUV_420_888 使用同一入口，
 正常路径不访问 `Image.planes`，不做 CPU 全帧打包或 `glTexSubImage2D` 上传。

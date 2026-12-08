@@ -8,6 +8,9 @@ internal object GlesHardwareBufferImage {
         System.loadLibrary("my-native-lib")
     }
 
+    /** EGLImage creation alone does not establish that the buffer can be sampled as a texture. */
+    fun hasSamplingUsage(usage: Long): Boolean = (usage and HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE) != 0L
+
     /** Owns a native buffer reference; the source Image must stay acquired until sampling ends. */
     external fun create(buffer: HardwareBuffer): Long
 

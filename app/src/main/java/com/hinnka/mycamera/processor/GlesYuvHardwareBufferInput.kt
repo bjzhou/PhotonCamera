@@ -33,10 +33,16 @@ internal class GlesYuvHardwareBufferInput {
         val texture = IntArray(1)
         try {
             buffer = image.image.hardwareBuffer ?: error("Camera Image has no HardwareBuffer")
+            val usage = buffer.usage
+            val hasSamplingUsage = GlesHardwareBufferImage.hasSamplingUsage(usage)
             if (!loggedDescriptor) {
                 PLog.i(TAG, "HardwareBuffer format=${buffer.format} size=${buffer.width}x${buffer.height} " +
-                    "usage=0x${buffer.usage.toString(16)} imageFormat=${image.format}")
+                    "usage=0x${usage.toString(16)} gpuSampled=$hasSamplingUsage imageFormat=${image.format}")
                 loggedDescriptor = true
+            }
+            if (!hasSamplingUsage) {
+                buffer.close()
+                return 0
             }
             check(buffer.width == image.width && buffer.height == image.height) {
                 "HardwareBuffer/Image dimensions differ"
@@ -61,7 +67,7 @@ internal class GlesYuvHardwareBufferInput {
             PLog.w(TAG, "HardwareBuffer import unavailable; using plane upload: ${error.message}")
             return 0
         } finally {
-            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+            if (texture[0] != 0) GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
         }
     }
 
