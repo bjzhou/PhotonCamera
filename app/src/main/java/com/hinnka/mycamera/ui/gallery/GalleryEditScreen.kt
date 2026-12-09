@@ -450,6 +450,7 @@ fun GalleryEditScreen(
         editSourcePhoto?.id,
         dngProfileStamp,
         isRaw,
+        editSourcePhoto?.metadata?.isImported,
         embeddedProfileFallbackName,
     ) {
         val photo = editSourcePhoto
@@ -457,7 +458,9 @@ fun GalleryEditScreen(
             withContext(Dispatchers.IO) {
                 val dngFile = GalleryManager.getDngFile(context, photo.id)
                 val profiles = DngEmbeddedProfile.readAllFrom(dngFile)
-                val visibleProfiles = profiles.filterNot { it.isPhotonHdr }
+                val isImported = (photo.metadata ?: GalleryManager.loadMetadata(context, photo.id))
+                    ?.isImported == true
+                val visibleProfiles = if (isImported) profiles else profiles.filterNot { it.isPhotonHdr }
                 PLog.d(
                     "GalleryEditScreen",
                     "DNG embedded profiles: " + profiles.joinToString { profile ->

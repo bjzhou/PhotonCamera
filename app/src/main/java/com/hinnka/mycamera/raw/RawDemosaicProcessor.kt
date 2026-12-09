@@ -3144,21 +3144,27 @@ class RawDemosaicProcessor {
 
         val oppoMasterToneMapActive = useAdobeProfilePipeline &&
             normalizedToneMappingParameters.useOppoMasterToneMap
-        val selectedProfileGainTableMap = selectedEmbeddedDngProfile
-            ?.takeUnless { it.isPhotonHdr }
-            ?.profileGainTableMap
-            ?.takeIf { it.isValid }
         val selectedEmbeddedProfileIsActive = useAdobeProfilePipeline &&
             !hasDcpSelection &&
             normalizedToneMappingParameters.profileToneMapMode == RawProfileToneMapMode.Profile
+        val selectedEmbeddedPgtm = selectedEmbeddedDngProfile
+            ?.takeIf {
+                selectedEmbeddedProfileIsActive &&
+                    // Photon maps from a capture can also be replayed as a selected profile.
+                    (!it.isPhotonHdr || rawEmbeddedDngProfileId == it.id)
+            }
+            ?.profileGainTableMap
+            ?.takeIf { it.isValid }
         val embeddedProfileGainTableMap = when {
             regeneratePhotonPgtm || regenerateQualcommAdrcPgtm || regenerateGoogleLtmPgtm -> null
             googleLtmRequested -> googleLtmProfileMap
             qualcommAdrcRequested -> qualcommAdrcProfileMap
             photonHdrRequested -> photonProfileGainTableMap
-            selectedEmbeddedProfileIsActive -> selectedProfileGainTableMap
-            else -> null
+            else -> selectedEmbeddedPgtm
         }
+        val usesSelectedPhotonPgtm = embeddedProfileGainTableMap != null &&
+            adaptiveExposureMode == RawAdaptiveExposureMode.OFF &&
+            selectedEmbeddedDngProfile?.isPhotonHdr == true
         PLog.i(TAG, "RAW_HDRNET requested=$photonHdrRequested " +
             "qualcommAdrc=$qualcommAdrcRequested " +
             "googleLtm=$googleLtmRequested regenerateGoogleLtm=$regenerateGoogleLtmPgtm " +
@@ -3571,7 +3577,9 @@ class RawDemosaicProcessor {
                 return@withContext null
             }
 
-            var hdrSceneLongGain = if (renderHdrReference && adaptiveExposureMode.generatesProfileGainTableMap) {
+            var hdrSceneLongGain = if (
+                renderHdrReference && (adaptiveExposureMode.generatesProfileGainTableMap || usesSelectedPhotonPgtm)
+            ) {
                 RawHdrReferenceMath.hdrNetSceneExposureGain(photonHdrRatio, photonSourceToShortGain)
             } else null
             if (regeneratePhotonPgtm || regenerateGoogleLtmPgtm || regenerateQualcommAdrcPgtm) {
@@ -3652,9 +3660,13 @@ class RawDemosaicProcessor {
             }
 
             // The DCP color map follows the HDRNet or Google LTM tone response.
+            val usesGoogleLtmPgtm = googleLtmRequested ||
+                (usesSelectedPhotonPgtm && selectedEmbeddedDngProfile.hasSceneLinearGoogleLtm)
+            val usesHdrNetPgtm = photonHdrRequested || (usesSelectedPhotonPgtm &&
+                !selectedEmbeddedDngProfile.isGoogleLtm && !selectedEmbeddedDngProfile.isQualcommAdrc)
             val deferDcpHueSatUntilAfterPgtm =
-                hasProfileGainTableMap && (googleLtmRequested ||
-                    (photonHdrRequested && (regeneratePhotonPgtm ||
+                hasProfileGainTableMap && (usesGoogleLtmPgtm ||
+                    (usesHdrNetPgtm && (regeneratePhotonPgtm ||
                         photonHdrRatio?.let { it.isFinite() && it >= 1f } == true)))
 
             // BaselineExposure is source metadata plus an optional classic auto-exposure offset.

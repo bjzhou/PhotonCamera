@@ -27,6 +27,7 @@
 #include "dng_lossless_jpeg.h"
 #include "dng_memory.h"
 #include "dng_memory_stream.h"
+#include "dng_sdk_limits.h"
 #include "dng_tag_codes.h"
 #include "dng_tag_types.h"
 #include "dng_tag_values.h"
@@ -574,7 +575,16 @@ static void computeEffectiveBlackLevels(LibRaw &rawProcessor, int cfaPattern,
   }
 }
 
-struct DngRawTagInfo {
+struct DngBlackLevelTags {
+  int blackRepeatRows = 0;
+  int blackRepeatCols = 0;
+  std::vector<double> blackLevel;
+  std::vector<double> blackDeltaH;
+  std::vector<double> blackDeltaV;
+  std::array<double, 3> whiteLevel = {};
+};
+
+struct DngRawTagInfo : DngBlackLevelTags {
   bool hasActiveArea = false;
   int activeArea[4] = {0, 0, 0, 0}; // top, left, bottom, right
   bool hasDefaultCropOrigin = false;
@@ -587,15 +597,106 @@ struct DngRawTagInfo {
   float shadowScale = 1.0f;
   bool dngOutputReferred = false;
   int maskedAreaCount = 0;
-  int blackRepeatRows = 0;
-  int blackRepeatCols = 0;
-  std::vector<double> blackLevel;
-  std::vector<double> blackDeltaH;
-  std::vector<double> blackDeltaV;
+  bool hasLinearRawLevels = false;
   bool hasFixBadPixelsList = false;
   std::vector<float> warpRectilinear;
   std::vector<int> warpRectilinearFlags;
 };
+
+static std::vector<double> maxDngBlackDeltaByPhase(
+    const std::vector<double> &deltas, int period) {
+  std::vector<double> maxima(period, 0.0);
+  for (size_t i = 0; i < deltas.size(); ++i) {
+    const size_t phase = i % period;
+    maxima[phase] = i < static_cast<size_t>(period)
+                        ? deltas[i]
+                        : std::max(maxima[phase], deltas[i]);
+  }
+  return maxima;
+}
+
+// LibRaw has already applied LinearizationTable. Finish mapping the decoded camera
+// samples to the normalized uint16 range expected by all LinearRaw render paths.
+static bool normalizeDngLinearRgb(ushort *pixels, int width, int height,
+                                  const DngRawTagInfo &tags,
+                                  int sourceChannels, double sampleScale,
+                                  double defaultWhite) {
+  constexpr size_t channels = 3;
+  const int rows = tags.blackRepeatRows > 0 ? tags.blackRepeatRows : 1;
+  const int cols = tags.blackRepeatCols > 0 ? tags.blackRepeatCols : 1;
+  const size_t patternSize = static_cast<size_t>(rows) * cols * sourceChannels;
+  if (!tags.hasLinearRawLevels || sourceChannels < 3 || sourceChannels > 4 ||
+      rows > kMaxBlackPattern || cols > kMaxBlackPattern ||
+      (!tags.blackLevel.empty() && tags.blackLevel.size() != 1 &&
+       tags.blackLevel.size() != patternSize) ||
+      (!tags.blackDeltaH.empty() && tags.blackDeltaH.size() != static_cast<size_t>(width)) ||
+      (!tags.blackDeltaV.empty() && tags.blackDeltaV.size() != static_cast<size_t>(height))) {
+    return false;
+  }
+
+  std::vector<double> black(patternSize, 0.0);
+  if (tags.blackLevel.size() == 1) {
+    std::fill(black.begin(), black.end(), tags.blackLevel.front());
+  } else if (!tags.blackLevel.empty()) {
+    black = tags.blackLevel;
+  }
+  const auto maxH = maxDngBlackDeltaByPhase(tags.blackDeltaH, cols);
+  const auto maxV = maxDngBlackDeltaByPhase(tags.blackDeltaV, rows);
+  // DNG's rescaling denominator uses the maximum black level of each sample
+  // plane. Only the subtraction varies with the pixel position.
+  std::array<double, channels> maxBlack;
+  maxBlack.fill(std::numeric_limits<double>::lowest());
+  for (int row = 0; row < rows; ++row) {
+    for (int col = 0; col < cols; ++col) {
+      for (size_t ch = 0; ch < channels; ++ch) {
+        const size_t index = (row * cols + col) * sourceChannels + ch;
+        maxBlack[ch] = std::max(maxBlack[ch], black[index] + maxH[col] + maxV[row]);
+      }
+    }
+  }
+
+  const auto &white = tags.whiteLevel;
+  std::array<double, channels> scale;
+  for (size_t ch = 0; ch < channels; ++ch) {
+    const double whiteLevel = white[ch] > 0 ? white[ch] : (white[0] > 0 ? white[0] : defaultWhite);
+    const double range = whiteLevel - maxBlack[ch];
+    if (range <= 0.0)
+      return false;
+    scale[ch] = 65535.0 / (range * sampleScale);
+  }
+  LOGI("LinearRaw levels: maxBlack=%f,%f,%f scale=%f,%f,%f",
+       maxBlack[0], maxBlack[1], maxBlack[2], scale[0], scale[1], scale[2]);
+  if (std::all_of(black.begin(), black.end(), [](double value) { return value == 0.0; }) &&
+      tags.blackDeltaH.empty() && tags.blackDeltaV.empty() &&
+      scale[0] == 1.0 && scale[1] == 1.0 && scale[2] == 1.0) {
+    return true;
+  }
+
+  // Precompute the column component of black subtraction for each row phase.
+  const size_t rowSamples = static_cast<size_t>(width) * channels;
+  std::vector<double> columnBlack(static_cast<size_t>(rows) * rowSamples);
+  for (int row = 0; row < rows; ++row) {
+    for (int col = 0; col < width; ++col) {
+      const double deltaH = tags.blackDeltaH.empty() ? 0.0 : tags.blackDeltaH[col];
+      for (size_t ch = 0; ch < channels; ++ch) {
+        const size_t index = (row * cols + col % cols) * sourceChannels + ch;
+        columnBlack[row * rowSamples + col * channels + ch] = (black[index] + deltaH) * sampleScale;
+      }
+    }
+  }
+  for (int y = 0; y < height; ++y) {
+    const double deltaV = tags.blackDeltaV.empty() ? 0.0 : tags.blackDeltaV[y] * sampleScale;
+    const double *blackRow = columnBlack.data() + (y % rows) * rowSamples;
+    ushort *pixelRow = pixels + y * rowSamples;
+    for (size_t i = 0; i < rowSamples; i += channels) {
+      for (size_t ch = 0; ch < channels; ++ch) {
+        const double value = (pixelRow[i + ch] - blackRow[i + ch] - deltaV) * scale[ch];
+        pixelRow[i + ch] = static_cast<ushort>(std::clamp(value, 0.0, 65535.0) + 0.5);
+      }
+    }
+  }
+  return true;
+}
 
 static int bayerBlackLevelIndexForPattern(int cfaPattern, int col, int row) {
   const int r = row & 1;
@@ -2720,7 +2821,8 @@ static void parseDngOpcodeList(const std::vector<unsigned char> &data,
 }
 
 static void parseDngRawTagIfd(std::ifstream &file, bool littleEndian,
-                              uint32_t ifdOffset, DngRawTagInfo &info, int depth) {
+                              uint32_t ifdOffset, DngRawTagInfo &info, int depth,
+                              uint64_t linearRawOffset) {
   if (ifdOffset == 0 || depth > 8)
     return;
 
@@ -2732,6 +2834,9 @@ static void parseDngRawTagIfd(std::ifstream &file, bool littleEndian,
     return;
 
   std::vector<uint32_t> childIfds;
+  DngBlackLevelTags ifdLevels;
+  DngBlackLevelTags &levels = linearRawOffset != 0 ? ifdLevels : info;
+  bool matchesLinearRawIfd = false;
   for (uint16_t entryIndex = 0; entryIndex < entryCount; ++entryIndex) {
     unsigned char entry[12];
     const uint32_t entryOffset =
@@ -2774,28 +2879,51 @@ static void parseDngRawTagIfd(std::ifstream &file, bool littleEndian,
     } else if (tag == 0xc68e && count >= 4 &&
                tiffEntryData(file, entry, littleEndian, type, count, data)) {
       info.maskedAreaCount = static_cast<int>(count / 4);
-    } else if (tag == 0xc619 && count >= 2 &&
+    } else if (linearRawOffset != 0 && (tag == tcStripOffsets || tag == tcTileOffsets) &&
+               (type == ttShort || type == ttLong) && count > 0) {
+      const uint32_t value = tiffReadU32(entry + 8, littleEndian);
+      // LibRaw's data_offset points to the tile offset array for multiple tiles,
+      // and to the first image data byte for strips and single tiles.
+      if (tag == tcStripOffsets && count > 4u / tiffTypeSize(type)) {
+        unsigned char firstOffset[4];
+        matchesLinearRawIfd = tiffReadAt(file, value, firstOffset, sizeof(firstOffset)) &&
+            tiffReadU32(firstOffset, littleEndian) == linearRawOffset;
+      } else {
+        matchesLinearRawIfd = value == linearRawOffset;
+      }
+    } else if (tag == tcBlackLevelRepeatDim && count >= 2 &&
+               (linearRawOffset == 0 || type == ttShort) &&
                tiffEntryData(file, entry, littleEndian, type, count, data)) {
-      info.blackRepeatRows = tiffReadValueAt(data, type, 0, littleEndian);
-      info.blackRepeatCols = tiffReadValueAt(data, type, 1, littleEndian);
-    } else if (tag == 0xc61a && count > 0 &&
+      levels.blackRepeatRows = tiffReadValueAt(data, type, 0, littleEndian);
+      levels.blackRepeatCols = tiffReadValueAt(data, type, 1, littleEndian);
+    } else if (tag == tcBlackLevel && count > 0 &&
+               (linearRawOffset == 0 || type == ttShort || type == ttLong || type == ttRational) &&
                tiffEntryData(file, entry, littleEndian, type, count, data)) {
-      const uint32_t safeCount = std::min<uint32_t>(count, 64);
-      info.blackLevel.resize(safeCount);
+      const uint32_t maxCount = linearRawOffset != 0 ? kMaxBlackPattern * kMaxBlackPattern * 4 : 64;
+      const uint32_t safeCount = std::min(count, maxCount);
+      levels.blackLevel.resize(safeCount);
       for (uint32_t i = 0; i < safeCount; ++i) {
-        info.blackLevel[i] = tiffReadRealAt(data, type, i, littleEndian);
+        levels.blackLevel[i] = tiffReadRealAt(data, type, i, littleEndian);
       }
-    } else if (tag == 0xc61b && count > 0 &&
+    } else if (tag == tcBlackLevelDeltaH && count > 0 &&
+               (linearRawOffset == 0 || type == ttSRational) &&
                tiffEntryData(file, entry, littleEndian, type, count, data)) {
-      info.blackDeltaH.resize(count);
+      levels.blackDeltaH.resize(count);
       for (uint32_t i = 0; i < count; ++i) {
-        info.blackDeltaH[i] = tiffReadRealAt(data, type, i, littleEndian);
+        levels.blackDeltaH[i] = tiffReadRealAt(data, type, i, littleEndian);
       }
-    } else if (tag == 0xc61c && count > 0 &&
+    } else if (tag == tcBlackLevelDeltaV && count > 0 &&
+               (linearRawOffset == 0 || type == ttSRational) &&
                tiffEntryData(file, entry, littleEndian, type, count, data)) {
-      info.blackDeltaV.resize(count);
+      levels.blackDeltaV.resize(count);
       for (uint32_t i = 0; i < count; ++i) {
-        info.blackDeltaV[i] = tiffReadRealAt(data, type, i, littleEndian);
+        levels.blackDeltaV[i] = tiffReadRealAt(data, type, i, littleEndian);
+      }
+    } else if (linearRawOffset != 0 && tag == tcWhiteLevel &&
+               (type == ttShort || type == ttLong) &&
+               tiffEntryData(file, entry, littleEndian, type, count, data)) {
+      for (uint32_t i = 0; i < std::min<uint32_t>(count, levels.whiteLevel.size()); ++i) {
+        levels.whiteLevel[i] = tiffReadRealAt(data, type, i, littleEndian);
       }
     } else if (tag == 0xc629 && count >= 2 &&
                tiffEntryData(file, entry, littleEndian, type, count, data)) {
@@ -2829,6 +2957,11 @@ static void parseDngRawTagIfd(std::ifstream &file, bool littleEndian,
     }
   }
 
+  if (matchesLinearRawIfd) {
+    static_cast<DngBlackLevelTags &>(info) = std::move(ifdLevels);
+    info.hasLinearRawLevels = true;
+  }
+
   unsigned char nextBytes[4];
   const uint32_t nextOffsetPos = ifdOffset + 2u + static_cast<uint32_t>(entryCount) * 12u;
   if (tiffReadAt(file, nextOffsetPos, nextBytes, sizeof(nextBytes))) {
@@ -2838,31 +2971,28 @@ static void parseDngRawTagIfd(std::ifstream &file, bool littleEndian,
   }
 
   for (uint32_t child : childIfds)
-    parseDngRawTagIfd(file, littleEndian, child, info, depth + 1);
+    parseDngRawTagIfd(file, littleEndian, child, info, depth + 1, linearRawOffset);
 }
 
-static bool parseDngRawTagInfo(const char *path, DngRawTagInfo &info) {
+static void parseDngRawTagInfo(const char *path, DngRawTagInfo &info, uint64_t linearRawOffset) {
   if (!path)
-    return false;
+    return;
   std::ifstream file(path, std::ios::binary);
   if (!file)
-    return false;
+    return;
 
   unsigned char header[8];
   if (!tiffReadAt(file, 0, header, sizeof(header)))
-    return false;
+    return;
   const bool littleEndian = header[0] == 'I' && header[1] == 'I';
   const bool bigEndian = header[0] == 'M' && header[1] == 'M';
   if (!littleEndian && !bigEndian)
-    return false;
+    return;
   if (tiffReadU16(header + 2, littleEndian) != 42)
-    return false;
+    return;
 
   const uint32_t firstIfd = tiffReadU32(header + 4, littleEndian);
-  parseDngRawTagIfd(file, littleEndian, firstIfd, info, 0);
-  return info.hasActiveArea || info.hasDefaultCropOrigin || info.hasDefaultCropSize ||
-          info.hasAsShotWhiteXY || info.hasShadowScale || info.dngOutputReferred || !info.blackLevel.empty() ||
-         !info.blackDeltaH.empty() || !info.blackDeltaV.empty();
+  parseDngRawTagIfd(file, littleEndian, firstIfd, info, 0, linearRawOffset);
 }
 
 static bool computeValidDngDefaultCrop(const DngRawTagInfo &rawTags, int bufferLeft,
@@ -3114,22 +3244,27 @@ Java_com_hinnka_mycamera_raw_RawDemosaicProcessor_processDngNative(
 
   LibRaw RawProcessor;
   ExifData ed;
+  RawProcessor.set_exifparser_handler(exif_callback, &ed);
+  int ret = RawProcessor.open_file(path);
+  if (ret != LIBRAW_SUCCESS) {
+    LOGE("processDngNative: Failed to open file %s, ret=%d", path, ret);
+    env->ReleaseStringUTFChars(filePath, path);
+    return nullptr;
+  }
+
+  const bool isDngInput = RawProcessor.imgdata.idata.dng_version != 0;
+  const auto &unpacker = RawProcessor.get_internal_data_pointer()->unpacker_data;
+  // The lossy JPEG decoder already converts its samples to the uint16 linear range.
+  const bool hasEncodedLinearRgb = isDngInput && RawProcessor.imgdata.idata.filters == 0 &&
+      unpacker.tiff_samples >= 3 && unpacker.tiff_compress != ccLossyJPEG;
   DngRawTagInfo dngRawTagInfo;
-  parseDngRawTagInfo(path, dngRawTagInfo);
+  parseDngRawTagInfo(path, dngRawTagInfo, hasEncodedLinearRgb ? unpacker.data_offset : 0);
   if (dngRawTagInfo.hasFixBadPixelsList) {
     RawProcessor.imgdata.rawparams.use_dngsdk = LIBRAW_DNG_ALL;
     RawProcessor.imgdata.rawparams.options |= LIBRAW_RAWOPTIONS_DNG_STAGE2_IFPRESENT;
     LOGI("processDngNative: enabling DNG SDK Stage2 for FixBadPixelsList");
   } else {
     RawProcessor.imgdata.rawparams.use_dngsdk = 0;
-  }
-  RawProcessor.set_exifparser_handler(exif_callback, &ed);
-
-  int ret = RawProcessor.open_file(path);
-  if (ret != LIBRAW_SUCCESS) {
-    LOGE("processDngNative: Failed to open file %s, ret=%d", path, ret);
-    env->ReleaseStringUTFChars(filePath, path);
-    return nullptr;
   }
   ret = RawProcessor.unpack();
   if (ret != LIBRAW_SUCCESS) {
@@ -3189,7 +3324,7 @@ Java_com_hinnka_mycamera_raw_RawDemosaicProcessor_processDngNative(
   const bool useLinearRawRgb =
       !hasBayerRaw && (hasLinearRawColor3 || hasLinearRawColor4 || hasLinearRawImage);
   const jint samplesPerPixel = useLinearRawRgb ? 3 : 1;
-  const bool isDngInput = RawProcessor.imgdata.idata.dng_version != 0;
+  const bool normalizeLinearRgb = useLinearRawRgb && hasEncodedLinearRgb && !dngStage2Applied;
 
   jint cfaPattern = 0;
 
@@ -3513,6 +3648,24 @@ Java_com_hinnka_mycamera_raw_RawDemosaicProcessor_processDngNative(
           dstRow[x * 3 + 1] = srcRow[x][1];
           dstRow[x * 3 + 2] = srcRow[x][2];
         }
+      }
+    }
+    if (normalizeLinearRgb) {
+      const auto &color = RawProcessor.imgdata.color;
+      // LibRaw may convert a floating-point DNG to integers during unpack.
+      const double sampleScale = color.fnorm > 0.0f ? color.fnorm : 1.0;
+      double defaultWhite = 65535.0;
+      if (unpacker.tiff_sampleformat == 3) {
+        defaultWhite = 1.0;
+      } else if (unpacker.tiff_bps > 0 && unpacker.tiff_bps < 16) {
+        defaultWhite = (1u << unpacker.tiff_bps) - 1;
+      }
+      if (!normalizeDngLinearRgb(dst, width, height, dngRawTagInfo,
+                                 unpacker.tiff_samples, sampleScale, defaultWhite)) {
+        LOGE("processDngNative: invalid LinearRaw black/white levels");
+        free(outData);
+        env->ReleaseStringUTFChars(filePath, path);
+        return nullptr;
       }
     }
   } else {
@@ -3856,7 +4009,7 @@ Java_com_hinnka_mycamera_raw_RawDemosaicProcessor_processDngNative(
        finalCCM.m[5], finalCCM.m[6], finalCCM.m[7], finalCCM.m[8]);
 
   // 其它
-  jfloat whiteLevel = dngStage2Applied
+  jfloat whiteLevel = dngStage2Applied || normalizeLinearRgb
                           ? 65535.0f
                           : (jfloat)RawProcessor.imgdata.color.dng_levels.dng_whitelevel[0];
   if (nikonSraw)

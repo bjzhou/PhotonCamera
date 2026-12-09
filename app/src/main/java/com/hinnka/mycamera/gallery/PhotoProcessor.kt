@@ -953,6 +953,9 @@ class PhotoProcessor(
         onRawMetadata: ((RawMetadata) -> Unit)? = null,
     ): Bitmap? {
         val cropRegion = metadata.cropRegion
+        val embeddedHdrRatio = metadata.rawEmbeddedDngProfileId?.let {
+            RawPhotonHdrMetadata.read(metadata.customProperties)
+        }
         return RawDemosaicProcessor.getInstance().process(
             context,
             dngPath,
@@ -982,6 +985,7 @@ class PhotoProcessor(
             rawHncsFilmCurveMode = metadata.rawHncsFilmCurveMode,
             rawRenderingEngine = metadata.rawRenderingEngine,
             rawToneMappingParameters = metadata.rawToneMappingParameters,
+            photonHdrRatio = embeddedHdrRatio,
             rawCfaCorrectionMode = metadata.rawCfaCorrectionMode,
             rawBlackBorderCrop = metadata.rawBlackBorderCrop,
             rawOutputScale = RawOutputScaling.read(metadata.customProperties),
