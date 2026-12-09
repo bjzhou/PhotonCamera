@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -2827,17 +2828,17 @@ private fun CaptureModeSwitcher(
             .height(CameraControlsLayoutDefaults.ModeSwitcherHeight),
         contentAlignment = Alignment.CenterStart
     ) {
-        val centerPx = constraints.maxWidth / 2f
+        val centerPx by rememberUpdatedState(constraints.maxWidth / 2f)
         fun offsetFor(index: Int): Float = centerPx - itemCenters[index]
         val measured = itemCenters.none { it.isNaN() }
+        val selectedOffset = if (measured) offsetFor(selectedIndex) else null
 
-        LaunchedEffect(selectedIndex, measured, centerPx) {
-            if (!measured) return@LaunchedEffect
-            val target = offsetFor(selectedIndex)
+        LaunchedEffect(selectedIndex, selectedOffset) {
+            if (selectedOffset == null) return@LaunchedEffect
             if (positioned) {
-                rowOffset.animateTo(target, tween(durationMillis = 220))
+                rowOffset.animateTo(selectedOffset, tween(durationMillis = 220))
             } else {
-                rowOffset.snapTo(target)
+                rowOffset.snapTo(selectedOffset)
                 positioned = true
             }
         }
@@ -2872,9 +2873,11 @@ private fun CaptureModeSwitcher(
                         onDragCancel = { settleDrag() },
                     ) { change, dragAmount ->
                         change.consume()
-                        val min = offsetFor(modes.lastIndex)
-                        val max = offsetFor(0)
-                        scope.launch { rowOffset.snapTo((rowOffset.value + dragAmount).coerceIn(min, max)) }
+                        val minOffset = centerPx - itemCenters.max()
+                        val maxOffset = centerPx - itemCenters.min()
+                        scope.launch {
+                            rowOffset.snapTo((rowOffset.value + dragAmount).coerceIn(minOffset, maxOffset))
+                        }
                     }
                 }
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -2890,8 +2893,9 @@ private fun CaptureModeSwitcher(
                         blendMode = BlendMode.DstIn,
                     )
                 }
-                .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                .offset { IntOffset(rowOffset.value.roundToInt(), 0) }
+                // Item centers and drag deltas both use physical x coordinates.
+                .wrapContentWidth(align = AbsoluteAlignment.Left, unbounded = true)
+                .absoluteOffset { IntOffset(rowOffset.value.roundToInt(), 0) }
                 .graphicsLayer { alpha = if (positioned) 1f else 0f },
             horizontalArrangement = Arrangement.spacedBy(ModeSwitcherItemSpacing),
             verticalAlignment = Alignment.CenterVertically
