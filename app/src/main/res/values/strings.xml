@@ -267,7 +267,8 @@
     <string name="settings_section_professional_mode">Professional mode settings</string>
     <string name="settings_section_ultra_high_resolution_mode">Ultra HD mode settings</string>
     <string name="settings_raw_preview_stream">Preview stream</string>
-    <string name="settings_raw_preview_stream_description">Image source for the standard Professional mode viewfinder. RAW capture is available with YUV preview.</string>
+    <string name="settings_raw_preview_stream_description">Image source for the standard Professional mode viewfinder. Auto chooses RAW or YUV based on GPU rendering time. RAW capture is available with YUV preview.</string>
+    <string name="settings_raw_preview_stream_auto">Auto</string>
     <string name="settings_raw_capture_format">RAW format</string>
     <string name="settings_raw_capture_format_description">Used for RAW capture and the RAW viewfinder. Auto tries RAW12, RAW10, then RAW_SENSOR. An unavailable selection falls back to Auto.</string>
     <string name="settings_raw_capture_format_auto">Auto</string>

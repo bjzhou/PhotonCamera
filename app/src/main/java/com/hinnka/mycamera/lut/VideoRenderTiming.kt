@@ -2,6 +2,7 @@ package com.hinnka.mycamera.lut
 
 import android.opengl.GLES30
 import com.hinnka.mycamera.BuildConfig
+import com.hinnka.mycamera.camera.PreviewRawGpuBenchmarkResult
 import com.hinnka.mycamera.processor.GlesGpuTimerQuery
 import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.utils.SystemPropertiesUtil
@@ -22,7 +23,7 @@ internal enum class PreviewRenderRequest(val logKey: String) {
 }
 
 /** Opt-in, context-local diagnostics. GPU results are polled, never awaited. */
-internal class VideoRenderTiming private constructor(private val role: String) {
+internal class VideoRenderTiming private constructor(private val role: String, val diagnosticsEnabled: Boolean = true) {
     private class Stats {
         val cpu = ArrayList<Long>()
         val gpu = ArrayList<Long>()
@@ -53,6 +54,24 @@ internal class VideoRenderTiming private constructor(private val role: String) {
     private var disjointInWindow = false
     private var discarded = 0
     private var skipped = 0
+    private var rawBenchmark: RawPreviewGpuBenchmark? = null
+
+    val isGpuTimingActive: Boolean
+        get() = diagnosticsEnabled || rawBenchmark != null
+
+    fun measureRawPreview(render: () -> Boolean): PreviewRawGpuBenchmarkResult {
+        val benchmark = RawPreviewGpuBenchmark()
+        // Both samplers consume the context's disjoint flag. Resume diagnostics on the next frame.
+        discarded += pending.size
+        pending.forEach { GlesGpuTimerQuery.delete(it.id) }
+        pending.clear()
+        rawBenchmark = benchmark
+        try {
+            return benchmark.measure(render)
+        } finally {
+            rawBenchmark = null
+        }
+    }
 
     fun beginFrame() {
         if (!contextReady) {
@@ -60,7 +79,7 @@ internal class VideoRenderTiming private constructor(private val role: String) {
             timerBits = GlesGpuTimerQuery.counterBits()
             val renderer = GLES30.glGetString(GLES30.GL_RENDERER).orEmpty()
             // Adreno 840 can return near-zero elapsed times for compute with disjoint=false.
-            unreliableCompute = ADRENO_840.containsMatchIn(renderer)
+            unreliableCompute = !GlesGpuTimerQuery.hasReliableComputeElapsedTime(renderer)
             wrapNs = if (timerBits in 1..62) 1L shl timerBits else Long.MAX_VALUE
             if (timerBits > 0) GlesGpuTimerQuery.isDisjoint()
             PLog.i(TAG, "session=$session role=$role begin timerBits=$timerBits gpuEvery=$GPU_SAMPLE_INTERVAL " +
@@ -97,6 +116,11 @@ internal class VideoRenderTiming private constructor(private val role: String) {
     }
 
     fun beginGpu(stage: String, compute: Boolean) {
+        rawBenchmark?.let {
+            it.beginPass(compute)
+            return
+        }
+        if (!diagnosticsEnabled) return
         check(active == null) { "Nested video GPU timing: ${active?.stage} / $stage" }
         if (timerBits == 0) return
         if (compute && unreliableCompute) {
@@ -114,6 +138,10 @@ internal class VideoRenderTiming private constructor(private val role: String) {
     }
 
     fun endGpu() {
+        rawBenchmark?.let {
+            it.endPass()
+            return
+        }
         active?.let {
             GlesGpuTimerQuery.end()
             pending += it
@@ -230,16 +258,17 @@ internal class VideoRenderTiming private constructor(private val role: String) {
     companion object {
         private const val TAG = "VideoTiming"
         private const val GPU_SAMPLE_INTERVAL = 10L
-        private val ADRENO_840 = Regex("Adreno(?: \\(TM\\))? 840\\b", RegexOption.IGNORE_CASE)
         fun create(role: String): VideoRenderTiming? =
             if (BuildConfig.DEBUG && SystemPropertiesUtil.get("debug.photon.video.timing") == "true") {
                 VideoRenderTiming(role)
             } else null
+
+        fun forRawPreviewBenchmark() = VideoRenderTiming("viewfinder", diagnosticsEnabled = false)
     }
 }
 
 internal inline fun <T> VideoRenderTiming?.cpu(stage: String, block: () -> T): T {
-    if (this == null) return block()
+    if (this == null || !diagnosticsEnabled) return block()
     val start = System.nanoTime()
     try { return block() } finally { recordCpu(stage, System.nanoTime() - start) }
 }
@@ -251,12 +280,12 @@ internal inline fun <T> VideoRenderTiming?.compute(stage: String, block: () -> T
     timeGpu(stage, compute = true, block)
 
 private inline fun <T> VideoRenderTiming?.timeGpu(stage: String, compute: Boolean, block: () -> T): T {
-    if (this == null) return block()
+    if (this == null || !isGpuTimingActive) return block()
     beginGpu(stage, compute)
-    val start = System.nanoTime()
+    val start = if (diagnosticsEnabled) System.nanoTime() else 0L
     try { return block() } finally {
-        val elapsed = System.nanoTime() - start
+        val elapsed = if (diagnosticsEnabled) System.nanoTime() - start else 0L
         endGpu()
-        recordCpu(stage, elapsed)
+        if (diagnosticsEnabled) recordCpu(stage, elapsed)
     }
 }

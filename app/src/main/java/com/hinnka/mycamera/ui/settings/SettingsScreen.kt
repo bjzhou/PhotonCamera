@@ -2177,6 +2177,7 @@ fun SettingsScreen(
                             title = stringResource(R.string.settings_raw_preview_stream),
                             description = stringResource(R.string.settings_raw_preview_stream_description),
                             levels = listOf(
+                                RawPreviewStream.AUTO to stringResource(R.string.settings_raw_preview_stream_auto),
                                 RawPreviewStream.RAW to stringResource(R.string.settings_raw_preview_stream_raw),
                                 RawPreviewStream.YUV to stringResource(R.string.settings_raw_preview_stream_yuv),
                             ),

@@ -8,6 +8,13 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal data class RawPreviewLevelOverrides(val black: Float?, val white: Float?)
 
+internal data class PreviewRawGpuBenchmarkResult(
+    val gpuDurationNs: Long?,
+    val status: String,
+    val method: String = "none",
+    val passCount: Int = 0,
+)
+
 internal class PreviewRawFrame(
     val image: SafeImage,
     val result: CaptureResult,
@@ -26,7 +33,17 @@ internal class PreviewRawFrame(
 
 /** Transfers the latest RAW preview lease from the camera handler to the GL thread. */
 class PreviewRawFrameChannel {
-    internal class RenderProgress(val sessionGeneration: Long) {
+    internal class RenderProgress(val sessionGeneration: Long, benchmarkRequired: Boolean) {
+        private var benchmarkStarted = false
+
+        @Volatile
+        var benchmarkResult: PreviewRawGpuBenchmarkResult? = null
+            private set
+
+        @Volatile
+        var isBenchmarkPending = benchmarkRequired
+            private set
+
         @Volatile
         var lastRenderedAtMs: Long = -1L
             private set
@@ -53,6 +70,24 @@ class PreviewRawFrameChannel {
         fun noteFailure(reason: String) {
             if (failure == null) failure = reason
         }
+
+        @Synchronized
+        fun beginBenchmark(): Boolean {
+            if (!isBenchmarkPending || benchmarkStarted) return false
+            benchmarkStarted = true
+            return true
+        }
+
+        @Synchronized
+        fun completeBenchmark(result: PreviewRawGpuBenchmarkResult): Boolean {
+            if (!isBenchmarkPending || !benchmarkStarted || benchmarkResult != null) return false
+            benchmarkResult = result
+            return true
+        }
+
+        fun approveBenchmark() {
+            isBenchmarkPending = false
+        }
     }
 
     private val latest = AtomicReference<PreviewRawFrame?>(null)
@@ -61,8 +96,24 @@ class PreviewRawFrameChannel {
     internal var renderProgress: RenderProgress? = null
         private set
 
-    internal fun startMonitoring(sessionGeneration: Long) {
-        renderProgress = RenderProgress(sessionGeneration)
+    @Volatile
+    internal var onBenchmarkCompleted: ((Long) -> Unit)? = null
+
+    internal fun startMonitoring(sessionGeneration: Long, benchmarkRequired: Boolean = false) {
+        renderProgress = RenderProgress(sessionGeneration, benchmarkRequired)
+    }
+
+    internal fun completeBenchmark(progress: RenderProgress, result: PreviewRawGpuBenchmarkResult) {
+        if (renderProgress === progress && progress.completeBenchmark(result)) {
+            onBenchmarkCompleted?.invoke(progress.sessionGeneration)
+        }
+    }
+
+    internal fun approveBenchmark(sessionGeneration: Long) {
+        renderProgress?.takeIf { it.sessionGeneration == sessionGeneration }?.let { progress ->
+            progress.approveBenchmark()
+            onFrameAvailable?.invoke()
+        }
     }
 
     internal fun stopMonitoring() {

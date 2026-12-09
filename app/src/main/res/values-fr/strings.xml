@@ -647,7 +647,8 @@
     <string name="settings_section_professional_mode">Réglages du mode Professionnel</string>
     <string name="settings_section_ultra_high_resolution_mode">Réglages du mode Ultra HD</string>
     <string name="settings_raw_preview_stream">Flux de prévisualisation</string>
-    <string name="settings_raw_preview_stream_description">Source de l’image du viseur en mode Professionnel standard. La prise de vue RAW reste disponible avec la prévisualisation YUV.</string>
+    <string name="settings_raw_preview_stream_description">Source de l’image du viseur en mode Professionnel standard. Le réglage automatique choisit entre RAW et YUV selon le temps de rendu du GPU. La prise de vue RAW reste disponible avec la prévisualisation YUV.</string>
+    <string name="settings_raw_preview_stream_auto">Automatique</string>
     <string name="settings_raw_capture_format">Format RAW</string>
     <string name="settings_raw_capture_format_description">Utilisé pour la prise de vue RAW et le viseur RAW. Le mode automatique essaie RAW12, RAW10 puis RAW_SENSOR. Si le format choisi est indisponible, le mode automatique prend le relais.</string>
     <string name="settings_raw_capture_format_auto">Automatique</string>

@@ -13,6 +13,7 @@ import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.lut.VideoRenderTiming
 import com.hinnka.mycamera.lut.compute
 import com.hinnka.mycamera.lut.cpu
+import com.hinnka.mycamera.lut.gpu
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.utils.RawProcessor
@@ -378,7 +379,7 @@ internal class RawPreviewDemosaicGl(private val timing: VideoRenderTiming? = nul
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, textureId)
         configureUnpack(alignment = bytesPerTexel, rowLength = rowStride / bytesPerTexel)
         try {
-            timing.cpu("raw.demosaic.uploadSubmit") {
+            timing.gpu("raw.demosaic.uploadSubmit") {
                 GLES31.glTexSubImage2D(
                     GLES31.GL_TEXTURE_2D, 0, 0, 0, crop.width(), crop.height(),
                     GLES30.GL_RED_INTEGER, type, region,
@@ -409,10 +410,12 @@ internal class RawPreviewDemosaicGl(private val timing: VideoRenderTiming? = nul
         staging.flip()
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, shading.id)
         configureUnpack()
-        GLES31.glTexSubImage2D(
-            GLES31.GL_TEXTURE_2D, 0, 0, 0, width, height,
-            GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, staging,
-        )
+        timing.gpu("raw.demosaic.shadingUpload") {
+            GLES31.glTexSubImage2D(
+                GLES31.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, staging,
+            )
+        }
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
         checkGl("lens shading upload")
         lastShadingMap = map

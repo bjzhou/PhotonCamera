@@ -4,13 +4,19 @@ import android.content.Context
 import android.graphics.Rect
 import android.opengl.GLES31
 import com.hinnka.mycamera.camera.MeteringMode
+import com.hinnka.mycamera.lut.VideoRenderTiming
+import com.hinnka.mycamera.lut.compute
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Fast Moments exposure measured from the calibrated linear frame. */
-internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = true) {
-    private val model = RawHdrNetExposureModelGl(context.applicationContext, includePortrait)
+internal class RawHdrNetExposureGl(
+    context: Context,
+    includePortrait: Boolean = true,
+    private val timing: VideoRenderTiming? = null,
+) {
+    private val model = RawHdrNetExposureModelGl(context.applicationContext, includePortrait, timing)
     private var initialized = false
     private var meterProgram = 0
     private var brightnessProgram = 0
@@ -260,11 +266,13 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         // Always bind a valid buffer to every declared SSBO slot across drivers.
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, if (faceLongBuffer != 0) faceLongBuffer else heads)
         GLES31.glBindImageTexture(0, exposureTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
-        GLES31.glDispatchCompute(1, 1, 1)
-        GLES31.glMemoryBarrier(
-            GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
-                GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
-        )
+        timing.compute("raw.exposure.finalize") {
+            GLES31.glDispatchCompute(1, 1, 1)
+            GLES31.glMemoryBarrier(
+                GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
+                    GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
+            )
+        }
         for (binding in 0..2) GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, 0)
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
@@ -329,10 +337,12 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         GLES31.glUniform1i(meterUniforms[5], flipRowSum)
         GLES31.glBindImageTexture(0, meterTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, partialBrightness)
-        GLES31.glDispatchCompute(8, 8, 1)
-        GLES31.glMemoryBarrier(
-            GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
-        )
+        timing.compute("raw.exposure.meter") {
+            GLES31.glDispatchCompute(8, 8, 1)
+            GLES31.glMemoryBarrier(
+                GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
+            )
+        }
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
     }
@@ -351,8 +361,10 @@ internal class RawHdrNetExposureGl(context: Context, includePortrait: Boolean = 
         GLES31.glUniform1i(brightnessMeasureHighlightUniform, if (measureHighlight) 1 else 0)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, partialBrightness)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, targetSceneBuffer)
-        GLES31.glDispatchCompute(1, 1, 1)
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+        timing.compute("raw.exposure.brightness") {
+            GLES31.glDispatchCompute(1, 1, 1)
+            GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+        }
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, 0)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)

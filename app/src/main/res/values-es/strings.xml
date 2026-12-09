@@ -244,7 +244,8 @@
     <string name="settings_section_professional_mode">Ajustes del modo profesional</string>
     <string name="settings_section_ultra_high_resolution_mode">Ajustes del modo Ultra HD</string>
     <string name="settings_raw_preview_stream">Flujo de vista previa</string>
-    <string name="settings_raw_preview_stream_description">Fuente de imagen para el visor del modo profesional estándar. Con la vista previa YUV también puedes hacer fotos en RAW.</string>
+    <string name="settings_raw_preview_stream_description">Fuente de imagen para el visor del modo profesional estándar. La opción automática elige RAW o YUV según el tiempo de renderizado de la GPU. Con la vista previa YUV también puedes hacer fotos en RAW.</string>
+    <string name="settings_raw_preview_stream_auto">Automático</string>
     <string name="settings_raw_capture_format">Formato RAW</string>
     <string name="settings_raw_capture_format_description">Se usa para la captura RAW y el visor RAW. El modo automático prueba RAW12, RAW10 y RAW_SENSOR en ese orden. Si el formato seleccionado no está disponible, se usa el modo automático.</string>
     <string name="settings_raw_capture_format_auto">Automático</string>

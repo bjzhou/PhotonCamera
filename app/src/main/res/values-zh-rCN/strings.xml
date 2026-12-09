@@ -251,7 +251,8 @@
     <string name="settings_section_professional_mode">专业模式设置</string>
     <string name="settings_section_ultra_high_resolution_mode">超清模式设置</string>
     <string name="settings_raw_preview_stream">预览流</string>
-    <string name="settings_raw_preview_stream_description">普通专业模式的取景画面来源。使用 YUV 预览时仍可拍摄 RAW。</string>
+    <string name="settings_raw_preview_stream_description">普通专业模式的取景画面来源。自动根据 GPU 渲染耗时选择 RAW 或 YUV。使用 YUV 预览时仍可拍摄 RAW。</string>
+    <string name="settings_raw_preview_stream_auto">自动</string>
     <string name="settings_raw_capture_format">RAW 格式</string>
     <string name="settings_raw_capture_format_description">用于 RAW 拍摄和 RAW 取景。自动依次尝试 RAW12、RAW10、RAW_SENSOR。所选格式不可用时，按自动顺序选择。</string>
     <string name="settings_raw_capture_format_auto">自动</string>

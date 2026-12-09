@@ -63,7 +63,7 @@ internal class RawHdrNetGl(private val timing: VideoRenderTiming? = null) {
         val exposureTexture = if (savedExposureTexture != 0) {
             savedExposureTexture
         } else {
-            val solver = exposure ?: RawHdrNetExposureGl(context.applicationContext).also { exposure = it }
+            val solver = exposure ?: RawHdrNetExposureGl(context.applicationContext, timing = timing).also { exposure = it }
             if (captureCfaMeter != null) {
                 val plan = meteringPlan ?: captureCfaMeter.metadata.exposureMetering.resolve(
                     captureCfaMeter.width, captureCfaMeter.height, metadata.resolvedPhotonImagingTuning.exposureMetering,

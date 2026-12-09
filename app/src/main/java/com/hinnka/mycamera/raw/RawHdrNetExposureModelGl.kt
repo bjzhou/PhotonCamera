@@ -2,13 +2,19 @@ package com.hinnka.mycamera.raw
 
 import android.content.Context
 import android.opengl.GLES31
+import com.hinnka.mycamera.lut.VideoRenderTiming
+import com.hinnka.mycamera.lut.compute
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.exp
 
 /** Runs the bundled Fast Moments exposure heads on the calibrated metering texture. */
-internal class RawHdrNetExposureModelGl(private val context: Context, includePortrait: Boolean) {
+internal class RawHdrNetExposureModelGl(
+    private val context: Context,
+    includePortrait: Boolean,
+    private val timing: VideoRenderTiming?,
+) {
     private data class Layer(val type: Int, val side: Int, val offset: Int)
     private data class Model(val layers: List<Layer>, val head: Int)
 
@@ -57,36 +63,38 @@ internal class RawHdrNetExposureModelGl(private val context: Context, includePor
         GLES31.glUniform1i(spatialUniforms[0], 0)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, weightsBuffer)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 3, sceneBuffer)
-        var input = featuresB
-        var output = featuresA
-        val layers = models.first().layers
-        for ((index, layer) in layers.withIndex()) {
-            if (singleRoleIndex >= 0) {
-                weightOffsets.fill(models[singleRoleIndex].layers[index].offset)
-            } else {
-                for (role in weightOffsets.indices) weightOffsets[role] = models[role].layers[index].offset
+        timing.compute("raw.exposure.inference") {
+            var input = featuresB
+            var output = featuresA
+            val layers = models.first().layers
+            for ((index, layer) in layers.withIndex()) {
+                if (singleRoleIndex >= 0) {
+                    weightOffsets.fill(models[singleRoleIndex].layers[index].offset)
+                } else {
+                    for (role in weightOffsets.indices) weightOffsets[role] = models[role].layers[index].offset
+                }
+                GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, input)
+                GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, output)
+                GLES31.glUniform1iv(spatialUniforms[1], headCount, weightOffsets, 0)
+                GLES31.glUniform2i(spatialUniforms[2], layer.type, layer.side)
+                GLES31.glDispatchCompute(layer.side / 8, layer.side / 8, dispatchHeads)
+                GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
+                val previousInput = input
+                input = output
+                output = previousInput
             }
+            GLES31.glUseProgram(headProgram)
             GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, input)
-            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, output)
-            GLES31.glUniform1iv(spatialUniforms[1], headCount, weightOffsets, 0)
-            GLES31.glUniform2i(spatialUniforms[2], layer.type, layer.side)
-            GLES31.glDispatchCompute(layer.side / 8, layer.side / 8, dispatchHeads)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, targetLogitBuffer)
+            if (singleRoleIndex >= 0) {
+                weightOffsets.fill(models[singleRoleIndex].head)
+            } else {
+                for (role in weightOffsets.indices) weightOffsets[role] = models[role].head
+            }
+            GLES31.glUniform1iv(headWeights, headCount, weightOffsets, 0)
+            GLES31.glDispatchCompute(1, dispatchHeads, 1)
             GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
-            val previousInput = input
-            input = output
-            output = previousInput
         }
-        GLES31.glUseProgram(headProgram)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, input)
-        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, targetLogitBuffer)
-        if (singleRoleIndex >= 0) {
-            weightOffsets.fill(models[singleRoleIndex].head)
-        } else {
-            for (role in weightOffsets.indices) weightOffsets[role] = models[role].head
-        }
-        GLES31.glUniform1iv(headWeights, headCount, weightOffsets, 0)
-        GLES31.glDispatchCompute(1, dispatchHeads, 1)
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT)
         for (binding in 0..3) GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, 0)
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)

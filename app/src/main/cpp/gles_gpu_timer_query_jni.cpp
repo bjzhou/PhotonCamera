@@ -10,12 +10,14 @@ constexpr GLenum kTimeElapsedExt = 0x88BF;
 constexpr GLenum kQueryCounterBitsExt = 0x8864;
 constexpr GLenum kQueryResultExt = 0x8866;
 constexpr GLenum kQueryResultAvailableExt = 0x8867;
+constexpr GLenum kTimestampExt = 0x8E28;
 constexpr GLenum kGpuDisjointExt = 0x8FBB;
 
 using GenQueriesFn = void (*)(GLsizei, GLuint*);
 using DeleteQueriesFn = void (*)(GLsizei, const GLuint*);
 using BeginQueryFn = void (*)(GLenum, GLuint);
 using EndQueryFn = void (*)(GLenum);
+using QueryCounterFn = void (*)(GLuint, GLenum);
 using GetQueryivFn = void (*)(GLenum, GLenum, GLint*);
 using GetQueryObjectivFn = void (*)(GLuint, GLenum, GLint*);
 using GetQueryObjectui64vFn = void (*)(GLuint, GLenum, GLuint64*);
@@ -24,6 +26,7 @@ thread_local GenQueriesFn genQueries = nullptr;
 thread_local DeleteQueriesFn deleteQueries = nullptr;
 thread_local BeginQueryFn beginQuery = nullptr;
 thread_local EndQueryFn endQuery = nullptr;
+thread_local QueryCounterFn queryCounter = nullptr;
 thread_local GetQueryivFn getQueryiv = nullptr;
 thread_local GetQueryObjectivFn getQueryObjectiv = nullptr;
 thread_local GetQueryObjectui64vFn getQueryObjectui64v = nullptr;
@@ -64,6 +67,7 @@ bool resolveTimerFunctions() {
     deleteQueries = nullptr;
     beginQuery = nullptr;
     endQuery = nullptr;
+    queryCounter = nullptr;
     getQueryiv = nullptr;
     getQueryObjectiv = nullptr;
     getQueryObjectui64v = nullptr;
@@ -73,6 +77,7 @@ bool resolveTimerFunctions() {
     deleteQueries = resolve<DeleteQueriesFn>("glDeleteQueriesEXT", "glDeleteQueries");
     beginQuery = resolve<BeginQueryFn>("glBeginQueryEXT", "glBeginQuery");
     endQuery = resolve<EndQueryFn>("glEndQueryEXT", "glEndQuery");
+    queryCounter = resolve<QueryCounterFn>("glQueryCounterEXT", nullptr);
     getQueryiv = resolve<GetQueryivFn>("glGetQueryivEXT", "glGetQueryiv");
     getQueryObjectiv = resolve<GetQueryObjectivFn>("glGetQueryObjectivEXT", "glGetQueryObjectiv");
     getQueryObjectui64v = resolve<GetQueryObjectui64vFn>("glGetQueryObjectui64vEXT", "glGetQueryObjectui64v");
@@ -89,6 +94,24 @@ Java_com_hinnka_mycamera_processor_GlesGpuTimerQuery_counterBits(JNIEnv*, jobjec
     GLint bits = 0;
     getQueryiv(kTimeElapsedExt, kQueryCounterBitsExt, &bits);
     return bits > 0 ? bits : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_hinnka_mycamera_processor_GlesGpuTimerQuery_timestampCounterBits(JNIEnv*, jobject) {
+    if (!resolveTimerFunctions() || queryCounter == nullptr) return 0;
+    GLint bits = 0;
+    getQueryiv(kTimestampExt, kQueryCounterBitsExt, &bits);
+    return bits > 0 ? bits : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_hinnka_mycamera_processor_GlesGpuTimerQuery_timestamp(JNIEnv*, jobject) {
+    if (!resolveTimerFunctions() || queryCounter == nullptr) return 0;
+    GLuint query = 0;
+    genQueries(1, &query);
+    if (query == 0) return 0;
+    queryCounter(query, kTimestampExt);
+    return static_cast<jint>(query);
 }
 
 extern "C" JNIEXPORT jint JNICALL

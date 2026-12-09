@@ -28,9 +28,9 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
 
     private val context = context.applicationContext
     private val hdrNet = RawHdrNetGl(timing)
-    private val googleLtmExposure = RawHdrNetExposureGl(this.context)
+    private val googleLtmExposure = RawHdrNetExposureGl(this.context, timing = timing)
     private var googleLtm = RawGoogleLtmGl(timing)
-    private val adrcExposure = RawHdrNetExposureGl(this.context, includePortrait = false)
+    private val adrcExposure = RawHdrNetExposureGl(this.context, includePortrait = false, timing = timing)
     private val adrcStats = RawAdrcPreviewStatsGl(timing)
     private val adrcTmc = RawAdrcPreviewTmcGl(timing)
     private val adrcLtm = RawAdrcPreviewLtmGl(timing)

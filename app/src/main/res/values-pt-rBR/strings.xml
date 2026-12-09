@@ -523,7 +523,8 @@
     <string name="preset_revert">Reverter</string>
     <string name="camera_white_balance_auto">Auto</string>
     <string name="settings_raw_preview_stream">Fluxo de visualização</string>
-    <string name="settings_raw_preview_stream_description">Fonte de imagem para o visor no modo profissional padrão. A captura de fotos RAW continua disponível com a visualização em YUV.</string>
+    <string name="settings_raw_preview_stream_description">Fonte de imagem para o visor no modo profissional padrão. A opção automática seleciona RAW ou YUV de acordo com o tempo de renderização da GPU. A captura de fotos RAW continua disponível com a visualização em YUV.</string>
+    <string name="settings_raw_preview_stream_auto">Automático</string>
     <string name="settings_raw_capture_format">Formato RAW</string>
     <string name="settings_raw_capture_format_description">Usado na captura RAW e no visor RAW. O modo automático tenta RAW12, RAW10 e RAW_SENSOR nessa ordem. Se o formato escolhido não estiver disponível, o modo automático será usado.</string>
     <string name="settings_raw_capture_format_auto">Automático</string>

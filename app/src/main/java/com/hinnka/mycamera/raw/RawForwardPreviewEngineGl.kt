@@ -63,6 +63,9 @@ internal class RawForwardPreviewEngineGl(
     private var preparedCache: PreparedCache? = null
     private var lastFailure: String? = null
 
+    val isReady: Boolean
+        get() = selection?.assets != null
+
     @Synchronized
     fun setSettings(settings: RawEnginePreviewSettings?) {
         if (closed || selection?.settings == settings) return
@@ -426,7 +429,7 @@ internal class RawForwardPreviewEngineGl(
         private var activeEngine: RawRenderingEngine? = null
 
         inline fun <T> pass(stage: String, block: () -> T): T {
-            if (timing == null) return block()
+            if (timing?.isGpuTimingActive != true) return block()
             val previousStage = quad.timingStage
             quad.timingStage = stage
             try {

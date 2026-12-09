@@ -522,7 +522,8 @@
     <string name="preset_revert">Zurücksetzen</string>
     <string name="camera_white_balance_auto">Auto</string>
     <string name="settings_raw_preview_stream">Vorschaustream</string>
-    <string name="settings_raw_preview_stream_description">Bildquelle für den Sucher im regulären Profimodus. Auch mit YUV-Vorschau sind RAW-Aufnahmen möglich.</string>
+    <string name="settings_raw_preview_stream_description">Bildquelle für den Sucher im regulären Profimodus. Die automatische Einstellung wählt RAW oder YUV anhand der GPU-Renderzeit. Auch mit YUV-Vorschau sind RAW-Aufnahmen möglich.</string>
+    <string name="settings_raw_preview_stream_auto">Automatisch</string>
     <string name="settings_raw_capture_format">RAW-Format</string>
     <string name="settings_raw_capture_format_description">Gilt für RAW-Aufnahmen und den RAW-Sucher. Automatisch werden RAW12, RAW10 und RAW_SENSOR in dieser Reihenfolge geprüft. Ist das gewählte Format nicht verfügbar, wird automatisch gewählt.</string>
     <string name="settings_raw_capture_format_auto">Automatisch</string>

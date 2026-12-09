@@ -180,7 +180,8 @@
     <string name="settings_section_professional_mode">การตั้งค่าโหมดโปร</string>
     <string name="settings_section_ultra_high_resolution_mode">การตั้งค่าโหมดคมชัดสูง</string>
     <string name="settings_raw_preview_stream">สตรีมภาพตัวอย่าง</string>
-    <string name="settings_raw_preview_stream_description">เลือกแหล่งภาพสำหรับช่องมองภาพในโหมดโปรปกติ เมื่อใช้ภาพตัวอย่างแบบ YUV ยังถ่ายภาพ RAW ได้</string>
+    <string name="settings_raw_preview_stream_description">เลือกแหล่งภาพสำหรับช่องมองภาพในโหมดโปรปกติ ตัวเลือกอัตโนมัติจะเลือก RAW หรือ YUV ตามเวลาที่ GPU ใช้เรนเดอร์ เมื่อใช้ภาพตัวอย่างแบบ YUV ยังถ่ายภาพ RAW ได้</string>
+    <string name="settings_raw_preview_stream_auto">อัตโนมัติ</string>
     <string name="settings_raw_capture_format">รูปแบบ RAW</string>
     <string name="settings_raw_capture_format_description">ใช้สำหรับการถ่าย RAW และช่องมองภาพ RAW โหมดอัตโนมัติจะลองใช้ RAW12, RAW10 และ RAW_SENSOR ตามลำดับ หากไม่สามารถใช้รูปแบบที่เลือกได้ ระบบจะใช้โหมดอัตโนมัติ</string>
     <string name="settings_raw_capture_format_auto">อัตโนมัติ</string>

@@ -15,6 +15,7 @@ import com.hinnka.mycamera.screencapture.PhantomPipCrop
 import com.hinnka.mycamera.camera.MeteringMode
 import com.hinnka.mycamera.camera.PreviewRawFrame
 import com.hinnka.mycamera.camera.PreviewRawFrameChannel
+import com.hinnka.mycamera.camera.PreviewRawGpuBenchmarkResult
 import com.hinnka.mycamera.camera.PreviewYuvFrameChannel
 import com.hinnka.mycamera.processor.PhotonExposureMeteringTuning
 import com.hinnka.mycamera.stabilization.DEFAULT_VIDEO_STABILIZATION_LOOKAHEAD
@@ -84,13 +85,14 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     private val yuvEnginePreview = RawEnginePreviewGl()
     private var yuvEnginePreviewPlan: RawEnginePreviewPlan? = null
     private val previewTiming = VideoRenderTiming.create("viewfinder")
+    private val rawTiming = previewTiming ?: VideoRenderTiming.forRawPreviewBenchmark()
     private val eyeFocusReadback = PreviewEyeFocusReadbackGl(previewTiming)
-    private val rawPreviewDemosaic = RawPreviewDemosaicGl(previewTiming)
-    private val rawPreviewEngine = RawForwardPreviewEngineGl(appContext, previewTiming) {
+    private val rawPreviewDemosaic = RawPreviewDemosaicGl(rawTiming)
+    private val rawPreviewEngine = RawForwardPreviewEngineGl(appContext, rawTiming) {
         requestPreviewRender(PreviewRenderRequest.SETTINGS)
     }
     private val rawPreviewStabilization = RawPreviewStabilizationGl()
-    private val adaptivePreview = RawAdaptivePreviewGl(appContext, previewTiming)
+    private val adaptivePreview = RawAdaptivePreviewGl(appContext, rawTiming)
     private val mgcEisRenderer = MgcEisRenderer(TAG, previewTiming)
     private val previewYuvRenderer = PreviewYuvRenderer(TAG, previewTiming)
     private val sharedRgbPreviewRenderer = SharedEisRgbPreviewRenderer(TAG)
@@ -1348,6 +1350,12 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
 
         if (rawChannel != null) {
+            val progress = rawChannel.renderProgress
+            if (progress?.isBenchmarkPending == true) {
+                benchmarkRawPreview(rawChannel, progress, rawStabilization)
+                clearPreviewSurface()
+                return
+            }
             rawChannel.take()?.use { raw ->
                 if (rawChannel.isMonitoring(raw.sessionGeneration)) {
                     previewTiming?.beginRawInput()
@@ -1359,12 +1367,11 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 if (!rawChannel.isMonitoring(rawStreamGeneration)) return
                 if (rawStabilization) presentStabilizedRawPreview()
             } else if (currentTextureIsRaw) {
+                clearPreviewSurface()
                 return
             }
             if (!currentTextureIsRaw) {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                GLES30.glClearColor(0f, 0f, 0f, 1f)
-                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                clearPreviewSurface()
                 return
             }
         } else if (delayedStabilizationEnabled) {
@@ -1434,6 +1441,10 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         if (!rawActive) {
             currentRawPreview = null
             adaptivePreview.clearStream()
+            if (currentTextureIsRaw) {
+                clearPreviewSurface()
+                return
+            }
         }
         val opticallyInverted = frameOpticalInversionResolver?.invoke(currentFrameTimestampNs) == true
         if (opticallyInverted != currentFrameOpticallyInverted) {
@@ -1730,6 +1741,38 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
     }
 
+    private fun clearPreviewSurface() {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+    }
+
+    private fun benchmarkRawPreview(
+        channel: PreviewRawFrameChannel,
+        progress: PreviewRawFrameChannel.RenderProgress,
+        stabilize: Boolean,
+    ) {
+        if (progress.benchmarkResult != null || !rawPreviewEngine.isReady) return
+        channel.take()?.use { raw ->
+            if (raw.sessionGeneration != progress.sessionGeneration || !channel.isMonitoring(raw.sessionGeneration) ||
+                !progress.beginBenchmark()
+            ) return
+            // Use the live sensor layout and the regular RAW develop passes. During the trial the
+            // output stays in the develop textures, before the shared viewfinder color pass.
+            val result = try {
+                rawTiming.measureRawPreview {
+                    ingestRawPreview(raw, channel, stabilize)
+                    val input = currentRawPreview ?: return@measureRawPreview false
+                    input.timestampNs == raw.timestampNs && renderRawPreview(channel, input, benchmark = true) != 0
+                }
+            } catch (failure: RuntimeException) {
+                PLog.e(TAG, "RAW preview GPU benchmark failed", failure)
+                PreviewRawGpuBenchmarkResult(null, "render-failed")
+            }
+            channel.completeBenchmark(progress, result)
+        }
+    }
+
     private fun ingestRawPreview(raw: PreviewRawFrame, channel: PreviewRawFrameChannel, stabilize: Boolean) {
         if (rawStreamGeneration != raw.sessionGeneration) {
             rawStreamGeneration = raw.sessionGeneration
@@ -1759,13 +1802,29 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         val input = currentRawPreview ?: return
         val source = input.source
         if (stabilize && input.timestampNs <= lastQueuedRawTimestampNs) return
+        val texture = renderRawPreview(channel, input)
+        if (texture == 0 || !channel.isMonitoring(input.sessionGeneration)) return
+        if (stabilize) {
+            val queued = previewTiming.cpu("raw.eis.enqueue") {
+                rawPreviewStabilization.push(texture, source.width, source.height, input.timestampNs, input.matrix)
+            }
+            if (queued) {
+                lastQueuedRawTimestampNs = input.timestampNs
+            }
+        } else {
+            presentRawTexture(texture, source.width, source.height, input.timestampNs, input.matrix)
+        }
+    }
+
+    private fun renderRawPreview(channel: PreviewRawFrameChannel, input: RawPreview, benchmark: Boolean = false): Int {
+        val source = input.source
         val selection = adaptivePreviewSelection
         if (lastRawAdaptiveMode != selection.mode) {
             lastRawAdaptiveMode = selection.mode
             channel.noteRenderReconfigured()
         }
-        val prepared = rawPreviewEngine.prepare(source.textureId, source.width, source.height, source.metadata) ?: return
-        if (!channel.isMonitoring(input.sessionGeneration)) return
+        val prepared = rawPreviewEngine.prepare(source.textureId, source.width, source.height, source.metadata) ?: return 0
+        if (!channel.isMonitoring(input.sessionGeneration)) return 0
         val metadata = source.metadata
         val meteringPlan = previewTiming.cpu("raw.metering.plan") {
             metadata.exposureMetering.inSamplingArea(source.crop.samplingArea)
@@ -1784,9 +1843,10 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             maxHdrRatio = selection.maxHdrRatio,
             meteringPlan = meteringPlan,
         )
-        if (!channel.isMonitoring(input.sessionGeneration)) return
+        if (!channel.isMonitoring(input.sessionGeneration)) return 0
+        if (benchmark && adaptedTexture == 0 && selection.mode != RawAdaptiveExposureMode.OFF) return 0
         val gainRevision = if (adaptedTexture != 0) adaptivePreview.outputRevision else 0L
-        val texture = if (lastDevelopedRawInput === prepared && lastDevelopedRawGainRevision == gainRevision) {
+        return if (lastDevelopedRawInput === prepared && lastDevelopedRawGainRevision == gainRevision) {
             lastDevelopedRawTexture
         } else {
             rawPreviewEngine.render(prepared, adaptedTexture.takeIf { it != 0 } ?: prepared.textureId).also {
@@ -1796,17 +1856,6 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                     lastDevelopedRawTexture = it
                 }
             }
-        }
-        if (texture == 0 || !channel.isMonitoring(input.sessionGeneration)) return
-        if (stabilize) {
-            val queued = previewTiming.cpu("raw.eis.enqueue") {
-                rawPreviewStabilization.push(texture, source.width, source.height, input.timestampNs, input.matrix)
-            }
-            if (queued) {
-                lastQueuedRawTimestampNs = input.timestampNs
-            }
-        } else {
-            presentRawTexture(texture, source.width, source.height, input.timestampNs, input.matrix)
         }
     }
 
