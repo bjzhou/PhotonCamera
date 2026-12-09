@@ -2,14 +2,10 @@ package com.hinnka.mycamera.lut
 
 import android.hardware.DataSpace
 import android.media.Image
-import android.opengl.EGL14
-import android.opengl.EGL15
-import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLES31
 import android.opengl.Matrix
 import android.os.Build
-import com.hinnka.mycamera.processor.GlesHardwareBufferImage
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -18,21 +14,13 @@ import java.nio.ByteOrder
  * Converts one YUV_420_888 preview image into an RGBA8 texture with the image's own YCbCr matrix
  * and range, in the MGC output layout (buffer row 0 at the top framebuffer row).
  *
- * HardwareBuffer EGLImage raw YCbCr sampling and CPU plane upload use the same explicit matrix
- * and range. Direct sampling requires GPU sampling usage on the buffer and GL_EXT_YUV_target.
- * Shared by ordinary preview and EIS; stabilization operates only on this converter's RGB output.
- * Readers retain their default usage: GPU_SAMPLED_IMAGE caused swapped Cb/Cr on Xiaomi 11.
+ * Uploads the Y, Cb and Cr planes exposed by the CPU-readable camera ImageReader. The planes
+ * provide the channel order and strides used for conversion in both the viewfinder and YUV video.
  */
 internal class PreviewYuvRenderer(private val tag: String, private val timing: VideoRenderTiming? = null) {
-    private enum class Path { RAW_YUV, PLANES }
-
-    private var y2yProgram: Program? = null
     private var planeProgram: Program? = null
-    private var yuvTargetSupported: Boolean? = null
-    private var importDisabled = false
-    private var activePath: Path? = null
+    private var reportedPlanePath = false
 
-    private var externalTextureId = 0
     private val planeTextureIds = IntArray(3)
     private val planeWidths = IntArray(3)
     private var planeHeight = 0
@@ -45,15 +33,16 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
     private val conversion = FloatArray(9)
     private val offset = FloatArray(3)
 
-    /** Borrows [image] through GPU sampling completion; the caller retains ownership. */
+    /** Borrows [image] until its planes have been uploaded. The caller retains ownership. */
     fun render(image: Image, width: Int = image.width, height: Int = image.height): Int {
         try {
             if (image.width <= 0 || image.height <= 0) return 0
             require(width > 0 && height > 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0)
             if (!ensureTarget(width, height)) return 0
             resolveConversion(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) image.dataSpace else 0)
-            val drawn = (!importDisabled && drawImported(image)) || drawPlanes(image)
-            return if (drawn) outputTextureId else 0
+            return if (drawPlanes(image)) outputTextureId else 0
         } catch (error: IllegalStateException) {
             // The reader may be torn down while a frame is still queued for the GL thread.
             PLog.w(tag, "Preview YUV frame revoked: ${error.message}")
@@ -61,64 +50,28 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
         }
     }
 
-    private fun drawImported(image: Image): Boolean {
-        val rawYuv = yuvTargetSupported ?: queryYuvTarget().also { yuvTargetSupported = it }
-        if (!rawYuv) return disableImport("GL_EXT_YUV_target unavailable")
-        val buffer = image.hardwareBuffer ?: return disableImport("Image has no HardwareBuffer")
-        val handle = buffer.use {
-            val usage = it.usage
-            if (!GlesHardwareBufferImage.hasSamplingUsage(usage)) {
-                if (activePath != Path.PLANES) {
-                    PLog.i(tag, "Preview YUV buffer usage=0x${usage.toString(16)} lacks GPU_SAMPLED_IMAGE")
-                }
-                return false
-            }
-            timing.cpu("yuv.import") { GlesHardwareBufferImage.create(it) }
-        }
-        if (handle == 0L) return disableImport("EGLImage import failed")
-        try {
-            if (externalTextureId == 0) externalTextureId = GlUtils.createOESTexture()
-            if (!timing.cpu("yuv.bind") { GlesHardwareBufferImage.bind(handle, externalTextureId) }) {
-                return disableImport("EGLImage bind failed")
-            }
-            val program = y2yProgram ?: buildProgram(Y2Y_FRAGMENT_SHADER)?.also { y2yProgram = it }
-                ?: return disableImport("External program unavailable")
-            timing.gpu("yuv.draw") {
-                beginDraw(program)
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, externalTextureId)
-                GLES30.glUniform1i(program.samplers[0], 0)
-                drawQuad(program)
-            }
-            // The camera recycles the buffer once the Image is closed; sampling must complete first.
-            timing.cpu("yuv.wait") { awaitGpu() }
-            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
-            endDraw()
-            reportPath(Path.RAW_YUV)
-            return true
-        } finally {
-            timing.cpu("yuv.release") { GlesHardwareBufferImage.destroy(handle) }
-        }
-    }
-
     private fun drawPlanes(image: Image): Boolean {
-        if (image.planes.size < 3) return false
-        val chromaWidth = (image.width + 1) / 2
-        val chromaHeight = (image.height + 1) / 2
+        val planes = image.planes
+        if (planes.size < 3) return false
+        val width = image.width
+        val height = image.height
+        val chromaWidth = (width + 1) / 2
+        val chromaHeight = (height + 1) / 2
+        val cbStep = planes[1].pixelStride
+        val crStep = planes[2].pixelStride
         val widths = intArrayOf(
-            image.width,
-            (chromaWidth - 1) * image.planes[1].pixelStride + 1,
-            (chromaWidth - 1) * image.planes[2].pixelStride + 1,
+            width,
+            (chromaWidth - 1) * cbStep + 1,
+            (chromaWidth - 1) * crStep + 1,
         )
-        if (!ensurePlaneTextures(widths, image.height, chromaHeight)) return false
+        if (!ensurePlaneTextures(widths, height, chromaHeight)) return false
         for (index in 0..2) {
-            val planeHeightValue = if (index == 0) image.height else chromaHeight
-            if (!uploadPlane(image.planes[index], planeTextureIds[index], widths[index], planeHeightValue)) {
+            val uploadHeight = if (index == 0) height else chromaHeight
+            if (!uploadPlane(planes[index], planeTextureIds[index], widths[index], uploadHeight)) {
                 return false
             }
         }
-        val program = planeProgram ?: buildProgram(PLANE_FRAGMENT_SHADER)?.also { planeProgram = it }
-            ?: return false
+        val program = planeProgram ?: buildProgram()?.also { planeProgram = it } ?: return false
         timing.gpu("yuv.draw") {
             beginDraw(program)
             for (index in 0..2) {
@@ -126,8 +79,8 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, planeTextureIds[index])
                 GLES30.glUniform1i(program.samplers[index], index)
             }
-            GLES30.glUniform2i(program.imageSizeLocation, image.width, image.height)
-            GLES30.glUniform2i(program.chromaStepLocation, image.planes[1].pixelStride, image.planes[2].pixelStride)
+            GLES30.glUniform2i(program.imageSizeLocation, width, height)
+            GLES30.glUniform2i(program.chromaStepLocation, cbStep, crStep)
             drawQuad(program)
         }
         for (index in 2 downTo 0) {
@@ -135,7 +88,10 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         }
         endDraw()
-        reportPath(Path.PLANES)
+        if (!reportedPlanePath) {
+            PLog.i(tag, "Preview YUV conversion path: PLANES ${outputWidth}x$outputHeight")
+            reportedPlanePath = true
+        }
         return true
     }
 
@@ -277,47 +233,9 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
         return ids[0]
     }
 
-    /** EGL fence before the Image returns to Camera2; glFinish only when no fence can be created. */
-    private fun awaitGpu() {
-        val display = EGL14.eglGetCurrentDisplay()
-        val fence = if (display == EGL14.EGL_NO_DISPLAY) {
-            EGL15.EGL_NO_SYNC
-        } else {
-            EGL15.eglCreateSync(display, EGL15.EGL_SYNC_FENCE, longArrayOf(EGL14.EGL_NONE.toLong()), 0)
-        }
-        if (fence == EGL15.EGL_NO_SYNC) {
-            GLES30.glFinish()
-            return
-        }
-        try {
-            val result = EGL15.eglClientWaitSync(display, fence, EGL15.EGL_SYNC_FLUSH_COMMANDS_BIT, EGL15.EGL_FOREVER)
-            if (result != EGL15.EGL_CONDITION_SATISFIED) GLES30.glFinish()
-        } finally {
-            EGL15.eglDestroySync(display, fence)
-        }
-    }
-
-    private fun queryYuvTarget(): Boolean {
-        val count = IntArray(1)
-        GLES30.glGetIntegerv(GLES30.GL_NUM_EXTENSIONS, count, 0)
-        return (0 until count[0]).any { GLES30.glGetStringi(GLES30.GL_EXTENSIONS, it) == "GL_EXT_YUV_target" }
-    }
-
-    private fun disableImport(reason: String): Boolean {
-        importDisabled = true
-        PLog.w(tag, "Preview YUV HardwareBuffer import unavailable ($reason); using plane upload")
-        return false
-    }
-
-    private fun reportPath(path: Path) {
-        if (activePath == path) return
-        activePath = path
-        PLog.i(tag, "Preview YUV conversion path: $path ${outputWidth}x$outputHeight")
-    }
-
-    private fun buildProgram(fragmentSource: String): Program? {
+    private fun buildProgram(): Program? {
         val vertexShader = GlUtils.compileShader(GLES30.GL_VERTEX_SHADER, VERTEX_SHADER)
-        val fragmentShader = GlUtils.compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentSource)
+        val fragmentShader = GlUtils.compileShader(GLES30.GL_FRAGMENT_SHADER, PLANE_FRAGMENT_SHADER)
         if (vertexShader == 0 || fragmentShader == 0) {
             if (vertexShader != 0) GLES30.glDeleteShader(vertexShader)
             if (fragmentShader != 0) GLES30.glDeleteShader(fragmentShader)
@@ -364,20 +282,15 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
     fun release() {
         releaseTarget()
         releasePlaneTextures()
-        if (externalTextureId != 0) GlUtils.deleteTexture(externalTextureId)
         if (quadBufferId != 0) GLES30.glDeleteBuffers(1, intArrayOf(quadBufferId), 0)
-        listOfNotNull(y2yProgram, planeProgram).forEach { GLES30.glDeleteProgram(it.id) }
+        planeProgram?.let { GLES30.glDeleteProgram(it.id) }
         resetAfterContextLoss()
     }
 
     /** Forgets GL names without deleting them; the context that owned them is gone. */
     fun resetAfterContextLoss() {
-        y2yProgram = null
-        importDisabled = false
         planeProgram = null
-        yuvTargetSupported = null
-        activePath = null
-        externalTextureId = 0
+        reportedPlanePath = false
         planeTextureIds.fill(0)
         planeWidths.fill(0)
         planeHeight = 0
@@ -417,21 +330,6 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
             void main() {
                 gl_Position = aPosition;
                 vTexCoord = aTexCoord;
-            }
-        """.trimIndent()
-
-        val Y2Y_FRAGMENT_SHADER = """
-            #version 300 es
-            #extension GL_EXT_YUV_target : require
-            precision highp float;
-            uniform highp __samplerExternal2DY2YEXT uInput;
-            uniform mat3 uYuvToRgb;
-            uniform vec3 uYuvOffset;
-            in vec2 vTexCoord;
-            out vec4 fragColor;
-            void main() {
-                vec3 yuv = texture(uInput, vTexCoord).rgb;
-                fragColor = vec4(clamp(uYuvToRgb * (yuv - uYuvOffset), 0.0, 1.0), 1.0);
             }
         """.trimIndent()
 

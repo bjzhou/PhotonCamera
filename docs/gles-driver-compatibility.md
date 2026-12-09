@@ -22,7 +22,7 @@
 | 前导零计数的零值保护 | 已确认，Adreno 660 | 不写 `x == 0u ? 32 : 31 - findMSB(x)`；`findMSB` 只接收 `x \| 1`，零值单独补位 |
 | 纹理/sampler 状态 | 跨驱动约束 | 每次 draw 显式绑定 program、framebuffer、texture unit 和所有 sampler |
 | sampler 未赋值落 unit 0 | 已确认，Adreno 840 | 首个 draw 前显式赋 unit；不能绑定真实纹理时用 1x1 占位，避免读到 unit 0 的外部纹理 |
-| 相机 YUV HardwareBuffer 采样 | Android 分配契约 | 仅直接采样声明了 `GPU_SAMPLED_IMAGE` 的缓冲；其他缓冲按 YUV 平面上传 |
+| 相机 YUV HardwareBuffer 采样 | Android 分配契约 | 实时 YUV 统一上传平面。多帧拍摄直接采样要求 `GPU_SAMPLED_IMAGE` |
 | 浮点纹理 sampler 精度 | 规范约束 | 线性 RGB 与浮点曲线/增益纹理显式声明 `highp` sampler；`highp float` 不覆盖 sampler |
 | 全分辨率坐标的整数转浮点 | 已在 Adreno 840 复现；规范精度约束 | 坐标及函数形参使用 `highp int`；`highp float` 不提升 `float(int)` 构造的操作数精度 |
 | `imageStore` 可见性 | 跨驱动约束 | barrier 必须覆盖下一位 consumer，而非只覆盖 producer |
@@ -216,7 +216,9 @@ draw：之后 sampler 已被赋到真实 unit，稳态帧干净，因此容易�
 
 ### 相机 YUV HardwareBuffer 采样需要 GPU 用途标记
 
-- 相机预览和 YUV/P010 多帧拍摄在创建 EGLImage 前检查每个缓冲的 `USAGE_GPU_SAMPLED_IMAGE`。
+- `YUV_420_888` 实时转换使用 CPU 可读 `ImageReader` 提供的 `Image.planes`，按行跨度和像素步长
+  上传 Y、Cb、Cr，再在 GPU 上转换。日志中的 `PLANES` 标记此路径。
+- YUV/P010 多帧拍摄在创建 EGLImage 前检查每个缓冲的 `USAGE_GPU_SAMPLED_IMAGE`。
   直接采样同时要求该用途标记、`GL_EXT_YUV_target` 和有效的 EGLImage 绑定。
   [Android NDK HardwareBuffer 契约](https://developer.android.com/ndk/reference/group/a-hardware-buffer#ahardwarebuffer_allocate)
 - 非 `PRIVATE` 的 `ImageReader` 保持默认 CPU 读取用途。缓冲缺少 GPU 采样标记时，
