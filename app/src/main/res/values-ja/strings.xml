@@ -108,7 +108,6 @@
     <string name="settings_photo_preview_stabilization_description">ジャイロで写真ビューファインダー表示を安定化します。保存画像には影響しません。リアカメラのみ。</string>
     <string name="settings_grid_lines">グリッド線</string>
     <string name="settings_grid_description">構図用のグリッド線を表示します</string>
-    <string name="settings_hdr_plus_bracket_exposure_sabre_disabled">露出ブラケットを使うには Spatial を選択してください。</string>
     <string name="settings_grid_style">グリッドの種類</string>
     <string name="grid_style_off">オフ</string>
     <string name="grid_style_thirds">三分割</string>
@@ -493,7 +492,6 @@
     <string name="camera_preview_stabilization">プレビュー手ブレ補正</string>
     <string name="settings_use_jpg_max">マルチフレームNR</string>
     <string name="settings_raw_max_spatial_mode">合成モード</string>
-    <string name="settings_raw_max_spatial_mode_description">Spatial では、明部と暗部の細部を残すために露出ブラケットを利用できます。Sabre は同じ露出で撮った画像を合成してノイズを抑えます。</string>
     <string name="settings_use_multiple_exposure">多重露光</string>
     <string name="multiple_exposure_finish">完了</string>
     <string name="multiple_exposure_undo">元に戻す</string>

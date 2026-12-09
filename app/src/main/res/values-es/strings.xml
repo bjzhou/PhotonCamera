@@ -279,7 +279,6 @@
     <string name="grid_style_golden_spiral">Espiral áurea</string>
     <string name="settings_use_jpg_max">Reducción de ruido con varios fotogramas</string>
     <string name="settings_raw_max_spatial_mode">Modo de fusión</string>
-    <string name="settings_raw_max_spatial_mode_description">Spatial admite el horquillado de exposición para conservar detalles en luces y sombras. Sabre reduce el ruido al fusionar fotogramas con la misma exposición.</string>
     <string name="settings_raw_max_mode_sabre">Sabre</string>
     <string name="settings_raw_max_mode_spatial">Spatial</string>
     <string name="settings_use_multiple_exposure">Exposición múltiple</string>
@@ -310,7 +309,6 @@
     <string name="settings_hdr_plus_frame_count_description">Con el horquillado activo, una toma de 2 fotogramas usa una exposición normal y, si es posible, una más larga. A partir de 3 fotogramas, también se captura una exposición más corta.</string>
     <string name="settings_hdr_plus_bracket_exposure">Horquillado de exposición</string>
     <string name="settings_hdr_plus_bracket_exposure_description">Captura fotogramas con distintas exposiciones para conservar más detalles en luces y sombras.</string>
-    <string name="settings_hdr_plus_bracket_exposure_sabre_disabled">Cambia a Spatial para usar el horquillado de exposición.</string>
     <string name="settings_hdr_plus_long_frame_ev">Exposición larga</string>
     <string name="settings_hdr_plus_long_frame_ev_description">Ajuste con respecto a la exposición normal. Se aplican los límites de velocidad de obturación y de ISO del sensor.</string>
     <string name="settings_hdr_plus_short_frame_ev">Exposición corta</string>

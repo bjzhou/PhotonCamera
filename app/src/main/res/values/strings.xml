@@ -307,7 +307,6 @@
     <string name="grid_style_golden_spiral">Golden Spiral</string>
     <string name="settings_use_jpg_max">Multi-frame denoise</string>
     <string name="settings_raw_max_spatial_mode">Merge mode</string>
-    <string name="settings_raw_max_spatial_mode_description">Spatial supports exposure bracketing to preserve highlight and shadow detail. Sabre merges frames with the same exposure to reduce noise.</string>
     <string name="settings_raw_max_mode_sabre">Sabre</string>
     <string name="settings_raw_max_mode_spatial">Spatial</string>
     <string name="settings_use_multiple_exposure">Multiple Exposure</string>
@@ -338,7 +337,6 @@
     <string name="settings_hdr_plus_frame_count_description">With bracketing on, a 2-frame shot uses a standard exposure and a longer exposure when possible. At 3 frames or more, a shorter exposure is also captured.</string>
     <string name="settings_hdr_plus_bracket_exposure">Exposure bracketing</string>
     <string name="settings_hdr_plus_bracket_exposure_description">Capture frames at different exposures to preserve more detail in highlights and shadows.</string>
-    <string name="settings_hdr_plus_bracket_exposure_sabre_disabled">Switch to Spatial to use exposure bracketing.</string>
     <string name="settings_hdr_plus_long_frame_ev">Long frame exposure</string>
     <string name="settings_hdr_plus_long_frame_ev_description">Exposure offset from the normal frame. The sensor shutter and ISO limits still apply.</string>
     <string name="settings_hdr_plus_short_frame_ev">Short frame exposure</string>

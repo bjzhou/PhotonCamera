@@ -40,9 +40,6 @@ enum class MgcRawMaxMode {
         val DEFAULT: MgcRawMaxMode = SABRE
     }
 
-    val supportsBracketExposure: Boolean
-        get() = this == SPATIAL
-
     val outputMode: MgcSpatialOutputMode
         get() = MgcSpatialOutputMode.RGB
 

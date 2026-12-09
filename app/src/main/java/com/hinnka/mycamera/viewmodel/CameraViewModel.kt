@@ -5823,6 +5823,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         metadata: CapturedFrameMetadata?,
         characteristics: CameraCharacteristics?,
     ): RawStackFrame {
+        val role = when (
+            metadata?.multiFrameCaptureRole
+                ?: (captureResult?.request?.operationTag as? MultiFrameCaptureRole)
+        ) {
+            MultiFrameCaptureRole.SHORT -> RawBurstFrameRole.HIGHLIGHT_SHORT
+            MultiFrameCaptureRole.LONG -> RawBurstFrameRole.SHADOW_LONG
+            else -> RawBurstFrameRole.NORMAL
+        }
         return RawStackFrame(
             image = image,
             sensorTimestampNs = metadata?.sensorTimestampNs ?: image.timestamp,
@@ -5837,7 +5845,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             maximumAnalogSensitivityIso = metadata?.maximumAnalogSensitivityIso ?: 0,
             exposureProduct = metadata?.exposureProduct
                 ?: captureResult?.let(::captureExposureProduct)
-                ?: 1.0,
+                ?: if (role == RawBurstFrameRole.NORMAL) 1.0 else 0.0,
             desiredExposureProduct = if (metadata != null) {
                 metadata.desiredExposureProduct
             } else {
@@ -5858,14 +5866,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     ?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
                     ?.takeIf { it.size >= 4 }
                     ?.copyOf(4),
-            role = when (
-                metadata?.multiFrameCaptureRole
-                    ?: (captureResult?.request?.operationTag as? MultiFrameCaptureRole)
-            ) {
-                MultiFrameCaptureRole.SHORT -> RawBurstFrameRole.HIGHLIGHT_SHORT
-                MultiFrameCaptureRole.LONG -> RawBurstFrameRole.SHADOW_LONG
-                else -> RawBurstFrameRole.NORMAL
-            },
+            role = role,
             fromRawZsl = metadata?.fromRawZsl == true,
             captureResult = captureResult,
             captureCharacteristics = characteristics,

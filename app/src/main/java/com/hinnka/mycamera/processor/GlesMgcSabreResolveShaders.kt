@@ -88,4 +88,33 @@ internal object GlesMgcSabreResolveShaders {
             oResolved = uvec4(uvec3(round(resolved * 65535.0)), 65535u);
         }
     """.trimIndent()
+
+    /** Mix the two independently resolved images in the ultrashort exposure domain. */
+    val bracketComposite = """
+        #version 310 es
+        precision highp float;
+        precision highp int;
+        layout(local_size_x = ${GlesComputeWorkGroup.IMAGE_TILE_SIZE}, local_size_y = ${GlesComputeWorkGroup.IMAGE_TILE_SIZE}) in;
+        layout(rgba16ui, binding = 0) readonly uniform highp uimage2D uReferenceRgb;
+        layout(rgba16ui, binding = 1) readonly uniform highp uimage2D uUltrashortRgb;
+        layout(rgba16ui, binding = 2) writeonly uniform highp uimage2D uOutput;
+        uniform highp sampler2D uUltrashortWeight;
+        uniform ivec2 uImageSize;
+        uniform ivec2 uRedSite;
+        uniform float uOutputExposureScale;
+
+        void main() {
+            ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+            if (any(greaterThanEqual(pixel, uImageSize))) return;
+
+            // Both RGB inputs are already Resolve-aligned. The Bento mask is still on the RAW grid.
+            ivec2 rawPixel = min(pixel + uRedSite, uImageSize - ivec2(1));
+            vec2 maskUv = (vec2(rawPixel) + 0.5) / vec2(uImageSize);
+            float weight = textureLod(uUltrashortWeight, maskUv, 0.0).r;
+            vec3 reference = vec3(imageLoad(uReferenceRgb, pixel).rgb) * uOutputExposureScale;
+            vec3 ultrashort = vec3(imageLoad(uUltrashortRgb, pixel).rgb);
+            vec3 stored = mix(reference, ultrashort, weight);
+            imageStore(uOutput, pixel, uvec4(uvec3(roundEven(stored)), 65535u));
+        }
+    """.trimIndent()
 }

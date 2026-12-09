@@ -383,8 +383,6 @@ fun SettingsScreen(
     val hdrPlusLongFrameExposureEv by preferenceValue { it.hdrPlusLongFrameExposureEv }
     val hdrPlusShortFrameExposureEv by preferenceValue { it.hdrPlusShortFrameExposureEv }
     val mlAeMaxHdrRatio by preferenceValue { it.mlAeMaxHdrRatio }
-    val effectiveHdrPlusBracketExposure = hdrPlusMergeMode.supportsBracketExposure &&
-        hdrPlusBracketExposureEnabled
     var multipleExposureCount by rememberPreference(UserPreferences::multipleExposureCount)
     var enableDevelopAnimation by rememberPreference(UserPreferences::enableDevelopAnimation)
     var autoRotateEnabled by rememberPreference(UserPreferences::autoRotateEnabled)
@@ -2206,13 +2204,12 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(24.dp))
 
-                    // 专业模式使用 HDR+，融合模式决定是否支持包围曝光。
                     SettingsSection(
                         title = stringResource(R.string.settings_professional_group_max_hdr)
                     ) {
                         QualityLevelSetting(
                             title = stringResource(R.string.settings_raw_max_spatial_mode),
-                            description = stringResource(R.string.settings_raw_max_spatial_mode_description),
+                            description = null,
                             levels = listOf(
                                 MgcRawMaxMode.SPATIAL to stringResource(R.string.settings_raw_max_mode_spatial),
                                 MgcRawMaxMode.SABRE to stringResource(R.string.settings_raw_max_mode_sabre),
@@ -2233,7 +2230,7 @@ fun SettingsScreen(
                                 R.string.settings_hdr_plus_frame_count_description
                             ),
                             value = proRawTuningValues.hdrPlusFrameCount.toFloat(),
-                            valueRange = (if (effectiveHdrPlusBracketExposure) {
+                            valueRange = (if (hdrPlusBracketExposureEnabled) {
                                 MultiFrameConfig.MIN_HDR_PLUS_BRACKET_FRAME_COUNT
                             } else {
                                 MultiFrameConfig.MIN_HDR_PLUS_FRAME_COUNT
@@ -2253,19 +2250,12 @@ fun SettingsScreen(
 
                         SwitchSettingItem(
                             title = stringResource(R.string.settings_hdr_plus_bracket_exposure),
-                            description = stringResource(
-                                if (hdrPlusMergeMode.supportsBracketExposure) {
-                                    R.string.settings_hdr_plus_bracket_exposure_description
-                                } else {
-                                    R.string.settings_hdr_plus_bracket_exposure_sabre_disabled
-                                }
-                            ),
-                            checked = effectiveHdrPlusBracketExposure,
+                            description = stringResource(R.string.settings_hdr_plus_bracket_exposure_description),
+                            checked = hdrPlusBracketExposureEnabled,
                             onCheckedChange = viewModel::setHdrPlusBracketExposureEnabled,
-                            enabled = hdrPlusMergeMode.supportsBracketExposure,
                         )
 
-                        if (effectiveHdrPlusBracketExposure) {
+                        if (hdrPlusBracketExposureEnabled) {
                             HorizontalDivider(
                                 color = Color.White.copy(alpha = 0.1f),
                                 modifier = Modifier.padding(vertical = 12.dp)

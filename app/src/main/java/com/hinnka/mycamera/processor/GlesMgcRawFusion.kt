@@ -5,14 +5,12 @@ import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.utils.PLog
 
 /**
- * Entry point for the non-AI MGC Spatial RAW pipeline recovered from
- * MGC 9.6.080 V24's libgcastartup.
+ * Entry point for the MGC RAW fusion pipelines.
  *
  * MGC selects a non-ultrashort base frame before SpatialMergeProcessor::Run. Photon preserves that
  * contract with MGC's RAW-content sharpness objective: reference candidacy and merge admission are
- * separate, so choosing a base never removes another normal frame from the stack. Valid long
- * bracketed frames enter regular SpatialMerge, while the single lowest-TET ultrashort frame enters
- * Bento's clipped-highlight path.
+ * separate, so choosing a base never removes another normal frame from the stack. Long frames
+ * must exceed the selected reference's TET, and a single short frame must have the lowest TET.
  */
 internal class GlesMgcRawFusion(
     private val sourceWidth: Int,
@@ -37,6 +35,8 @@ internal class GlesMgcRawFusion(
 ) {
     private val width = sourceBounds.width()
     private val height = sourceBounds.height()
+    private val mergeLabel =
+        if (mergeMethod == MgcMergeMethod.SABRE) "Sabre" else "Spatial ${outputMode.name}"
 
     fun processFrames(frames: List<RawStackFrame>): RawStackResult? {
         if (frames.isEmpty()) return null
@@ -53,7 +53,7 @@ internal class GlesMgcRawFusion(
         if (cfaPattern !in 0..3) {
             PLog.e(
                 TAG,
-                "MGC Spatial ${outputMode.name} merge only supports the four 2x2 Bayer layouts; " +
+                "MGC $mergeLabel merge only supports the four 2x2 Bayer layouts; " +
                     "cfaPattern=$cfaPattern",
             )
             frames.forEach { it.image.close() }
@@ -63,7 +63,7 @@ internal class GlesMgcRawFusion(
             frames[index].role == RawBurstFrameRole.NORMAL
         }
         if (normalIndicesBeforeSelection.isEmpty()) {
-            PLog.e(TAG, "MGC Spatial ${outputMode.name} merge has no NORMAL reference candidate")
+            PLog.e(TAG, "MGC $mergeLabel merge has no NORMAL reference candidate")
             frames.forEach { it.image.close() }
             return null
         }
@@ -93,7 +93,7 @@ internal class GlesMgcRawFusion(
             )
         }
         if (baseFrameSelection == null) {
-            PLog.e(TAG, "MGC Spatial ${outputMode.name} RAW-content base-frame selection failed")
+            PLog.e(TAG, "MGC $mergeLabel RAW-content base-frame selection failed")
             frames.forEach { it.image.close() }
             return null
         }
@@ -119,7 +119,7 @@ internal class GlesMgcRawFusion(
         }
         PLog.i(
             TAG,
-            "MGC Spatial ${outputMode.name} baseFrame=" +
+            "MGC $mergeLabel baseFrame=" +
                 "${selectedBaseFrame.frameNumber} inputIndex=$selectedBaseIndex source=" +
                 if (normalIndicesBeforeSelection.size == 1) {
                     "single_normal"
@@ -128,13 +128,9 @@ internal class GlesMgcRawFusion(
                 },
         )
         if (!prepareSelectedBase(frames, selectedBaseFrame)) return null
-        if (mergeMethod == MgcMergeMethod.SABRE) {
-            return processSabre(referenceFirstFrames)
-        }
-
         val baseIndex = referenceFirstFrames.indexOfFirst { it.role == RawBurstFrameRole.NORMAL }
         if (baseIndex < 0) {
-            PLog.e(TAG, "MGC Spatial ${outputMode.name} merge has no non-ultrashort NORMAL base frame")
+            PLog.e(TAG, "MGC $mergeLabel merge has no NORMAL base frame")
             referenceFirstFrames.forEach { it.image.close() }
             return null
         }
@@ -146,14 +142,20 @@ internal class GlesMgcRawFusion(
             val frame = referenceFirstFrames[index]
             frame.role == RawBurstFrameRole.SHADOW_LONG &&
                 baseExposure != null &&
-                strictExposureProduct(frame)?.let { it > baseExposure } == true
+                strictExposureProduct(frame)?.let { longExposure ->
+                    val scale = (baseExposure / longExposure).toFloat()
+                    scale > 0f && scale < 1f
+                } == true
         }
         val taggedShortIndices = referenceFirstFrames.indices.filter { index ->
             referenceFirstFrames[index].role == RawBurstFrameRole.HIGHLIGHT_SHORT
         }
         val shortIndex = taggedShortIndices.singleOrNull()?.takeIf { index ->
+            val referenceExposure = baseExposure ?: return@takeIf false
             val shortExposure = strictExposureProduct(referenceFirstFrames[index])
                 ?: return@takeIf false
+            val ratio = (referenceExposure / shortExposure).toFloat()
+            if (!ratio.isFinite() || ratio <= 1f) return@takeIf false
             val comparisonIndices = normalIndices + longIndices
             comparisonIndices.all { otherIndex ->
                 strictExposureProduct(referenceFirstFrames[otherIndex])
@@ -195,13 +197,16 @@ internal class GlesMgcRawFusion(
         }
         PLog.i(
             TAG,
-            "MGC Spatial ${outputMode.name} schedule " +
+            "MGC $mergeLabel schedule " +
                 "baseFrame=${referenceFirstFrames[baseIndex].frameNumber} " +
                 "normal=${normalIndices.size} long=${longIndices.size} " +
                 "ultrashort=${if (shortIndex != null) 1 else 0} " +
                 "shortRatio=${shortRatio ?: "none"} excluded=${excludedIndices.size} " +
                 "AI alignment=disabled",
         )
+        if (mergeMethod == MgcMergeMethod.SABRE) {
+            return processSabre(scheduledFrames)
+        }
         return GlesMgcRawSpatialStacker(
             width = width,
             height = height,

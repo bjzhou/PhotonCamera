@@ -494,8 +494,7 @@ data class CameraState(
             hdrPlusFrameCountsByCameraId[currentCameraId]
                 ?: currentSensorSizeKey?.let(hdrPlusFrameCountsByCameraId::get)
                 ?: hdrPlusFrameCount,
-            bracketExposureEnabled = hdrPlusMergeMode.supportsBracketExposure &&
-                hdrPlusBracketExposureEnabled,
+            bracketExposureEnabled = hdrPlusBracketExposureEnabled,
         )
 
     // Expanded CFA is enabled for the dedicated Ultra HD fusion session, which
@@ -526,8 +525,7 @@ data class CameraState(
         get() = isMultiFrameEnabled && (useRaw || ultraHighResolutionEnabled)
 
     val isHdrPlusBracketExposureEnabled: Boolean
-        get() = !ultraHighResolutionEnabled && isRawMaxEnabled && hdrPlusMergeMode.supportsBracketExposure &&
-            hdrPlusBracketExposureEnabled
+        get() = !ultraHighResolutionEnabled && isRawMaxEnabled && hdrPlusBracketExposureEnabled
 
     val activeMultiFrameCount: Int
         get() = when {

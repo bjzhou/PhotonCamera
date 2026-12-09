@@ -286,7 +286,6 @@
     <string name="grid_style_golden_spiral">黄金螺旋</string>
     <string name="settings_use_jpg_max">多帧降噪</string>
     <string name="settings_raw_max_spatial_mode">融合模式</string>
-    <string name="settings_raw_max_spatial_mode_description">Spatial 支持包围曝光，可保留高光和暗部细节。Sabre 融合相同曝光的画面以减少噪点。</string>
     <string name="settings_raw_max_mode_sabre">Sabre</string>
     <string name="settings_raw_max_mode_spatial">Spatial</string>
     <string name="settings_use_multiple_exposure">多重曝光</string>
@@ -317,7 +316,6 @@
     <string name="settings_hdr_plus_frame_count_description">开启包围曝光后，2 帧时拍摄标准曝光，并在条件允许时使用长曝光。3 帧起加入短曝光。</string>
     <string name="settings_hdr_plus_bracket_exposure">包围曝光</string>
     <string name="settings_hdr_plus_bracket_exposure_description">以不同曝光拍摄，保留更多高光和暗部细节。</string>
-    <string name="settings_hdr_plus_bracket_exposure_sabre_disabled">切换到 Spatial 即可开启包围曝光。</string>
     <string name="settings_hdr_plus_long_frame_ev">长帧曝光补偿</string>
     <string name="settings_hdr_plus_long_frame_ev_description">相对普通帧的曝光偏移，仍受快门和 ISO 上限约束。</string>
     <string name="settings_hdr_plus_short_frame_ev">短帧曝光补偿</string>

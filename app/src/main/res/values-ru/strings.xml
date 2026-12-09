@@ -279,7 +279,6 @@
     <string name="grid_style_golden_spiral">Золотая спираль</string>
     <string name="settings_use_jpg_max">Многокадровое шумоподавление</string>
     <string name="settings_raw_max_spatial_mode">Режим объединения</string>
-    <string name="settings_raw_max_spatial_mode_description">Spatial поддерживает брекетинг экспозиции для сохранения деталей в светах и тенях. Sabre объединяет кадры с одинаковой экспозицией, чтобы уменьшить шум.</string>
     <string name="settings_raw_max_mode_sabre">Sabre</string>
     <string name="settings_raw_max_mode_spatial">Spatial</string>
     <string name="settings_use_multiple_exposure">Мультиэкспозиция</string>
@@ -310,7 +309,6 @@
     <string name="settings_hdr_plus_frame_count_description">При включённом брекетинге два кадра снимаются со стандартной и, если возможно, более длительной экспозицией. Начиная с трёх кадров добавляется короткая экспозиция.</string>
     <string name="settings_hdr_plus_bracket_exposure">Брекетинг экспозиции</string>
     <string name="settings_hdr_plus_bracket_exposure_description">Снимать кадры с разной экспозицией, чтобы сохранить больше деталей в светах и тенях.</string>
-    <string name="settings_hdr_plus_bracket_exposure_sabre_disabled">Выберите Spatial, чтобы использовать брекетинг экспозиции.</string>
     <string name="settings_hdr_plus_long_frame_ev">Экспокоррекция светлого кадра</string>
     <string name="settings_hdr_plus_long_frame_ev_description">Смещение экспозиции относительно стандартного кадра. Действуют ограничения камеры по выдержке и ISO.</string>
     <string name="settings_hdr_plus_short_frame_ev">Экспокоррекция тёмного кадра</string>

@@ -7,9 +7,8 @@ import com.hinnka.mycamera.utils.PLog
 /**
  * Native MGC SabreProcessor entry point.
  *
- * Sabre has its own frame admission and full merge/resolve pipeline. It does not use Spatial's
- * Shasta bracket composition, Bento ultrashort path, Spatial Bayer normalization, or Spatial RGB
- * reconstruction.
+ * Standard Bayer uses the shared exposure schedule with Sabre merge and resolve. The dedicated
+ * Quad Bayer reconstruction takes same-exposure frames.
  */
 internal class GlesMgcRawSabreProcessor(
     private val width: Int,
@@ -30,34 +29,21 @@ internal class GlesMgcRawSabreProcessor(
 ) {
     fun processFrames(frames: List<RawStackFrame>): RawStackResult? {
         if (frames.isEmpty()) return null
-        if (cfaPattern !in 0..3 && !RawMetadata.isQuadBayer(cfaPattern)) {
-            PLog.e(TAG, "MGC Sabre received an unsupported Bayer layout; cfa=$cfaPattern")
-            frames.forEach { it.image.close() }
-            return null
-        }
-
-        val baseIndex = frames.indexOfFirst { it.role == RawBurstFrameRole.NORMAL }
-        if (baseIndex < 0) {
-            PLog.e(TAG, "MGC Sabre has no NORMAL base frame")
-            frames.forEach { it.image.close() }
-            return null
-        }
-        val admittedIndices = buildList {
-            add(baseIndex)
-            frames.indices.filterTo(this) { index ->
-                index != baseIndex && frames[index].role == RawBurstFrameRole.NORMAL
+        val admitted = if (RawMetadata.isQuadBayer(cfaPattern)) {
+            val (sameExposure, bracketed) = frames.partition { it.role == RawBurstFrameRole.NORMAL }
+            bracketed.forEach { it.image.close() }
+            if (bracketed.isNotEmpty()) {
+                PLog.i(TAG, "MGC Quad Bayer excluded ${bracketed.size} bracketed frame(s)")
             }
+            sameExposure
+        } else {
+            frames
         }
-        val admittedSet = admittedIndices.toSet()
-        val excluded = frames.indices.filterNot(admittedSet::contains)
-        excluded.forEach { frames[it].image.close() }
-        val admitted = admittedIndices.map(frames::get)
-        PLog.i(
-            TAG,
-            "MGC SabreProcessor schedule base=${frames[baseIndex].frameNumber} " +
-                "regular=${admitted.size} excludedBracketed=${excluded.size} " +
-                "spatial=false bento=false output=linear-rgb",
-        )
+        if (admitted.firstOrNull()?.role != RawBurstFrameRole.NORMAL) {
+            PLog.e(TAG, "MGC Sabre has no NORMAL base frame")
+            admitted.forEach { it.image.close() }
+            return null
+        }
         return GlesMgcRawSpatialStacker(
             width = width,
             height = height,

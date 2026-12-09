@@ -8820,12 +8820,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     fun setHdrPlusMergeMode(mode: MgcRawMaxMode) {
-        val currentState = _state.value
-        _state.value = currentState.copy(
-            hdrPlusMergeMode = mode,
-            hdrPlusBracketExposureEnabled = currentState.hdrPlusBracketExposureEnabled &&
-                mode.supportsBracketExposure,
-        )
+        _state.update { it.copy(hdrPlusMergeMode = mode) }
     }
 
     fun setUseJpgMaxHdrComposition(enabled: Boolean) {
@@ -8833,11 +8828,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     fun setHdrPlusBracketExposureEnabled(enabled: Boolean) {
-        val currentState = _state.value
-        val bracketExposureEnabled = enabled && currentState.hdrPlusMergeMode.supportsBracketExposure
-        _state.value = currentState.copy(
-            hdrPlusBracketExposureEnabled = bracketExposureEnabled,
-        )
+        _state.update { it.copy(hdrPlusBracketExposureEnabled = enabled) }
     }
 
     fun setHdrPlusLongFrameExposureEv(value: Float) {

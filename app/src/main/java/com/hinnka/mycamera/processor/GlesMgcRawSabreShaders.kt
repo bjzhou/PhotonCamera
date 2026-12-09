@@ -659,15 +659,20 @@ internal object GlesMgcRawSabreShaders {
         precision highp float;
         precision highp int;
         uniform highp sampler2D uNoiseMoments;
+        uniform highp sampler2D uUltrashortWeight;
         uniform float uReferenceVariance;
         uniform float uAllFramesVariance;
         uniform float uFrameCount;
+        uniform int uHasUltrashort;
+        uniform float uUltrashortVariance;
+        uniform vec2 uOutputSize;
+        uniform vec2 uResolveOffset;
         layout(location = 0) out uint oStrength;
 
         void main() {
             vec2 moments = texelFetch(uNoiseMoments, ivec2(gl_FragCoord.xy), 0).rg;
             float weight = 1.0 + moments.x;
-            if (weight == uFrameCount) {
+            if (uHasUltrashort == 0 && weight == uFrameCount) {
                 oStrength = 256u;
                 return;
             }
@@ -675,8 +680,20 @@ internal object GlesMgcRawSabreShaders {
             // base frame contributes at weight 1 and is absent from the moments.
             float relativeWeight = uFrameCount / weight;
             float varianceRatio = (uReferenceVariance + moments.y) / uAllFramesVariance;
-            oStrength = uint(clamp(round(256.0 * varianceRatio *
-                relativeWeight * relativeWeight), 0.0, 65535.0));
+            float relativeVariance = weight == uFrameCount
+                ? 1.0 : varianceRatio * relativeWeight * relativeWeight;
+            if (uHasUltrashort != 0) {
+                vec2 cellStart = floor(gl_FragCoord.xy) * 4.0;
+                vec2 center = 0.5 * (cellStart + min(cellStart + 4.0, uOutputSize));
+                vec2 mergePixel = min(center + uResolveOffset, uOutputSize - 0.5);
+                float shortWeight = texture(uUltrashortWeight, mergePixel / uOutputSize).r;
+                float regularWeight = 1.0 - shortWeight;
+                float shortRelativeVariance = uUltrashortVariance / uAllFramesVariance *
+                    uFrameCount * uFrameCount;
+                relativeVariance = regularWeight * regularWeight * relativeVariance +
+                    shortWeight * shortWeight * shortRelativeVariance;
+            }
+            oStrength = uint(clamp(round(256.0 * relativeVariance), 0.0, 65535.0));
         }
     """.trimIndent()
 

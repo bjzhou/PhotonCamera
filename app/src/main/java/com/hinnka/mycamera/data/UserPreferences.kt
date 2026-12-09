@@ -502,20 +502,13 @@ class UserPreferences internal constructor(
         p[K.JPG_MULTI_FRAME_DENOISE_OUTPUT_SCALE] =
             MultiFrameConfig.normalizeOutputScale(outputScale = v, fallback = MultiFrameConfig.DEFAULT_SUPER_RESOLUTION_SCALE)
     }
-    /** 切换到不支持包围曝光的模式时同时关闭包围曝光。 */
     var hdrPlusMergeMode: MgcRawMaxMode by stored({ p ->
         MgcRawMaxMode.entries.firstOrNull { it.name == p[K.HDR_PLUS_MERGE_MODE] } ?: MgcRawMaxMode.DEFAULT
-    }) { p, v ->
-        p[K.HDR_PLUS_MERGE_MODE] = v.name
-        if (!v.supportsBracketExposure) p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] = false
-    }
+    }) { p, v -> p[K.HDR_PLUS_MERGE_MODE] = v.name }
     /** 包围曝光限制应用于当前镜头的有效帧数。 */
     var hdrPlusBracketExposureEnabled: Boolean by stored({ p ->
-        hdrPlusMergeMode.supportsBracketExposure &&
-            (p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] ?: MultiFrameConfig.DEFAULT_HDR_PLUS_BRACKET_EXPOSURE)
-    }) { p, v ->
-        p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] = v && hdrPlusMergeMode.supportsBracketExposure
-    }
+        p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] ?: MultiFrameConfig.DEFAULT_HDR_PLUS_BRACKET_EXPOSURE
+    }) { p, v -> p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] = v }
     var hdrPlusFrameCount: Int by stored({ _ ->
         MultiFrameConfig.normalizeHdrPlusFrameCount(
             rawTuningConfiguration.settingsForLens(null).hdrPlusFrameCount,
