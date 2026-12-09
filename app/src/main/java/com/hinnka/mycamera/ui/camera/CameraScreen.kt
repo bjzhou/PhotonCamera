@@ -140,10 +140,10 @@ enum class ActivePanel {
 
 private enum class CameraShootingMode {
     PROFESSIONAL,
+    VIDEO,
     PHOTO,
     PORTRAIT,
-    ULTRA_HIGH_RESOLUTION,
-    VIDEO
+    ULTRA_HIGH_RESOLUTION
 }
 
 private val CameraState.canChangeUltraHighResolutionMode: Boolean
