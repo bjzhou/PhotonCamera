@@ -18,10 +18,10 @@ enum class VideoStabilizationMode(val displayName: String) {
     ENHANCED("EIS+")
 }
 
-enum class CaptureMode {
+enum class CaptureMode(val isAvailable: Boolean = true) {
     PHOTO,
     VIDEO,
-    PORTRAIT;
+    PORTRAIT(isAvailable = false);
 
     val isPhoto: Boolean
         get() = this != VIDEO

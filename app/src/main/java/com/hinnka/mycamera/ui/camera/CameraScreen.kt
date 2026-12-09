@@ -2430,7 +2430,8 @@ private fun Controls(
                     CaptureModeSwitcher(
                         shootingMode = when {
                             state.captureMode == CaptureMode.VIDEO -> CameraShootingMode.VIDEO
-                            state.captureMode == CaptureMode.PORTRAIT -> CameraShootingMode.PORTRAIT
+                            state.captureMode == CaptureMode.PORTRAIT && CaptureMode.PORTRAIT.isAvailable ->
+                                CameraShootingMode.PORTRAIT
                             state.ultraHighResolutionEnabled -> CameraShootingMode.ULTRA_HIGH_RESOLUTION
                             state.isProfessionalMode -> CameraShootingMode.PROFESSIONAL
                             else -> CameraShootingMode.PHOTO
@@ -2782,7 +2783,7 @@ private fun rememberPhotoCaptureProgress(progress: PhotoCaptureProgress?): State
 }
 
 /**
- * Full-width scrolling mode switcher: every mode is shown, and the selected one, drawn as a pill
+ * Full-width scrolling mode switcher: the selected mode, drawn as a pill
  * in the accent color, is always scrolled to the horizontal centre. Tap a mode or drag the row;
  * a drag settles on the nearest selectable mode.
  */
@@ -2796,7 +2797,13 @@ private fun CaptureModeSwitcher(
     onModeSelected: (CameraShootingMode) -> Unit
 ) {
     val modes = remember(showUltraHighResolution) {
-        CameraShootingMode.entries.filter { showUltraHighResolution || it != CameraShootingMode.ULTRA_HIGH_RESOLUTION }
+        CameraShootingMode.entries.filter { mode ->
+            when (mode) {
+                CameraShootingMode.PORTRAIT -> CaptureMode.PORTRAIT.isAvailable
+                CameraShootingMode.ULTRA_HIGH_RESOLUTION -> showUltraHighResolution
+                else -> true
+            }
+        }
     }
     val selectedIndex = modes.indexOf(shootingMode)
     val currentSelectedIndex by rememberUpdatedState(selectedIndex)

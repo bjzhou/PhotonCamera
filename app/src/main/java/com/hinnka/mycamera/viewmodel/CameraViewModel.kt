@@ -3887,7 +3887,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun setShootingMode(mode: CaptureMode, useRaw: Boolean?, ultraHighResolution: Boolean = false) {
         val current = state.value
-        if (!current.canSwitchShootingMode()) return
+        if (!mode.isAvailable || !current.canSwitchShootingMode()) return
         if (ultraHighResolution && (mode != CaptureMode.PHOTO || !current.ultraHighResolutionSupported)) return
         shootingModeSwitchJob?.cancel()
         val standardRaw = useRaw.takeUnless { ultraHighResolution }

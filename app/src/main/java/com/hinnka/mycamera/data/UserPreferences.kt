@@ -125,7 +125,12 @@ class UserPreferences internal constructor(
 
     override fun toString(): String = "UserPreferences($raw)"
 
-    var captureMode by enum("capture_mode", CaptureMode.PHOTO)
+    var captureMode by KeyField(
+        stringPreferencesKey("capture_mode"),
+        CaptureMode.PHOTO,
+        { name -> CaptureMode.entries.firstOrNull { it.name == name && it.isAvailable } ?: CaptureMode.PHOTO },
+        { it.name },
+    )
     var photoCaptureTemplate by enum("photo_capture_template", PhotoCaptureTemplate.STILL_CAPTURE)
     var photoCaptureIntent by enum("photo_capture_intent", PhotoCaptureIntent.DEFAULT)
     val photoCaptureOptions: PhotoCaptureOptions
