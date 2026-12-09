@@ -5670,7 +5670,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     exposureBias = captureExposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = settings.preferences.exportDngWithRawExport,
-                    useDynamicWhiteLevel = captureInfo.useDynamicRawWhiteLevel,
                     rawNoiseProfileId = settings.rawTuningSettings.rawNoiseProfileId,
                     imagingTuningJson = if (isRawCapture) settings.rawTuningImaging.json else null,
                 )
@@ -6105,7 +6104,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,
                     rawMaxSpatialOutputMode = rawSpatialOutputMode,
                     rawMaxMergeMethod = rawMaxMergeMethod,
-                    useDynamicWhiteLevel = captureInfo.useDynamicRawWhiteLevel,
                     rawNoiseProfileId = settings.rawTuningSettings.rawNoiseProfileId,
                     imagingTuning = settings.rawTuningImaging.profile,
                     imagingTuningJson = settings.rawTuningImaging.json,

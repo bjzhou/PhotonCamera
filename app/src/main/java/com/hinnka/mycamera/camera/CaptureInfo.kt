@@ -48,7 +48,6 @@ data class CaptureInfo(
     val colorSpace: ColorSpace.Named = ColorSpace.Named.SRGB,
     val isUltraHighResolutionRaw: Boolean = false,
     val ultraHighResolutionCfaMode: String? = null,
-    val useDynamicRawWhiteLevel: Boolean = false,
     val opticalCameraId: String? = null,
 ) {
     /**

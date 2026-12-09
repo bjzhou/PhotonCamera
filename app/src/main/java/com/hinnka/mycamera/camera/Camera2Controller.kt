@@ -1118,7 +1118,6 @@ class Camera2Controller(private val context: Context) {
                         ?.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: shot.opticalCameraId,
                     isUltraHighResolutionRaw = ultraProfile != null,
                     ultraHighResolutionCfaMode = ultraProfile?.cfaMode,
-                    useDynamicRawWhiteLevel = ultraProfile?.useDynamicRawWhiteLevel == true,
                 )
                 try {
                     onPhotoCaptureCompleted?.invoke(shot.id, captureInfo)
@@ -10407,7 +10406,6 @@ class Camera2Controller(private val context: Context) {
                 opticalCameraId = effectivePhysicalCameraId ?: shot.opticalCameraId,
                 isUltraHighResolutionRaw = ultraAttempt != null,
                 ultraHighResolutionCfaMode = ultraAttempt?.profile?.cfaMode,
-                useDynamicRawWhiteLevel = ultraAttempt?.profile?.useDynamicRawWhiteLevel == true,
             )
             val frameResult = effectiveResult ?: result
             val sensorTimestampNs = frameResult?.get(CaptureResult.SENSOR_TIMESTAMP) ?: image.timestamp

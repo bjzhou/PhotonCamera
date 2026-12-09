@@ -335,7 +335,6 @@ data class RawMetadata(
             captureExposureCompensationEv: Float = 0f,
             colorSpace: ColorSpace = ColorSpace.SRGB,
             sourceFormat: Int? = null,
-            useDynamicWhiteLevel: Boolean = false,
             includeLensShadingMap: Boolean = true,
         ): RawMetadata {
             // 1. 获取 CFA 排列模式
@@ -382,18 +381,13 @@ data class RawMetadata(
                 else -> CFA_RGGB // 默认 RGGB
             }
 
-            // 2. 获取白电平
-            val staticWhiteLevel = characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
+            // 2. 预览和成片共用相机的静态白电平，且不超过源格式的编码上限。
             val packedMaximum = RawWhiteLevelCorrection.packedWhiteLevelMaximum(sourceFormat)
-            val whiteLevel = if (packedMaximum != null || useDynamicWhiteLevel) {
-                val declaredWhiteLevel = captureResult.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)?.takeIf { it > 0 }
-                    ?: staticWhiteLevel?.takeIf { it > 0 }
-                    ?: packedMaximum
-                    ?: 1023
-                (packedMaximum?.let { minOf(declaredWhiteLevel, it) } ?: declaredWhiteLevel).toFloat()
-            } else {
-                staticWhiteLevel?.toFloat() ?: 1023f
-            }
+            val staticWhiteLevel = characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
+                ?.takeIf { it > 0 }
+                ?: packedMaximum
+                ?: 1023
+            val whiteLevel = minOf(staticWhiteLevel, packedMaximum ?: staticWhiteLevel).toFloat()
 
             // 3. 获取黑电平
             // 注意：动态黑电平和静态黑电平模式都是按 2x2 Bayer 位置存储的

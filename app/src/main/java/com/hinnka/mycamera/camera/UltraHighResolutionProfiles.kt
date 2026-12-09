@@ -22,7 +22,6 @@ internal interface UltraHighResolutionProfile {
     val companionSize: Size? get() = null
     val captureStreamUseCase: Long? get() = null
     val sessionTemplate: Int get() = CameraDevice.TEMPLATE_PREVIEW
-    val useDynamicRawWhiteLevel: Boolean get() = false
 
     fun applySessionParameters(builder: CaptureRequest.Builder)
     fun applyPreviewParameters(builder: CaptureRequest.Builder) = Unit
@@ -197,7 +196,6 @@ internal object UltraHighResolutionProfiles {
         override val companionSize = Size(640, 480)
         override val captureStreamUseCase: Long = XIAOMI_FULL_RESOLUTION_RAW_USE_CASE
         override val sessionTemplate: Int = CameraDevice.TEMPLATE_STILL_CAPTURE
-        override val useDynamicRawWhiteLevel = true
 
         override fun applySessionParameters(builder: CaptureRequest.Builder) {
             if (main) builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))

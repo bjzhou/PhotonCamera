@@ -3096,7 +3096,6 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
-        useDynamicWhiteLevel: Boolean = false,
         rawNoiseProfileId: String? = null,
         imagingTuningJson: String? = null,
     ) = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
@@ -3202,7 +3201,6 @@ object GalleryManager {
                 userExposureBias = exposureBias,
                 captureExposureCompensationEv = captureExposureCompensationEv,
                 sourceFormat = image.sourceFormat,
-                useDynamicWhiteLevel = useDynamicWhiteLevel,
             ).let(physicalRawCrop::rebase).copy(
                 exposureCompensation = captureExposureCompensationEv,
                 photonImagingTuning = captureImagingTuning,
@@ -3644,7 +3642,6 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
-        useDynamicWhiteLevel: Boolean = false,
         rawNoiseProfileId: String? = null,
         imagingTuningJson: String? = null,
     ) {
@@ -3685,7 +3682,6 @@ object GalleryManager {
                     exposureBias = exposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = exportDngWithRawExport,
-                    useDynamicWhiteLevel = useDynamicWhiteLevel,
                     rawNoiseProfileId = rawNoiseProfileId,
                     imagingTuningJson = imagingTuningJson,
                 )
@@ -4229,7 +4225,6 @@ object GalleryManager {
         rawMaxHdrFusionEnabled: Boolean = true,
         rawMaxSpatialOutputMode: MgcSpatialOutputMode = MgcSpatialOutputMode.BAYER,
         rawMaxMergeMethod: MgcMergeMethod = MgcMergeMethod.SPATIAL_BAYER,
-        useDynamicWhiteLevel: Boolean = false,
         rawNoiseProfileId: String,
         imagingTuning: PhotonImagingProfile,
         imagingTuningJson: String,
@@ -4285,7 +4280,6 @@ object GalleryManager {
                 captureExposureCompensationEv = captureExposureCompensationEv,
                 colorSpace = RawDemosaicProcessor.getInstance().getRawColorSpace(),
                 sourceFormat = images[0].sourceFormat,
-                useDynamicWhiteLevel = useDynamicWhiteLevel,
             ).let(physicalRawCrop::rebase).copy(
                 exposureCompensation = captureExposureCompensationEv,
             )
@@ -4390,7 +4384,6 @@ object GalleryManager {
                         captureExposureCompensationEv = captureExposureCompensationEv,
                         colorSpace = RawColorSpace.ProPhoto,
                         sourceFormat = image.sourceFormat,
-                        useDynamicWhiteLevel = useDynamicWhiteLevel,
                         includeLensShadingMap = applyRawLensShading,
                     ).let(meteringCrop::rebase)
                     val meteringMetadata = frameMetadata.copy(
@@ -5588,7 +5581,6 @@ object GalleryManager {
         rawMaxHdrFusionEnabled: Boolean = true,
         rawMaxSpatialOutputMode: MgcSpatialOutputMode = MgcSpatialOutputMode.BAYER,
         rawMaxMergeMethod: MgcMergeMethod = MgcMergeMethod.SPATIAL_BAYER,
-        useDynamicWhiteLevel: Boolean = false,
         rawNoiseProfileId: String,
         imagingTuning: PhotonImagingProfile,
         imagingTuningJson: String,
@@ -5639,7 +5631,6 @@ object GalleryManager {
                     rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,
                     rawMaxSpatialOutputMode = rawMaxSpatialOutputMode,
                     rawMaxMergeMethod = rawMaxMergeMethod,
-                    useDynamicWhiteLevel = useDynamicWhiteLevel,
                     rawNoiseProfileId = rawNoiseProfileId,
                     imagingTuning = imagingTuning,
                     imagingTuningJson = imagingTuningJson,

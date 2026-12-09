@@ -261,7 +261,6 @@ internal class RawPreviewDemosaicGl(private val timing: VideoRenderTiming? = nul
         val metadata = RawMetadata.create(
             width, height, frame.characteristics, result, colorSpace = ColorSpace.ProPhoto, sourceFormat = format,
             captureExposureCompensationEv = frame.exposureCompensationEv,
-            useDynamicWhiteLevel = true,
             includeLensShadingMap = frame.lensShadingCorrectionEnabled,
         )
         val blackLevelOverride = frame.levelOverrides?.black
