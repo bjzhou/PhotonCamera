@@ -52,6 +52,7 @@ import com.hinnka.mycamera.lut.BaselineColorCorrectionTarget
 import com.hinnka.mycamera.lut.BakedLutExporter
 import com.hinnka.mycamera.lut.LutConfig
 import com.hinnka.mycamera.lut.LutConverter
+import com.hinnka.mycamera.lut.RawAdaptivePreviewSettings
 import com.hinnka.mycamera.lut.sortLutsByUserOrder
 import com.hinnka.mycamera.lut.LutInfo
 import com.hinnka.mycamera.lut.creator.LutGenerator
@@ -83,6 +84,7 @@ import com.hinnka.mycamera.raw.RawEnginePreviewPlan
 import com.hinnka.mycamera.raw.RawEnginePreviewResolver
 import com.hinnka.mycamera.raw.RawEnginePreviewSettings
 import com.hinnka.mycamera.raw.RawEnginePreviewSource
+import com.hinnka.mycamera.raw.RawGoogleLtmDehazeOptions
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
@@ -220,6 +222,19 @@ private fun resolvePreviewBaselineTarget(prefs: UserPreferences, rawCaptureEnabl
     return BaselineColorCorrectionTarget.RAW.takeIf {
         rawCaptureEnabled && !prefs.phantomMode
     }
+}
+
+private fun UserPreferences.resolveRawAdaptivePreviewSettings(
+    cameraId: String,
+    sensorSizeGroup: PhotonSensorSizeGroup?,
+): RawAdaptivePreviewSettings {
+    val mode = rawAdaptiveExposureModeForLens(cameraId, sensorSizeGroup)
+    return RawAdaptivePreviewSettings(
+        mode = mode,
+        maxHdrRatio = mlAeMaxHdrRatio,
+        meteringTuning = rawTuningConfiguration.imagingForLens(cameraId, sensorSizeGroup).profile.exposureMetering,
+        dehazeOptions = if (mode.usesGoogleLtm) googleLtmDehazeOptions else RawGoogleLtmDehazeOptions.DEFAULT,
+    )
 }
 
 private fun CameraState.canSwitchShootingMode(): Boolean =
@@ -1637,16 +1652,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val prefs = userPreferencesRepository.current
                 val camera = state.value
                 val sensorSizeGroup = camera.getCurrentCameraInfo()?.sensorSizeGroup
-                val meteringTuning = prefs.rawTuningConfiguration.imagingForLens(
-                    camera.currentCameraId,
-                    sensorSizeGroup,
-                ).profile.exposureMetering
                 view.setPreviewRawChannel(cameraController.previewRawChannel)
                 view.setYuvEnginePreview(yuvEnginePreviewPlan)
-                view.setAdaptivePreviewMode(
-                    prefs.rawAdaptiveExposureModeForLens(camera.currentCameraId, sensorSizeGroup),
-                    prefs.mlAeMaxHdrRatio,
-                    meteringTuning,
+                view.setAdaptivePreviewSettings(
+                    prefs.resolveRawAdaptivePreviewSettings(camera.currentCameraId, sensorSizeGroup),
                 )
             }
         }
@@ -2133,20 +2142,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
+            var lastAdaptiveMeteringEnabled: Boolean? = null
             combine(
                 userPreferencesRepository.userPreferences,
                 state.map { camera ->
                     camera.currentCameraId to camera.getCurrentCameraInfo()?.sensorSizeGroup
                 }.distinctUntilChanged(),
             ) { prefs, (cameraId, sensorGroup) ->
-                val meteringTuning = prefs.rawTuningConfiguration.imagingForLens(cameraId, sensorGroup)
-                    .profile.exposureMetering
-                Triple(prefs.rawAdaptiveExposureModeForLens(cameraId, sensorGroup), prefs.mlAeMaxHdrRatio, meteringTuning)
+                prefs.resolveRawAdaptivePreviewSettings(cameraId, sensorGroup)
             }
                 .distinctUntilChanged()
-                .collect { (mode, maxHdrRatio, meteringTuning) ->
-                    cameraController.setRawAdaptiveMeteringEnabled(mode.generatesProfileGainTableMap)
-                    glSurfaceView?.setAdaptivePreviewMode(mode, maxHdrRatio, meteringTuning)
+                .collect { settings ->
+                    val adaptiveMeteringEnabled = settings.mode.generatesProfileGainTableMap
+                    if (lastAdaptiveMeteringEnabled != adaptiveMeteringEnabled) {
+                        lastAdaptiveMeteringEnabled = adaptiveMeteringEnabled
+                        cameraController.setRawAdaptiveMeteringEnabled(adaptiveMeteringEnabled)
+                    }
+                    glSurfaceView?.setAdaptivePreviewSettings(settings)
                 }
         }
 

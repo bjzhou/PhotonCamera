@@ -44,6 +44,7 @@ import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
+import com.hinnka.mycamera.raw.RawGoogleLtmDehazeOptions
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.RawProcessingPreferences
@@ -370,6 +371,11 @@ class UserPreferences internal constructor(
     }) { p, v ->
         p.put(K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY, v?.persistedValue)
     }
+    var googleLtmDehazeEnabled: Boolean by bool("google_ltm_dehaze_enabled", true)
+    var googleLtmDhaEnabled: Boolean by bool("google_ltm_dha_enabled", true)
+    internal val googleLtmDehazeOptions: RawGoogleLtmDehazeOptions
+        get() = RawGoogleLtmDehazeOptions(googleLtmDehazeEnabled, googleLtmDhaEnabled)
+
     internal fun rawAdaptiveExposureModeForLens(
         lensId: String?,
         sensorSizeGroup: PhotonSensorSizeGroup? = null,

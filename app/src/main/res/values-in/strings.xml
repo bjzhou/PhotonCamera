@@ -298,6 +298,10 @@
     <string name="refresh_success">Pratinjau disegarkan</string>
     <string name="refresh_failed">Gagal menyegarkan pratinjau</string>
     <string name="settings_dro_mode">Pengoptimal Rentang Dinamis RAW (DRO)</string>
+    <string name="settings_google_ltm_dehaze">Kurangi kabut</string>
+    <string name="settings_google_ltm_dehaze_description">Menyesuaikan titik hitam pada area bayangan untuk mengurangi kabut.</string>
+    <string name="settings_google_ltm_dha">Penyesuaian sorotan dinamis</string>
+    <string name="settings_google_ltm_dha_description">Menyesuaikan kecerahan sorotan secara otomatis berdasarkan adegan.</string>
     <string name="settings_raw_adaptive_exposure_mode">Pengoptimalan rentang dinamis</string>
     <string name="settings_raw_tuning_modified">Diubah</string>
     <string name="settings_raw_tuning_reapply">Terapkan ulang</string>

@@ -2331,6 +2331,33 @@ fun SettingsScreen(
                             },
                         )
 
+                        if (effectiveExposureMode == RawAdaptiveExposureMode.GOOGLE_LTM) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                            SwitchSettingItem(
+                                title = stringResource(R.string.settings_google_ltm_dehaze),
+                                description = stringResource(R.string.settings_google_ltm_dehaze_description),
+                                checked = userPreferences.googleLtmDehazeEnabled,
+                                onCheckedChange = { enabled ->
+                                    preferencesRepository.updateAsync { googleLtmDehazeEnabled = enabled }
+                                },
+                            )
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                            SwitchSettingItem(
+                                title = stringResource(R.string.settings_google_ltm_dha),
+                                description = stringResource(R.string.settings_google_ltm_dha_description),
+                                checked = userPreferences.googleLtmDhaEnabled,
+                                onCheckedChange = { enabled ->
+                                    preferencesRepository.updateAsync { googleLtmDhaEnabled = enabled }
+                                },
+                            )
+                        }
+
                         if (effectiveExposureMode != RawAdaptiveExposureMode.OFF) {
                             HorizontalDivider(
                                 color = Color.White.copy(alpha = 0.1f),

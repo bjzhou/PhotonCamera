@@ -17,7 +17,6 @@ import com.hinnka.mycamera.camera.PreviewRawFrame
 import com.hinnka.mycamera.camera.PreviewRawFrameChannel
 import com.hinnka.mycamera.camera.PreviewRawGpuBenchmarkResult
 import com.hinnka.mycamera.camera.PreviewYuvFrameChannel
-import com.hinnka.mycamera.processor.PhotonExposureMeteringTuning
 import com.hinnka.mycamera.stabilization.DEFAULT_VIDEO_STABILIZATION_LOOKAHEAD
 import com.hinnka.mycamera.stabilization.RealtimeStabilizationCoordinator
 import com.hinnka.mycamera.stabilization.StabilizationImageReader
@@ -38,7 +37,6 @@ import com.hinnka.mycamera.raw.RawForwardPreviewEngineGl
 import com.hinnka.mycamera.raw.RawPreviewDemosaicGl
 import com.hinnka.mycamera.raw.MgcGlesSurfaces
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
-import com.hinnka.mycamera.raw.RawSceneExposureMath
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -298,15 +296,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     private var lastDevelopedRawTexture = 0
     private var rawStabilizationActive = false
 
-    private data class AdaptivePreviewSelection(
-        val mode: RawAdaptiveExposureMode,
-        val maxHdrRatio: Float,
-        val meteringTuning: PhotonExposureMeteringTuning = PhotonExposureMeteringTuning(),
-    )
-
-    @Volatile private var adaptivePreviewSelection = AdaptivePreviewSelection(
-        RawAdaptiveExposureMode.DEFAULT, RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
-    )
+    @Volatile private var adaptivePreviewSettings = RawAdaptivePreviewSettings()
 
     // 标记 Surface 是否已创建（GL 上下文是否可用）
     private var surfaceReady = false
@@ -1818,9 +1808,9 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
 
     private fun renderRawPreview(channel: PreviewRawFrameChannel, input: RawPreview, benchmark: Boolean = false): Int {
         val source = input.source
-        val selection = adaptivePreviewSelection
-        if (lastRawAdaptiveMode != selection.mode) {
-            lastRawAdaptiveMode = selection.mode
+        val settings = adaptivePreviewSettings
+        if (lastRawAdaptiveMode != settings.mode) {
+            lastRawAdaptiveMode = settings.mode
             channel.noteRenderReconfigured()
         }
         val prepared = rawPreviewEngine.prepare(source.textureId, source.width, source.height, source.metadata) ?: return 0
@@ -1828,7 +1818,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         val metadata = source.metadata
         val meteringPlan = previewTiming.cpu("raw.metering.plan") {
             metadata.exposureMetering.inSamplingArea(source.crop.samplingArea)
-                .resolve(source.crop.width, source.crop.height, selection.meteringTuning)
+                .resolve(source.crop.width, source.crop.height, settings.meteringTuning)
         }
         val adaptedTexture = adaptivePreview.prepare(
             timestampNs = input.timestampNs,
@@ -1837,14 +1827,13 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             height = source.height,
             metadata = metadata,
             faceSamplingArea = source.faceSamplingArea,
-            mode = selection.mode,
             streamId = input.sessionGeneration,
             cameraId = input.cameraId,
-            maxHdrRatio = selection.maxHdrRatio,
+            settings = settings,
             meteringPlan = meteringPlan,
         )
         if (!channel.isMonitoring(input.sessionGeneration)) return 0
-        if (benchmark && adaptedTexture == 0 && selection.mode != RawAdaptiveExposureMode.OFF) return 0
+        if (benchmark && adaptedTexture == 0 && settings.mode != RawAdaptiveExposureMode.OFF) return 0
         val gainRevision = if (adaptedTexture != 0) adaptivePreview.outputRevision else 0L
         return if (lastDevelopedRawInput === prepared && lastDevelopedRawGainRevision == gainRevision) {
             lastDevelopedRawTexture
@@ -1916,14 +1905,9 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         return true
     }
 
-    fun setAdaptivePreviewMode(
-        mode: RawAdaptiveExposureMode,
-        maxHdrRatio: Float,
-        meteringTuning: PhotonExposureMeteringTuning,
-    ): Boolean {
-        val selection = AdaptivePreviewSelection(mode, maxHdrRatio, meteringTuning)
-        if (adaptivePreviewSelection == selection) return false
-        adaptivePreviewSelection = selection
+    internal fun setAdaptivePreviewSettings(settings: RawAdaptivePreviewSettings): Boolean {
+        if (adaptivePreviewSettings == settings) return false
+        adaptivePreviewSettings = settings
         return true
     }
 

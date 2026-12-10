@@ -1140,6 +1140,10 @@
     <string name="settings_raw_profile_tone_map_oppo_master">OPPO Master</string>
     <string name="settings_raw_photon_hdr">Optimisation de la plage dynamique</string>
     <string name="settings_raw_photon_hdr_edit_description">Applique l\'optimisation de plage dynamique HDRNet à ce RAW importé. Désactivé par défaut.</string>
+    <string name="settings_google_ltm_dehaze">Correction du voile</string>
+    <string name="settings_google_ltm_dehaze_description">Ajuste le niveau de noir dans les ombres pour atténuer le voile.</string>
+    <string name="settings_google_ltm_dha">Ajustement dynamique des hautes lumières</string>
+    <string name="settings_google_ltm_dha_description">Ajuste automatiquement la luminosité des hautes lumières selon la scène.</string>
     <string name="settings_raw_adaptive_exposure_mode">Optimisation de la plage dynamique</string>
     <string name="settings_raw_tuning_modified">Modifié</string>
     <string name="settings_raw_tuning_reapply">Réappliquer</string>

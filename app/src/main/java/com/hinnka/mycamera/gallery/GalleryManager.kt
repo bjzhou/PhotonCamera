@@ -83,6 +83,7 @@ import com.hinnka.mycamera.raw.RawMgcTuningSnr
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawCaptureProfileCoordinator
+import com.hinnka.mycamera.raw.RawGoogleLtmDehazeOptions
 import com.hinnka.mycamera.raw.RawSceneExposureMath
 import com.hinnka.mycamera.raw.RawPhotonHdrMetadata
 import com.hinnka.mycamera.raw.RawProfileToneMapMode
@@ -5657,9 +5658,9 @@ object GalleryManager {
         viewfinderMirroredHorizontally: Boolean,
         viewfinderPreviewToCaptureRotationDegrees: Int,
     ): RawDngProfilePreparationOptions {
-        val mlAeMaxHdrRatio = ContentRepository.getInstance(context)
-            .userPreferencesRepository.userPreferences.firstOrNull()?.mlAeMaxHdrRatio
-            ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
+        val preferences = ContentRepository.getInstance(context).userPreferencesRepository.userPreferences.firstOrNull()
+        val mlAeMaxHdrRatio = preferences?.mlAeMaxHdrRatio ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
+        val googleLtmDehazeOptions = preferences?.googleLtmDehazeOptions ?: RawGoogleLtmDehazeOptions.DEFAULT
         val exposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode
         val generatePhotonPgtm = exposureMode.generatesProfileGainTableMap
         val blackBorderDefaultCrop =
@@ -5696,6 +5697,7 @@ object GalleryManager {
                     rawBlackBorderCrop = metadata.rawBlackBorderCrop,
                     rawNoiseProfileId = resolveRawNoiseProfileId(context, metadata),
                     maxHdrRatio = mlAeMaxHdrRatio,
+                    googleLtmDehazeOptions = googleLtmDehazeOptions,
                 )
             }
         } else {

@@ -950,6 +950,10 @@
     <string name="settings_raw_profile_tone_map_oppo_master">OPPO 大師</string>
     <string name="settings_raw_photon_hdr">動態範圍最佳化</string>
     <string name="settings_raw_photon_hdr_edit_description">為目前匯入的 RAW 套用 HDRNet 動態範圍最佳化，預設關閉。</string>
+    <string name="settings_google_ltm_dehaze">去霧</string>
+    <string name="settings_google_ltm_dehaze_description">調整暗部黑位，減輕畫面的灰霧感。</string>
+    <string name="settings_google_ltm_dha">動態高光調節</string>
+    <string name="settings_google_ltm_dha_description">根據畫面的亮部自動調節高光亮度。</string>
     <string name="settings_raw_adaptive_exposure_mode">動態範圍最佳化</string>
     <string name="settings_raw_tuning_modified">已修改</string>
     <string name="settings_raw_tuning_reapply">重新套用</string>

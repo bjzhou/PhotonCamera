@@ -832,6 +832,10 @@
     <string name="settings_raw_profile_tone_map_embedded">埋め込み</string>
     <string name="settings_raw_photon_hdr">ダイナミックレンジ最適化</string>
     <string name="settings_raw_photon_hdr_edit_description">読み込んだDNGにHDRNetのダイナミックレンジ最適化を適用</string>
+    <string name="settings_google_ltm_dehaze">かすみ除去</string>
+    <string name="settings_google_ltm_dehaze_description">暗部の黒レベルを調整して、かすみを抑えます。</string>
+    <string name="settings_google_ltm_dha">ダイナミックハイライト調整</string>
+    <string name="settings_google_ltm_dha_description">シーンに合わせてハイライトの明るさを自動で調整します。</string>
     <string name="settings_raw_adaptive_exposure_mode">ダイナミックレンジ最適化</string>
     <string name="settings_raw_tuning_modified">変更済み</string>
     <string name="settings_raw_tuning_reapply">再適用</string>

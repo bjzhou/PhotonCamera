@@ -3,27 +3,36 @@ package com.hinnka.mycamera.lut
 import android.content.Context
 import android.graphics.RectF
 import android.util.Size
+import com.hinnka.mycamera.processor.PhotonExposureMeteringTuning
 import com.hinnka.mycamera.raw.DngBaselineExposure
 import com.hinnka.mycamera.raw.DngQualcommAdrcPgtm
 import com.hinnka.mycamera.raw.PhotonPgtmSamplingArea
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawExposureMeteringPlan
 import com.hinnka.mycamera.raw.RawForwardPreviewEngineGl
+import com.hinnka.mycamera.raw.RawGoogleLtmDehazeOptions
 import com.hinnka.mycamera.raw.RawGoogleLtmGl
 import com.hinnka.mycamera.raw.RawHdrNetExposureGl
 import com.hinnka.mycamera.raw.RawHdrNetGl
 import com.hinnka.mycamera.raw.RawMetadata
+import com.hinnka.mycamera.raw.RawSceneExposureMath
 import com.hinnka.mycamera.utils.PLog
+
+internal data class RawAdaptivePreviewSettings(
+    val mode: RawAdaptiveExposureMode = RawAdaptiveExposureMode.DEFAULT,
+    val maxHdrRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
+    val meteringTuning: PhotonExposureMeteringTuning = PhotonExposureMeteringTuning(),
+    val dehazeOptions: RawGoogleLtmDehazeOptions = RawGoogleLtmDehazeOptions.DEFAULT,
+)
 
 /** Applies adaptive tone mapping on the GL context that owns the current RAW frame. */
 internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoRenderTiming? = null) {
     private data class Stream(
         val id: Long,
         val cameraId: String,
-        val mode: RawAdaptiveExposureMode,
-        val maxHdrRatio: Float,
         val width: Int,
         val height: Int,
+        val settings: RawAdaptivePreviewSettings,
     )
 
     private val context = context.applicationContext
@@ -51,18 +60,18 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
         height: Int,
         metadata: RawMetadata,
         faceSamplingArea: PhotonPgtmSamplingArea?,
-        mode: RawAdaptiveExposureMode,
         streamId: Long,
         cameraId: String,
-        maxHdrRatio: Float,
+        settings: RawAdaptivePreviewSettings,
         meteringPlan: RawExposureMeteringPlan,
     ): Int {
+        val mode = settings.mode
         if (mode == RawAdaptiveExposureMode.OFF) {
             clearStream()
             return 0
         }
         if (timestampNs <= 0L || frame.textureId == 0 || width <= 0 || height <= 0) return 0
-        val current = Stream(streamId, cameraId, mode, maxHdrRatio, width, height)
+        val current = Stream(streamId, cameraId, width, height, settings)
         if (stream != current) {
             clearStream()
             stream = current
@@ -72,6 +81,7 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
         }
 
         val rendererBaselineGain = DngBaselineExposure.exactGain(frame.rendererBaselineExposureEv)
+        val maxHdrRatio = settings.maxHdrRatio
         val output = when (mode) {
             RawAdaptiveExposureMode.QUALCOMM_ADRC -> timing.cpu("raw.adrc.total") {
                 val sourceBaselineGain = DngBaselineExposure.exactGain(metadata.baselineExposure)
@@ -106,6 +116,7 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
                 googleLtm.render(
                     context, frame.textureId, width, height, frame.profileToLinearSrgb, exposureTexture,
                     rendererBaselineGain, previewGrid = GOOGLE_LTM_PREVIEW_GRID,
+                    dehazeOptions = settings.dehazeOptions,
                 )
             }
             RawAdaptiveExposureMode.HDR_NET -> timing.cpu("raw.hdrnet.total") {

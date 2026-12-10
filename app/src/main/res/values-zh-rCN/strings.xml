@@ -971,6 +971,10 @@
     <string name="settings_raw_profile_tone_map_oppo_master">OPPO 大师</string>
     <string name="settings_raw_photon_hdr">动态范围优化</string>
     <string name="settings_raw_photon_hdr_edit_description">对当前导入的 RAW 应用 HDRNet 动态范围优化，默认关闭。</string>
+    <string name="settings_google_ltm_dehaze">去雾</string>
+    <string name="settings_google_ltm_dehaze_description">调整暗部黑位，减轻画面的灰雾感。</string>
+    <string name="settings_google_ltm_dha">动态高光调节</string>
+    <string name="settings_google_ltm_dha_description">根据画面的亮部自动调节高光亮度。</string>
     <string name="settings_raw_adaptive_exposure_mode">动态范围优化</string>
     <string name="settings_raw_adaptive_exposure_mode_description">用于专业模式实时预览和 RAW 成片的曝光与局部影调处理。</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">高通 ADRC</string>

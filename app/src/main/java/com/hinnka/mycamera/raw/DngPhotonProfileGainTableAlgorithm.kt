@@ -155,6 +155,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
         val hdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
         val savedExposureOverride: Pair<Float, Float>? = null,
         val captureCfaMeter: RawCaptureCfaMeter? = null,
+        val googleLtmDehazeOptions: RawGoogleLtmDehazeOptions = RawGoogleLtmDehazeOptions.DEFAULT,
         val colorCorrectionMatrix: FloatArray,
         val warpRectilinear: FloatArray? = null,
         val installProfileGainTableTexture: (DngProfileGainTableMap, Int) -> Unit,
@@ -277,6 +278,7 @@ internal class DngPhotonProfileGainTableAlgorithm {
             exposureTexture = exposureTexture,
             baselineGain = DngBaselineExposure.exactGain(input.rendererBaselineExposureEv),
             samplingArea = area,
+            dehazeOptions = input.googleLtmDehazeOptions,
         ) ?: return null
         val map = baked.map
         var installed = false

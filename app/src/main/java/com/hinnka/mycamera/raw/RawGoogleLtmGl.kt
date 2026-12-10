@@ -27,6 +27,7 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
     private val inputs = RawGoogleLtmInputsGl(timing)
     private val planner = RawGoogleLtmPlanGl(timing)
     private val fusion = RawGoogleLtmFusionGl(timing)
+    private val dehaze = RawGoogleLtmDehazeGl(timing)
     private val shadow = RawGoogleLtmShadowGl(timing)
     private val curve = RawGlesTexture()
     private val gain = RawGlesTexture()
@@ -44,11 +45,12 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         exposureTexture: Int,
         baselineGain: Float,
         previewGrid: Size,
+        dehazeOptions: RawGoogleLtmDehazeOptions = RawGoogleLtmDehazeOptions.DEFAULT,
     ): Int {
         return try {
             val grid = calculate(
                 context, profileTexture, Rect(0, 0, width, height), toLinearSrgb, exposureTexture, baselineGain,
-                previewGrid,
+                dehazeOptions, previewGrid,
             ) ?: return 0
             if (applyProgram == 0) {
                 applyProgram = timing.cpu("raw.ltm.apply.init") {
@@ -76,8 +78,9 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         exposureTexture: Int,
         baselineGain: Float,
         samplingArea: PhotonPgtmSamplingArea,
+        dehazeOptions: RawGoogleLtmDehazeOptions,
     ): Baked? {
-        val grid = calculate(context, sourceTexture, bounds, toLinearSrgb, exposureTexture, baselineGain)
+        val grid = calculate(context, sourceTexture, bounds, toLinearSrgb, exposureTexture, baselineGain, dehazeOptions)
             ?: return null
         val transfer = exportTransfer ?: RawFloatTextureTransfer().also { exportTransfer = it }
         var shortGain = 0f
@@ -112,6 +115,7 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         matrix: FloatArray,
         exposure: Int,
         baselineGain: Float,
+        dehazeOptions: RawGoogleLtmDehazeOptions,
         previewGrid: Size? = null,
     ): Gain? {
         if (source == 0 || exposure == 0 || bounds.isEmpty || !baselineGain.isFinite() || baselineGain <= 0f ||
@@ -127,16 +131,18 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         val plan = planner.prepare(context, exposure) ?: return null
         val fused = fusion.render(input.shortTexture, input.width, input.height, plan.curves, plan.parameters)
         if (fused == 0) return null
+        val toneInputs = dehaze.render(input.ltm0Texture, fused, input.width, input.height, dehazeOptions)
+            ?: return null
         val matchBuffer = shadow.solve(
-            input.ltm0Texture, input.shortLinearTexture, fused, exposure, input.width, input.height,
+            toneInputs.ltm0Texture, input.shortLinearTexture, toneInputs.ltm1Texture, exposure, input.width, input.height,
         )
         if (matchBuffer == 0 || !gain.ensure(input.width, input.height, GLES30.GL_RGBA32F)) return null
 
         GLES31.glUseProgram(gainProgram)
         bind(gainProgram, "uSourceLuma", 0, input.sourceLumaTexture)
-        bind(gainProgram, "uLtm0", 1, input.ltm0Texture)
+        bind(gainProgram, "uLtm0", 1, toneInputs.ltm0Texture)
         bind(gainProgram, "uShort", 2, input.shortLinearTexture)
-        bind(gainProgram, "uLtm1", 3, fused)
+        bind(gainProgram, "uLtm1", 3, toneInputs.ltm1Texture)
         bind(gainProgram, "uOutputCurve", 4, curve.id)
         bind(gainProgram, "uExposure", 5, exposure)
         GLES31.glUniform2i(uniform(gainProgram, "uSize"), input.width, input.height)
@@ -171,6 +177,7 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         inputs.release()
         planner.release()
         fusion.release()
+        dehaze.release()
         shadow.release()
         exportTransfer?.release()
         exportTransfer = null

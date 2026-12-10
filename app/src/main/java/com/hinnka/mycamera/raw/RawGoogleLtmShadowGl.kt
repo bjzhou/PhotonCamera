@@ -392,6 +392,12 @@ internal class RawGoogleLtmShadowGl(private val timing: VideoRenderTiming? = nul
                 float status = parameters.w;
                 vec4 total = sumPartials();
                 if (gl_LocalInvocationIndex != 0u || status != 1.0) return;
+                // Both tone inputs can quantize to black even if the short reference is nonzero.
+                // Scaling two zero levels cannot match that reference.
+                if (total.y == 0.0 && total.z == 0.0) {
+                    parameters = vec4(0.0, 0.0, 0.0, 2.0);
+                    return;
+                }
                 vec3 level = pow(total.xyz / total.w, vec3(2.2));
                 vec3 coordinate = (log2(level + 0.0001) + 13.2877121) * 0.0752566829;
                 float spread = max(coordinate.z - coordinate.y, 0.0);

@@ -2012,6 +2012,7 @@ class RawDemosaicProcessor {
         rotation: Int,
         hdrNetMaxRatio: Float,
         exposureMode: RawAdaptiveExposureMode,
+        googleLtmDehazeOptions: RawGoogleLtmDehazeOptions,
         statsBounds: Rect?,
         rawBlackPointCorrection: Float = 0f,
         rawWhitePointCorrection: Float = 0f,
@@ -2086,6 +2087,7 @@ class RawDemosaicProcessor {
                 captureHdrNetMaxRatio = hdrNetMaxRatio,
                 captureProfilePreparationRequested = true,
                 captureExposureMode = exposureMode,
+                captureGoogleLtmDehazeOptions = googleLtmDehazeOptions,
                 captureProfileStatsBounds = statsBounds,
                 onCaptureProfilePrepared = { preparedResult = it },
             )
@@ -2450,6 +2452,7 @@ class RawDemosaicProcessor {
         captureHdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
         captureProfilePreparationRequested: Boolean = false,
         captureExposureMode: RawAdaptiveExposureMode = RawAdaptiveExposureMode.OFF,
+        captureGoogleLtmDehazeOptions: RawGoogleLtmDehazeOptions = RawGoogleLtmDehazeOptions.DEFAULT,
         captureProfileStatsBounds: Rect? = null,
         onCaptureProfilePrepared: ((RawDngCaptureProfileResult?) -> Unit)? = null,
         sourceDngRenderPlan: DcpRenderPlan? = null,
@@ -3529,6 +3532,7 @@ class RawDemosaicProcessor {
                         captureCfaMeter = actualMetadata.captureCfaMeter,
                         rendererBaselineExposureEv = initialBaselineExposureEv + dcpBaselineExposureOffsetEv,
                         hdrNetMaxRatio = captureHdrNetMaxRatio,
+                        googleLtmDehazeOptions = captureGoogleLtmDehazeOptions,
                         colorCorrectionMatrix = linearColorCorrectionMatrix,
                         warpRectilinear = null,
                     )
@@ -3607,12 +3611,12 @@ class RawDemosaicProcessor {
                     persistedHdrRatio != null && !canMeterExposure -> 1f to persistedHdrRatio
                     else -> null
                 }
-                val maxHdrRatio = if (exposureOverride == null) {
-                    ContentRepository.getInstance(context)
-                        .userPreferencesRepository.userPreferences.firstOrNull()?.mlAeMaxHdrRatio
+                val preferences = if (exposureOverride == null || regenerateGoogleLtmPgtm) {
+                    ContentRepository.getInstance(context).userPreferencesRepository.userPreferences.firstOrNull()
                 } else {
                     null
-                } ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
+                }
+                val maxHdrRatio = preferences?.mlAeMaxHdrRatio ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
                 val regeneratedPhotonPgtm = generateProfileGainTableMapOnGpu(
                     mode = mode,
                     context = context.applicationContext,
@@ -3627,6 +3631,7 @@ class RawDemosaicProcessor {
                         dcpBaselineExposureOffsetOrZero(activeDcpRenderPlan),
                     hdrNetMaxRatio = maxHdrRatio,
                     savedExposureOverride = exposureOverride,
+                    googleLtmDehazeOptions = preferences?.googleLtmDehazeOptions ?: RawGoogleLtmDehazeOptions.DEFAULT,
                     colorCorrectionMatrix = linearColorCorrectionMatrix,
                     warpRectilinear = null,
                 )
@@ -5054,6 +5059,7 @@ class RawDemosaicProcessor {
         savedExposureOverride: Pair<Float, Float>? = null,
         warpRectilinear: FloatArray? = null,
         captureCfaMeter: RawCaptureCfaMeter? = null,
+        googleLtmDehazeOptions: RawGoogleLtmDehazeOptions,
     ): DngPhotonProfileGainTableAlgorithm.Output? {
         return profileGainTableAlgorithm.execute(
             DngPhotonProfileGainTableAlgorithm.Input(
@@ -5070,6 +5076,7 @@ class RawDemosaicProcessor {
                 hdrNetMaxRatio = hdrNetMaxRatio,
                 savedExposureOverride = savedExposureOverride,
                 captureCfaMeter = captureCfaMeter,
+                googleLtmDehazeOptions = googleLtmDehazeOptions,
                 colorCorrectionMatrix = colorCorrectionMatrix,
                 warpRectilinear = warpRectilinear,
                 installProfileGainTableTexture = ::installProfileGainTableTexture,

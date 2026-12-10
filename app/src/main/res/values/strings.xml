@@ -981,6 +981,10 @@
     <string name="settings_raw_profile_tone_map_oppo_master">OPPO Master</string>
     <string name="settings_raw_photon_hdr">Dynamic Range Optimization</string>
     <string name="settings_raw_photon_hdr_edit_description">Apply HDRNet dynamic range optimization to this imported RAW. Off by default.</string>
+    <string name="settings_google_ltm_dehaze">Dehaze</string>
+    <string name="settings_google_ltm_dehaze_description">Adjusts the black point in shadows to reduce haze.</string>
+    <string name="settings_google_ltm_dha">Dynamic Highlight Adjustment</string>
+    <string name="settings_google_ltm_dha_description">Automatically adjusts highlight brightness based on the scene.</string>
     <string name="settings_raw_adaptive_exposure_mode">Dynamic Range Optimization</string>
     <string name="settings_raw_adaptive_exposure_mode_description">Adjusts exposure and local tones in the professional viewfinder and when developing RAW photos.</string>
     <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
