@@ -274,8 +274,10 @@ internal fun formatPhysicalAperture(value: Float): String {
     return stringResource(R.string.camera_aperture_f_number, formatter.format(value.toDouble()))
 }
 
+internal const val FOCUS_INFINITY_THRESHOLD_DIOPTERS = 0.01f
+
 internal fun formatFocusDistance(value: Float): String {
-    return if (value <= 0.01f) "∞"
+    return if (value <= FOCUS_INFINITY_THRESHOLD_DIOPTERS) "∞"
     else {
         val meters = 1.0f / value
         if (meters >= 1.0f) String.format("%.1fm", meters)

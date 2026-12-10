@@ -48,6 +48,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** Parameters supported by the manual control ruler. */
@@ -62,6 +63,9 @@ enum class CameraParameter {
 
 internal val CameraParameterRulerHeight = 64.dp
 internal val ParameterRulerTickSpacing = 16.dp
+private const val MIN_EXPOSURE_COMPENSATION_STEP_EV = 0.1f
+private const val FOCUS_RULER_STEPS = 64
+private const val MIN_FOCUS_RULER_STEP_METERS = 0.01
 
 @Composable
 fun ParameterRuler(
@@ -405,7 +409,20 @@ internal fun getScaleValues(parameter: CameraParameter, minValue: Float, maxValu
         CameraParameter.APERTURE -> listOf(minValue)
 
         CameraParameter.EXPOSURE_COMPENSATION -> {
-            (0..((maxValue - minValue) / valueStep).roundToInt()).map { minValue + it * valueStep }
+            val minIndex = (minValue / valueStep).roundToInt()
+            val maxIndex = (maxValue / valueStep).roundToInt()
+            val stepsPerTick = ceil(MIN_EXPOSURE_COMPENSATION_STEP_EV / valueStep).toInt().coerceAtLeast(1)
+            buildList {
+                add(minValue)
+                for (tick in minIndex / stepsPerTick..maxIndex / stepsPerTick) {
+                    val index = tick * stepsPerTick
+                    if (index <= minIndex || index >= maxIndex) continue
+                    // Keep zero and both endpoints, skipping interior ticks too close to either end.
+                    if (index != 0 && minOf(index - minIndex, maxIndex - index) < stepsPerTick) continue
+                    add(index * valueStep)
+                }
+                add(maxValue)
+            }
         }
 
         CameraParameter.SHUTTER_SPEED -> {
@@ -508,14 +525,27 @@ internal fun getScaleValues(parameter: CameraParameter, minValue: Float, maxValu
                 .toList()
         }
 
-        CameraParameter.FOCUS -> {
-            val steps = 20
-            val list = mutableListOf<Float>()
-            for (i in 0..steps) {
-                list.add(minValue + (maxValue - minValue) * i / steps)
-            }
-            list
-        }
-
+        CameraParameter.FOCUS -> getFocusScaleValues(minValue, maxValue, FOCUS_RULER_STEPS)
     }.plus(listOf(minValue, maxValue)).filter { it in minValue..maxValue }.distinct().sorted()
+}
+
+private fun getFocusScaleValues(minDiopters: Float, maxDiopters: Float, steps: Int): List<Float> = buildList {
+    if (steps <= 1) return@buildList
+
+    // Bound the finite range using one linear diopter step, then space the ticks logarithmically.
+    val farthestDiopters = maxOf(minDiopters, maxDiopters / steps, Math.nextUp(FOCUS_INFINITY_THRESHOLD_DIOPTERS))
+    if (farthestDiopters >= maxDiopters) return@buildList
+
+    val ratio = farthestDiopters.toDouble() / maxDiopters
+    val farthestMeters = if (minDiopters > 0f) 1.0 / minDiopters else Double.POSITIVE_INFINITY
+    var previousMeters = 1.0 / maxDiopters
+    for (index in 1 until steps) {
+        val fraction = index.toDouble() / (steps - 1)
+        val diopters = (maxDiopters * ratio.pow(fraction)).toFloat()
+        val meters = 1.0 / diopters
+        if (farthestMeters - meters < MIN_FOCUS_RULER_STEP_METERS) break
+        if (meters - previousMeters < MIN_FOCUS_RULER_STEP_METERS) continue
+        add(diopters)
+        previousMeters = meters
+    }
 }
