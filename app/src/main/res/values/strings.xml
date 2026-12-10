@@ -1627,4 +1627,24 @@
     <string name="frequent_filters">Frequent</string>
     <string name="camera_looks_more">More</string>
     <string name="camera_looks_collapse">Collapse</string>
+    <!-- Material 3 UI Style -->
+    <string name="settings_ui_style">Interface Style</string>
+    <string name="settings_ui_style_description">Choose between the classic camera layout and the Material 3 design system</string>
+    <string name="settings_ui_style_classic">Classic</string>
+    <string name="settings_ui_style_classic_desc">Tactile viewfinder &amp; frosted glass panels</string>
+    <string name="settings_ui_style_material3">Material 3</string>
+    <string name="settings_ui_style_material3_desc">Tonal surfaces, dynamic color &amp; expressive controls</string>
+    <string name="settings_m3_dynamic_color">Dynamic Color (Material You)</string>
+    <string name="settings_m3_dynamic_color_description">Generate Material 3 tonal colors from your system wallpaper; turn off to derive from Accent Color</string>
+    <string name="m3_quick_settings_title">Quick Settings</string>
+    <string name="m3_quick_settings_section_composition">Composition &amp; Format</string>
+    <string name="m3_quick_settings_section_video">Video Encoding</string>
+    <string name="m3_quick_settings_section_capture">Capture &amp; Assist</string>
+    <string name="m3_quick_settings_section_tools">Tools &amp; Library</string>
+    <string name="m3_camera_macro">Macro</string>
+    <string name="m3_camera_pause_recording">Pause recording</string>
+    <string name="m3_camera_resume_recording">Resume recording</string>
+    <string name="onboarding_ui_style_title">Choose Your Interface</string>
+    <string name="onboarding_ui_style_subtitle">Pick your preferred camera style and theme color. You can change this anytime in Settings.</string>
+    <string name="onboarding_ui_style_continue">Get Started</string>
 </resources>

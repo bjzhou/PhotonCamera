@@ -33,14 +33,19 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -71,7 +76,9 @@ import com.hinnka.mycamera.gallery.ProcessingPhoto
 import com.hinnka.mycamera.ui.components.ProcessingPhotoShimmerView
 import coil.load
 import coil.dispose
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.ui.theme.AccentColor
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
 import com.hinnka.mycamera.utils.OrientationObserver
 import com.hinnka.mycamera.viewmodel.GalleryBatchOperation
 import com.hinnka.mycamera.viewmodel.GalleryTab
@@ -256,14 +263,29 @@ fun GalleryScreen(
 
     Scaffold(
         topBar = {
-            Column {
+            val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+            val colorScheme = MaterialTheme.colorScheme
+            val barContainerColor = when {
+                isM3Style && isSelectionMode -> colorScheme.surfaceContainerHigh
+                isM3Style -> colorScheme.surface
+                else -> Color(0xFF151515)
+            }
+            val barContentColor = if (isM3Style) colorScheme.onSurface else Color.White
+            Column(modifier = Modifier.background(if (isM3Style) colorScheme.surface else Color(0xFF151515))) {
                 TopAppBar(
                     modifier = Modifier,
                     title = {
                         if (isSelectionMode) {
                             Text(
                                 text = stringResource(R.string.items_selected, selectedPhotos.size),
-                                color = Color.White
+                                color = barContentColor,
+                                style = if (isM3Style) MaterialTheme.typography.titleLarge else LocalTextStyle.current
+                            )
+                        } else if (isM3Style) {
+                            Text(
+                                text = stringResource(R.string.gallery),
+                                color = barContentColor,
+                                style = MaterialTheme.typography.titleLarge
                             )
                         } else {
                             Text(
@@ -287,11 +309,13 @@ fun GalleryScreen(
                         ) {
                             Icon(
                                 imageVector = if (isSelectionMode) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
+                                contentDescription = stringResource(
+                                    if (isSelectionMode) R.string.close else R.string.back
+                                ),
                                 tint = if (isBatchOperationRunning) {
-                                    Color.White.copy(alpha = 0.38f)
+                                    barContentColor.copy(alpha = 0.38f)
                                 } else {
-                                    Color.White
+                                    barContentColor
                                 }
                             )
                         }
@@ -315,9 +339,9 @@ fun GalleryScreen(
                                     imageVector = AppIcons.SelectAll,
                                     contentDescription = stringResource(R.string.select_all),
                                     tint = if (isBatchOperationRunning) {
-                                        Color.White.copy(alpha = 0.38f)
+                                        barContentColor.copy(alpha = 0.38f)
                                     } else {
-                                        Color.White
+                                        barContentColor
                                     }
                                 )
                             }
@@ -332,7 +356,11 @@ fun GalleryScreen(
                                 Icon(
                                     imageVector = AppIcons.AutoAwesome,
                                     contentDescription = stringResource(R.string.gallery_aesthetic_score),
-                                    tint = if (isAestheticScoreVisible) AccentColor else Color.White
+                                    tint = if (isAestheticScoreVisible) {
+                                        if (isM3Style) colorScheme.primary else AccentColor
+                                    } else {
+                                        barContentColor
+                                    }
                                 )
                             }
                             Box {
@@ -340,10 +368,15 @@ fun GalleryScreen(
                                     Icon(
                                         imageVector = AppIcons.AddPhotoAlternate,
                                         contentDescription = stringResource(R.string.import_photo),
-                                        tint = Color.White
+                                        tint = barContentColor
                                     )
                                 }
-                                DropdownMenu(expanded = showImportSources, onDismissRequest = { showImportSources = false }) {
+                                DropdownMenu(
+                                    expanded = showImportSources,
+                                    onDismissRequest = { showImportSources = false },
+                                    containerColor = if (isM3Style) colorScheme.surfaceContainerHigh else MenuDefaults.containerColor,
+                                    shape = if (isM3Style) MaterialTheme.shapes.large else MenuDefaults.shape
+                                ) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.import_from_photo_library)) },
                                         onClick = {
@@ -367,7 +400,8 @@ fun GalleryScreen(
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color(0xFF151515)
+                        containerColor = barContainerColor,
+                        scrolledContainerColor = if (isM3Style) colorScheme.surfaceContainer else barContainerColor
                     )
                 )
                 if (!isSelectionMode) {
@@ -383,12 +417,124 @@ fun GalleryScreen(
             }
         },
         bottomBar = {
+            val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+            val colorScheme = MaterialTheme.colorScheme
             // 多选模式下显示操作栏
             AnimatedVisibility(
                 visible = isSelectionMode && selectedPhotos.isNotEmpty(),
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
             ) {
+                val canPasteSettings = hasCopiedEditSettings &&
+                    selectedImageCount > 0 &&
+                    !isBatchOperationRunning
+                val canExport = selectedImageCount > 0 && !isBatchOperationRunning
+                val onPasteSettingsClick: () -> Unit = {
+                    viewModel.pasteCopiedSettingsToSelectedPhotos { successCount, total ->
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.paste_settings_complete, successCount, total),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                val onExportClick: () -> Unit = {
+                    viewModel.exportSelectedPhotos { count ->
+                        if (count > 0) {
+                            Toast.makeText(context, R.string.export_complete, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+
+                if (isM3Style) {
+                    // M3 Floating Tonal Selection Toolbar
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = colorScheme.surfaceContainerHigh,
+                            contentColor = colorScheme.onSurface,
+                            shape = RoundedCornerShape(28.dp),
+                            tonalElevation = 4.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                batchOperationProgress?.let { progress ->
+                                    val progressLabel = when (progress.operation) {
+                                        GalleryBatchOperation.PASTE_SETTINGS -> R.string.pasting_settings_progress
+                                        GalleryBatchOperation.EXPORT -> R.string.exporting_progress
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 20.dp, end = 20.dp, top = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(progressLabel, progress.completed, progress.total),
+                                            color = colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = {
+                                                progress.completed.toFloat() / progress.total.coerceAtLeast(1).toFloat()
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(CircleShape),
+                                            color = colorScheme.primary,
+                                            trackColor = colorScheme.surfaceContainerHighest
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    M3GallerySelectionAction(
+                                        icon = Icons.Default.Delete,
+                                        label = stringResource(R.string.delete),
+                                        enabled = !isBatchOperationRunning,
+                                        tint = colorScheme.error,
+                                        onClick = { showDeleteDialog = true }
+                                    )
+                                    M3GallerySelectionAction(
+                                        icon = Icons.Default.Share,
+                                        label = stringResource(R.string.share),
+                                        enabled = !isSharing && !isBatchOperationRunning,
+                                        loading = isSharing,
+                                        tint = colorScheme.onSurface,
+                                        onClick = { viewModel.shareSelectedPhotos() }
+                                    )
+                                    M3GallerySelectionAction(
+                                        icon = AppIcons.ContentCopy,
+                                        label = stringResource(R.string.paste_settings),
+                                        enabled = canPasteSettings,
+                                        tint = colorScheme.primary,
+                                        onClick = onPasteSettingsClick
+                                    )
+                                    if (viewModel.selectedTab == GalleryTab.PHOTON) {
+                                        M3GallerySelectionAction(
+                                            icon = AppIcons.Output,
+                                            label = stringResource(R.string.export),
+                                            enabled = canExport,
+                                            tint = colorScheme.primary,
+                                            onClick = onExportClick
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
                 Surface(
                     color = Color(0xFF1A1A1A),
                     modifier = Modifier
@@ -501,26 +647,9 @@ fun GalleryScreen(
                             }
 
                             // 批量粘贴设置
-                            val canPasteSettings = hasCopiedEditSettings &&
-                                selectedImageCount > 0 &&
-                                !isBatchOperationRunning
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.clickable(enabled = canPasteSettings) {
-                                    viewModel.pasteCopiedSettingsToSelectedPhotos {
-                                            successCount,
-                                            total ->
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(
-                                                    R.string.paste_settings_complete,
-                                                    successCount,
-                                                    total
-                                                ),
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                    }
-                                }
+                                modifier = Modifier.clickable(enabled = canPasteSettings, onClick = onPasteSettingsClick)
                             ) {
                                 Icon(
                                     imageVector = AppIcons.ContentCopy,
@@ -547,21 +676,9 @@ fun GalleryScreen(
 
                             // 批量导出
                             if (viewModel.selectedTab == GalleryTab.PHOTON) {
-                                val canExport = selectedImageCount > 0 &&
-                                    !isBatchOperationRunning
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.clickable(enabled = canExport) {
-                                        viewModel.exportSelectedPhotos { count ->
-                                            if (count > 0) {
-                                                Toast.makeText(
-                                                    context,
-                                                    R.string.export_complete,
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        }
-                                    }
+                                    modifier = Modifier.clickable(enabled = canExport, onClick = onExportClick)
                                 ) {
                                     Icon(
                                         imageVector = AppIcons.Output,
@@ -589,9 +706,14 @@ fun GalleryScreen(
                         }
                     }
                 }
+                }
             }
         },
-        containerColor = Color(0xFF151515),
+        containerColor = if (LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            Color(0xFF151515)
+        },
         modifier = modifier
     ) { paddingValues ->
         PullToRefreshBox(
@@ -603,6 +725,8 @@ fun GalleryScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+            val colorScheme = MaterialTheme.colorScheme
             if (selectedTab == GalleryTab.SYSTEM && !hasPermission) {
                 // 权限缺失提示
                 Column(
@@ -613,8 +737,8 @@ fun GalleryScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.permission_required_gallery),
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 16.sp,
+                        color = if (isM3Style) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.6f),
+                        style = if (isM3Style) MaterialTheme.typography.bodyLarge else LocalTextStyle.current.copy(fontSize = 16.sp),
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(16.dp))
@@ -630,7 +754,10 @@ fun GalleryScreen(
                             }
                             permissionLauncher.launch(permission)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentColor)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isM3Style) colorScheme.primary else AccentColor,
+                            contentColor = if (isM3Style) colorScheme.onPrimary else OnAccentColor
+                        )
                     ) {
                         Text(stringResource(R.string.grant_permission))
                     }
@@ -643,8 +770,8 @@ fun GalleryScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.no_photos),
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 16.sp,
+                        color = if (isM3Style) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.6f),
+                        style = if (isM3Style) MaterialTheme.typography.bodyLarge else LocalTextStyle.current.copy(fontSize = 16.sp),
                         textAlign = TextAlign.Center
                     )
                 }
@@ -654,7 +781,7 @@ fun GalleryScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(
-                        color = AccentColor,
+                        color = if (isM3Style) colorScheme.primary else AccentColor,
                         modifier = Modifier.size(28.dp),
                         strokeWidth = 2.dp
                     )
@@ -667,6 +794,24 @@ fun GalleryScreen(
                         photos = currentPhotos
                     )
                 }
+                val gridTheme = remember(isM3Style, colorScheme) {
+                    if (isM3Style) {
+                        GalleryGridTheme(
+                            isM3 = true,
+                            cardBackgroundArgb = colorScheme.surfaceContainerLow.toArgb(),
+                            headerTextArgb = colorScheme.onSurface.toArgb(),
+                            selectionAccentArgb = colorScheme.primary.toArgb(),
+                            selectionOverlayArgb = colorScheme.primary.copy(alpha = 0.24f).toArgb(),
+                            unselectedIconArgb = colorScheme.onSurfaceVariant.toArgb(),
+                            scrollerThumbArgb = colorScheme.primary.toArgb(),
+                            scrollerTrackArgb = colorScheme.onSurfaceVariant.copy(alpha = 0.18f).toArgb(),
+                            scrollerBubbleArgb = colorScheme.primaryContainer.toArgb(),
+                            scrollerBubbleTextArgb = colorScheme.onPrimaryContainer.toArgb()
+                        )
+                    } else {
+                        GalleryGridTheme.Classic
+                    }
+                }
                 GalleryRecyclerGrid(
                     entries = gridEntries,
                     selectedTab = selectedTab,
@@ -678,6 +823,7 @@ fun GalleryScreen(
                     aestheticScores = if (isAestheticScoreVisible) aestheticScores else null,
                     isLoadingMore = (selectedTab == GalleryTab.SYSTEM && isSystemLoadingMore) ||
                             (selectedTab == GalleryTab.PHOTON && isPhotonLoadingMore),
+                    gridTheme = gridTheme,
                     onPhotoClick = onPhotoClick,
                     onLoadMore = { scope.launch { viewModel.loadCurrentTabMore() } },
                     modifier = Modifier.fillMaxSize()
@@ -718,6 +864,8 @@ fun GalleryScreen(
         }
         var deleteExportedState by remember(showDeleteDialog) { mutableStateOf(deleteExportedPref) }
 
+        val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+        val colorScheme = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
             title = { Text(stringResource(R.string.delete)) },
@@ -740,9 +888,9 @@ fun GalleryScreen(
                                     checked = deleteExportedState,
                                     onCheckedChange = { deleteExportedState = it },
                                     colors = CheckboxDefaults.colors(
-                                        checkedColor = AccentColor,
-                    checkmarkColor = OnAccentColor,
-                                        uncheckedColor = Color.White.copy(alpha = 0.6f)
+                                        checkedColor = if (isM3Style) colorScheme.primary else AccentColor,
+                                        checkmarkColor = if (isM3Style) colorScheme.onPrimary else OnAccentColor,
+                                        uncheckedColor = if (isM3Style) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.6f)
                                     )
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -752,8 +900,8 @@ fun GalleryScreen(
                                     } else {
                                         stringResource(R.string.delete_exported_photos_count, exportedPhotosCount)
                                     },
-                                    color = Color.White,
-                                    fontSize = 14.sp
+                                    color = if (isM3Style) colorScheme.onSurface else Color.White,
+                                    style = if (isM3Style) MaterialTheme.typography.bodyMedium else LocalTextStyle.current.copy(fontSize = 14.sp)
                                 )
                             }
                         }
@@ -771,7 +919,10 @@ fun GalleryScreen(
                         showDeleteDialog = false
                     }
                 ) {
-                    Text(stringResource(R.string.delete), color = Color.Red)
+                    Text(
+                        text = stringResource(R.string.delete),
+                        color = if (isM3Style) colorScheme.error else Color.Red
+                    )
                 }
             },
             dismissButton = {
@@ -779,26 +930,110 @@ fun GalleryScreen(
                     Text(stringResource(R.string.cancel))
                 }
             },
-            containerColor = Color(0xFF2D2D2D),
-            titleContentColor = Color.White,
-            textContentColor = Color.White
+            containerColor = if (isM3Style) colorScheme.surfaceContainerHigh else Color(0xFF2D2D2D),
+            titleContentColor = if (isM3Style) colorScheme.onSurface else Color.White,
+            textContentColor = if (isM3Style) colorScheme.onSurfaceVariant else Color.White
         )
     }
 }
 
 @Composable
+private fun M3GallerySelectionAction(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    tint: Color,
+    loading: Boolean = false,
+    onClick: () -> Unit
+) {
+    val contentColor = if (enabled) tint else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                color = contentColor,
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.dp
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = label,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun GalleryTabRow(
     selectedTab: GalleryTab,
     onTabSelected: (GalleryTab) -> Unit
 ) {
+    val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    if (isM3Style) {
+        val colorScheme = MaterialTheme.colorScheme
+        val tabs = listOf(
+            GalleryTab.PHOTON to stringResource(R.string.gallery_photon),
+            GalleryTab.SYSTEM to stringResource(R.string.gallery_system)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colorScheme.surface)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                tabs.forEachIndexed { index, (tab, title) ->
+                    SegmentedButton(
+                        selected = selectedTab == tab,
+                        onClick = { onTabSelected(tab) },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = colorScheme.secondaryContainer,
+                            activeContentColor = colorScheme.onSecondaryContainer,
+                            inactiveContainerColor = colorScheme.surfaceContainerLow,
+                            inactiveContentColor = colorScheme.onSurfaceVariant,
+                            activeBorderColor = colorScheme.outlineVariant,
+                            inactiveBorderColor = colorScheme.outlineVariant
+                        )
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
     val selectedTabIndex = selectedTab.ordinal
-    TabRow(
+    SecondaryTabRow(
         selectedTabIndex = selectedTabIndex,
         containerColor = Color(0xFF151515),
         contentColor = Color.White,
-        indicator = { tabPositions ->
+        indicator = {
             TabRowDefaults.SecondaryIndicator(
-                modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTabIndex]),
+                modifier = Modifier.tabIndicatorOffset(selectedTabIndex),
                 color = AccentColor
             )
         }
@@ -816,6 +1051,34 @@ private fun GalleryTabRow(
     }
 }
 
+private data class GalleryGridTheme(
+    val isM3: Boolean,
+    val cardBackgroundArgb: Int,
+    val headerTextArgb: Int,
+    val selectionAccentArgb: Int,
+    val selectionOverlayArgb: Int,
+    val unselectedIconArgb: Int,
+    val scrollerThumbArgb: Int,
+    val scrollerTrackArgb: Int,
+    val scrollerBubbleArgb: Int,
+    val scrollerBubbleTextArgb: Int
+) {
+    companion object {
+        val Classic = GalleryGridTheme(
+            isM3 = false,
+            cardBackgroundArgb = 0xFF1A1A1A.toInt(),
+            headerTextArgb = 0xE6FFFFFF.toInt(),
+            selectionAccentArgb = 0xFFFF6B35.toInt(),
+            selectionOverlayArgb = 0x4DFF6B35.toInt(),
+            unselectedIconArgb = 0xB3FFFFFF.toInt(),
+            scrollerThumbArgb = 0xE6FF5722.toInt(),
+            scrollerTrackArgb = 0x29FFFFFF.toInt(),
+            scrollerBubbleArgb = android.graphics.Color.WHITE,
+            scrollerBubbleTextArgb = android.graphics.Color.BLACK
+        )
+    }
+}
+
 @Composable
 private fun GalleryRecyclerGrid(
     entries: List<GalleryGridEntry>,
@@ -827,6 +1090,7 @@ private fun GalleryRecyclerGrid(
     isSelectionEnabled: Boolean,
     aestheticScores: Map<String, Float>?,
     isLoadingMore: Boolean,
+    gridTheme: GalleryGridTheme,
     onPhotoClick: (GalleryTab, Int) -> Unit,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier
@@ -935,6 +1199,7 @@ private fun GalleryRecyclerGrid(
                     isSelectionEnabled = isSelectionEnabled,
                     aestheticScores = aestheticScores,
                     isLoadingMore = isLoadingMore,
+                    gridTheme = gridTheme,
                     isLandscape = OrientationObserver.isUiLandscape,
                     rotationDegrees = OrientationObserver.uiRotationDegrees,
                     onPhotoClick = { tab, index ->
@@ -954,6 +1219,7 @@ private fun GalleryRecyclerGrid(
                 // Ensure layout is recalculated if entries changed to prevent gaps
                 (recyclerView.layoutManager as? StaggeredGridLayoutManager)?.invalidateSpanAssignments()
 
+                fastScroller.applyTheme(gridTheme)
                 fastScroller.setEntries(entries)
 
                 // 详情页传回照片 ID；日期标题和全宽照片使网格位置不同于照片索引。
@@ -999,6 +1265,20 @@ private class GalleryFastScrollerView(
         textSize = 13 * density
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
+    }
+
+    fun applyTheme(theme: GalleryGridTheme) {
+        if (thumbPaint.color != theme.scrollerThumbArgb ||
+            trackPaint.color != theme.scrollerTrackArgb ||
+            bubblePaint.color != theme.scrollerBubbleArgb ||
+            textPaint.color != theme.scrollerBubbleTextArgb
+        ) {
+            thumbPaint.color = theme.scrollerThumbArgb
+            trackPaint.color = theme.scrollerTrackArgb
+            bubblePaint.color = theme.scrollerBubbleArgb
+            textPaint.color = theme.scrollerBubbleTextArgb
+            invalidate()
+        }
     }
 
     private var entries: List<GalleryGridEntry> = emptyList()
@@ -1172,6 +1452,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
     private var isSelectionEnabled: Boolean = true
     private var aestheticScores: Map<String, Float>? = null
     private var isLoadingMore: Boolean = false
+    private var gridTheme: GalleryGridTheme = GalleryGridTheme.Classic
     private var isLandscape: Boolean = false
     private var rotationDegrees: Float = 0f
     private var onPhotoClick: (GalleryTab, Int) -> Unit = { _, _ -> }
@@ -1191,6 +1472,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
         isSelectionEnabled: Boolean,
         aestheticScores: Map<String, Float>?,
         isLoadingMore: Boolean,
+        gridTheme: GalleryGridTheme,
         isLandscape: Boolean,
         rotationDegrees: Float,
         onPhotoClick: (GalleryTab, Int) -> Unit,
@@ -1204,6 +1486,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
         val oldIsSelectionMode = this.isSelectionMode
         val oldIsSelectionEnabled = this.isSelectionEnabled
         val oldAestheticScores = this.aestheticScores
+        val oldGridTheme = this.gridTheme
         val oldIsLandscape = this.isLandscape
         val oldRotationDegrees = this.rotationDegrees
 
@@ -1219,6 +1502,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
         this.isSelectionEnabled = isSelectionEnabled
         this.aestheticScores = aestheticScores
         this.isLoadingMore = isLoadingMore
+        this.gridTheme = gridTheme
         this.isLandscape = isLandscape
         this.rotationDegrees = rotationDegrees
         this.onPhotoClick = onPhotoClick
@@ -1250,7 +1534,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
                 val newEntry = entries[newItemPosition]
 
                 // If anything about the UI state changed, we should rebind
-                if (oldIsSelectionMode != isSelectionMode || oldIsLandscape != isLandscape || oldRotationDegrees != rotationDegrees) return false
+                if (oldIsSelectionMode != isSelectionMode || oldIsLandscape != isLandscape || oldRotationDegrees != rotationDegrees || oldGridTheme != gridTheme) return false
 
                 return when {
                     oldEntry is GalleryGridEntry.Header && newEntry is GalleryGridEntry.Header ->
@@ -1330,6 +1614,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
                     isSelectionMode = isSelectionMode,
                     isEnabled = isSelectionEnabled && selectable.isNotEmpty(),
                     isChecked = selectable.isNotEmpty() && selectable.all { it.id in selectedPhotoIds },
+                    gridTheme = gridTheme,
                     onClick = { viewModel?.togglePhotoGroupSelection(entry.photos) }
                 )
             }
@@ -1347,6 +1632,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
                     isSelected = photo.id in selectedPhotoIds,
                     isSelectionMode = isSelectionMode,
                     aestheticScores = aestheticScores,
+                    gridTheme = gridTheme,
                     isLandscape = isLandscape,
                     rotationDegrees = rotationDegrees,
                     scope = scope,
@@ -1391,9 +1677,11 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
             isSelectionMode: Boolean,
             isEnabled: Boolean,
             isChecked: Boolean,
+            gridTheme: GalleryGridTheme,
             onClick: () -> Unit
         ) {
             titleView.text = title
+            titleView.setTextColor(gridTheme.headerTextArgb)
             selection.contentDescription = title
             selection.visibility = if (isSelectionMode) View.VISIBLE else View.GONE
             selection.isEnabled = isEnabled
@@ -1402,6 +1690,11 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
             selection.setButtonDrawable(
                 if (isChecked) R.drawable.ic_gallery_check_circle else R.drawable.ic_gallery_radio_unchecked
             )
+            selection.buttonTintList = if (gridTheme.isM3) {
+                ColorStateList.valueOf(if (isChecked) gridTheme.selectionAccentArgb else gridTheme.unselectedIconArgb)
+            } else {
+                null
+            }
             selection.setOnClickListener { onClick() }
         }
     }
@@ -1421,6 +1714,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
             isSelected: Boolean,
             isSelectionMode: Boolean,
             aestheticScores: Map<String, Float>?,
+            gridTheme: GalleryGridTheme,
             isLandscape: Boolean,
             rotationDegrees: Float,
             scope: CoroutineScope,
@@ -1439,6 +1733,7 @@ private class GalleryRecyclerAdapter : RecyclerView.Adapter<RecyclerView.ViewHol
                 viewModel = viewModel,
                 isSelected = isSelected,
                 isSelectionMode = isSelectionMode && processingPhoto == null,
+                gridTheme = gridTheme,
                 isLandscape = isLandscape,
                 rotationDegrees = rotationDegrees,
                 processingPhoto = processingPhoto,
@@ -1536,17 +1831,38 @@ private class GalleryPhotoItemView(context: Context) : FrameLayout(context) {
         clipToPadding = false
     }
 
+    private var appliedTheme: GalleryGridTheme? = null
+
+    private fun applyGridTheme(theme: GalleryGridTheme) {
+        if (appliedTheme == theme) return
+        appliedTheme = theme
+        if (theme.isM3) {
+            val radiusPx = 12f * resources.displayMetrics.density
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = radiusPx
+                setColor(theme.cardBackgroundArgb)
+            }
+            selectionOverlay.setBackgroundColor(theme.selectionOverlayArgb)
+        } else {
+            background = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.bg_gallery_photo_item)
+            selectionOverlay.setBackgroundColor(0x4DFF6B35)
+        }
+    }
+
     fun bindStatic(
         photo: MediaData,
         viewModel: GalleryViewModel,
         isSelected: Boolean,
         isSelectionMode: Boolean,
+        gridTheme: GalleryGridTheme,
         isLandscape: Boolean,
         rotationDegrees: Float,
         processingPhoto: ProcessingPhoto?,
         onClick: () -> Unit,
         onLongClick: () -> Unit
     ) {
+        applyGridTheme(gridTheme)
         boundPhotoId = photo.id
         aspectRatio = photo.galleryAspectRatio(isLandscape)
         imageView.dispose()
@@ -1556,6 +1872,11 @@ private class GalleryPhotoItemView(context: Context) : FrameLayout(context) {
         selectionIcon.setImageResource(
             if (isSelected) R.drawable.ic_gallery_check_circle else R.drawable.ic_gallery_radio_unchecked
         )
+        selectionIcon.imageTintList = if (gridTheme.isM3) {
+            ColorStateList.valueOf(if (isSelected) gridTheme.selectionAccentArgb else gridTheme.unselectedIconArgb)
+        } else {
+            null
+        }
 
         videoBadge.visibility = if (photo.isVideo) VISIBLE else GONE
         videoDuration.text = photo.getFormattedDuration()

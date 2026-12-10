@@ -1563,4 +1563,24 @@
     <string name="settings_photo_capture_option_manual">Ручной режим</string>
     <string name="settings_photo_capture_option_custom">Пользовательское</string>
     <string name="settings_photo_capture_option_motion_tracking">Отслеживание движения</string>
+    <!-- Material 3 UI Style -->
+    <string name="settings_ui_style">Стиль интерфейса</string>
+    <string name="settings_ui_style_description">Выберите между классическим интерфейсом камеры и дизайн-системой Material 3</string>
+    <string name="settings_ui_style_classic">Классический</string>
+    <string name="settings_ui_style_classic_desc">Тактильный видоискатель и панели с матовым стеклом</string>
+    <string name="settings_ui_style_material3">Material 3</string>
+    <string name="settings_ui_style_material3_desc">Тональные поверхности, динамические цвета и выразительные элементы управления</string>
+    <string name="settings_m3_dynamic_color">Динамические цвета (Material You)</string>
+    <string name="settings_m3_dynamic_color_description">Создавать тональную палитру Material 3 из обоев системы; отключите, чтобы использовать цвет акцента</string>
+    <string name="m3_quick_settings_title">Быстрые настройки</string>
+    <string name="m3_quick_settings_section_composition">Композиция и формат</string>
+    <string name="m3_quick_settings_section_video">Кодирование видео</string>
+    <string name="m3_quick_settings_section_capture">Съёмка и помощь</string>
+    <string name="m3_quick_settings_section_tools">Инструменты и галерея</string>
+    <string name="m3_camera_macro">Макро</string>
+    <string name="m3_camera_pause_recording">Приостановить запись</string>
+    <string name="m3_camera_resume_recording">Возобновить запись</string>
+    <string name="onboarding_ui_style_title">Выберите интерфейс</string>
+    <string name="onboarding_ui_style_subtitle">Выберите предпочитаемый стиль камеры и цвет акцента. Это можно изменить в любое время в Настройках.</string>
+    <string name="onboarding_ui_style_continue">Начать</string>
 </resources>

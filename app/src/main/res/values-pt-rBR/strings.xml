@@ -555,4 +555,24 @@
     <string name="settings_photo_capture_option_manual">Manual</string>
     <string name="settings_photo_capture_option_custom">Personalizada</string>
     <string name="settings_photo_capture_option_motion_tracking">Rastreamento de movimento</string>
+    <!-- Material 3 UI Style -->
+    <string name="settings_ui_style">Estilo da interface</string>
+    <string name="settings_ui_style_description">Escolha entre o layout clássico de câmera e o sistema de design Material 3</string>
+    <string name="settings_ui_style_classic">Clássico</string>
+    <string name="settings_ui_style_classic_desc">Visor tátil e painéis de vidro fosco</string>
+    <string name="settings_ui_style_material3">Material 3</string>
+    <string name="settings_ui_style_material3_desc">Superfícies tonais, cor dinâmica e controles expressivos</string>
+    <string name="settings_m3_dynamic_color">Cor dinâmica (Material You)</string>
+    <string name="settings_m3_dynamic_color_description">Gera cores tonais do Material 3 a partir do papel de parede do sistema; desative para derivar da Cor de destaque</string>
+    <string name="m3_quick_settings_title">Configurações rápidas</string>
+    <string name="m3_quick_settings_section_composition">Composição e formato</string>
+    <string name="m3_quick_settings_section_video">Codificação de vídeo</string>
+    <string name="m3_quick_settings_section_capture">Captura e assistência</string>
+    <string name="m3_quick_settings_section_tools">Ferramentas e biblioteca</string>
+    <string name="m3_camera_macro">Macro</string>
+    <string name="m3_camera_pause_recording">Pausar gravação</string>
+    <string name="m3_camera_resume_recording">Retomar gravação</string>
+    <string name="onboarding_ui_style_title">Escolha sua interface</string>
+    <string name="onboarding_ui_style_subtitle">Selecione o estilo de câmera e a cor de destaque preferidos. Você pode alterar isso a qualquer momento nas Configurações.</string>
+    <string name="onboarding_ui_style_continue">Começar</string>
 </resources>

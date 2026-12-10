@@ -1535,4 +1535,24 @@
     <string name="settings_photo_capture_option_manual">Manuel</string>
     <string name="settings_photo_capture_option_custom">Personnalisée</string>
     <string name="settings_photo_capture_option_motion_tracking">Suivi de mouvement</string>
+    <!-- Material 3 UI Style -->
+    <string name="settings_ui_style">Style d’interface</string>
+    <string name="settings_ui_style_description">Choisissez entre la disposition classique de l’appareil photo et le système de design Material 3</string>
+    <string name="settings_ui_style_classic">Classique</string>
+    <string name="settings_ui_style_classic_desc">Viseur tactile et panneaux en verre dépoli</string>
+    <string name="settings_ui_style_material3">Material 3</string>
+    <string name="settings_ui_style_material3_desc">Surfaces tonales, couleurs dynamiques et commandes expressives</string>
+    <string name="settings_m3_dynamic_color">Couleurs dynamiques (Material You)</string>
+    <string name="settings_m3_dynamic_color_description">Génère les couleurs tonales Material 3 à partir du fond d’écran système ; désactivez pour utiliser la couleur d’accentuation</string>
+    <string name="m3_quick_settings_title">Paramètres rapides</string>
+    <string name="m3_quick_settings_section_composition">Composition et format</string>
+    <string name="m3_quick_settings_section_video">Encodage vidéo</string>
+    <string name="m3_quick_settings_section_capture">Capture et assistance</string>
+    <string name="m3_quick_settings_section_tools">Outils et bibliothèque</string>
+    <string name="m3_camera_macro">Macro</string>
+    <string name="m3_camera_pause_recording">Mettre en pause l’enregistrement</string>
+    <string name="m3_camera_resume_recording">Reprendre l’enregistrement</string>
+    <string name="onboarding_ui_style_title">Choisissez votre interface</string>
+    <string name="onboarding_ui_style_subtitle">Sélectionnez votre style d’appareil photo et votre couleur d’accentuation. Modifiable à tout moment dans les paramètres.</string>
+    <string name="onboarding_ui_style_continue">Commencer</string>
 </resources>

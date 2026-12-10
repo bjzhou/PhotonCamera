@@ -1,9 +1,11 @@
 package com.hinnka.mycamera.ui.settings
 
 import com.hinnka.mycamera.ui.prefs.rememberUserPreferencesRepository
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.data.UserPreferences
 import com.hinnka.mycamera.ui.prefs.preferenceValue
 import com.hinnka.mycamera.ui.components.AppModalBottomSheet
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
 
 import android.content.Context
 import android.content.Intent
@@ -1062,24 +1064,41 @@ fun SettingsScreen(
     }
     val settingsScrollState = if (selectedPage == null) overviewScrollState else detailScrollState
 
+    val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val m3ColorScheme = MaterialTheme.colorScheme
     CompositionLocalProvider(LocalRippleConfiguration provides settingsRippleConfiguration) {
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(SettingsBackgroundColor)
-                .paint(backgroundPainter, contentScale = ContentScale.Crop)
-                .background(SettingsBackgroundScrim)
+                .then(
+                    if (isM3Style) {
+                        Modifier.background(m3ColorScheme.surface)
+                    } else {
+                        Modifier
+                            .background(SettingsBackgroundColor)
+                            .paint(backgroundPainter, contentScale = ContentScale.Crop)
+                            .background(SettingsBackgroundScrim)
+                    }
+                )
                 .navigationBarsPadding()
         ) {
             // 顶部标题栏
             TopAppBar(
                 title = {
-                    Text(
-                        text = screenTitle,
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    if (isM3Style) {
+                        Text(
+                            text = screenTitle,
+                            color = m3ColorScheme.onSurface,
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                    } else {
+                        Text(
+                            text = screenTitle,
+                            color = Color.White,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 },
                 navigationIcon = {
                     IconButton(
@@ -1095,12 +1114,12 @@ fun SettingsScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.back),
-                            tint = Color.White
+                            tint = if (isM3Style) m3ColorScheme.onSurface else Color.White
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent
+                    containerColor = if (isM3Style) m3ColorScheme.surface else Color.Transparent
                 )
             )
 
@@ -2811,20 +2830,40 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_section_interface),
                         showTitle = false
                     ) {
-                        AppLanguageSetting()
+                        UiStyleSetting(
+                            currentStyle = userPreferences.uiStyle,
+                            useDynamicColor = userPreferences.useDynamicColor,
+                            onStyleSelected = { style ->
+                                preferencesRepository.updateAsync { this.uiStyle = style }
+                            },
+                            onDynamicColorChange = { enabled ->
+                                preferencesRepository.updateAsync { this.useDynamicColor = enabled }
+                            }
+                        )
 
                         HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
+                            color = if (isM3Style) m3ColorScheme.outlineVariant.copy(alpha = 0.6f)
+                            else Color.White.copy(alpha = 0.1f),
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
 
-                        BackgroundSetting(
-                            viewModel = viewModel,
-                            modifier = Modifier.padding(bottom = 16.dp)
-                        )
+                        AppLanguageSetting()
+
+                        if (!isM3Style) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+
+                            BackgroundSetting(
+                                viewModel = viewModel,
+                                modifier = Modifier.padding(bottom = 16.dp)
+                            )
+                        }
 
                         HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
+                            color = if (isM3Style) m3ColorScheme.outlineVariant.copy(alpha = 0.45f)
+                            else Color.White.copy(alpha = 0.1f),
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
 
@@ -3544,11 +3583,15 @@ fun SettingsSection(
     onToggleExpand: () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    val sectionShape = RoundedCornerShape(if (isM3Style) 24.dp else 12.dp)
+
     Column(modifier = modifier) {
         if (showTitle && !isExpandable) {
             Text(
                 text = title,
-                color = Color.White.copy(alpha = 0.6f),
+                color = if (isM3Style) colorScheme.primary else Color.White.copy(alpha = 0.6f),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(bottom = 12.dp)
@@ -3558,8 +3601,8 @@ fun SettingsSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = 0.05f))
+                .clip(sectionShape)
+                .background(if (isM3Style) colorScheme.surfaceContainerLow else Color.White.copy(alpha = 0.05f))
         ) {
             if (isExpandable) {
                 Row(

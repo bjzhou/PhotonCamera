@@ -22,10 +22,13 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.hinnka.mycamera.data.CameraUiStyle
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -135,11 +138,13 @@ fun AppModalBottomSheet(
     },
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val m3ColorScheme = MaterialTheme.colorScheme
     // Read in the host composition, where the insets belong to the host window.
     val hostStatusBarsVisible = WindowInsets.areStatusBarsVisible
     // A caller-specified container is a deliberate material of its own: it keeps its color and gets
     // no backdrop blur, and a frosted sheet falls back to Material's scrim unless one is specified.
-    val usesSheetMaterial = containerColor == null
+    val usesSheetMaterial = containerColor == null && !isM3Style
     val blurSupported = usesSheetMaterial && style == AppSheetStyle.Frosted && rememberCrossWindowBlurEnabled()
     val tintAlpha = when {
         style == AppSheetStyle.Translucent -> AppPanelMaterial.TranslucentAlpha
@@ -151,16 +156,31 @@ fun AppModalBottomSheet(
         animationSpec = tween(BlurAnimationMillis),
         label = "sheetBackdropBlur"
     )
+    val resolvedContainerColor = containerColor ?: if (isM3Style) {
+        if (style == AppSheetStyle.Translucent) {
+            m3ColorScheme.surfaceContainerLow.copy(alpha = 0.94f)
+        } else {
+            m3ColorScheme.surfaceContainerLow
+        }
+    } else {
+        AppPanelMaterial.Tint.copy(alpha = tintAlpha)
+    }
+    val resolvedContentColor = if (isM3Style && contentColor == Color.White) {
+        m3ColorScheme.onSurface
+    } else {
+        contentColor
+    }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
         shape = shape ?: SheetShape,
-        containerColor = containerColor ?: AppPanelMaterial.Tint.copy(alpha = tintAlpha),
-        contentColor = contentColor,
+        containerColor = resolvedContainerColor,
+        contentColor = resolvedContentColor,
         tonalElevation = 0.dp,
         scrimColor = scrimColor ?: when {
             style == AppSheetStyle.Translucent -> Color.Transparent
+            isM3Style -> m3ColorScheme.scrim.copy(alpha = 0.42f)
             usesSheetMaterial -> FrostedScrimColor
             else -> BottomSheetDefaults.ScrimColor
         },

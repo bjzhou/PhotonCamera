@@ -86,6 +86,17 @@ enum class CaptureButtonStyle {
     }
 }
 
+enum class CameraUiStyle {
+    CLASSIC,
+    MATERIAL3;
+
+    companion object {
+        fun fromPersistedName(name: String?): CameraUiStyle {
+            return entries.firstOrNull { it.name == name } ?: CLASSIC
+        }
+    }
+}
+
 /**
  * 用户偏好设置仓库：负责 DataStore 的加载与事务写入。
  * 设置项的读写逻辑都在 [UserPreferences] 中声明，使用点直接读写字段。

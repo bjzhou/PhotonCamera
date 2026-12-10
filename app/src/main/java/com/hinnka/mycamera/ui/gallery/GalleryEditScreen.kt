@@ -57,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.*
@@ -100,7 +101,10 @@ import com.hinnka.mycamera.ui.camera.LutEditorTarget
 import com.hinnka.mycamera.ui.components.*
 import com.hinnka.mycamera.ui.components.RawEditPanel
 import com.hinnka.mycamera.ui.components.RawBaselineColorCorrectionBottomSheet
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.ui.theme.AccentColor
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
+import com.hinnka.mycamera.ui.theme.tabularNumerals
 import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.viewmodel.CameraViewModel
 import com.hinnka.mycamera.viewmodel.GalleryViewModel
@@ -248,6 +252,8 @@ fun GalleryEditScreen(
 ) {
     val context = LocalContext.current
     val isPurchased by viewModel.isPurchased.collectAsState()
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val editDepthModel by viewModel.editDepthModel.collectAsState()
     val depthModelState by remember(context.applicationContext, editDepthModel) {
         DepthModelManager.observe(context, editDepthModel)
@@ -1314,7 +1320,7 @@ fun GalleryEditScreen(
                 val previewMediaModifier = Modifier
                     .fillMaxSize()
                     .liquidGlassBackdropSource(previewBackdrop)
-                    .background(Color.Black)
+                    .background(if (isM3) colorScheme.surface else Color.Black)
                     .then(previewOffsetModifier)
 
                 // 显示预览
@@ -1547,6 +1553,21 @@ fun GalleryEditScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (isM3) {
+                                Modifier.background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            colorScheme.surface.copy(alpha = 0.78f),
+                                            colorScheme.surface.copy(alpha = 0.28f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                         .onSizeChanged { topBarHeightPx = it.height }
                 ) {
                     Spacer(
@@ -1564,7 +1585,7 @@ fun GalleryEditScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = stringResource(R.string.back),
-                                    tint = Color.White
+                                    tint = if (isM3) colorScheme.onSurface else Color.White
                                 )
                             }
                         },
@@ -1595,7 +1616,11 @@ fun GalleryEditScreen(
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = stringResource(R.string.refresh),
-                                        tint = if (isRefreshingRawPreview) Color.White.copy(alpha = 0.5f) else Color.White,
+                                        tint = if (isM3) {
+                                            colorScheme.onSurface.copy(alpha = if (isRefreshingRawPreview) 0.38f else 1f)
+                                        } else {
+                                            if (isRefreshingRawPreview) Color.White.copy(alpha = 0.5f) else Color.White
+                                        },
                                         modifier = Modifier.graphicsLayer {
                                             if (isRefreshingRawPreview) {
                                                 rotationZ = rotation
@@ -1605,47 +1630,104 @@ fun GalleryEditScreen(
                                 }
                             }
                             if (!currentPhoto.isVideo) {
-                                IconToggleButton(
-                                    checked = showImageHistogram,
-                                    onCheckedChange = { showImageHistogram = it }
-                                ) {
-                                    Icon(
-                                        imageVector = AppIcons.BarChart,
-                                        contentDescription = stringResource(R.string.histogram),
-                                        tint = if (showImageHistogram) AccentColor else Color.White
-                                    )
+                                if (isM3) {
+                                    FilledTonalIconToggleButton(
+                                        checked = showImageHistogram,
+                                        onCheckedChange = { showImageHistogram = it },
+                                        colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+                                            containerColor = colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+                                            contentColor = colorScheme.onSurface,
+                                            checkedContainerColor = colorScheme.primaryContainer,
+                                            checkedContentColor = colorScheme.onPrimaryContainer
+                                        ),
+                                        modifier = Modifier.padding(end = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = AppIcons.BarChart,
+                                            contentDescription = stringResource(R.string.histogram)
+                                        )
+                                    }
+                                } else {
+                                    IconToggleButton(
+                                        checked = showImageHistogram,
+                                        onCheckedChange = { showImageHistogram = it }
+                                    ) {
+                                        Icon(
+                                            imageVector = AppIcons.BarChart,
+                                            contentDescription = stringResource(R.string.histogram),
+                                            tint = if (showImageHistogram) AccentColor else Color.White
+                                        )
+                                    }
                                 }
                             }
                             // 保存元数据按钮
-                            IconButton(
-                                onClick = {
-                                    val currentLut = availableLuts.find { it.id == editLutId }
-                                    if (currentLut?.isVip == true && !isPurchased) {
-                                        viewModel.showPaymentDialog = true
-                                        return@IconButton
-                                    }
-                                    isSaving = true
-                                    viewModel.saveEditMetadata(currentPhoto) { success ->
-                                        isSaving = false
-                                        if (success) {
-                                            onBack()
+                            if (isM3) {
+                                FilledIconButton(
+                                    onClick = {
+                                        val currentLut = availableLuts.find { it.id == editLutId }
+                                        if (currentLut?.isVip == true && !isPurchased) {
+                                            viewModel.showPaymentDialog = true
+                                            return@FilledIconButton
                                         }
+                                        isSaving = true
+                                        viewModel.saveEditMetadata(currentPhoto) { success ->
+                                            isSaving = false
+                                            if (success) {
+                                                onBack()
+                                            }
+                                        }
+                                    },
+                                    enabled = !isSaving,
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = colorScheme.primary,
+                                        contentColor = colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier.padding(end = 2.dp)
+                                ) {
+                                    if (isSaving) {
+                                        CircularProgressIndicator(
+                                            color = colorScheme.onPrimary,
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = stringResource(R.string.save)
+                                        )
                                     }
-                                },
-                                enabled = !isSaving
-                            ) {
-                                if (isSaving) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        modifier = Modifier.size(24.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = stringResource(R.string.save),
-                                        tint = AccentColor
-                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        val currentLut = availableLuts.find { it.id == editLutId }
+                                        if (currentLut?.isVip == true && !isPurchased) {
+                                            viewModel.showPaymentDialog = true
+                                            return@IconButton
+                                        }
+                                        isSaving = true
+                                        viewModel.saveEditMetadata(currentPhoto) { success ->
+                                            isSaving = false
+                                            if (success) {
+                                                onBack()
+                                            }
+                                        }
+                                    },
+                                    enabled = !isSaving
+                                ) {
+                                    if (isSaving) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            modifier = Modifier.size(24.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = stringResource(R.string.save),
+                                            tint = AccentColor
+                                        )
+                                    }
                                 }
                             }
                             // 更多始终放在 actions 的最右侧。
@@ -1654,12 +1736,13 @@ fun GalleryEditScreen(
                                     Icon(
                                         imageVector = Icons.Default.MoreVert,
                                         contentDescription = stringResource(R.string.more_options),
-                                        tint = Color.White
+                                        tint = if (isM3) colorScheme.onSurface else Color.White
                                     )
                                 }
                                 DropdownMenu(
                                     expanded = showMoreMenu,
-                                    onDismissRequest = { showMoreMenu = false }
+                                    onDismissRequest = { showMoreMenu = false },
+                                    containerColor = if (isM3) colorScheme.surfaceContainerHigh else MenuDefaults.containerColor
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.copy_settings)) },
@@ -1755,18 +1838,7 @@ fun GalleryEditScreen(
                 exit = slideOutVertically(targetOffsetY = { it }) + shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
-                LiquidGlassSurface(
-                    backdrop = previewBackdrop,
-                    cornerRadius = EditPanelCornerRadius,
-                    openBottomEdge = true,
-                    style = EditPanelGlassStyle,
-                    backgroundAlpha = { editPanelBgAlpha },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = EditPanelMaxHeight)
-                        .onSizeChanged { editPanelHeightPx = it.height }
-                        .clip(EditPanelShape)
-                ) {
+                val editPanelContent: @Composable () -> Unit = {
                     Column(
                         modifier = Modifier
                             .navigationBarsPadding()
@@ -1873,37 +1945,69 @@ fun GalleryEditScreen(
                                         ) {
                                             Text(
                                                 text = stringResource(R.string.frame),
-                                                color = Color.White,
-                                                fontSize = 16.sp
+                                                color = if (isM3) colorScheme.onSurface else Color.White,
+                                                style = if (isM3) {
+                                                    MaterialTheme.typography.titleMedium
+                                                } else {
+                                                    LocalTextStyle.current.copy(fontSize = 16.sp)
+                                                }
                                             )
 
                                             val currentFrame = availableFrames.find {
                                                 it.id == editFrameId
                                             }
                                             if (currentFrame?.isEditable == true) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .height(28.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                        .background(Color.White.copy(alpha = 0.1f))
-                                                        .clickable {
-                                                            onOpenFrameEditor(currentFrame.id)
+                                                if (isM3) {
+                                                    Surface(
+                                                        onClick = { onOpenFrameEditor(currentFrame.id) },
+                                                        shape = CircleShape,
+                                                        color = colorScheme.surfaceContainerHigh,
+                                                        contentColor = colorScheme.primary,
+                                                        modifier = Modifier.heightIn(min = 36.dp)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = AppIcons.Tune,
+                                                                contentDescription = null,
+                                                                tint = colorScheme.primary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                            Text(
+                                                                text = stringResource(R.string.edit),
+                                                                color = colorScheme.onSurface,
+                                                                style = MaterialTheme.typography.labelMedium
+                                                            )
                                                         }
-                                                        .padding(horizontal = 9.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = AppIcons.Tune,
-                                                        contentDescription = null,
-                                                        tint = AccentColor,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                    Text(
-                                                        text = stringResource(R.string.edit),
-                                                        color = Color.White,
-                                                        fontSize = 10.sp
-                                                    )
+                                                    }
+                                                } else {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .height(28.dp)
+                                                            .clip(RoundedCornerShape(14.dp))
+                                                            .background(Color.White.copy(alpha = 0.1f))
+                                                            .clickable {
+                                                                onOpenFrameEditor(currentFrame.id)
+                                                            }
+                                                            .padding(horizontal = 9.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = AppIcons.Tune,
+                                                            contentDescription = null,
+                                                            tint = AccentColor,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Text(
+                                                            text = stringResource(R.string.edit),
+                                                            color = Color.White,
+                                                            fontSize = 10.sp
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -2381,6 +2485,35 @@ fun GalleryEditScreen(
                         }
                     }
                 }
+                if (isM3) {
+                    val m3PanelShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                    Surface(
+                        color = colorScheme.surfaceContainerLow.copy(alpha = editPanelBgAlpha),
+                        contentColor = colorScheme.onSurface,
+                        shape = m3PanelShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = EditPanelMaxHeight)
+                            .onSizeChanged { editPanelHeightPx = it.height }
+                    ) {
+                        editPanelContent()
+                    }
+                } else {
+                    LiquidGlassSurface(
+                        backdrop = previewBackdrop,
+                        cornerRadius = EditPanelCornerRadius,
+                        openBottomEdge = true,
+                        style = EditPanelGlassStyle,
+                        backgroundAlpha = { editPanelBgAlpha },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = EditPanelMaxHeight)
+                            .onSizeChanged { editPanelHeightPx = it.height }
+                            .clip(EditPanelShape)
+                    ) {
+                        editPanelContent()
+                    }
+                }
             }
         }
     }
@@ -2626,12 +2759,14 @@ private fun DepthModelSelector(
     onImport: () -> Unit,
     enabled: Boolean,
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Text(
             text = stringResource(R.string.depth_model_download_title),
-            color = Color.White.copy(alpha = 0.72f),
-            fontSize = 13.sp,
+            color = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.72f),
+            style = if (isM3) MaterialTheme.typography.labelLarge else LocalTextStyle.current.copy(fontSize = 13.sp),
         )
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
@@ -2643,7 +2778,11 @@ private fun DepthModelSelector(
                 )
                 Icon(Icons.Default.ArrowDropDown, contentDescription = null)
             }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                containerColor = if (isM3) colorScheme.surfaceContainerHigh else MenuDefaults.containerColor
+            ) {
                 models.forEach { model ->
                     DropdownMenuItem(
                         text = {
@@ -2705,6 +2844,8 @@ private fun BokehStyleSelector(
     selectedStyle: BokehStyle,
     onStyleSelected: (BokehStyle) -> Unit,
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2712,8 +2853,8 @@ private fun BokehStyleSelector(
     ) {
         Text(
             text = stringResource(R.string.gallery_bokeh_style_title),
-            color = Color.White.copy(alpha = 0.72f),
-            fontSize = 13.sp,
+            color = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.72f),
+            style = if (isM3) MaterialTheme.typography.labelLarge else LocalTextStyle.current.copy(fontSize = 13.sp),
         )
         Spacer(modifier = Modifier.height(8.dp))
         Row(
@@ -2739,7 +2880,9 @@ private fun BokehStyleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(if (isM3) 14.dp else 10.dp)
     val previewResource = when (style) {
         BokehStyle.DEFAULT -> R.drawable.bokeh_style_swirl_preview
         BokehStyle.NATURAL -> R.drawable.bokeh_style_natural_preview
@@ -2753,18 +2896,30 @@ private fun BokehStyleButton(
     Column(
         modifier = modifier
             .clip(shape)
-            .background(Color(0xFF121212))
-            .border(
-                width = if (selected) 3.dp else 1.dp,
-                color = if (selected) AccentColor else Color.White.copy(alpha = 0.22f),
-                shape = shape,
+            .background(
+                if (isM3) {
+                    if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh
+                } else {
+                    Color(0xFF121212)
+                }
+            )
+            .then(
+                if (isM3) {
+                    if (selected) Modifier.border(2.dp, colorScheme.primary, shape) else Modifier
+                } else {
+                    Modifier.border(
+                        width = if (selected) 3.dp else 1.dp,
+                        color = if (selected) AccentColor else Color.White.copy(alpha = 0.22f),
+                        shape = shape,
+                    )
+                }
             )
             .selectable(
                 selected = selected,
                 role = Role.RadioButton,
                 onClick = onClick,
             )
-            .padding(4.dp),
+            .padding(if (isM3) 6.dp else 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Image(
@@ -2773,14 +2928,21 @@ private fun BokehStyleButton(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(62.dp)
-                .clip(RoundedCornerShape(7.dp)),
+                .clip(RoundedCornerShape(if (isM3) 10.dp else 7.dp)),
             contentScale = ContentScale.Crop,
         )
         Text(
             text = stringResource(labelResource),
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
+            color = if (isM3) {
+                if (selected) colorScheme.onPrimaryContainer else colorScheme.onSurface
+            } else {
+                Color.White
+            },
+            style = if (isM3) {
+                MaterialTheme.typography.labelMedium
+            } else {
+                LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            },
             modifier = Modifier.padding(vertical = 6.dp),
         )
     }
@@ -2793,6 +2955,41 @@ private fun CompactToggleChip(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    if (isM3) {
+        FilterChip(
+            selected = checked,
+            onClick = { onCheckedChange(!checked) },
+            label = {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1
+                )
+            },
+            leadingIcon = if (checked) {
+                {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            } else null,
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = colorScheme.surfaceContainerHigh,
+                labelColor = colorScheme.onSurfaceVariant,
+                selectedContainerColor = colorScheme.secondaryContainer,
+                selectedLabelColor = colorScheme.onSecondaryContainer,
+                selectedLeadingIconColor = colorScheme.onSecondaryContainer
+            ),
+            border = null,
+            shape = CircleShape,
+            modifier = modifier.height(32.dp)
+        )
+        return
+    }
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 12.dp else 2.dp,
         label = "compactToggleThumb"
@@ -2853,8 +3050,10 @@ private fun EditPanelHeader(
     onTabSelected: (Int) -> Unit,
     onToggle: () -> Unit,
 ) {
-    val headerModifier = Modifier.fillMaxWidth().height(48.dp)
-    val iconColor = Color.White.copy(alpha = 0.82f)
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    val headerModifier = Modifier.fillMaxWidth().height(if (isM3) 52.dp else 48.dp)
+    val iconColor = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.82f)
     if (collapsed) {
         Row(
             modifier = headerModifier
@@ -2868,8 +3067,8 @@ private fun EditPanelHeader(
         ) {
             Text(
                 text = stringResource(R.string.edit_panel_title),
-                color = iconColor,
-                fontSize = 14.sp,
+                color = if (isM3) colorScheme.onSurface else iconColor,
+                style = if (isM3) MaterialTheme.typography.titleSmall else LocalTextStyle.current.copy(fontSize = 14.sp),
                 modifier = Modifier.weight(1f),
             )
             Icon(AppIcons.ExpandLess, contentDescription = null, tint = iconColor)
@@ -2881,7 +3080,7 @@ private fun EditPanelHeader(
                     .weight(1f)
                     .horizontalScroll(scrollState)
                     .padding(start = 16.dp, end = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isM3) 6.dp else 24.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TabItem(stringResource(R.string.filter), selectedTab == EDIT_TAB_LUT) {
@@ -2929,6 +3128,30 @@ private fun TabItem(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    if (isM3) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = if (isSelected) colorScheme.secondaryContainer else Color.Transparent,
+            contentColor = if (isSelected) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
+            modifier = Modifier.heightIn(min = 36.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+        return
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.clickable(
@@ -2965,23 +3188,36 @@ private fun FrameOption(
     isEditable: Boolean = false,
     onClick: () -> Unit
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    val cardShape = RoundedCornerShape(if (isM3) 12.dp else 8.dp)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .width(64.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable { onClick() }
     ) {
         Box(
             modifier = Modifier
                 .size(56.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(cardShape)
                 .background(
-                    if (isSelected) AccentColor.copy(alpha = 0.3f)
-                    else Color.White.copy(alpha = 0.1f)
+                    if (isM3) {
+                        if (isSelected) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh
+                    } else {
+                        if (isSelected) AccentColor.copy(alpha = 0.3f)
+                        else Color.White.copy(alpha = 0.1f)
+                    }
                 )
                 .then(
-                    if (isSelected) Modifier.border(2.dp, AccentColor, RoundedCornerShape(8.dp))
-                    else Modifier
+                    if (isSelected) {
+                        Modifier.border(
+                            2.dp,
+                            if (isM3) colorScheme.primary else AccentColor,
+                            cardShape
+                        )
+                    } else Modifier
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -2995,8 +3231,12 @@ private fun FrameOption(
             } else {
                 Text(
                     text = name.take(2).uppercase(),
-                    color = if (isSelected) AccentColor else Color.White.copy(alpha = 0.7f),
-                    fontSize = 16.sp
+                    color = if (isM3) {
+                        if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant
+                    } else {
+                        if (isSelected) AccentColor else Color.White.copy(alpha = 0.7f)
+                    },
+                    style = if (isM3) MaterialTheme.typography.titleMedium else LocalTextStyle.current.copy(fontSize = 16.sp)
                 )
             }
 
@@ -3010,14 +3250,19 @@ private fun FrameOption(
                     Box(
                         modifier = Modifier
                             .size(24.dp)
-                            .background(Color.White.copy(alpha = 0.2f), CircleShape)
-                            .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                            .background(
+                                if (isM3) colorScheme.primaryContainer else Color.White.copy(alpha = 0.2f),
+                                CircleShape
+                            )
+                            .then(
+                                if (isM3) Modifier else Modifier.border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = AppIcons.Tune,
                             contentDescription = stringResource(R.string.edit),
-                            tint = Color.White,
+                            tint = if (isM3) colorScheme.onPrimaryContainer else Color.White,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -3029,14 +3274,14 @@ private fun FrameOption(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .background(
-                            color = PremiumGold,
-                            shape = RoundedCornerShape(bottomStart = 4.dp)
+                            color = if (isM3) colorScheme.tertiaryContainer else PremiumGold,
+                            shape = RoundedCornerShape(bottomStart = 6.dp)
                         )
                         .padding(horizontal = 4.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.billing_vip_tag),
-                        color = Color.Black,
+                        color = if (isM3) colorScheme.onTertiaryContainer else Color.Black,
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Bold,
                         lineHeight = 8.sp
@@ -3050,14 +3295,14 @@ private fun FrameOption(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .background(
-                            color = Color(0xFF4CAF50),  // 绿色表示自定义
-                            shape = RoundedCornerShape(bottomEnd = 4.dp)
+                            color = if (isM3) colorScheme.secondaryContainer else Color(0xFF4CAF50),
+                            shape = RoundedCornerShape(bottomEnd = 6.dp)
                         )
                         .padding(horizontal = 4.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.custom_tag),
-                        color = Color.White,
+                        color = if (isM3) colorScheme.onSecondaryContainer else Color.White,
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Bold,
                         lineHeight = 8.sp
@@ -3070,8 +3315,12 @@ private fun FrameOption(
 
         Text(
             text = name,
-            color = if (isSelected) AccentColor else Color.White.copy(alpha = 0.7f),
-            fontSize = 11.sp,
+            color = if (isM3) {
+                if (isSelected) colorScheme.primary else colorScheme.onSurfaceVariant
+            } else {
+                if (isSelected) AccentColor else Color.White.copy(alpha = 0.7f)
+            },
+            style = if (isM3) MaterialTheme.typography.labelSmall else LocalTextStyle.current.copy(fontSize = 11.sp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
@@ -3352,12 +3601,20 @@ private fun AiColorMatchRow(
     onDeleteReference: (ColorMatchReferenceStore.Reference) -> Unit,
     onRemove: () -> Unit,
 ) {
-    val tileShape = RoundedCornerShape(8.dp)
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    val tileShape = RoundedCornerShape(if (isM3) 12.dp else 8.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = if (active) 0.12f else 0.06f))
+            .clip(RoundedCornerShape(if (isM3) 16.dp else 12.dp))
+            .background(
+                if (isM3) {
+                    if (active) colorScheme.primaryContainer.copy(alpha = 0.35f) else colorScheme.surfaceContainerHigh
+                } else {
+                    Color.White.copy(alpha = if (active) 0.12f else 0.06f)
+                }
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3368,7 +3625,11 @@ private fun AiColorMatchRow(
                 Text(
                     text = stringResource(if (active) R.string.ai_color_match_active else R.string.ai_color_match_action),
                     modifier = Modifier.weight(1f, fill = false),
-                    color = if (active) AccentColor else Color.White,
+                    color = if (isM3) {
+                        if (active) colorScheme.primary else colorScheme.onSurface
+                    } else {
+                        if (active) AccentColor else Color.White
+                    },
                     style = MaterialTheme.typography.titleSmall
                 )
                 VipBadge(Modifier.padding(start = 8.dp))
@@ -3380,13 +3641,16 @@ private fun AiColorMatchRow(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier.heightIn(min = 32.dp)
                 ) {
-                    Text(stringResource(R.string.ai_color_match_remove), color = Color.White)
+                    Text(
+                        stringResource(R.string.ai_color_match_remove),
+                        color = if (isM3) colorScheme.primary else Color.White
+                    )
                 }
             }
         }
         Text(
             text = stringResource(R.string.ai_color_match_hint),
-            color = Color.White.copy(alpha = 0.6f),
+            color = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.6f),
             style = MaterialTheme.typography.bodySmall
         )
         Spacer(modifier = Modifier.height(10.dp))
@@ -3396,14 +3660,26 @@ private fun AiColorMatchRow(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(tileShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.3f), tileShape)
+                        .then(
+                            if (isM3) {
+                                Modifier
+                                    .background(colorScheme.surfaceContainerHighest)
+                                    .border(1.dp, colorScheme.outlineVariant, tileShape)
+                            } else {
+                                Modifier.border(1.dp, Color.White.copy(alpha = 0.3f), tileShape)
+                            }
+                        )
                         .clickable(enabled = enabled, onClick = onAddReference),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = stringResource(R.string.ai_color_match_add),
-                        tint = Color.White.copy(alpha = if (enabled) 0.8f else 0.3f)
+                        tint = if (isM3) {
+                            colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.38f)
+                        } else {
+                            Color.White.copy(alpha = if (enabled) 0.8f else 0.3f)
+                        }
                     )
                 }
             }
@@ -3422,7 +3698,11 @@ private fun AiColorMatchRow(
                             .clip(tileShape)
                             .border(
                                 width = if (selected) 2.dp else 0.dp,
-                                color = if (selected) AccentColor else Color.Transparent,
+                                color = if (selected) {
+                                    if (isM3) colorScheme.primary else AccentColor
+                                } else {
+                                    Color.Transparent
+                                },
                                 shape = tileShape
                             )
                             .clickable(enabled = enabled) { onReuseReference(reference) }
@@ -3433,14 +3713,17 @@ private fun AiColorMatchRow(
                             .padding(3.dp)
                             .size(18.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.6f))
+                            .background(
+                                if (isM3) colorScheme.surfaceContainerHighest.copy(alpha = 0.88f)
+                                else Color.Black.copy(alpha = 0.6f)
+                            )
                             .clickable(enabled = enabled) { onDeleteReference(reference) },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = stringResource(R.string.delete),
-                            tint = Color.White,
+                            tint = if (isM3) colorScheme.onSurface else Color.White,
                             modifier = Modifier.size(12.dp)
                         )
                     }

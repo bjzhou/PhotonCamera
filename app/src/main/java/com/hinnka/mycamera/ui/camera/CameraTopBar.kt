@@ -399,7 +399,7 @@ private fun VideoActionIcon(
 }
 
 @Composable
-private fun videoStabilizationModeLabel(mode: VideoStabilizationMode): String {
+internal fun videoStabilizationModeLabel(mode: VideoStabilizationMode): String {
     return when (mode) {
         VideoStabilizationMode.OFF ->
             stringResource(R.string.settings_video_stabilization_mode_off)
@@ -495,7 +495,7 @@ private fun RecordingHud(
     }
 }
 
-private fun formatRecordingDuration(elapsedMs: Long): String {
+internal fun formatRecordingDuration(elapsedMs: Long): String {
     val totalSeconds = (elapsedMs / 1000L).coerceAtLeast(0L)
     val minutes = totalSeconds / 60L
     val seconds = totalSeconds % 60L

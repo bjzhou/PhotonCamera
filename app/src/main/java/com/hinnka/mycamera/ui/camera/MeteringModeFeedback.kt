@@ -26,6 +26,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hinnka.mycamera.camera.MeteringMode
+import com.hinnka.mycamera.data.CameraUiStyle
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -73,16 +75,21 @@ internal fun MeteringModeFeedback(
         label = "meteringModeFeedback"
     ) { mode ->
         if (mode != null) {
+            val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+            val colorScheme = MaterialTheme.colorScheme
             Text(
                 text = stringResource(mode.labelRes),
-                color = Color.White,
+                color = if (isM3) colorScheme.inverseOnSurface else Color.White,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .autoRotate()
-                    .background(Color.Black.copy(alpha = 0.76f), CircleShape)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .background(
+                        if (isM3) colorScheme.inverseSurface else Color.Black.copy(alpha = 0.76f),
+                        CircleShape
+                    )
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
             )
         }
     }

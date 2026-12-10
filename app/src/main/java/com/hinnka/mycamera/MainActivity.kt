@@ -93,6 +93,9 @@ import com.hinnka.mycamera.ui.settings.PhantomPipCropScreen
 import com.hinnka.mycamera.ui.settings.SettingsScreen
 import com.hinnka.mycamera.ui.settings.PresetEditorScreen
 import com.hinnka.mycamera.ui.settings.PresetManagementScreen
+import com.hinnka.mycamera.ui.settings.UiStyleOnboardingScreen
+import com.hinnka.mycamera.data.CameraUiStyle
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
 import com.hinnka.mycamera.ui.theme.PhotonCameraTheme
 import com.hinnka.mycamera.update.AppUpdateManager
 import com.hinnka.mycamera.utils.BuglyHelper
@@ -188,6 +191,13 @@ private val EXTERNAL_GALLERY_REVIEW_ACTIONS = setOf(
     PHOTOS_SECURE_REVIEW_ACTION,
     PHOTOS_MARS_REVIEW_ACTION,
     PHOTOS_MARS_REVIEW_SECURE_ACTION
+)
+
+private data class UiStyleOnboardingState(
+    val completed: Boolean,
+    val uiStyle: CameraUiStyle,
+    val useDynamicColor: Boolean,
+    val accentColor: Int,
 )
 
 class MainActivity : AppCompatActivity() {
@@ -319,9 +329,14 @@ class MainActivity : AppCompatActivity() {
             )
 
             PhotonCameraTheme {
+                val rootSurfaceColor = if (LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3) {
+                    MaterialTheme.colorScheme.surface
+                } else {
+                    Color.Black
+                }
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color.Black
+                    color = rootSurfaceColor
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         val cameraInitialized by cameraViewModel.isInitialized.collectAsState()
@@ -333,20 +348,57 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
 
+                        val onboardingState by remember(userPreferencesRepository) {
+                            userPreferencesRepository.flow {
+                                UiStyleOnboardingState(
+                                    completed = it.uiStyleOnboardingCompleted,
+                                    uiStyle = it.uiStyle,
+                                    useDynamicColor = it.useDynamicColor,
+                                    accentColor = it.accentColor,
+                                )
+                            }
+                        }.collectAsState(initial = null)
+                        val shouldShowUiStyleOnboarding = onboardingState?.completed == false &&
+                            pendingRoute == null &&
+                            !externalGalleryReviewReturnToCaller
+
                         if (hasPermissions) {
-                            NavigationHost(
-                                cameraViewModel = cameraViewModel,
-                                galleryViewModel = galleryViewModel,
-                                pendingRoute = pendingRoute,
-                                onRouteHandled = { pendingRoute = null },
-                                pendingLutImportUris = pendingLutImportUris,
-                                onLutImportHandled = { pendingLutImportUris = emptyList() },
-                                externalGalleryReviewReturnToCaller = externalGalleryReviewReturnToCaller,
-                                onExternalGalleryReviewBack = {
-                                    externalGalleryReviewReturnToCaller = false
-                                    finish()
-                                }
-                            )
+                            val activeOnboarding = onboardingState
+                            if (shouldShowUiStyleOnboarding && activeOnboarding != null) {
+                                UiStyleOnboardingScreen(
+                                    currentStyle = activeOnboarding.uiStyle,
+                                    useDynamicColor = activeOnboarding.useDynamicColor,
+                                    accentColor = activeOnboarding.accentColor,
+                                    onStyleSelected = { style ->
+                                        userPreferencesRepository.updateAsync { this.uiStyle = style }
+                                    },
+                                    onDynamicColorChange = { enabled ->
+                                        userPreferencesRepository.updateAsync { this.useDynamicColor = enabled }
+                                    },
+                                    onAccentColorSelected = { color ->
+                                        userPreferencesRepository.updateAsync { this.accentColor = color }
+                                    },
+                                    onContinue = {
+                                        userPreferencesRepository.updateAsync {
+                                            this.uiStyleOnboardingCompleted = true
+                                        }
+                                    }
+                                )
+                            } else if (onboardingState != null || pendingRoute != null || externalGalleryReviewReturnToCaller) {
+                                NavigationHost(
+                                    cameraViewModel = cameraViewModel,
+                                    galleryViewModel = galleryViewModel,
+                                    pendingRoute = pendingRoute,
+                                    onRouteHandled = { pendingRoute = null },
+                                    pendingLutImportUris = pendingLutImportUris,
+                                    onLutImportHandled = { pendingLutImportUris = emptyList() },
+                                    externalGalleryReviewReturnToCaller = externalGalleryReviewReturnToCaller,
+                                    onExternalGalleryReviewBack = {
+                                        externalGalleryReviewReturnToCaller = false
+                                        finish()
+                                    }
+                                )
+                            }
                         } else {
                             PermissionScreen(
                                 onRequestPermission = {

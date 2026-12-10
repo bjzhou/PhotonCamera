@@ -35,8 +35,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hinnka.mycamera.R
 import com.hinnka.mycamera.camera.AspectRatio
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.gallery.PostEditGeometry
 import com.hinnka.mycamera.ui.theme.AccentColor
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
+import com.hinnka.mycamera.ui.theme.tabularNumerals
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.Icons
@@ -124,6 +127,8 @@ fun CropEditPanel(
     imageHeight: Int,
     modifier: Modifier = Modifier
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val options = remember(availableRatios) {
         getCropAspectOptions(availableRatios)
     }
@@ -148,10 +153,17 @@ fun CropEditPanel(
                 onClick = onRotate,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 8.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = Color.White.copy(alpha = 0.05f),
-                    contentColor = Color.White.copy(alpha = 0.6f)
-                )
+                colors = if (isM3) {
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = colorScheme.surfaceContainerHigh,
+                        contentColor = colorScheme.onSurface
+                    )
+                } else {
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = Color.White.copy(alpha = 0.05f),
+                        contentColor = Color.White.copy(alpha = 0.6f)
+                    )
+                }
             ) {
                 Icon(
                     imageVector = AppIcons.ScreenRotation,
@@ -165,14 +177,29 @@ fun CropEditPanel(
                 onClick = onMirrorHorizontal,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 8.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = if (isHorizontallyMirrored) {
-                        AccentColor.copy(alpha = 0.18f)
-                    } else {
-                        Color.White.copy(alpha = 0.05f)
-                    },
-                    contentColor = if (isHorizontallyMirrored) AccentColor else Color.White.copy(0.6f)
-                )
+                colors = if (isM3) {
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (isHorizontallyMirrored) {
+                            colorScheme.primaryContainer
+                        } else {
+                            colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = if (isHorizontallyMirrored) {
+                            colorScheme.onPrimaryContainer
+                        } else {
+                            colorScheme.onSurface
+                        }
+                    )
+                } else {
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (isHorizontallyMirrored) {
+                            AccentColor.copy(alpha = 0.18f)
+                        } else {
+                            Color.White.copy(alpha = 0.05f)
+                        },
+                        contentColor = if (isHorizontallyMirrored) AccentColor else Color.White.copy(0.6f)
+                    )
+                }
             ) {
                 Icon(
                     imageVector = AppIcons.SwapHoriz,
@@ -194,10 +221,16 @@ fun CropEditPanel(
         ) {
             Text(
                 text = stringResource(R.string.crop).uppercase(),
-                color = Color.White.copy(alpha = 0.4f),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp
+                color = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.4f),
+                style = if (isM3) {
+                    MaterialTheme.typography.labelMedium
+                } else {
+                    LocalTextStyle.current.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                }
             )
             
             Text(
@@ -206,9 +239,12 @@ fun CropEditPanel(
                     is CropAspectOption.Original -> stringResource(R.string.crop_original)
                     else -> selectedOption.displayName
                 },
-                color = AccentColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+                color = if (isM3) colorScheme.primary else AccentColor,
+                style = if (isM3) {
+                    MaterialTheme.typography.labelLarge.tabularNumerals()
+                } else {
+                    LocalTextStyle.current.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             )
         }
 
@@ -237,6 +273,8 @@ private fun StraightenControl(
     onDegreesChanged: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val currentOnDegreesChanged by rememberUpdatedState(onDegreesChanged)
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -249,16 +287,25 @@ private fun StraightenControl(
         ) {
             Text(
                 text = stringResource(R.string.crop_straighten).uppercase(),
-                color = Color.White.copy(alpha = 0.4f),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp
+                color = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.4f),
+                style = if (isM3) {
+                    MaterialTheme.typography.labelMedium
+                } else {
+                    LocalTextStyle.current.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                }
             )
             Text(
                 text = stringResource(R.string.crop_straighten_degrees, degrees),
-                color = AccentColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
+                color = if (isM3) colorScheme.primary else AccentColor,
+                style = if (isM3) {
+                    MaterialTheme.typography.labelLarge.tabularNumerals()
+                } else {
+                    LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                },
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { currentOnDegreesChanged(0f) }
@@ -280,20 +327,26 @@ private fun StraightenControl(
                 .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            val rangeColor = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.35f)
+            val rangeStyle = if (isM3) {
+                MaterialTheme.typography.labelSmall.tabularNumerals()
+            } else {
+                LocalTextStyle.current.copy(fontSize = 9.sp)
+            }
             Text(
                 stringResource(R.string.crop_straighten_range_min),
-                color = Color.White.copy(alpha = 0.35f),
-                fontSize = 9.sp
+                color = rangeColor,
+                style = rangeStyle
             )
             Text(
                 stringResource(R.string.crop_straighten_range_zero),
-                color = Color.White.copy(alpha = 0.35f),
-                fontSize = 9.sp
+                color = rangeColor,
+                style = rangeStyle
             )
             Text(
                 stringResource(R.string.crop_straighten_range_max),
-                color = Color.White.copy(alpha = 0.35f),
-                fontSize = 9.sp
+                color = rangeColor,
+                style = rangeStyle
             )
         }
     }
@@ -306,7 +359,11 @@ private fun StraightenRuler(
     onDoubleTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accentColor = AccentColor
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    val accentColor = if (isM3) colorScheme.primary else AccentColor
+    val majorTickColor = if (isM3) colorScheme.onSurfaceVariant.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.5f)
+    val minorTickColor = if (isM3) colorScheme.onSurfaceVariant.copy(alpha = 0.32f) else Color.White.copy(alpha = 0.22f)
     val currentOnDegreesChanged by rememberUpdatedState(onDegreesChanged)
     val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
     val trackInsetPx = with(LocalDensity.current) { 10.dp.toPx() }
@@ -342,7 +399,7 @@ private fun StraightenRuler(
             val isMajor = tick % 5 == 0
             val tickHeight = if (isMajor) 12.dp.toPx() else 6.dp.toPx()
             drawLine(
-                color = Color.White.copy(alpha = if (isMajor) 0.5f else 0.22f),
+                color = if (isMajor) majorTickColor else minorTickColor,
                 start = Offset(x, centerY - tickHeight / 2f),
                 end = Offset(x, centerY + tickHeight / 2f),
                 strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
@@ -411,11 +468,14 @@ private fun CropAspectOptionItem(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val displayText = when (option) {
         is CropAspectOption.Free -> stringResource(R.string.crop_free)
         is CropAspectOption.Original -> stringResource(R.string.crop_original)
         else -> option.displayName
     }
+    val previewShape = RoundedCornerShape(if (isM3) 12.dp else 10.dp)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -431,23 +491,38 @@ private fun CropAspectOptionItem(
             modifier = Modifier
                 .size(48.dp)
                 .background(
-                    if (isSelected) AccentColor.copy(alpha = 0.15f)
-                    else Color.White.copy(alpha = 0.05f),
-                    RoundedCornerShape(10.dp)
+                    if (isM3) {
+                        if (isSelected) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh
+                    } else {
+                        if (isSelected) AccentColor.copy(alpha = 0.15f)
+                        else Color.White.copy(alpha = 0.05f)
+                    },
+                    previewShape
                 )
-                .border(
-                    1.dp,
-                    if (isSelected) AccentColor else Color.White.copy(alpha = 0.1f),
-                    RoundedCornerShape(10.dp)
+                .then(
+                    if (isM3) {
+                        if (isSelected) Modifier.border(1.5.dp, colorScheme.primary, previewShape) else Modifier
+                    } else {
+                        Modifier.border(
+                            1.dp,
+                            if (isSelected) AccentColor else Color.White.copy(alpha = 0.1f),
+                            previewShape
+                        )
+                    }
                 ),
             contentAlignment = Alignment.Center
         ) {
+            val iconTint = if (isM3) {
+                if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant
+            } else {
+                if (isSelected) AccentColor else Color.White.copy(alpha = 0.5f)
+            }
             when (option) {
                 is CropAspectOption.Free -> {
                     Icon(
                         imageVector = AppIcons.FilterNone,
                         contentDescription = null,
-                        tint = if (isSelected) AccentColor else Color.White.copy(alpha = 0.5f),
+                        tint = iconTint,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -455,7 +530,7 @@ private fun CropAspectOptionItem(
                     Icon(
                         imageVector = AppIcons.Article,
                         contentDescription = null,
-                        tint = if (isSelected) AccentColor else Color.White.copy(alpha = 0.5f),
+                        tint = iconTint,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -478,7 +553,11 @@ private fun CropAspectOptionItem(
                         modifier = Modifier
                             .size(displayW, displayH)
                             .background(
-                                if (isSelected) AccentColor else Color.White.copy(alpha = 0.4f),
+                                if (isM3) {
+                                    if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                } else {
+                                    if (isSelected) AccentColor else Color.White.copy(alpha = 0.4f)
+                                },
                                 RoundedCornerShape(2.dp)
                             )
                     )
@@ -488,9 +567,20 @@ private fun CropAspectOptionItem(
 
         Text(
             text = displayText,
-            color = if (isSelected) AccentColor else Color.White.copy(alpha = 0.6f),
-            fontSize = 11.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            color = if (isM3) {
+                if (isSelected) colorScheme.primary else colorScheme.onSurfaceVariant
+            } else {
+                if (isSelected) AccentColor else Color.White.copy(alpha = 0.6f)
+            },
+            style = if (isM3) {
+                MaterialTheme.typography.labelSmall.tabularNumerals()
+            } else {
+                LocalTextStyle.current.copy(
+                    fontSize = 11.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                )
+            },
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             textAlign = TextAlign.Center
         )

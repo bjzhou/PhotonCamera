@@ -29,8 +29,11 @@ import androidx.compose.ui.draw.clip
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.hinnka.mycamera.R
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.ui.theme.AccentColor
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
+import com.hinnka.mycamera.ui.theme.tabularNumerals
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +70,8 @@ fun BurstDetailScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
 
     val photos by viewModel.photos.collectAsState()
     val photoData = photos.find { photo -> photo.id == photoId } ?: return
@@ -82,15 +87,25 @@ fun BurstDetailScreen(
     }
 
     if (isLoading) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = AccentColor)
+        Box(
+            modifier = Modifier.fillMaxSize().background(if (isM3) colorScheme.surface else Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = if (isM3) colorScheme.primary else AccentColor)
         }
         return
     }
 
     if (burstFiles.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.no_photos), color = Color.White)
+        Box(
+            modifier = Modifier.fillMaxSize().background(if (isM3) colorScheme.surface else Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                stringResource(R.string.no_photos),
+                color = if (isM3) colorScheme.onSurfaceVariant else Color.White,
+                style = if (isM3) MaterialTheme.typography.bodyLarge else LocalTextStyle.current
+            )
         }
         LaunchedEffect(Unit) {
             onBack()
@@ -121,7 +136,8 @@ fun BurstDetailScreen(
                 title = {
                     Text(
                         text = "${pagerState.currentPage + 1} / ${burstFiles.size}",
-                        color = Color.White
+                        color = if (isM3) colorScheme.onSurface else Color.White,
+                        style = if (isM3) MaterialTheme.typography.titleMedium.tabularNumerals() else LocalTextStyle.current
                     )
                 },
                 navigationIcon = {
@@ -129,130 +145,228 @@ fun BurstDetailScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.back),
-                            tint = Color.White
+                            tint = if (isM3) colorScheme.onSurface else Color.White
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black.copy(alpha = 0.8f)
+                    containerColor = if (isM3) colorScheme.surface.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.8f),
+                    navigationIconContentColor = if (isM3) colorScheme.onSurface else Color.White,
+                    titleContentColor = if (isM3) colorScheme.onSurface else Color.White
                 )
             )
         },
         bottomBar = {
-            Surface(
-                color = Color.Black.copy(alpha = 0.8f),
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-            ) {
-                Row(
+            if (isM3) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    // 编辑
-                    /*IconButton(
-                        onClick = {
-                            viewModel.enterEditMode()
-                            onEdit()
-                        },
-                        modifier = Modifier
-                            .size(56.dp)
-                            .background(Color.White.copy(alpha = 0.1f), CircleShape)
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = colorScheme.surfaceContainerHigh,
+                        contentColor = colorScheme.onSurface,
+                        modifier = Modifier.widthIn(max = 360.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = stringResource(R.string.edit),
-                            tint = Color.White
-                        )
-                    }*/
-
-                    // 设为主图
-                    IconButton(
-                        onClick = {
-                            currentFile?.let { file ->
-                                isSaving = true
-                                viewModel.setMainBurstPhoto(photoData, file) { success ->
-                                    isSaving = false
-                                    if (success) {
-                                        Toast.makeText(context, "设置成功", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(context, "设置失败", Toast.LENGTH_SHORT).show()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // 设为主图
+                            FilledTonalIconButton(
+                                onClick = {
+                                    currentFile?.let { file ->
+                                        isSaving = true
+                                        viewModel.setMainBurstPhoto(photoData, file) { success ->
+                                            isSaving = false
+                                            if (success) {
+                                                Toast.makeText(context, "设置成功", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "设置失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                     }
+                                },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = if (isMainPhoto) colorScheme.primaryContainer else colorScheme.surfaceContainerHighest,
+                                    contentColor = if (isMainPhoto) colorScheme.onPrimaryContainer else colorScheme.onSurface
+                                ),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                if (isSaving) {
+                                    CircularProgressIndicator(
+                                        color = colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isMainPhoto) Icons.Default.Star else AppIcons.StarBorder,
+                                        contentDescription = "设为主图"
+                                    )
                                 }
                             }
-                        },
-                        modifier = Modifier
-                            .size(56.dp)
-                            .background(Color.White.copy(alpha = 0.1f), CircleShape)
-                    ) {
-                        if (isSaving) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (isMainPhoto) Icons.Default.Star else AppIcons.StarBorder,
-                                contentDescription = "设为主图",
-                                tint = if (isMainPhoto) AccentColor else Color.White
-                            )
+
+                            // 导出
+                            FilledTonalIconButton(
+                                onClick = { currentFile?.let { showExportDialog = true } },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = colorScheme.surfaceContainerHighest,
+                                    contentColor = colorScheme.primary
+                                ),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Output,
+                                    contentDescription = stringResource(R.string.export)
+                                )
+                            }
+
+                            // 导出全部
+                            FilledTonalIconButton(
+                                onClick = { if (burstFiles.isNotEmpty()) showExportAllDialog = true },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = colorScheme.surfaceContainerHighest,
+                                    contentColor = colorScheme.primary
+                                ),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                if (isSavingAll) {
+                                    CircularProgressIndicator(
+                                        color = colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        painterResource(R.drawable.ic_output_all),
+                                        contentDescription = stringResource(R.string.export_all)
+                                    )
+                                }
+                            }
+
+                            // 删除
+                            FilledTonalIconButton(
+                                onClick = { showDeleteDialog = true },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = colorScheme.errorContainer,
+                                    contentColor = colorScheme.onErrorContainer
+                                ),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = stringResource(R.string.delete)
+                                )
+                            }
                         }
                     }
-
-                    // 导出
-                    IconButton(
-                        onClick = { currentFile?.let { showExportDialog = true } },
+                }
+            } else {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.8f),
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+                ) {
+                    Row(
                         modifier = Modifier
-                            .size(56.dp)
-                            .background(Color.White.copy(alpha = 0.1f), CircleShape)
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        Icon(
-                            imageVector = AppIcons.Output,
-                            contentDescription = stringResource(R.string.export),
-                            tint = AccentColor
-                        )
-                    }
+                        // 设为主图
+                        IconButton(
+                            onClick = {
+                                currentFile?.let { file ->
+                                    isSaving = true
+                                    viewModel.setMainBurstPhoto(photoData, file) { success ->
+                                        isSaving = false
+                                        if (success) {
+                                            Toast.makeText(context, "设置成功", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "设置失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .size(56.dp)
+                                .background(Color.White.copy(alpha = 0.1f), CircleShape)
+                        ) {
+                            if (isSaving) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isMainPhoto) Icons.Default.Star else AppIcons.StarBorder,
+                                    contentDescription = "设为主图",
+                                    tint = if (isMainPhoto) AccentColor else Color.White
+                                )
+                            }
+                        }
 
-                    // 导出全部
-                    IconButton(
-                        onClick = { if (burstFiles.isNotEmpty()) showExportAllDialog = true },
-                        modifier = Modifier
-                            .size(56.dp)
-                            .background(Color.White.copy(alpha = 0.1f), CircleShape)
-                    ) {
-                        if (isSavingAll) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
+                        // 导出
+                        IconButton(
+                            onClick = { currentFile?.let { showExportDialog = true } },
+                            modifier = Modifier
+                                .size(56.dp)
+                                .background(Color.White.copy(alpha = 0.1f), CircleShape)
+                        ) {
                             Icon(
-                                painterResource(R.drawable.ic_output_all),
-                                contentDescription = stringResource(R.string.export_all),
+                                imageVector = AppIcons.Output,
+                                contentDescription = stringResource(R.string.export),
                                 tint = AccentColor
                             )
                         }
-                    }
 
-                    // 删除
-                    IconButton(
-                        onClick = { showDeleteDialog = true },
-                        modifier = Modifier
-                            .size(56.dp)
-                            .background(Color.Red.copy(alpha = 0.2f), CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = stringResource(R.string.delete),
-                            tint = Color.Red
-                        )
+                        // 导出全部
+                        IconButton(
+                            onClick = { if (burstFiles.isNotEmpty()) showExportAllDialog = true },
+                            modifier = Modifier
+                                .size(56.dp)
+                                .background(Color.White.copy(alpha = 0.1f), CircleShape)
+                        ) {
+                            if (isSavingAll) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    painterResource(R.drawable.ic_output_all),
+                                    contentDescription = stringResource(R.string.export_all),
+                                    tint = AccentColor
+                                )
+                            }
+                        }
+
+                        // 删除
+                        IconButton(
+                            onClick = { showDeleteDialog = true },
+                            modifier = Modifier
+                                .size(56.dp)
+                                .background(Color.Red.copy(alpha = 0.2f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.delete),
+                                tint = Color.Red
+                            )
+                        }
                     }
                 }
             }
         },
-        containerColor = Color.Black,
+        containerColor = if (isM3) colorScheme.surface else Color.Black,
         modifier = modifier
     ) { paddingValues ->
         Column(
@@ -374,14 +488,19 @@ fun BurstDetailScreen(
                             val isThisMainPhoto = remember(file, refreshKey) {
                                 file.exists() && mainPhotoFile.exists() && file.length() == mainPhotoFile.length()
                             }
+                            val thumbShape = RoundedCornerShape(if (isM3) 12.dp else 8.dp)
                             Box(
                                 modifier = Modifier
                                     .size(60.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(thumbShape)
                                     .border(
                                         width = if (isSelected) 2.dp else 0.dp,
-                                        color = if (isSelected) AccentColor else Color.Transparent,
-                                        shape = RoundedCornerShape(8.dp)
+                                        color = if (isSelected) {
+                                            if (isM3) colorScheme.primary else AccentColor
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        shape = thumbShape
                                     )
                                     .clickable {
                                         coroutineScope.launch {
@@ -396,14 +515,34 @@ fun BurstDetailScreen(
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 if (isThisMainPhoto) {
-                                    Icon(
-                                        imageVector = Icons.Default.Star,
-                                        contentDescription = "",
-                                        tint = AccentColor,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    )
+                                    if (isM3) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = colorScheme.primaryContainer,
+                                            contentColor = colorScheme.onPrimaryContainer,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(20.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Star,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Star,
+                                            contentDescription = "",
+                                            tint = AccentColor,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -437,7 +576,7 @@ fun BurstDetailScreen(
                         }
                     }
                 ) {
-                    Text(stringResource(R.string.delete), color = Color.Red)
+                    Text(stringResource(R.string.delete), color = if (isM3) colorScheme.error else Color.Red)
                 }
             },
             dismissButton = {
@@ -445,9 +584,9 @@ fun BurstDetailScreen(
                     Text(stringResource(R.string.cancel))
                 }
             },
-            containerColor = Color(0xFF2D2D2D),
-            titleContentColor = Color.White,
-            textContentColor = Color.White
+            containerColor = if (isM3) colorScheme.surfaceContainerHigh else Color(0xFF2D2D2D),
+            titleContentColor = if (isM3) colorScheme.onSurface else Color.White,
+            textContentColor = if (isM3) colorScheme.onSurfaceVariant else Color.White
         )
     }
 
@@ -480,7 +619,7 @@ fun BurstDetailScreen(
                         }
                     }
                 ) {
-                    Text(stringResource(R.string.export), color = AccentColor)
+                    Text(stringResource(R.string.export), color = if (isM3) colorScheme.primary else AccentColor)
                 }
             },
             dismissButton = {
@@ -488,9 +627,9 @@ fun BurstDetailScreen(
                     Text(stringResource(R.string.cancel))
                 }
             },
-            containerColor = Color(0xFF2D2D2D),
-            titleContentColor = Color.White,
-            textContentColor = Color.White
+            containerColor = if (isM3) colorScheme.surfaceContainerHigh else Color(0xFF2D2D2D),
+            titleContentColor = if (isM3) colorScheme.onSurface else Color.White,
+            textContentColor = if (isM3) colorScheme.onSurfaceVariant else Color.White
         )
     }
 
@@ -532,7 +671,7 @@ fun BurstDetailScreen(
                         }
                     }
                 ) {
-                    Text(stringResource(R.string.export_all), color = AccentColor)
+                    Text(stringResource(R.string.export_all), color = if (isM3) colorScheme.primary else AccentColor)
                 }
             },
             dismissButton = {
@@ -540,9 +679,9 @@ fun BurstDetailScreen(
                     Text(stringResource(R.string.cancel))
                 }
             },
-            containerColor = Color(0xFF2D2D2D),
-            titleContentColor = Color.White,
-            textContentColor = Color.White
+            containerColor = if (isM3) colorScheme.surfaceContainerHigh else Color(0xFF2D2D2D),
+            titleContentColor = if (isM3) colorScheme.onSurface else Color.White,
+            textContentColor = if (isM3) colorScheme.onSurfaceVariant else Color.White
         )
     }
 }

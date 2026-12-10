@@ -1175,4 +1175,24 @@
     <string name="settings_photo_capture_option_manual">ด้วยตนเอง</string>
     <string name="settings_photo_capture_option_custom">กำหนดเอง</string>
     <string name="settings_photo_capture_option_motion_tracking">ติดตามการเคลื่อนไหว</string>
+    <!-- Material 3 UI Style -->
+    <string name="settings_ui_style">รูปแบบอินเทอร์เฟซ</string>
+    <string name="settings_ui_style_description">เลือกระหว่างเลย์เอาต์กล้องแบบคลาสสิกและระบบการออกแบบ Material 3</string>
+    <string name="settings_ui_style_classic">คลาสสิก</string>
+    <string name="settings_ui_style_classic_desc">ช่องมองภาพสัมผัสสมจริงและแผงกระจกฝ้า</string>
+    <string name="settings_ui_style_material3">Material 3</string>
+    <string name="settings_ui_style_material3_desc">พื้นผิวไล่โทนสี สีแบบไดนามิก และการควบคุมที่สื่ออารมณ์</string>
+    <string name="settings_m3_dynamic_color">สีแบบไดนามิก (Material You)</string>
+    <string name="settings_m3_dynamic_color_description">สร้างโทนสี Material 3 จากวอลเปเปอร์ระบบ ปิดเพื่ออิงจากสีไฮไลต์</string>
+    <string name="m3_quick_settings_title">การตั้งค่าด่วน</string>
+    <string name="m3_quick_settings_section_composition">องค์ประกอบและรูปแบบ</string>
+    <string name="m3_quick_settings_section_video">การเข้ารหัสวิดีโอ</string>
+    <string name="m3_quick_settings_section_capture">การถ่ายภาพและตัวช่วย</string>
+    <string name="m3_quick_settings_section_tools">เครื่องมือและคลัง</string>
+    <string name="m3_camera_macro">มาโคร</string>
+    <string name="m3_camera_pause_recording">หยุดการบันทึกชั่วคราว</string>
+    <string name="m3_camera_resume_recording">บันทึกต่อ</string>
+    <string name="onboarding_ui_style_title">เลือกรูปแบบอินเทอร์เฟซ</string>
+    <string name="onboarding_ui_style_subtitle">เลือกสไตล์กล้องและสีเน้นที่คุณชื่นชอบ คุณสามารถเปลี่ยนได้ตลอดเวลาในการตั้งค่า</string>
+    <string name="onboarding_ui_style_continue">เริ่มต้นใช้งาน</string>
 </resources>

@@ -31,6 +31,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -53,12 +55,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hinnka.mycamera.R
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.data.UserPreferences
 import com.hinnka.mycamera.gallery.MediaData
 import com.hinnka.mycamera.ui.components.AppModalBottomSheet
 import com.hinnka.mycamera.ui.prefs.rememberPreference
 import com.hinnka.mycamera.ui.theme.AccentColor
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
 import com.hinnka.mycamera.ui.theme.OnAccentColor
+import com.hinnka.mycamera.ui.theme.tabularNumerals
 import com.hinnka.mycamera.viewmodel.GalleryViewModel
 import java.util.Locale
 
@@ -104,6 +109,8 @@ fun AestheticScoreSheet(
     viewModel: GalleryViewModel,
     onDismissRequest: () -> Unit
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var requestToken by remember(photo.id) { mutableIntStateOf(0) }
     var uiState by remember(photo.id) { mutableStateOf<AestheticUiState>(AestheticUiState.Scoring) }
@@ -113,76 +120,147 @@ fun AestheticScoreSheet(
     }
 
     AppModalBottomSheet(
-        containerColor = SheetBackground,
+        containerColor = if (isM3) null else SheetBackground,
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = SheetOnSurface.copy(alpha = 0.28f)) }
+        dragHandle = {
+            if (isM3) {
+                BottomSheetDefaults.DragHandle()
+            } else {
+                BottomSheetDefaults.DragHandle(color = SheetOnSurface.copy(alpha = 0.28f))
+            }
+        }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 36.dp, start = 20.dp, end = 20.dp)
-        ) {
-            Row(
+        if (isM3) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 20.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 20.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.gallery_aesthetic_score),
-                        color = SheetOnSurface,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(R.string.aesthetic_sheet_subtitle),
-                        color = SheetOnSurface.copy(alpha = 0.5f),
-                        fontSize = 12.sp
-                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.gallery_aesthetic_score),
+                            color = colorScheme.onSurface,
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.aesthetic_sheet_subtitle),
+                            color = colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    IconButton(onClick = onDismissRequest) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.close),
+                            tint = colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                IconButton(onClick = onDismissRequest) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.cancel),
-                        tint = SheetOnSurface.copy(alpha = 0.62f)
-                    )
-                }
-            }
 
-            when (val state = uiState) {
-                AestheticUiState.Scoring -> ScoringCard()
-                AestheticUiState.Failed -> FailedCard(onRetry = { requestToken += 1 })
-                is AestheticUiState.Scored -> {
-                    ScoreCard(score = state.score)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 20.dp)
+                ) {
+                    when (val state = uiState) {
+                        AestheticUiState.Scoring -> ScoringCard()
+                        AestheticUiState.Failed -> FailedCard(onRetry = { requestToken += 1 })
+                        is AestheticUiState.Scored -> {
+                            ScoreCard(score = state.score)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            AlbumRankCard(photo = photo, score = state.score, viewModel = viewModel)
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(12.dp))
-                    AlbumRankCard(photo = photo, score = state.score, viewModel = viewModel)
+                    ShowInGalleryRow()
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = stringResource(R.string.aesthetic_note),
+                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
             }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 36.dp, start = 20.dp, end = 20.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.gallery_aesthetic_score),
+                            color = SheetOnSurface,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.aesthetic_sheet_subtitle),
+                            color = SheetOnSurface.copy(alpha = 0.5f),
+                            fontSize = 12.sp
+                        )
+                    }
+                    IconButton(onClick = onDismissRequest) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.cancel),
+                            tint = SheetOnSurface.copy(alpha = 0.62f)
+                        )
+                    }
+                }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            ShowInGalleryRow()
-            Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = stringResource(R.string.aesthetic_note),
-                color = SheetOnSurface.copy(alpha = 0.38f),
-                fontSize = 11.sp,
-                lineHeight = 16.sp,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
+                when (val state = uiState) {
+                    AestheticUiState.Scoring -> ScoringCard()
+                    AestheticUiState.Failed -> FailedCard(onRetry = { requestToken += 1 })
+                    is AestheticUiState.Scored -> {
+                        ScoreCard(score = state.score)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        AlbumRankCard(photo = photo, score = state.score, viewModel = viewModel)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                ShowInGalleryRow()
+                Spacer(modifier = Modifier.height(18.dp))
+                Text(
+                    text = stringResource(R.string.aesthetic_note),
+                    color = SheetOnSurface.copy(alpha = 0.38f),
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun SheetCard(content: @Composable () -> Unit) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     Surface(
-        color = SheetSurface,
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, SheetOnSurface.copy(alpha = 0.08f)),
+        color = if (isM3) colorScheme.surfaceContainerHigh else SheetSurface,
+        shape = RoundedCornerShape(if (isM3) 20.dp else 24.dp),
+        border = if (isM3) null else BorderStroke(1.dp, SheetOnSurface.copy(alpha = 0.08f)),
         modifier = Modifier.fillMaxWidth(),
         content = content
     )
@@ -190,21 +268,23 @@ private fun SheetCard(content: @Composable () -> Unit) {
 
 @Composable
 private fun ScoringCard() {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     SheetCard {
         Column(
             modifier = Modifier.padding(vertical = 40.dp, horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             CircularProgressIndicator(
-                color = AccentColor,
+                color = if (isM3) colorScheme.primary else AccentColor,
                 modifier = Modifier.size(28.dp),
                 strokeWidth = 3.dp
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
                 text = stringResource(R.string.aesthetic_scoring),
-                color = SheetOnSurface.copy(alpha = 0.7f),
-                fontSize = 14.sp
+                color = if (isM3) colorScheme.onSurfaceVariant else SheetOnSurface.copy(alpha = 0.7f),
+                style = if (isM3) MaterialTheme.typography.bodyMedium else LocalTextStyle.current.copy(fontSize = 14.sp)
             )
         }
     }
@@ -212,6 +292,8 @@ private fun ScoringCard() {
 
 @Composable
 private fun FailedCard(onRetry: () -> Unit) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     SheetCard {
         Column(
             modifier = Modifier.padding(24.dp),
@@ -219,14 +301,14 @@ private fun FailedCard(onRetry: () -> Unit) {
         ) {
             Text(
                 text = stringResource(R.string.aesthetic_failed),
-                color = SheetOnSurface,
-                fontSize = 15.sp
+                color = if (isM3) colorScheme.onSurface else SheetOnSurface,
+                style = if (isM3) MaterialTheme.typography.bodyLarge else LocalTextStyle.current.copy(fontSize = 15.sp)
             )
             Spacer(modifier = Modifier.height(8.dp))
             TextButton(onClick = onRetry) {
                 Text(
                     text = stringResource(R.string.hf_model_retry),
-                    color = AccentColor,
+                    color = if (isM3) colorScheme.primary else AccentColor,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -236,6 +318,8 @@ private fun FailedCard(onRetry: () -> Unit) {
 
 @Composable
 private fun ScoreCard(score: Float) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val tier = AestheticTier.of(score)
     SheetCard {
         Column(modifier = Modifier.padding(22.dp)) {
@@ -247,27 +331,38 @@ private fun ScoreCard(score: Float) {
                     Text(
                         text = formatAestheticScore(score),
                         color = tier.color,
-                        fontSize = 56.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 58.sp
+                        style = if (isM3) {
+                            MaterialTheme.typography.displayLarge.tabularNumerals().copy(
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        } else {
+                            LocalTextStyle.current.copy(
+                                fontSize = 56.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 58.sp
+                            )
+                        }
                     )
                     Text(
                         text = stringResource(R.string.aesthetic_score_out_of),
-                        color = SheetOnSurface.copy(alpha = 0.42f),
-                        fontSize = 14.sp,
+                        color = if (isM3) colorScheme.onSurfaceVariant else SheetOnSurface.copy(alpha = 0.42f),
+                        style = if (isM3) MaterialTheme.typography.bodyMedium else LocalTextStyle.current.copy(fontSize = 14.sp),
                         modifier = Modifier.padding(bottom = 9.dp, start = 4.dp)
                     )
                 }
                 Surface(
-                    color = tier.color.copy(alpha = 0.12f),
+                    color = tier.color.copy(alpha = if (isM3) 0.16f else 0.12f),
                     shape = CircleShape,
-                    border = BorderStroke(1.dp, tier.color.copy(alpha = 0.28f))
+                    border = if (isM3) null else BorderStroke(1.dp, tier.color.copy(alpha = 0.28f))
                 ) {
                     Text(
                         text = stringResource(tier.labelRes),
                         color = tier.color,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = if (isM3) {
+                            MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        } else {
+                            LocalTextStyle.current.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        },
                         modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                     )
                 }
@@ -281,6 +376,8 @@ private fun ScoreCard(score: Float) {
 /** The 1..10 scale divided into the tier bands, with a marker at [score]. */
 @Composable
 private fun AestheticScale(score: Float) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val range = AESTHETIC_SCALE_MAX - AESTHETIC_SCALE_MIN
     val fraction = ((score - AESTHETIC_SCALE_MIN) / range).coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
@@ -318,22 +415,28 @@ private fun AestheticScale(score: Float) {
                 modifier = Modifier
                     .offset(x = (maxWidth - markerSize) * animatedFraction)
                     .size(markerSize)
-                    .background(SheetOnSurface, CircleShape)
+                    .background(if (isM3) colorScheme.surface else SheetOnSurface, CircleShape)
                     .border(3.dp, AestheticTier.of(score).color, CircleShape)
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
+            val scaleLabelColor = if (isM3) colorScheme.onSurfaceVariant else SheetOnSurface.copy(alpha = 0.38f)
+            val scaleLabelStyle = if (isM3) {
+                MaterialTheme.typography.labelSmall.tabularNumerals()
+            } else {
+                LocalTextStyle.current.copy(fontSize = 11.sp)
+            }
             Text(
                 text = formatAestheticScore(AESTHETIC_SCALE_MIN),
-                color = SheetOnSurface.copy(alpha = 0.38f),
-                fontSize = 11.sp,
+                color = scaleLabelColor,
+                style = scaleLabelStyle,
                 modifier = Modifier.weight(1f)
             )
             Text(
                 text = formatAestheticScore(AESTHETIC_SCALE_MAX),
-                color = SheetOnSurface.copy(alpha = 0.38f),
-                fontSize = 11.sp
+                color = scaleLabelColor,
+                style = scaleLabelStyle
             )
         }
     }
@@ -342,6 +445,8 @@ private fun AestheticScale(score: Float) {
 /** Where [score] stands among the other scored photos of the album being browsed. */
 @Composable
 private fun AlbumRankCard(photo: MediaData, score: Float, viewModel: GalleryViewModel) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val photos by viewModel.currentPhotos.collectAsState()
     val scores by viewModel.aestheticScores.collectAsState()
     val others = remember(photos, scores, photo.id) {
@@ -355,57 +460,72 @@ private fun AlbumRankCard(photo: MediaData, score: Float, viewModel: GalleryView
         stringResource(R.string.aesthetic_rank_pending)
     }
     Surface(
-        color = AccentColor.copy(alpha = 0.08f),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, AccentColor.copy(alpha = 0.18f)),
+        color = if (isM3) colorScheme.secondaryContainer else AccentColor.copy(alpha = 0.08f),
+        shape = RoundedCornerShape(if (isM3) 20.dp else 18.dp),
+        border = if (isM3) null else BorderStroke(1.dp, AccentColor.copy(alpha = 0.18f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(
             text = text,
-            color = SheetOnSurface.copy(alpha = 0.82f),
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-            modifier = Modifier.padding(17.dp)
+            color = if (isM3) colorScheme.onSecondaryContainer else SheetOnSurface.copy(alpha = 0.82f),
+            style = if (isM3) {
+                MaterialTheme.typography.bodyMedium
+            } else {
+                LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
+            },
+            modifier = Modifier.padding(16.dp)
         )
     }
 }
 
 @Composable
 private fun ShowInGalleryRow() {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     var showInGallery by rememberPreference(UserPreferences::showAestheticScores)
     Surface(
-        color = SheetSurface,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, SheetOnSurface.copy(alpha = 0.07f)),
+        color = if (isM3) colorScheme.surfaceContainerHigh else SheetSurface,
+        shape = RoundedCornerShape(if (isM3) 20.dp else 18.dp),
+        border = if (isM3) null else BorderStroke(1.dp, SheetOnSurface.copy(alpha = 0.07f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 17.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.aesthetic_show_in_gallery),
-                    color = SheetOnSurface.copy(alpha = 0.86f),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
+                    color = if (isM3) colorScheme.onSurface else SheetOnSurface.copy(alpha = 0.86f),
+                    style = if (isM3) {
+                        MaterialTheme.typography.titleSmall
+                    } else {
+                        LocalTextStyle.current.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = stringResource(R.string.aesthetic_show_in_gallery_description),
-                    color = SheetOnSurface.copy(alpha = 0.48f),
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp
+                    color = if (isM3) colorScheme.onSurfaceVariant else SheetOnSurface.copy(alpha = 0.48f),
+                    style = if (isM3) {
+                        MaterialTheme.typography.bodySmall
+                    } else {
+                        LocalTextStyle.current.copy(fontSize = 12.sp, lineHeight = 17.sp)
+                    }
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
             Switch(
                 checked = showInGallery,
                 onCheckedChange = { showInGallery = it },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = OnAccentColor,
-                    checkedTrackColor = AccentColor
-                )
+                colors = if (isM3) {
+                    SwitchDefaults.colors()
+                } else {
+                    SwitchDefaults.colors(
+                        checkedThumbColor = OnAccentColor,
+                        checkedTrackColor = AccentColor
+                    )
+                }
             )
         }
     }

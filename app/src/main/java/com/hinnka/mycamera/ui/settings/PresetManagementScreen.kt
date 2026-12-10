@@ -62,7 +62,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.ui.theme.AccentColor
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
 import com.hinnka.mycamera.R
 import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.raw.RawRenderingEngine
@@ -205,10 +207,13 @@ fun PresetManagementScreen(
         }
     }
 
+    val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val backgroundColor = if (isM3Style) MaterialTheme.colorScheme.surface else Color(0xFF151515)
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF151515))
+            .background(backgroundColor)
             .navigationBarsPadding()
     ) {
         TopAppBar(
@@ -269,7 +274,7 @@ fun PresetManagementScreen(
                     )
                 }
             },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF151515))
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = backgroundColor)
         )
 
         LazyColumn(

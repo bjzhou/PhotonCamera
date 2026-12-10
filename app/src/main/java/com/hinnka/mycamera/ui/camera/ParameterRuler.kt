@@ -61,7 +61,7 @@ enum class CameraParameter {
 }
 
 internal val CameraParameterRulerHeight = 64.dp
-private val ParameterRulerTickSpacing = 16.dp
+internal val ParameterRulerTickSpacing = 16.dp
 
 @Composable
 fun ParameterRuler(
@@ -372,17 +372,17 @@ private fun RulerModeButton(
 }
 
 @Composable
-private fun formatHyperfocalDistance(distanceMeters: Float): String = if (distanceMeters >= 1f) {
+internal fun formatHyperfocalDistance(distanceMeters: Float): String = if (distanceMeters >= 1f) {
     stringResource(R.string.camera_hyperfocal_distance_meters, distanceMeters)
 } else {
     stringResource(R.string.camera_hyperfocal_distance_centimeters, (distanceMeters * 100).roundToInt())
 }
 
-private fun closestScaleIndex(values: List<Float>, value: Float): Int =
+internal fun closestScaleIndex(values: List<Float>, value: Float): Int =
     values.indices.minByOrNull { abs(values[it] - value) } ?: 0
 
 @Composable
-private fun formatParameterValue(parameter: CameraParameter, value: Float): String = when (parameter) {
+internal fun formatParameterValue(parameter: CameraParameter, value: Float): String = when (parameter) {
     CameraParameter.EXPOSURE_COMPENSATION -> when {
         abs(value) < 0.05f -> "0"
         value > 0f -> String.format("+%.1f", value)
@@ -399,7 +399,7 @@ private fun formatParameterValue(parameter: CameraParameter, value: Float): Stri
     CameraParameter.FOCUS -> formatFocusDistance(value)
 }
 
-private fun getScaleValues(parameter: CameraParameter, minValue: Float, maxValue: Float, valueStep: Float): List<Float> {
+internal fun getScaleValues(parameter: CameraParameter, minValue: Float, maxValue: Float, valueStep: Float): List<Float> {
     if (maxValue <= minValue) return listOf(minValue)
     return when (parameter) {
         CameraParameter.APERTURE -> listOf(minValue)

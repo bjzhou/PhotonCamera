@@ -554,4 +554,24 @@
     <string name="settings_photo_capture_option_manual">Manual</string>
     <string name="settings_photo_capture_option_custom">Kustom</string>
     <string name="settings_photo_capture_option_motion_tracking">Pelacakan gerakan</string>
+    <!-- Material 3 UI Style -->
+    <string name="settings_ui_style">Gaya Antarmuka</string>
+    <string name="settings_ui_style_description">Pilih antara tata letak kamera klasik dan sistem desain Material 3</string>
+    <string name="settings_ui_style_classic">Klasik</string>
+    <string name="settings_ui_style_classic_desc">Jendela bidik taktil &amp; panel kaca buram</string>
+    <string name="settings_ui_style_material3">Material 3</string>
+    <string name="settings_ui_style_material3_desc">Permukaan tonal, warna dinamis &amp; kontrol ekspresif</string>
+    <string name="settings_m3_dynamic_color">Warna Dinamis (Material You)</string>
+    <string name="settings_m3_dynamic_color_description">Hasilkan warna tonal Material 3 dari wallpaper sistem Anda; matikan untuk menurunkan dari Warna Sorotan</string>
+    <string name="m3_quick_settings_title">Pengaturan Cepat</string>
+    <string name="m3_quick_settings_section_composition">Komposisi &amp; Format</string>
+    <string name="m3_quick_settings_section_video">Pengodean Video</string>
+    <string name="m3_quick_settings_section_capture">Pengambilan &amp; Bantuan</string>
+    <string name="m3_quick_settings_section_tools">Alat &amp; Pustaka</string>
+    <string name="m3_camera_macro">Makro</string>
+    <string name="m3_camera_pause_recording">Jeda perekaman</string>
+    <string name="m3_camera_resume_recording">Lanjutkan perekaman</string>
+    <string name="onboarding_ui_style_title">Pilih Tampilan</string>
+    <string name="onboarding_ui_style_subtitle">Pilih gaya kamera dan warna aksen favorit Anda. Anda dapat mengubahnya kapan saja di Pengaturan.</string>
+    <string name="onboarding_ui_style_continue">Mulai</string>
 </resources>

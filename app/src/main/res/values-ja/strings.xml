@@ -1390,4 +1390,24 @@
     <string name="settings_photo_capture_option_manual">マニュアル</string>
     <string name="settings_photo_capture_option_custom">カスタム</string>
     <string name="settings_photo_capture_option_motion_tracking">モーショントラッキング</string>
+    <!-- Material 3 UI Style -->
+    <string name="settings_ui_style">インターフェーススタイル</string>
+    <string name="settings_ui_style_description">クラシックなカメラレイアウトと Material 3 デザインシステムを切り替えます</string>
+    <string name="settings_ui_style_classic">クラシック</string>
+    <string name="settings_ui_style_classic_desc">触覚的なファインダーとすりガラス調パネル</string>
+    <string name="settings_ui_style_material3">Material 3</string>
+    <string name="settings_ui_style_material3_desc">トーナルサーフェス、ダイナミックカラー、表現力豊かなコントロール</string>
+    <string name="settings_m3_dynamic_color">ダイナミックカラー (Material You)</string>
+    <string name="settings_m3_dynamic_color_description">システムの壁紙から Material 3 のトーンカラーを生成します。オフにするとアクセントカラーから生成されます</string>
+    <string name="m3_quick_settings_title">クイック設定</string>
+    <string name="m3_quick_settings_section_composition">構図とフォーマット</string>
+    <string name="m3_quick_settings_section_video">動画エンコード</string>
+    <string name="m3_quick_settings_section_capture">撮影とアシスト</string>
+    <string name="m3_quick_settings_section_tools">ツールとライブラリ</string>
+    <string name="m3_camera_macro">マクロ</string>
+    <string name="m3_camera_pause_recording">録画を一時停止</string>
+    <string name="m3_camera_resume_recording">録画を再開</string>
+    <string name="onboarding_ui_style_title">インターフェースを選択</string>
+    <string name="onboarding_ui_style_subtitle">お好みのカメラスタイルとテーマカラーを選択してください。設定からいつでも変更できます。</string>
+    <string name="onboarding_ui_style_continue">はじめる</string>
 </resources>

@@ -1,8 +1,11 @@
 package com.hinnka.mycamera.ui.gallery
 
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.data.UserPreferences
 import com.hinnka.mycamera.ui.prefs.rememberPreference
 import com.hinnka.mycamera.ui.components.AppModalBottomSheet
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
+import com.hinnka.mycamera.ui.theme.tabularNumerals
 
 import android.app.Activity
 import android.content.Context
@@ -188,6 +191,8 @@ fun GalleryDetailScreen(
         previousProcessingIds = processingPhotos.keys.toSet()
     }
     val context = LocalContext.current
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
 
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
@@ -432,8 +437,8 @@ fun GalleryDetailScreen(
                         Surface(
                             onClick = { leaveDetail(onGoToGallery) },
                             shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.15f),
-                            contentColor = Color.White
+                            color = if (isM3) colorScheme.surfaceContainerHigh else Color.White.copy(alpha = 0.15f),
+                            contentColor = if (isM3) colorScheme.onSurface else Color.White
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -441,14 +446,20 @@ fun GalleryDetailScreen(
                             ) {
                                 Icon(
                                     imageVector = AppIcons.GridView,
-                                    contentDescription = "Gallery",
+                                    contentDescription = stringResource(R.string.gallery),
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "${pagerState.currentPage + 1} / ${photos.size}",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Medium
+                                    style = if (isM3) {
+                                        MaterialTheme.typography.labelLarge.tabularNumerals()
+                                    } else {
+                                        LocalTextStyle.current.copy(
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -456,8 +467,12 @@ fun GalleryDetailScreen(
                         Text(
                             text = "${pagerState.currentPage + 1} / ${photos.size}",
                             maxLines = 1,
-                            color = Color.White,
-                            fontSize = 18.sp
+                            color = if (isM3) colorScheme.onSurface else Color.White,
+                            style = if (isM3) {
+                                MaterialTheme.typography.titleMedium.tabularNumerals()
+                            } else {
+                                LocalTextStyle.current.copy(fontSize = 18.sp)
+                            }
                         )
                     }
                 },
@@ -467,7 +482,7 @@ fun GalleryDetailScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = stringResource(R.string.back),
-                                tint = Color.White
+                                tint = if (isM3) colorScheme.onSurface else Color.White
                             )
                         }
                     }
@@ -482,7 +497,7 @@ fun GalleryDetailScreen(
                                 Icon(
                                     painterResource(R.drawable.ic_live_photo),
                                     contentDescription = stringResource(R.string.settings_use_live_photo),
-                                    tint = Color.White,
+                                    tint = if (isM3) colorScheme.onSurface else Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -517,7 +532,11 @@ fun GalleryDetailScreen(
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = stringResource(R.string.refresh),
-                                tint = if (isRefreshing) Color.White.copy(alpha = 0.5f) else Color.White,
+                                tint = if (isM3) {
+                                    colorScheme.onSurface.copy(alpha = if (isRefreshing) 0.38f else 1f)
+                                } else {
+                                    if (isRefreshing) Color.White.copy(alpha = 0.5f) else Color.White
+                                },
                                 modifier = Modifier.graphicsLayer {
                                     if (isRefreshing) {
                                         rotationZ = rotation
@@ -531,7 +550,7 @@ fun GalleryDetailScreen(
                             Icon(
                                 imageVector = AppIcons.BurstMode,
                                 contentDescription = "查看连拍照片", // 连拍照片
-                                tint = Color.White
+                                tint = if (isM3) colorScheme.onSurface else Color.White
                             )
                         }
                     }
@@ -544,28 +563,52 @@ fun GalleryDetailScreen(
                         viewModel.canToggleManualHdrEnhance(currentPhoto)
                     ) {
                         val hdrEnabled = viewModel.isManualHdrEnhanceEnabled(currentPhoto)
-                        TextButton(
-                            onClick = {
-                                showHdrStrengthPanel = !showHdrStrengthPanel
-                            },
-                        ) {
-                            Text(
-                                text = stringResource(R.string.hdr_label),
-                                color = if (hdrEnabled) AccentColor else Color.White.copy(alpha = 0.72f),
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        if (isM3) {
+                            Surface(
+                                onClick = { showHdrStrengthPanel = !showHdrStrengthPanel },
+                                shape = CircleShape,
+                                color = if (hdrEnabled) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+                                contentColor = if (hdrEnabled) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 4.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.hdr_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        } else {
+                            TextButton(
+                                onClick = {
+                                    showHdrStrengthPanel = !showHdrStrengthPanel
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.hdr_label),
+                                    color = if (hdrEnabled) AccentColor else Color.White.copy(alpha = 0.72f),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                     IconButton(onClick = { showInfoDialog = true }, enabled = canViewCurrentPhoto, modifier = Modifier.autoRotate()) {
                         Icon(
                             imageVector = Icons.Default.Info,
                             contentDescription = stringResource(if (currentPhoto?.isVideo == true) R.string.video_info else R.string.photo_info),
-                            tint = Color.White
+                            tint = if (isM3) {
+                                colorScheme.onSurface.copy(alpha = if (canViewCurrentPhoto) 1f else 0.38f)
+                            } else {
+                                Color.White
+                            }
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black.copy(alpha = 0.8f)
+                    containerColor = if (isM3) colorScheme.surface.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.8f),
+                    navigationIconContentColor = if (isM3) colorScheme.onSurface else Color.White,
+                    titleContentColor = if (isM3) colorScheme.onSurface else Color.White,
+                    actionIconContentColor = if (isM3) colorScheme.onSurface else Color.White
                 )
             )
         },
@@ -624,6 +667,7 @@ fun GalleryDetailScreen(
                         icon = Icons.Default.Delete,
                         contentDescription = stringResource(R.string.delete),
                         enabled = currentPhoto != null && !isCurrentPhotoProcessing,
+                        isDestructive = true,
                         onClick = { showDeleteDialog = true }
                     )
                 },
@@ -637,7 +681,7 @@ fun GalleryDetailScreen(
                 }
             )
         },
-        containerColor = Color.Black,
+        containerColor = if (isM3) colorScheme.surface else Color.Black,
         modifier = modifier
     ) { paddingValues ->
         Box(
@@ -649,8 +693,8 @@ fun GalleryDetailScreen(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = stringResource(R.string.no_photos),
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 16.sp
+                        color = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.6f),
+                        style = if (isM3) MaterialTheme.typography.bodyLarge else LocalTextStyle.current.copy(fontSize = 16.sp)
                     )
                 }
             } else {
@@ -839,11 +883,15 @@ fun GalleryDetailScreen(
                                 Checkbox(
                                     checked = deleteExportedState,
                                     onCheckedChange = { deleteExportedState = it },
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = AccentColor,
-                    checkmarkColor = OnAccentColor,
-                                        uncheckedColor = Color.White.copy(alpha = 0.6f)
-                                    )
+                                    colors = if (isM3) {
+                                        CheckboxDefaults.colors()
+                                    } else {
+                                        CheckboxDefaults.colors(
+                                            checkedColor = AccentColor,
+                                            checkmarkColor = OnAccentColor,
+                                            uncheckedColor = Color.White.copy(alpha = 0.6f)
+                                        )
+                                    }
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
@@ -852,8 +900,8 @@ fun GalleryDetailScreen(
                                     } else {
                                         stringResource(R.string.delete_exported_photos_count, exportedPhotosCount)
                                     },
-                                    color = Color.White,
-                                    fontSize = 14.sp
+                                    color = if (isM3) colorScheme.onSurface else Color.White,
+                                    style = if (isM3) MaterialTheme.typography.bodyMedium else LocalTextStyle.current.copy(fontSize = 14.sp)
                                 )
                             }
                         }
@@ -873,7 +921,7 @@ fun GalleryDetailScreen(
                         showDeleteDialog = false
                     }
                 ) {
-                    Text(stringResource(R.string.delete), color = Color.Red)
+                    Text(stringResource(R.string.delete), color = if (isM3) colorScheme.error else Color.Red)
                 }
             },
             dismissButton = {
@@ -881,9 +929,9 @@ fun GalleryDetailScreen(
                     Text(stringResource(R.string.cancel))
                 }
             },
-            containerColor = Color(0xFF2D2D2D),
-            titleContentColor = Color.White,
-            textContentColor = Color.White
+            containerColor = if (isM3) colorScheme.surfaceContainerHigh else Color(0xFF2D2D2D),
+            titleContentColor = if (isM3) colorScheme.onSurface else Color.White,
+            textContentColor = if (isM3) colorScheme.onSurfaceVariant else Color.White
         )
     }
 
@@ -912,7 +960,7 @@ fun GalleryDetailScreen(
                         }
                     }
                 ) {
-                    Text(stringResource(R.string.export), color = AccentColor)
+                    Text(stringResource(R.string.export), color = if (isM3) colorScheme.primary else AccentColor)
                 }
             },
             dismissButton = {
@@ -920,9 +968,9 @@ fun GalleryDetailScreen(
                     Text(stringResource(R.string.cancel))
                 }
             },
-            containerColor = Color(0xFF2D2D2D),
-            titleContentColor = Color.White,
-            textContentColor = Color.White
+            containerColor = if (isM3) colorScheme.surfaceContainerHigh else Color(0xFF2D2D2D),
+            titleContentColor = if (isM3) colorScheme.onSurface else Color.White,
+            textContentColor = if (isM3) colorScheme.onSurfaceVariant else Color.White
         )
     }
 
@@ -1055,7 +1103,7 @@ fun GalleryDetailScreen(
             onDismissRequest = { showInfoDialog = false },
             title = { Text(stringResource(if (currentPhoto.isVideo) R.string.video_info else R.string.photo_info)) },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     if (viewModel.selectedTab == GalleryTab.SYSTEM) {
                         InfoRow(stringResource(R.string.name), currentPhoto.displayName)
                     }
@@ -1088,12 +1136,12 @@ fun GalleryDetailScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showInfoDialog = false }) {
-                    Text(stringResource(R.string.cancel))
+                    Text(stringResource(R.string.close))
                 }
             },
-            containerColor = Color(0xFF2D2D2D),
-            titleContentColor = Color.White,
-            textContentColor = Color.White
+            containerColor = if (isM3) colorScheme.surfaceContainerHigh else Color(0xFF2D2D2D),
+            titleContentColor = if (isM3) colorScheme.onSurface else Color.White,
+            textContentColor = if (isM3) colorScheme.onSurfaceVariant else Color.White
         )
     }
 
@@ -1266,42 +1314,54 @@ fun GalleryDetailScreen(
 
         @OptIn(ExperimentalMaterial3Api::class)
         AppModalBottomSheet(
-            containerColor = GallerySheetSurface,
-            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-            scrimColor = Color.Black.copy(alpha = 0.64f),
+            containerColor = if (isM3) null else GallerySheetSurface,
+            shape = RoundedCornerShape(topStart = if (isM3) 28.dp else 30.dp, topEnd = if (isM3) 28.dp else 30.dp),
+            scrimColor = if (isM3) null else Color.Black.copy(alpha = 0.64f),
             onDismissRequest = { showMoreSheet = false },
             sheetState = moreSheetState,
-            contentColor = GalleryToolbarContent,
+            contentColor = if (isM3) colorScheme.onSurface else GalleryToolbarContent,
             dragHandle = {
-                BottomSheetDefaults.DragHandle(
-                    width = 36.dp,
-                    height = 4.dp,
-                    color = GalleryToolbarContent.copy(alpha = 0.24f)
-                )
+                if (isM3) {
+                    BottomSheetDefaults.DragHandle()
+                } else {
+                    BottomSheetDefaults.DragHandle(
+                        width = 36.dp,
+                        height = 4.dp,
+                        color = GalleryToolbarContent.copy(alpha = 0.24f)
+                    )
+                }
             }
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
+                    .then(if (isM3) Modifier else Modifier.navigationBarsPadding())
                     .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 4.dp)) {
                     Text(
                         text = stringResource(R.string.more_options),
-                        color = GalleryToolbarContent,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.2).sp
+                        color = if (isM3) colorScheme.onSurface else GalleryToolbarContent,
+                        style = if (isM3) {
+                            MaterialTheme.typography.titleLarge
+                        } else {
+                            LocalTextStyle.current.copy(
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.2).sp
+                            )
+                        }
                     )
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
-                HorizontalDivider(color = GalleryToolbarContent.copy(alpha = 0.09f))
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider(
+                    color = if (isM3) colorScheme.outlineVariant else GalleryToolbarContent.copy(alpha = 0.09f)
+                )
+                Spacer(modifier = Modifier.height(16.dp))
 
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     moreActions.chunked(4).forEach { rowActions ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1333,10 +1393,13 @@ private fun HdrStrengthPanel(
     onStrengthChangeFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     Surface(
-        color = Color(0x881E1E1E),
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier.width(200.dp)
+        color = if (isM3) colorScheme.surfaceContainerHigh else Color(0x881E1E1E),
+        shape = RoundedCornerShape(if (isM3) 20.dp else 16.dp),
+        tonalElevation = if (isM3) 3.dp else 0.dp,
+        modifier = modifier.width(if (isM3) 220.dp else 200.dp)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1348,20 +1411,27 @@ private fun HdrStrengthPanel(
             ) {
                 Text(
                     text = stringResource(R.string.hdr_label),
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
+                    color = if (isM3) colorScheme.onSurface else Color.White,
+                    style = if (isM3) {
+                        MaterialTheme.typography.titleSmall
+                    } else {
+                        LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 Switch(
                     checked = enabled,
                     onCheckedChange = onEnabledChange,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = OnAccentColor,
-                        checkedTrackColor = AccentColor,
-                        uncheckedThumbColor = Color.LightGray,
-                        uncheckedTrackColor = Color.DarkGray
-                    )
+                    colors = if (isM3) {
+                        SwitchDefaults.colors()
+                    } else {
+                        SwitchDefaults.colors(
+                            checkedThumbColor = OnAccentColor,
+                            checkedTrackColor = AccentColor,
+                            uncheckedThumbColor = Color.LightGray,
+                            uncheckedTrackColor = Color.DarkGray
+                        )
+                    }
                 )
             }
 
@@ -1375,15 +1445,23 @@ private fun HdrStrengthPanel(
                 ) {
                     Text(
                         text = stringResource(R.string.hdr_strength_label),
-                        color = Color.White.copy(alpha = 0.86f),
-                        fontSize = 9.sp,
+                        color = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.86f),
+                        style = if (isM3) {
+                            MaterialTheme.typography.labelMedium
+                        } else {
+                            LocalTextStyle.current.copy(fontSize = 9.sp)
+                        },
                         modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = "${(strength * 100f).roundToInt()}%",
-                        color = AccentColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 9.sp
+                        color = if (isM3) colorScheme.primary else AccentColor,
+                        style = if (isM3) {
+                            MaterialTheme.typography.labelMedium.tabularNumerals()
+                        } else {
+                            LocalTextStyle.current.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp)
+                        },
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
                 CustomSlider(
@@ -1414,6 +1492,44 @@ private fun GalleryBottomActionBar(
     groupedActions: @Composable RowScope.() -> Unit,
     trailingAction: @Composable () -> Unit
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    if (isM3) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 380.dp)
+                    .fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                leadingAction()
+                Surface(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .widthIn(min = 144.dp),
+                    shape = CircleShape,
+                    color = colorScheme.surfaceContainerHigh,
+                    contentColor = colorScheme.onSurface
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                        content = groupedActions
+                    )
+                }
+                trailingAction()
+            }
+        }
+        return
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = GalleryToolbarSurface,
@@ -1470,7 +1586,39 @@ private fun GalleryCircleActionButton(
     enabled: Boolean = true,
     isLoading: Boolean = false
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val isInteractive = enabled && !isLoading
+    if (isM3) {
+        Surface(
+            onClick = onClick,
+            enabled = isInteractive,
+            shape = CircleShape,
+            color = colorScheme.surfaceContainerHigh,
+            contentColor = colorScheme.onSurface,
+            modifier = Modifier.size(48.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = contentDescription,
+                        tint = colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
+                        modifier = Modifier
+                            .size(22.dp)
+                            .autoRotate()
+                    )
+                }
+            }
+        }
+        return
+    }
     PhysicalButton(
         modifier = Modifier
             .size(40.dp)
@@ -1511,8 +1659,37 @@ private fun GalleryGroupedActionButton(
     contentDescription: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    isLoading: Boolean = false
+    isLoading: Boolean = false,
+    isDestructive: Boolean = false
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    if (isM3) {
+        val baseTint = if (isDestructive) colorScheme.error else colorScheme.onSurface
+        IconButton(
+            onClick = onClick,
+            enabled = enabled && !isLoading,
+            modifier = Modifier.size(48.dp)
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = baseTint.copy(alpha = if (enabled) 1f else 0.38f),
+                    modifier = Modifier
+                        .size(22.dp)
+                        .autoRotate()
+                )
+            }
+        }
+        return
+    }
     IconButton(
         onClick = onClick,
         enabled = enabled && !isLoading,
@@ -1542,7 +1719,60 @@ private fun GalleryMoreActionCard(
     action: GalleryMoreAction,
     modifier: Modifier = Modifier
 ) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val isInteractive = action.enabled && !action.isLoading
+    if (isM3) {
+        val iconTint = if (action.contentColor == GalleryToolbarContent) colorScheme.onSurface else action.contentColor
+        Column(
+            modifier = modifier.alpha(if (action.enabled || action.isLoading) 1f else 0.38f),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Surface(
+                onClick = action.onClick,
+                enabled = isInteractive,
+                shape = RoundedCornerShape(16.dp),
+                color = colorScheme.surfaceContainerHigh,
+                contentColor = iconTint,
+                modifier = Modifier.size(52.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (action.isLoading) {
+                        CircularProgressIndicator(
+                            color = colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else if (action.icon != null) {
+                        Icon(
+                            imageVector = action.icon,
+                            contentDescription = action.text,
+                            tint = iconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else if (action.iconText != null) {
+                        Text(
+                            text = action.iconText,
+                            color = iconTint,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = action.text,
+                color = colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        return
+    }
     Column(
         modifier = modifier.alpha(if (action.enabled || action.isLoading) 1f else 0.38f),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1600,6 +1830,8 @@ private fun GalleryMoreActionCard(
 
 @Composable
 private fun InfoRow(label: String, value: String) {
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1608,14 +1840,14 @@ private fun InfoRow(label: String, value: String) {
     ) {
         Text(
             text = label,
-            color = Color.White.copy(alpha = 0.7f),
-            fontSize = 14.sp,
-            modifier = Modifier.width(80.dp)
+            color = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.7f),
+            style = if (isM3) MaterialTheme.typography.bodyMedium else LocalTextStyle.current.copy(fontSize = 14.sp),
+            modifier = Modifier.width(88.dp)
         )
         Text(
             text = value,
-            color = Color.White,
-            fontSize = 14.sp
+            color = if (isM3) colorScheme.onSurface else Color.White,
+            style = if (isM3) MaterialTheme.typography.bodyMedium.tabularNumerals() else LocalTextStyle.current.copy(fontSize = 14.sp)
         )
     }
 }
@@ -1676,6 +1908,8 @@ private fun Context.findActivity(): Activity? {
 @Composable
 private fun rememberVideoPlayerView(player: ExoPlayer?): PlayerView {
     val context = LocalContext.current
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val playerView = remember(context) {
         LayoutInflater.from(context).inflate(R.layout.view_motion_photo_player, null) as PlayerView
@@ -1723,6 +1957,8 @@ private fun VideoDetailPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mediaUri = remember(photo.id, photo.uri, photo.sourceUri) {
         photo.sourceUri ?: photo.uri
@@ -1888,6 +2124,8 @@ private fun GalleryDetailImage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val displayPhoto = if (viewModel.selectedTab == GalleryTab.SYSTEM) photo.relatedPhoto ?: photo else photo
     val metadata = displayPhoto.metadata ?: photo.metadata
     val refreshKey = viewModel.photoRefreshKeys[displayPhoto.id] ?: 0L
@@ -2078,6 +2316,8 @@ fun MotionPhotoPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val videoFile = remember(photo.id) {
         viewModel.getMotionPhotoVideo(photo)

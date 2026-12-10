@@ -1502,4 +1502,24 @@
     <string name="camera_looks_more">更多</string>
     <string name="camera_looks_collapse">收起</string>
     <string name="camera_white_balance_auto">自動</string>
+    <!-- Material 3 UI Style -->
+    <string name="settings_ui_style">介面風格</string>
+    <string name="settings_ui_style_description">在經典相機介面與 Material 3 設計規範介面之間切換</string>
+    <string name="settings_ui_style_classic">經典</string>
+    <string name="settings_ui_style_classic_desc">擬物質感取景器與即時毛玻璃面板</string>
+    <string name="settings_ui_style_material3">Material 3</string>
+    <string name="settings_ui_style_material3_desc">M3 階梯色階表面、動態色彩與現代互動控制</string>
+    <string name="settings_m3_dynamic_color">動態取色 (Material You)</string>
+    <string name="settings_m3_dynamic_color_description">根據系統桌布產生 Material 3 色彩體系；關閉後將依據醒目提示色推導</string>
+    <string name="m3_quick_settings_title">快捷設定</string>
+    <string name="m3_quick_settings_section_composition">構圖與格式</string>
+    <string name="m3_quick_settings_section_video">影片編碼</string>
+    <string name="m3_quick_settings_section_capture">拍攝與輔助</string>
+    <string name="m3_quick_settings_section_tools">工具與管理</string>
+    <string name="m3_camera_macro">微距</string>
+    <string name="m3_camera_pause_recording">暫停錄影</string>
+    <string name="m3_camera_resume_recording">繼續錄影</string>
+    <string name="onboarding_ui_style_title">選擇介面風格</string>
+    <string name="onboarding_ui_style_subtitle">挑選你喜歡的相機介面風格與主題配色，隨時可在設定中更改。</string>
+    <string name="onboarding_ui_style_continue">開始使用</string>
 </resources>

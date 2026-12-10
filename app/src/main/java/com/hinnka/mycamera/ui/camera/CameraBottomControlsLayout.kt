@@ -90,8 +90,8 @@ internal fun CameraBottomControlsLayout(
             // Anchor the controls to the preview edge when they fit below it. The ruler
             // uses the shutter's visual position, including while it is exiting.
             val parameterTop = when {
-                parameters.height == 0 -> controlsBottom
                 placeZoomBelowPreview -> previewBottom + zoom.height + barGap
+                parameters.height == 0 -> controlsBottom
                 spaceBelowPreview >= parameters.height -> previewBottom
                 else -> minOf(controlsBottom, previewBottom - clearance) - parameters.height
             }

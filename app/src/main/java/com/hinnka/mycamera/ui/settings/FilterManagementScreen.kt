@@ -41,7 +41,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hinnka.mycamera.ui.theme.PremiumGold
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.ui.theme.AccentColor
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
 import com.hinnka.mycamera.ui.theme.OnAccentColor
 import com.hinnka.mycamera.R
 import com.hinnka.mycamera.data.CustomImportManager
@@ -319,7 +321,8 @@ fun FilterManagementScreen(
         }
     }
 
-    val backgroundColor = Color(0xFF151515)
+    val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val backgroundColor = if (isM3Style) MaterialTheme.colorScheme.surface else Color(0xFF151515)
 
     Column(
         modifier = modifier
