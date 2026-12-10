@@ -94,6 +94,7 @@ import com.hinnka.mycamera.ui.camera.MeteringModeFeedbackState
 import com.hinnka.mycamera.ui.camera.PanelDismissPreviewOverlay
 import com.hinnka.mycamera.ui.camera.VideoLogLutModeSelector
 import com.hinnka.mycamera.ui.camera.autoRotate
+import com.hinnka.mycamera.ui.camera.computeFixedShutterLiftForScreen
 import com.hinnka.mycamera.ui.camera.cycleVideoFps
 import com.hinnka.mycamera.ui.camera.cycleVideoResolution
 import com.hinnka.mycamera.ui.camera.defaultResetValue
@@ -276,8 +277,20 @@ internal fun M3CameraLayout(
         val topBarBottom = topSafeInset + M3TopBarHeight
         val horizontalMargin = if (isXpan) M3XpanSideReservedWidth else 8.dp
         val maxCardWidth = (width - horizontalMargin * 2).coerceAtLeast(1.dp)
-        val bottomDockReserve = M3CaptureDockCollapsedHeight + M3ViewfinderDockGap
         val preferredTop = topBarBottom + M3TopBarViewfinderGap
+        // Precompute a fixed shutter lift solely from screen geometry so the shutter never shifts
+        // when switching shooting modes or aspect ratios.
+        val fixedShutterLift = computeFixedShutterLiftForScreen(
+            screenWidth = width,
+            screenHeight = height,
+            referenceViewfinderTop = preferredTop,
+            referenceHorizontalMargin = 8.dp,
+            collapsedDockHeight = M3CaptureDockCollapsedHeight,
+            referenceBelowBarHeight = M3ParameterBarHeight + 12.dp,
+            baseModeGap = M3ModeSwitcherTopSpacing
+        )
+        val effectiveDockCollapsedHeight = M3CaptureDockCollapsedHeight + fixedShutterLift
+        val bottomDockReserve = effectiveDockCollapsedHeight + M3ViewfinderDockGap
         val availableAboveDock = (height - preferredTop - bottomDockReserve).coerceAtLeast(1.dp)
         val tallViewfinderBottom = (height - M3ModeAreaHeight - M3TallViewfinderModeGap).coerceAtLeast(1.dp)
         // Ultra-tall ratios (e.g. 21:9) extend up to a clean top margin without shrinking for top safe area.
@@ -310,10 +323,11 @@ internal fun M3CameraLayout(
             else M3CameraShapeTokens.ViewfinderCornerRadius
         )
         // Determine whether parameter/zoom bars float inside the preview or sit on the M3 canvas below
-        val spaceBelowPreview = (height - M3CaptureDockCollapsedHeight - CameraControlsLayoutDefaults.CaptureClearance - viewfinderBottom)
+        val spaceBelowPreview = (height - effectiveDockCollapsedHeight - CameraControlsLayoutDefaults.CaptureClearance - viewfinderBottom)
         val estimatedParameterBarHeight = if (isProShootingMode) M3ParameterBarHeight + 12.dp else 0.dp
+        val estimatedZoomBarBelowHeight = M3ZoomBarHeight + if (isProShootingMode) 6.dp else 12.dp
         val parametersFloatOverPreview = isProShootingMode && !isXpan && (isTallOverlayLayout || spaceBelowPreview < estimatedParameterBarHeight)
-        val zoomFloatsOverPreview = !isXpan && (isTallOverlayLayout || spaceBelowPreview < (estimatedParameterBarHeight + M3ZoomBarHeight + CameraControlsLayoutDefaults.BarSpacing))
+        val zoomFloatsOverPreview = !isXpan && (isTallOverlayLayout || spaceBelowPreview < (estimatedParameterBarHeight + estimatedZoomBarBelowHeight + CameraControlsLayoutDefaults.BarSpacing))
         val floatingControlInset = (viewfinderSideInset + 8.dp).coerceAtLeast(16.dp)
 
         // Layer 1: Borderless Framed Material 3 Viewfinder Surface
@@ -801,6 +815,7 @@ internal fun M3CameraLayout(
                     sideControlInset = if (isXpan) {
                         ((xpanSideWidth - 52.dp) / 2).coerceAtLeast(0.dp)
                     } else null,
+                    shutterLift = fixedShutterLift,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

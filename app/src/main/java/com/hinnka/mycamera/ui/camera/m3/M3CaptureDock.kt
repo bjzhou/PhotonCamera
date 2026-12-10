@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
@@ -132,7 +133,7 @@ import kotlin.math.sin
 private val M3ShutterSize = 72.dp
 private val M3SideActionSize = 52.dp
 private val M3ModeSwitcherHeight = 36.dp
-private val M3ModeSwitcherTopSpacing = 20.dp
+internal val M3ModeSwitcherTopSpacing = 20.dp
 internal val M3ModeAreaHeight = M3ModeSwitcherHeight + 8.dp
 internal val M3CaptureDockCollapsedHeight = M3ShutterSize + M3ModeSwitcherTopSpacing + M3ModeAreaHeight
 private val M3VideoRecordRed = Color(0xFFEF5350)
@@ -161,6 +162,7 @@ internal fun M3CaptureDock(
     onCaptureTap: () -> Unit,
     onGalleryClick: () -> Unit,
     sideControlInset: Dp?,
+    shutterLift: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     val captureButtonStyle by preferenceValue { it.captureButtonStyle }
@@ -190,10 +192,13 @@ internal fun M3CaptureDock(
         CameraCaptureControlsLayout(
             transition = filterPanelTransition,
             placement = capturePlacement,
+            shutterLift = shutterLift,
             modifier = Modifier.fillMaxWidth()
         ) {
             BoxWithConstraints(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (sideControlInset == null) Modifier.widthIn(max = 460.dp) else Modifier),
                 contentAlignment = Alignment.Center
             ) {
                 val isRecording = state.videoRecordingState.isRecording

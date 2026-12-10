@@ -1965,6 +1965,25 @@ fun CameraScreen(
             viewModel.capture()
         }
 
+        // Precompute a fixed shutter lift purely from screen geometry so the shutter never shifts
+        // when switching shooting modes or aspect ratios.
+        val classicShutterLift = computeFixedShutterLiftForScreen(
+            screenWidth = width,
+            screenHeight = contentHeight,
+            referenceViewfinderTop = topBarBottom,
+            referenceHorizontalMargin = 0.dp,
+            collapsedDockHeight = CameraControlsLayoutDefaults.CaptureAreaHeight,
+            referenceBelowBarHeight = CameraControlsLayoutDefaults.ParameterBarHeight,
+            baseModeGap = CameraControlsLayoutDefaults.ModeSwitcherSpacing
+        )
+        val classicSpaceBelowPreview =
+            (contentHeight - CameraControlsLayoutDefaults.CaptureAreaHeight - classicShutterLift -
+                CameraControlsLayoutDefaults.CaptureClearance) - (viewfinderTop + cardHeight)
+        val classicParamHeight = if (isProShootingMode) CameraControlsLayoutDefaults.ParameterBarHeight else 0.dp
+        val classicZoomHeight = CameraControlsLayoutDefaults.ZoomBarHeight + if (isProShootingMode) 0.dp else 8.dp
+        val classicZoomBelowPreview = !isXpan &&
+            classicSpaceBelowPreview >= classicParamHeight + classicZoomHeight + CameraControlsLayoutDefaults.BarSpacing
+
         val controls = @Composable { modifier: Modifier ->
             Controls(
                 state = state,
@@ -1999,6 +2018,7 @@ fun CameraScreen(
                 } else {
                     null
                 },
+                shutterLift = classicShutterLift,
                 modifier = modifier
             )
         }
@@ -2176,13 +2196,6 @@ fun CameraScreen(
 
             topBar()
 
-            val classicSpaceBelowPreview =
-                (contentHeight - CameraControlsLayoutDefaults.CaptureAreaHeight -
-                    CameraControlsLayoutDefaults.CaptureClearance) - (viewfinderTop + cardHeight)
-            val classicZoomBelowPreview = !isXpan && !isProShootingMode &&
-                classicSpaceBelowPreview >= CameraControlsLayoutDefaults.ZoomBarHeight +
-                CameraControlsLayoutDefaults.BarSpacing
-
             CameraBottomControlsLayout(
                 viewfinderBottom = viewfinderTop + cardHeight,
                 capturePlacement = capturePlacement,
@@ -2198,7 +2211,7 @@ fun CameraScreen(
                     Box(
                         modifier = if (isXpan) Modifier else Modifier
                             .fillMaxWidth()
-                            .padding(top = if (classicZoomBelowPreview) 8.dp else 0.dp)
+                            .padding(top = if (classicZoomBelowPreview && !isProShootingMode) 8.dp else 0.dp)
                             .height(CameraControlsLayoutDefaults.ZoomBarHeight)
                     ) {
                         zoomBar()
@@ -2496,6 +2509,7 @@ private fun Controls(
     onCaptureTap: () -> Unit,
     onGalleryClick: () -> Unit,
     sideControlInset: Dp?,
+    shutterLift: Dp = 0.dp,
     modifier: Modifier = Modifier.fillMaxSize()
 ) {
     val captureButtonStyle by preferenceValue { it.captureButtonStyle }
@@ -2527,10 +2541,13 @@ private fun Controls(
         CameraCaptureControlsLayout(
             transition = filterPanelTransition,
             placement = capturePlacement,
+            shutterLift = shutterLift,
             modifier = Modifier.fillMaxWidth(),
         ) {
             BoxWithConstraints(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (sideControlInset == null) Modifier.widthIn(max = 460.dp) else Modifier),
                 contentAlignment = Alignment.Center
             ) {
                 val isRecording = state.videoRecordingState.isRecording

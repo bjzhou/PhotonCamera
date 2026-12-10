@@ -44,8 +44,38 @@ internal object CameraControlsLayoutDefaults {
 
 @Stable
 internal class CameraCapturePlacement(private val expansion: State<Float>) {
-    var travelPx by mutableIntStateOf(0)
-    val offsetY: Int get() = lerp(travelPx, 0, expansion.value)
+    var collapsedTopPx by mutableIntStateOf(0)
+    var expandedTopPx by mutableIntStateOf(0)
+    val offsetY: Int get() = lerp(collapsedTopPx, expandedTopPx, expansion.value)
+}
+
+/**
+ * Precomputes a fixed upward lift for the shutter row purely from the device screen geometry
+ * (referenced against a standard 4:3 viewfinder), so the shutter button stays locked to a single
+ * muscle-memory position across all shooting modes and aspect ratios on the same device.
+ */
+internal fun computeFixedShutterLiftForScreen(
+    screenWidth: Dp,
+    screenHeight: Dp,
+    referenceViewfinderTop: Dp,
+    referenceHorizontalMargin: Dp,
+    collapsedDockHeight: Dp,
+    referenceBelowBarHeight: Dp,
+    baseModeGap: Dp,
+    maxLift: Dp = 36.dp,
+    minTopClearance: Dp = 16.dp
+): Dp {
+    val refViewfinderWidth = (screenWidth - referenceHorizontalMargin * 2).coerceAtLeast(1.dp)
+    val refViewfinderHeight = refViewfinderWidth * (4f / 3f)
+    val refViewfinderBottom = referenceViewfinderTop + refViewfinderHeight
+    val refSpaceBelowPreview = (
+        screenHeight - collapsedDockHeight - CameraControlsLayoutDefaults.CaptureClearance - refViewfinderBottom
+    ).coerceAtLeast(0.dp)
+    val refFreeGap = (refSpaceBelowPreview - referenceBelowBarHeight).coerceAtLeast(0.dp)
+    if (refFreeGap <= baseModeGap) return 0.dp
+    val balancedLift = (refFreeGap - baseModeGap) / 2f
+    val safeCeiling = (refFreeGap - minTopClearance).coerceAtLeast(0.dp)
+    return minOf(balancedLift, safeCeiling, maxLift).coerceAtLeast(0.dp)
 }
 
 /**
@@ -114,6 +144,7 @@ internal fun CameraBottomControlsLayout(
 internal fun CameraCaptureControlsLayout(
     transition: Transition<Boolean>,
     placement: CameraCapturePlacement,
+    shutterLift: Dp = 0.dp,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -141,21 +172,26 @@ internal fun CameraCaptureControlsLayout(
         val mode = measurables[1].measure(footerConstraints)
         val panelVisible = transition.targetState || transition.currentState || transition.isRunning
         val panel = if (panelVisible) measurables[2].measure(footerConstraints) else null
-        val footerHeight = maxOf(mode.height, panel?.height ?: 0)
-        placement.travelPx = footerHeight - mode.height
-        val height = constraints.constrainHeight(shutter.height + footerHeight)
+        val liftPx = shutterLift.roundToPx().coerceAtLeast(0)
+        val collapsedFooterHeight = mode.height + liftPx
+        val expandedFooterHeight = maxOf(mode.height, panel?.height ?: 0)
+        val maxFooterHeight = maxOf(collapsedFooterHeight, expandedFooterHeight)
+        val height = constraints.constrainHeight(shutter.height + maxFooterHeight)
+        placement.collapsedTopPx = (height - shutter.height - collapsedFooterHeight).coerceAtLeast(0)
+        placement.expandedTopPx = (height - shutter.height - expandedFooterHeight).coerceAtLeast(0)
 
         layout(constraints.maxWidth, height) {
-            val shutterTop = height - shutter.height - footerHeight + placement.offsetY
+            val shutterTop = placement.offsetY
             shutter.placeRelativeWithLayer(0, shutterTop)
-            val footerTop = shutterTop + shutter.height
+            val modeTop = height - mode.height
+            val panelTop = shutterTop + shutter.height
             if (modeAlpha.value > 0f) {
-                mode.placeRelativeWithLayer(0, footerTop, zIndex = if (transition.targetState) 0f else 1f) {
+                mode.placeRelativeWithLayer(0, modeTop, zIndex = if (transition.targetState) 0f else 1f) {
                     alpha = modeAlpha.value
                 }
             }
             if (panel != null && panelAlpha.value > 0f) {
-                panel.placeRelativeWithLayer(0, footerTop, zIndex = if (transition.targetState) 1f else 0f) {
+                panel.placeRelativeWithLayer(0, panelTop, zIndex = if (transition.targetState) 1f else 0f) {
                     alpha = panelAlpha.value
                 }
             }
