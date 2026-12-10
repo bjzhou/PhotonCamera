@@ -113,6 +113,7 @@ internal object GlesMgcSpatialNoiseModelShaders {
         uniform int uRejectionColumns;
         uniform int uFrames;
         uniform int uIsBayer;
+        uniform int uUltrashortFrameIndex;
         layout(location = 0) out vec4 oRead;
         layout(location = 1) out vec4 oShot;
         layout(location = 2) out vec4 oWeight;
@@ -129,15 +130,44 @@ internal object GlesMgcSpatialNoiseModelShaders {
             vec3 shot = vec3(0.0);
             vec3 weight = vec3(0.0);
             vec3 diag1 = vec3(0.0);
+            bool decoupledRgbShort = uIsBayer == 0 && uUltrashortFrameIndex >= 0;
+            float shortShare = 0.0;
+            float normalFootprintWeight = 0.0;
+            if (decoupledRgbShort) {
+                ivec2 shortCoord = atlasPoint(
+                    p, uUltrashortFrameIndex, uRejectionColumns, uRejectionSize
+                );
+                shortShare = clamp(texelFetch(uRejection, shortCoord, 0).r, 0.0, 1.0);
+                for (int frame = 0; frame < uFrames; ++frame) {
+                    if (frame == uUltrashortFrameIndex) continue;
+                    ivec2 maskCoord = atlasPoint(p, frame, uRejectionColumns, uRejectionSize);
+                    float acceptance = roundEven(texelFetch(uRejection, maskCoord, 0).r * 255.0);
+                    float frameWeight = texelFetch(uFrameParams, ivec2(2, frame), 0).r;
+                    float footprintSum = texelFetch(
+                        uFootprints,
+                        atlasPoint(cell, frame, uFootprintColumns, uFootprintSize),
+                        0
+                    ).x;
+                    normalFootprintWeight +=
+                        (frameWeight * uintBitsToFloat(0x3b808081u)) * acceptance * footprintSum;
+                }
+            }
             for (int frame = 0; frame < uFrames; ++frame) {
                 ivec2 maskCoord = atlasPoint(p, frame, uRejectionColumns, uRejectionSize);
                 float acceptance = roundEven(texelFetch(uRejection, maskCoord, 0).r * 255.0);
                 float frameWeight = texelFetch(uFrameParams, ivec2(2, frame), 0).r;
-                float blend = (frameWeight * uintBitsToFloat(0x3b808081u)) * acceptance;
-                float blendSquared = blend * blend;
-
                 vec4 footprint = texelFetch(uFootprints, atlasPoint(cell, frame, uFootprintColumns,
                     uFootprintSize), 0);
+                float blend = (frameWeight * uintBitsToFloat(0x3b808081u)) * acceptance;
+                if (decoupledRgbShort) {
+                    if (frame == uUltrashortFrameIndex) {
+                        blend = shortShare *
+                            (normalFootprintWeight / max(footprint.x, 1.0e-6));
+                    } else {
+                        blend *= (1.0 - shortShare);
+                    }
+                }
+                float blendSquared = blend * blend;
                 vec3 sum;
                 vec3 sumSquared;
                 vec3 offCenter;

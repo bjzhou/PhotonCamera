@@ -15,6 +15,7 @@ internal object GlesMgcSabreResolveShaders {
         uniform ivec2 uRedSite;
         uniform highp sampler2D uLensShading;
         uniform float uQuantizationScale;
+        uniform float uMaxShadedValue;
         layout(location = 0) out highp ivec4 oConverted;
 
         void main() {
@@ -26,8 +27,8 @@ internal object GlesMgcSabreResolveShaders {
             int channel = cfaColor == 1 ? 1 + (source.y & 1) : (cfaColor == 0 ? 0 : 3);
             vec2 uv = (vec2(source) + 0.5) / vec2(uImageSize);
             float shaded = sampleValue * texture(uLensShading, uv)[channel];
-            float scaled = clamp(shaded, 0.0, 1.0) * uQuantizationScale;
-            oConverted = ivec4(int(roundEven(scaled)), 0, 0, 0);
+            float scaled = clamp(shaded, 0.0, uMaxShadedValue) * uQuantizationScale;
+            oConverted = ivec4(int(clamp(roundEven(scaled), 0.0, 32767.0)), 0, 0, 0);
         }
     """.trimIndent()
 
@@ -43,7 +44,10 @@ internal object GlesMgcSabreResolveShaders {
         uniform float uBlendBias;
         uniform float uBlendScale;
         uniform float uInverseQuantizationScale;
+        uniform float uMaxShadedValue;
+        uniform float uOutputExposureScale;
         uniform vec3 uFinalGains;
+        uniform vec3 uCameraWhite;
         // RGGB gains of the lens shading map; a 1x1 map of ones when the capture has none.
         uniform highp sampler2D uLensShading;
         layout(location = 0) out highp uvec4 oResolved;
@@ -63,33 +67,55 @@ internal object GlesMgcSabreResolveShaders {
             int demosaicedRed = cfaColor == 0 ? converted(u, v) : chroma(u, v, false);
             int demosaicedGreen = green(u, v);
             int demosaicedBlue = cfaColor == 2 ? converted(u, v) : chroma(u, v, true);
-            vec3 demosaiced = vec3(demosaicedRed, demosaicedGreen, demosaicedBlue) *
-                uInverseQuantizationScale;
+            vec3 demosaiced = clamp(
+                vec3(demosaicedRed, demosaicedGreen, demosaicedBlue) * uInverseQuantizationScale,
+                vec3(0.0),
+                vec3(uMaxShadedValue)
+            );
 
             ivec2 source = clamp(site + uRedSite, ivec2(0), uImageSize - ivec2(1));
             vec4 color = texelFetch(uAccumulated, source, 0);
             float weight = clamp(uBlendBias + color.a * uBlendScale, 0.0, 1.0);
             vec2 uv = (vec2(source) + 0.5) / vec2(uImageSize);
             vec4 shading = texture(uLensShading, uv);
-            vec3 accumulated = max(color.rgb, vec3(0.0)) *
-                vec3(shading.r, 0.5 * (shading.g + shading.b), shading.a);
+            vec3 shadingRgb = vec3(shading.r, 0.5 * (shading.g + shading.b), shading.a);
+            vec3 accumulated = max(color.rgb, vec3(0.0)) * shadingRgb;
             const vec3 luma = ${GlesMgcRawChromaReconstructionShaders.lumaWeights};
-            demosaiced = clamp(demosaiced, 0.0, 1.0);
             float nativeY = dot(demosaiced, luma);
             float y = mix(dot(accumulated, luma), nativeY, weight);
             vec3 camera = demosaiced * uFinalGains;
             if (nativeY > 0.0) {
-                float peak = max(camera.r, max(camera.g, camera.b));
-                camera *= min(y / nativeY, 1.0 / peak);
+                camera *= y / nativeY;
             } else {
                 camera = accumulated * uFinalGains * (1.0 - weight);
+            }
+            if (uOutputExposureScale < 1.0) {
+                // Both branches must agree across the unclipped overlap even with lens shading
+                // or WB gains > 1. Apply CameraWhite magenta protection only once the unshaded
+                // sensor value itself approaches saturation (for ghost-rejected reference holes).
+                vec3 unshadedCamera = camera / max(shadingRgb, vec3(1.0e-5));
+                float sensorPeak = max(
+                    unshadedCamera.r,
+                    max(unshadedCamera.g, unshadedCamera.b)
+                );
+                float clipGuard = smoothstep(0.95, 1.0, sensorPeak);
+                unshadedCamera = mix(
+                    unshadedCamera,
+                    min(unshadedCamera, uCameraWhite),
+                    clipGuard
+                );
+                camera = unshadedCamera * shadingRgb * uOutputExposureScale;
+            }
+            float finalPeak = max(camera.r, max(camera.g, camera.b));
+            if (finalPeak > 1.0) {
+                camera /= finalPeak;
             }
             vec3 resolved = clamp(camera, 0.0, 1.0);
             oResolved = uvec4(uvec3(round(resolved * 65535.0)), 65535u);
         }
     """.trimIndent()
 
-    /** Mix the two independently resolved images in the ultrashort exposure domain. */
+    /** Mix the two independently resolved images already normalized to the ultrashort domain. */
     val bracketComposite = """
         #version 310 es
         precision highp float;
@@ -101,17 +127,17 @@ internal object GlesMgcSabreResolveShaders {
         uniform highp sampler2D uUltrashortWeight;
         uniform ivec2 uImageSize;
         uniform ivec2 uRedSite;
-        uniform float uOutputExposureScale;
 
         void main() {
             ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
             if (any(greaterThanEqual(pixel, uImageSize))) return;
 
-            // Both RGB inputs are already Resolve-aligned. The Bento mask is still on the RAW grid.
+            // Both RGB inputs are already Resolve-aligned and in the ultrashort exposure domain.
+            // The smoothed Bento weight is on the RAW/2 guide grid (GL_LINEAR).
             ivec2 rawPixel = min(pixel + uRedSite, uImageSize - ivec2(1));
             vec2 maskUv = (vec2(rawPixel) + 0.5) / vec2(uImageSize);
-            float weight = textureLod(uUltrashortWeight, maskUv, 0.0).r;
-            vec3 reference = vec3(imageLoad(uReferenceRgb, pixel).rgb) * uOutputExposureScale;
+            float weight = clamp(textureLod(uUltrashortWeight, maskUv, 0.0).r, 0.0, 1.0);
+            vec3 reference = vec3(imageLoad(uReferenceRgb, pixel).rgb);
             vec3 ultrashort = vec3(imageLoad(uUltrashortRgb, pixel).rgb);
             vec3 stored = mix(reference, ultrashort, weight);
             imageStore(uOutput, pixel, uvec4(uvec3(roundEven(stored)), 65535u));

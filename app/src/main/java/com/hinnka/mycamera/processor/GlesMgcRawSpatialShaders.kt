@@ -1031,7 +1031,65 @@ internal object GlesMgcRawSpatialShaders {
         }
     """.trimIndent()
 
-    /** Observable collar evidence for a short-frame flow, on the 8-quad merge grid. */
+    /**
+     * Continuous sensor-domain highlight blend and core-protection masks on the RAW/2 guide grid.
+     *
+     * Uses the maximum normalized native CFA code over each 3x3 Bayer-quad neighborhood (covering
+     * the demosaic/RBF stencil so saturated neighbors never contaminate the reference branch):
+     * - .r (blend): C1 smoothstep over [uRampLow, uRampHigh] inside the unclipped linear overlap.
+     * - .g (core):  C1 smoothstep over [uCoreLow, uCoreHigh] that reaches 1.0 before full well,
+     *               preserving a 100% ultrashort core through subsequent spatial feathering.
+     */
+    val bentoContinuousHighlightMask = """
+        #version 300 es
+        precision highp float;
+        precision highp sampler2D;
+        precision highp int;
+        precision highp usampler2D;
+        uniform highp usampler2D uRaw;
+        uniform ivec2 uRawSize;
+        uniform ivec2 uGuideSize;
+        uniform vec4 uPhaseBlackLevels;
+        uniform vec4 uPhaseInvRanges;
+        uniform float uRampLow;
+        uniform float uRampHigh;
+        uniform float uCoreLow;
+        uniform float uCoreHigh;
+        out vec2 oContinuousMask;
+
+        float rawCodeToFloat(uint code) {
+            return uintBitsToFloat(0x4B000000u | code) - 8388608.0;
+        }
+
+        float quadMaxNormalized(ivec2 quad) {
+            quad = clamp(quad, ivec2(0), uGuideSize - ivec2(1));
+            ivec2 rawOrigin = quad * 2;
+            float maximum = 0.0;
+            for (int phase = 0; phase < 4; ++phase) {
+                ivec2 phaseOffset = ivec2(phase & 1, phase >> 1);
+                ivec2 rawPixel = min(rawOrigin + phaseOffset, uRawSize - ivec2(1));
+                float rawValue = rawCodeToFloat(texelFetch(uRaw, rawPixel, 0).r);
+                float normalized = (rawValue - uPhaseBlackLevels[phase]) * uPhaseInvRanges[phase];
+                maximum = max(maximum, normalized);
+            }
+            return maximum;
+        }
+
+        void main() {
+            ivec2 quad = clamp(ivec2(gl_FragCoord.xy), ivec2(0), uGuideSize - ivec2(1));
+            float localMax = 0.0;
+            for (int y = -1; y <= 1; ++y) {
+                for (int x = -1; x <= 1; ++x) {
+                    localMax = max(localMax, quadMaxNormalized(quad + ivec2(x, y)));
+                }
+            }
+            float blend = smoothstep(uRampLow, uRampHigh, localMax);
+            float core = smoothstep(uCoreLow, uCoreHigh, localMax);
+            oContinuousMask = vec2(blend, core);
+        }
+    """.trimIndent()
+
+    /** Observable collar evidence and unclipped photometric ratio on the 8-quad merge grid. */
     val bentoCollarSupport = """
         #version 300 es
         precision highp float;
@@ -1069,12 +1127,17 @@ internal object GlesMgcRawSpatialShaders {
             }
             float fbError = length(forward + reverse);
             if (!(fbError <= 2.0)) {
-                oSupport = vec4(0.0, fbError, 0.0, 0.0);
+                oSupport = vec4(0.0);
                 return;
             }
             float agreement = 0.0;
             float valid = 0.0;
             float clipped = 0.0;
+            float sumBaseLuma = 0.0;
+            float sumShortLuma = 0.0;
+            float ratioSamples = 0.0;
+            float minRatioBaseLuma = 1.0e9;
+            float maxRatioBaseLuma = -1.0e9;
             for (int y = 0; y < 4; ++y) {
                 for (int x = 0; x < 4; ++x) {
                     ivec2 p = tile * uTileStride +
@@ -1097,18 +1160,40 @@ internal object GlesMgcRawSpatialShaders {
                     float delta = dot(abs(base - shortValue), vec3(0.25, 0.5, 0.25));
                     agreement += 1.0 - smoothstep(0.04, 0.16, delta);
                     valid += 1.0;
+
+                    float basePeak = max(base.r, max(base.g, base.b));
+                    float shortPeak = max(shortValue.r, max(shortValue.g, shortValue.b));
+                    float baseLuma = dot(base, vec3(0.25, 0.5, 0.25));
+                    float shortLuma = dot(shortValue, vec3(0.25, 0.5, 0.25));
+                    if (fbError <= 0.75 &&
+                        basePeak < 0.78 && shortPeak < 0.90 &&
+                        baseLuma >= 0.12 && shortLuma >= 0.08) {
+                        sumBaseLuma += baseLuma;
+                        sumShortLuma += shortLuma;
+                        ratioSamples += 1.0;
+                        minRatioBaseLuma = min(minRatioBaseLuma, baseLuma);
+                        maxRatioBaseLuma = max(maxRatioBaseLuma, baseLuma);
+                    }
                 }
             }
             float confidence = valid >= 4.0 && clipped == 0.0
                 ? (agreement / valid) * (1.0 - smoothstep(0.75, 2.0, fbError))
                 : 0.0;
-            oSupport = vec4(confidence, fbError, valid / 16.0, clipped / 16.0);
+            bool flatTile = (maxRatioBaseLuma - minRatioBaseLuma) <= 0.22;
+            float ratioSample = confidence >= 0.4 && ratioSamples >= 4.0 && flatTile &&
+                sumShortLuma > 1.0e-5
+                ? (sumBaseLuma / sumShortLuma)
+                : 0.0;
+            float ratioWeight = ratioSample > 0.0
+                ? confidence * (ratioSamples / 16.0)
+                : 0.0;
+            oSupport = vec4(confidence, ratioSample, ratioWeight, clipped / 16.0);
         }
     """.trimIndent()
 
-    // Embedded OpenCL sources: GainUp and
-    // Mask_AdjustHighlightMaskAndGenerateInpaintingMask. Source saturation is assessed
-    // separately from native CFA codes, before WB, exposure gain and guide filtering.
+    // Continuous ghost fallback and inpainting-hole assessment.
+    // Adjusted continuous blend/core channels remain smooth across ghost boundaries while
+    // oInpaintingMask preserves the strict core-hole acceptance criterion.
     val bentoAdjustHighlightMask = """
         #version 300 es
         precision highp float;
@@ -1117,14 +1202,16 @@ internal object GlesMgcRawSpatialShaders {
         uniform sampler2D uBaseFrame;
         uniform sampler2D uUltrashortFrame;
         uniform sampler2D uHighlightMask;
+        uniform sampler2D uContinuousMask;
         uniform sampler2D uFlow;
         uniform vec4 uFlowScaleOffset;
         uniform ivec2 uSize;
         uniform float uExposureRatio;
         uniform float uMinNormalizedIntensityError;
+        uniform float uFallbackLow;
         uniform float uMaxRgbClippingThreshold;
         uniform float uMinRgbForInpainting;
-        layout(location = 0) out float oAdjustedHighlightMask;
+        layout(location = 0) out vec2 oAdjustedHighlightMask;
         layout(location = 1) out float oInpaintingMask;
 
         vec2 mirrorUv(vec2 uv) {
@@ -1141,30 +1228,31 @@ internal object GlesMgcRawSpatialShaders {
             vec2 uv = gl_FragCoord.xy / vec2(uSize);
             vec2 flowUv = uv * uFlowScaleOffset.xy + uFlowScaleOffset.zw;
             vec2 flow = texture(uFlow, flowUv).xy;
-            vec3 base = round(
-                65535.0 * clamp(texelFetch(uBaseFrame, p, 0).rgb, 0.0, 1.0)
-            ) / 65535.0;
+            vec3 base = clamp(texelFetch(uBaseFrame, p, 0).rgb, 0.0, 1.0);
             vec3 ultrashort = clamp(
                 texture(uUltrashortFrame, mirrorUv(uv + flow)).rgb,
                 0.0,
                 1.0
             );
-            vec3 gainedUltrashort = floor(
-                65535.0 * clamp(ultrashort * uExposureRatio, 0.0, 1.0)
-            ) / 65535.0;
+            vec3 gainedUltrashort = clamp(ultrashort * uExposureRatio, 0.0, 1.0);
             vec3 difference = min(gainedUltrashort - base, vec3(0.0));
             float normalizedIntensityError = length(difference);
-            float fallback = normalizedIntensityError >=
-                    uMinNormalizedIntensityError
-                ? floor(normalizedIntensityError * 255.0) / 255.0
-                : 0.0;
-            float highlight = texelFetch(uHighlightMask, p, 0).r;
-            fallback = highlight > 0.0 ? fallback : 0.0;
-            oAdjustedHighlightMask = floor(
-                (1.0 - fallback) * highlight * 255.0
-            ) / 255.0;
+            float smoothFallback = smoothstep(
+                uFallbackLow,
+                uMinNormalizedIntensityError,
+                normalizedIntensityError
+            );
+            vec2 continuousMask = texelFetch(uContinuousMask, p, 0).rg;
+            float retain = 1.0 - smoothFallback;
+            oAdjustedHighlightMask = vec2(
+                continuousMask.r * retain,
+                continuousMask.g * retain
+            );
 
-            vec3 base8 = round(clamp(base, 0.0, 1.0) * 255.0) / 255.0;
+            float highlight = texelFetch(uHighlightMask, p, 0).r;
+            bool hardFallback = highlight > 0.0 &&
+                normalizedIntensityError >= uMinNormalizedIntensityError;
+            vec3 base8 = round(base * 255.0) / 255.0;
             float smallest = min(base8.r, min(base8.g, base8.b));
             float largest = max(base8.r, max(base8.g, base8.b));
             float middle = base8.r + base8.g + base8.b - smallest - largest;
@@ -1172,13 +1260,70 @@ internal object GlesMgcRawSpatialShaders {
             // sensor-clipped CFA phase) leaves only the clipped plateau, which renders as a
             // flat gray patch in the ultrashort domain. It is a hole regardless of its hue.
             oInpaintingMask =
-                fallback > 0.0 &&
+                hardFallback &&
                 (highlight >= 1.0 ||
                     (smallest >= uMinRgbForInpainting &&
                         middle >= uMaxRgbClippingThreshold))
                     ? 1.0
                     : 0.0;
+        }
+    """.trimIndent()
 
+    /**
+     * Separable edge-aware feathering of the RAW/2 Bento blend weight.
+     *
+     * Guided by the reference guide's max-channel intensity so smooth highlight gradients
+     * (lamp shades, wall reflections, sky glow) feather cleanly across photon-noise fluctuations,
+     * while hard physical edges (e.g. metal fixture against glowing glass) stop the feather.
+     * In the vertical pass, max(core, feathered * gate) guarantees zero clipped reference leakage
+     * inside saturated cores and zero outward bleed into dark midtones/shadows.
+     */
+    val bentoFeatherMask = """
+        #version 300 es
+        precision highp float;
+        precision highp sampler2D;
+        precision highp int;
+        uniform sampler2D uSourceMask;
+        uniform sampler2D uBaseGuide;
+        uniform ivec2 uSize;
+        uniform ivec2 uDirection;
+        uniform float uSpatialSigma;
+        uniform float uRangeSigma;
+        uniform float uGateLow;
+        uniform float uGateHigh;
+        uniform int uApplyCoreAndGate;
+        out vec2 oFeatheredMask;
+
+        float guidePeak(ivec2 p) {
+            vec3 rgb = clamp(texelFetch(uBaseGuide, p, 0).rgb, 0.0, 1.0);
+            return max(rgb.r, max(rgb.g, rgb.b));
+        }
+
+        void main() {
+            ivec2 p = clamp(ivec2(gl_FragCoord.xy), ivec2(0), uSize - ivec2(1));
+            vec2 centerMask = texelFetch(uSourceMask, p, 0).rg;
+            float centerGuide = guidePeak(p);
+            float invTwoSpatialVar = 0.5 / (uSpatialSigma * uSpatialSigma);
+            float invTwoRangeVar = 0.5 / (uRangeSigma * uRangeSigma);
+            float weightedSum = 0.0;
+            float weightSum = 0.0;
+            for (int offset = -6; offset <= 6; ++offset) {
+                ivec2 q = clamp(p + uDirection * offset, ivec2(0), uSize - ivec2(1));
+                float dSpace = float(offset);
+                float dRange = guidePeak(q) - centerGuide;
+                float w = exp(-(dSpace * dSpace) * invTwoSpatialVar -
+                    (dRange * dRange) * invTwoRangeVar);
+                weightedSum += w * texelFetch(uSourceMask, q, 0).r;
+                weightSum += w;
+            }
+            float feathered = weightSum > 1.0e-6 ? (weightedSum / weightSum) : centerMask.r;
+            if (uApplyCoreAndGate != 0) {
+                float gate = smoothstep(uGateLow, uGateHigh, centerGuide);
+                float combined = clamp(max(centerMask.g, feathered * gate), 0.0, 1.0);
+                oFeatheredMask = vec2(combined, centerMask.g);
+            } else {
+                oFeatheredMask = vec2(feathered, centerMask.g);
+            }
         }
     """.trimIndent()
 

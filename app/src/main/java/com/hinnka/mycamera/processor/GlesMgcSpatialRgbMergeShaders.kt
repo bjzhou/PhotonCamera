@@ -64,11 +64,15 @@ internal object GlesMgcSpatialRgbMergeShaders {
         uniform highp sampler2D uRejectionAtlas;
         uniform ivec2 uRejectionOrigin;
         uniform ivec2 uRejectionSize;
+        uniform highp sampler2D uUltrashortWeight;
         // inputGain / white balance of R, G, B.
         uniform vec3 uChannelScale;
         uniform float uFrameWeight;
         uniform float uKernelSigma;
         uniform int uFirstFrame;
+        uniform int uBlendUltrashort;
+        uniform vec3 uCameraWhite;
+        uniform float uReferenceWhite;
         layout(r32f, binding = 0) uniform highp image2D uSumRed;
         layout(r32f, binding = 1) uniform highp image2D uSumGreen;
         layout(r32f, binding = 2) uniform highp image2D uSumBlue;
@@ -183,21 +187,59 @@ internal object GlesMgcSpatialRgbMergeShaders {
                             #endif
                         }
                     }
-                    float accepted = acceptance(p);
-                    vec3 color = accepted * uChannelScale * resampled;
-                    float weightSum = accepted * weightTotal;
-                    if (uFirstFrame == 0) {
-                        color += vec3(
+                    if (uBlendUltrashort != 0) {
+                        vec3 normalSum = vec3(
                             imageLoad(uSumRed, p).r,
                             imageLoad(uSumGreen, p).r,
                             imageLoad(uSumBlue, p).r
                         );
-                        weightSum += imageLoad(uWeightSum, p).r;
+                        float normalWeight = max(imageLoad(uWeightSum, p).r, 1.0e-8);
+                        vec3 normalNorm = (normalSum / normalWeight) * (1.0 / 16384.0);
+                        float normalPeak = max(
+                            normalNorm.r,
+                            max(normalNorm.g, normalNorm.b)
+                        );
+                        float clipGuard = smoothstep(
+                            0.95 * uReferenceWhite,
+                            uReferenceWhite,
+                            normalPeak
+                        );
+                        normalNorm = mix(
+                            normalNorm,
+                            min(normalNorm, uCameraWhite),
+                            clipGuard
+                        );
+                        vec3 shortNorm = (uChannelScale * (resampled / max(weightTotal, 1.0e-8))) *
+                            (1.0 / 16384.0);
+                        vec2 maskUv = (vec2(min(p + uRedSite, uRawSize - ivec2(1))) + 0.5) /
+                            vec2(uRawSize);
+                        float shortWeight = clamp(
+                            textureLod(uUltrashortWeight, maskUv, 0.0).r,
+                            0.0,
+                            1.0
+                        );
+                        vec3 blended = mix(normalNorm, shortNorm, shortWeight) * 16384.0;
+                        imageStore(uSumRed, p, vec4(blended.r, 0.0, 0.0, 0.0));
+                        imageStore(uSumGreen, p, vec4(blended.g, 0.0, 0.0, 0.0));
+                        imageStore(uSumBlue, p, vec4(blended.b, 0.0, 0.0, 0.0));
+                        imageStore(uWeightSum, p, vec4(1.0, 0.0, 0.0, 0.0));
+                    } else {
+                        float accepted = acceptance(p);
+                        vec3 color = accepted * uChannelScale * resampled;
+                        float weightSum = accepted * weightTotal;
+                        if (uFirstFrame == 0) {
+                            color += vec3(
+                                imageLoad(uSumRed, p).r,
+                                imageLoad(uSumGreen, p).r,
+                                imageLoad(uSumBlue, p).r
+                            );
+                            weightSum += imageLoad(uWeightSum, p).r;
+                        }
+                        imageStore(uSumRed, p, vec4(color.r, 0.0, 0.0, 0.0));
+                        imageStore(uSumGreen, p, vec4(color.g, 0.0, 0.0, 0.0));
+                        imageStore(uSumBlue, p, vec4(color.b, 0.0, 0.0, 0.0));
+                        imageStore(uWeightSum, p, vec4(weightSum, 0.0, 0.0, 0.0));
                     }
-                    imageStore(uSumRed, p, vec4(color.r, 0.0, 0.0, 0.0));
-                    imageStore(uSumGreen, p, vec4(color.g, 0.0, 0.0, 0.0));
-                    imageStore(uSumBlue, p, vec4(color.b, 0.0, 0.0, 0.0));
-                    imageStore(uWeightSum, p, vec4(weightSum, 0.0, 0.0, 0.0));
                 }
             }
         }
@@ -267,9 +309,7 @@ internal object GlesMgcSpatialRgbMergeShaders {
         uniform highp sampler2D uWeightSum;
         // RGGB gains of the lens shading map; a 1x1 map of ones when the capture has none.
         uniform highp sampler2D uLensShading;
-        uniform sampler2D uUltrashortWeight;
         uniform vec3 uCameraWhite;
-        uniform int uHasUltrashort;
         uniform ivec2 uOutputSize;
         uniform float uOutputExposureScale;
         layout(location = 0) out highp uvec4 oRgb16;
@@ -282,28 +322,16 @@ internal object GlesMgcSpatialRgbMergeShaders {
                 texelFetch(uSumGreen, p, 0).r,
                 texelFetch(uSumBlue, p, 0).r
             );
-            vec3 merged = sums / (texelFetch(uWeightSum, p, 0).r * 16384.0);
+            vec3 merged = sums / (max(texelFetch(uWeightSum, p, 0).r, 1.0e-8) * 16384.0);
             vec4 map = texture(uLensShading, uv);
             vec3 shading = vec3(map.r, 0.5 * (map.g + map.b), map.a);
             // Sensor saturation precedes lens-shading correction, so CameraWhite bounds the
             // unshaded sensor-domain value and the shading gain applies to the clipped result.
-            // Clipping after shading would cap unsaturated off-axis samples at the reference
-            // white, outside the (unshaded) highlight mask the ultrashort replaces.
-            // CameraWhite must follow the exposures that actually supply this pixel.
-            // A rejected short leaves the reference's saturated RGB at 1/ratio in the
-            // exported short domain; clipping it later against short-domain CameraWhite
-            // misses the reference plateau and preserves its false magenta chroma.
-            // The selected short slice has weight m and unit frame weight, while the
-            // reference slice alone keeps (1 - m); the short's share of the merge is thus
-            // at most m, and the merged white is bounded by mix(referenceWhite, shortWhite, m).
-            // The bound must stay continuous in m: switching on m > 0 steps the cap along
-            // the RAW/4 weight texel grid and draws a staircase through the highlight.
-            float shortShare = uHasUltrashort != 0
-                ? clamp(texture(uUltrashortWeight, uv).r, 0.0, 1.0)
-                : 0.0;
-            float whiteScale = mix(uOutputExposureScale, 1.0, shortShare);
+            // Reference-branch magenta protection for ghost-rejected highlights has already been
+            // applied before the exact mix(normal, short, m) blend, so uCameraWhite here bounds
+            // the exported exposure domain cleanly without stepping along the mask boundary.
             vec3 outputValue =
-                min(merged * uOutputExposureScale, uCameraWhite * whiteScale) * shading;
+                min(merged * uOutputExposureScale, uCameraWhite) * shading;
             oRgb16 = uvec4(uvec3(round(clamp(outputValue, 0.0, 1.0) * 65535.0)), 0u);
         }
     """.trimIndent()

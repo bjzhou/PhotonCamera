@@ -283,6 +283,7 @@ internal class GlesMgcRawSpatialStacker(
         val frameWeights: FloatArray,
         val kernelSigmas: FloatArray,
         val captured: BooleanArray,
+        val ultrashortFrameIndex: Int = -1,
     ) {
         val alignmentWidth: Int get() = geometry.alignmentWidth
         val alignmentHeight: Int get() = geometry.alignmentHeight
@@ -434,6 +435,8 @@ internal class GlesMgcRawSpatialStacker(
     private var dilationProgram = 0
     private var linearKernelMaskProgram = 0
     private var bentoHighlightProgram = 0
+    private var bentoContinuousMaskProgram = 0
+    private var bentoFeatherMaskProgram = 0
     private var bentoHighlightCountProgram = 0
     private var bentoCollarSupportProgram = 0
     private var bentoAdjustProgram = 0
@@ -888,6 +891,7 @@ internal class GlesMgcRawSpatialStacker(
             val bento = if (ultrashortIndex >= 0) {
                 prepareBentoShortFrame(
                     frame = frames[ultrashortIndex],
+                    referenceRaw = referenceRaw,
                     referenceExposure = referenceExposure,
                     referenceCalibration = referenceCalibration,
                     referenceGuide = referenceGuide,
@@ -1061,6 +1065,8 @@ internal class GlesMgcRawSpatialStacker(
             } else {
                 0
             }
+            val decoupledRgbUltrashort =
+                bentoAccepted && outputMode == MgcSpatialOutputMode.RGB && !identityTemporalWeights
             val temporalMergeCount = temporalFrameRange.count { index ->
                 frames[index].role != RawBurstFrameRole.HIGHLIGHT_SHORT
             }
@@ -1073,6 +1079,7 @@ internal class GlesMgcRawSpatialStacker(
                 strengthCapture = createStrengthCapture(
                     frameCount = spatialNoiseFrameCount,
                     referenceCalibration = referenceCalibration,
+                    ultrashortFrameIndex = if (decoupledRgbUltrashort) 1 else -1,
                 )
             }
             var capturedFrameIndex = 0
@@ -1127,11 +1134,11 @@ internal class GlesMgcRawSpatialStacker(
                         calibration = referenceCalibration,
                         alignmentTexture = zeroFlow,
                         rejectionTexture = when {
-                            identityTemporalWeights -> identityWeight
+                            identityTemporalWeights || decoupledRgbUltrashort -> identityWeight
                             outputMode == MgcSpatialOutputMode.RGB -> bentoRgbBaseRejection
                             else -> bentoBaseWeight
                         },
-                        identityRejection = identityTemporalWeights,
+                        identityRejection = identityTemporalWeights || decoupledRgbUltrashort,
                     )
                 }
                 // MGC overwrites the selected ultrashort rejection slice with the Bento mask.
@@ -1304,7 +1311,13 @@ internal class GlesMgcRawSpatialStacker(
                             }
                             else -> if (bentoAccepted) {
                                 val masks = intArrayOf(checkNotNull(bentoMask))
-                                masks to masks
+                                if (decoupledRgbUltrashort) {
+                                    // Spatial RGB accumulates normal frames unmasked and blends
+                                    // the ultrashort branch with the smooth RAW/2 Bento weight.
+                                    masks to IntArray(0)
+                                } else {
+                                    masks to masks
+                                }
                             } else {
                                 IntArray(0) to IntArray(0)
                             }
@@ -1448,14 +1461,14 @@ internal class GlesMgcRawSpatialStacker(
                         "estimateExceedsAdvisory=" +
                         "${temporalGpuBytes > RGB_TEXTURE_ADVISORY_BYTES}",
                 )
-                val rgbUltrashortWeight = if (bentoAccepted) {
-                    rgbMergeFrames.single { it.imageIndex == ultrashortIndex }.weightTexture
+                val rgbUltrashortWeight = if (decoupledRgbUltrashort) {
+                    checkNotNull(bentoMask)
                 } else {
                     0
                 }
                 releaseRgbTemporalPhaseResources(
-                    // RGB normalization still needs the selected short's actual RAW/4
-                    // acceptance to distinguish reference fallback from recovered HDR.
+                    // Decoupled Spatial RGB blends the normal burst and ultrashort frame with
+                    // the smoothed RAW/2 Bento weight directly during accumulation.
                     persistentTextures = intArrayOf(rgbUltrashortWeight),
                     strengthCapture = mergeCapture,
                 )
@@ -1958,6 +1971,7 @@ internal class GlesMgcRawSpatialStacker(
                     val shortRaw = createTexture(width, height, GLES30.GL_R16UI, GLES30.GL_NEAREST)
                     val prepared = prepareBentoShortFrame(
                         frame = frame,
+                        referenceRaw = referenceRaw,
                         referenceExposure = referenceExposure,
                         referenceCalibration = referenceCalibration,
                         referenceGuide = linearGuide,
@@ -2207,6 +2221,11 @@ internal class GlesMgcRawSpatialStacker(
                 createTexture(width, height, GLES30.GL_RGBA16UI, GLES30.GL_NEAREST)
             }
             val resolveStartNs = System.nanoTime()
+            val sabreMaxShadedHeadroom = if (acceptedShort != null) {
+                max(1f, calculationWhiteBalance.max() * maxLensShadingGain())
+            } else {
+                1f
+            }
             renderSabreResolve(
                 accumulatedColor = accumulatedColor,
                 lensShadingTexture = lensShadingTexture,
@@ -2215,15 +2234,22 @@ internal class GlesMgcRawSpatialStacker(
                 demosaicBlendBias = sabreResolveParameters.demosaicBlendBias,
                 demosaicQuantizationScale =
                     demosaicWhiteLevel * sabreResolveParameters.demosaicExposureRatio,
+                outputExposureScale = outputExposure.normalizationScale,
+                maxShadedValue = sabreMaxShadedHeadroom,
             )
             val resolvedRgb = if (acceptedShort != null) {
-                // Resolve each branch against its own white point before the Bento mask mixes
-                // them. The reference stays clipped at its native white wherever short is rejected.
+                // Resolve both branches into the shared ultrashort domain without premature
+                // shading/WB clamping so they agree identically across the unclipped overlap.
                 releaseSabrePhaseTextures(
                     "reference resolve", referenceRgb, lensShadingTexture,
                     acceptedShort.raw, acceptedShort.flow.texture, acceptedShort.weight,
                 )
-                val shortRgb = renderSabreUltrashort(acceptedShort, lensShadingTexture, demosaicWhiteLevel)
+                val shortRgb = renderSabreUltrashort(
+                    short = acceptedShort,
+                    lensShadingTexture = lensShadingTexture,
+                    demosaicWhiteLevel = demosaicWhiteLevel,
+                    maxShadedValue = sabreMaxShadedHeadroom,
+                )
                 releaseSabrePhaseTextures("ultrashort resolve", referenceRgb, shortRgb, acceptedShort.weight)
                 outputAssembler.initStorage(listOf(fullOutputTile))
                 outputAssembler.normalizationTargetTexture().also { output ->
@@ -2231,7 +2257,6 @@ internal class GlesMgcRawSpatialStacker(
                         referenceRgb = referenceRgb,
                         ultrashortRgb = shortRgb,
                         ultrashortWeight = acceptedShort.weight,
-                        outputExposureScale = outputExposure.normalizationScale,
                         output = output,
                     )
                 }
@@ -3327,6 +3352,7 @@ internal class GlesMgcRawSpatialStacker(
         short: SabreUltrashort,
         lensShadingTexture: Int,
         demosaicWhiteLevel: Int,
+        maxShadedValue: Float = 1f,
     ): Int {
         val transientTextureStart = textures.size
         val extractedWidth = width / 2
@@ -3369,6 +3395,8 @@ internal class GlesMgcRawSpatialStacker(
                 demosaicBlendScale = parameters.demosaicBlendScale,
                 demosaicBlendBias = parameters.demosaicBlendBias,
                 demosaicQuantizationScale = demosaicWhiteLevel * parameters.demosaicExposureRatio,
+                outputExposureScale = 1f,
+                maxShadedValue = maxShadedValue,
             )
         }
     }
@@ -3422,6 +3450,29 @@ internal class GlesMgcRawSpatialStacker(
         else -> throw IllegalArgumentException("MGC Sabre Resolve CFA pattern $cfaPattern")
     }
 
+    private fun maxLensShadingGain(): Float {
+        if (!hasLensShading()) return 1f
+        val source = lensShading ?: return 1f
+        var maximum = 1f
+        for (value in source) {
+            if (value.isFinite() && value > maximum) {
+                maximum = value
+            }
+        }
+        return maximum
+    }
+
+    private fun sabreCameraWhite(): FloatArray {
+        val provided = cameraWhite
+        if (provided != null && provided.size == 3 &&
+            provided.all { it.isFinite() && it > 0f && it <= 1f }
+        ) {
+            return provided
+        }
+        val peak = cameraDomainScale.max().coerceAtLeast(1e-5f)
+        return FloatArray(3) { (cameraDomainScale[it] / peak).coerceIn(1e-4f, 1f) }
+    }
+
     private fun renderSabreResolve(
         accumulatedColor: Int,
         lensShadingTexture: Int,
@@ -3429,9 +3480,18 @@ internal class GlesMgcRawSpatialStacker(
         demosaicBlendScale: Float,
         demosaicBlendBias: Float,
         demosaicQuantizationScale: Float,
+        outputExposureScale: Float = 1f,
+        maxShadedValue: Float = 1f,
     ) {
         require(demosaicQuantizationScale.isFinite() && demosaicQuantizationScale > 0f)
+        require(outputExposureScale.isFinite() && outputExposureScale > 0f && outputExposureScale <= 1f)
+        require(maxShadedValue.isFinite() && maxShadedValue >= 1f)
         require(cameraDomainScale.all { it.isFinite() && it > 0f })
+        val effectiveQuantizationScale = if (maxShadedValue > 1f) {
+            minOf(demosaicQuantizationScale, Short.MAX_VALUE.toFloat() / maxShadedValue)
+        } else {
+            demosaicQuantizationScale
+        }
         // Offset of the red site; the AOT resolves in a virtual RGGB frame anchored there.
         val (redX, redY) = sabreResolveRedSite()
         val padding = GlesMgcGreenDemosaicShaders.PLANE_PADDING
@@ -3448,8 +3508,9 @@ internal class GlesMgcRawSpatialStacker(
         uniform1f(
             sabreResolveConvertProgram,
             "uQuantizationScale",
-            demosaicQuantizationScale,
+            effectiveQuantizationScale,
         )
+        uniform1f(sabreResolveConvertProgram, "uMaxShadedValue", maxShadedValue)
         draw(sabreResolveConvertProgram, planeWidth, planeHeight, intArrayOf(converted))
 
         // Sabre already combined both green phases in its spatial kernel. A second diagonal
@@ -3461,6 +3522,7 @@ internal class GlesMgcRawSpatialStacker(
 
         val program = sabreResolveOutputProgram
         val gains = cameraDomainScale
+        val resolvedCameraWhite = sabreCameraWhite()
         GLES30.glUseProgram(program)
         bindTexture(program, "uAccumulated", 0, accumulatedColor)
         bindTexture(program, "uConverted", 1, converted)
@@ -3471,8 +3533,17 @@ internal class GlesMgcRawSpatialStacker(
         uniform2i(program, "uRedSite", redX, redY)
         uniform1f(program, "uBlendBias", demosaicBlendBias)
         uniform1f(program, "uBlendScale", demosaicBlendScale)
-        uniform1f(program, "uInverseQuantizationScale", 1f / demosaicQuantizationScale)
+        uniform1f(program, "uInverseQuantizationScale", 1f / effectiveQuantizationScale)
+        uniform1f(program, "uMaxShadedValue", maxShadedValue)
+        uniform1f(program, "uOutputExposureScale", outputExposureScale)
         uniform3f(program, "uFinalGains", gains[0], gains[1], gains[2])
+        uniform3f(
+            program,
+            "uCameraWhite",
+            resolvedCameraWhite[0],
+            resolvedCameraWhite[1],
+            resolvedCameraWhite[2],
+        )
         draw(program, width, height, intArrayOf(output))
         checkGlError("MGC Sabre Resolve")
     }
@@ -3481,12 +3552,8 @@ internal class GlesMgcRawSpatialStacker(
         referenceRgb: Int,
         ultrashortRgb: Int,
         ultrashortWeight: Int,
-        outputExposureScale: Float,
         output: Int,
     ) {
-        require(outputExposureScale > 0f && outputExposureScale < 1f) {
-            "MGC Sabre bracket output requires a scale between zero and one"
-        }
         require(output != referenceRgb && output != ultrashortRgb && referenceRgb != ultrashortRgb)
         val limit = IntArray(1)
         GLES30.glGetIntegerv(GLES31.GL_MAX_IMAGE_UNITS, limit, 0)
@@ -3504,7 +3571,6 @@ internal class GlesMgcRawSpatialStacker(
         bindTexture(program, "uUltrashortWeight", 0, ultrashortWeight)
         uniform2i(program, "uImageSize", width, height)
         uniform2i(program, "uRedSite", redX, redY)
-        uniform1f(program, "uOutputExposureScale", outputExposureScale)
         GLES31.glMemoryBarrier(
             GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
         )
@@ -3942,6 +4008,14 @@ internal class GlesMgcRawSpatialStacker(
             guideProgram = linkProgram(GlesMgcRawSpatialShaders.guide, "mgc_bento_linear_guide")
         }
         if (includeBentoAssessment) {
+            bentoContinuousMaskProgram = linkProgram(
+                GlesMgcRawSpatialShaders.bentoContinuousHighlightMask,
+                "mgc_bento_continuous_mask",
+            )
+            bentoFeatherMaskProgram = linkProgram(
+                GlesMgcRawSpatialShaders.bentoFeatherMask,
+                "mgc_bento_feather_mask",
+            )
             bentoAdjustProgram = linkProgram(
                 GlesMgcRawSpatialShaders.bentoAdjustHighlightMask,
                 "mgc_bento_adjust_mask",
@@ -5894,10 +5968,91 @@ internal class GlesMgcRawSpatialStacker(
         return output
     }
 
+    private fun renderBentoContinuousHighlightMask(
+        referenceRaw: Int,
+        referenceCalibration: FrameCalibration,
+        outputMask: Int,
+    ) {
+        check(bentoContinuousMaskProgram != 0) {
+            "Bento continuous highlight-mask program is not initialized"
+        }
+        val phaseBlackLevels = FloatArray(4) { phase ->
+            referenceCalibration.blackLevels[canonicalChannelAtPhase(phase)]
+        }
+        val phaseInvRanges = FloatArray(4) { phase ->
+            1f / max(sensorWhiteLevel - phaseBlackLevels[phase], 1f)
+        }
+        GLES30.glUseProgram(bentoContinuousMaskProgram)
+        bindTexture(bentoContinuousMaskProgram, "uRaw", 0, referenceRaw)
+        uniform2i(bentoContinuousMaskProgram, "uRawSize", width, height)
+        uniform2i(bentoContinuousMaskProgram, "uGuideSize", guideWidth, guideHeight)
+        uniform4fv(bentoContinuousMaskProgram, "uPhaseBlackLevels", phaseBlackLevels)
+        uniform4fv(bentoContinuousMaskProgram, "uPhaseInvRanges", phaseInvRanges)
+        uniform1f(bentoContinuousMaskProgram, "uRampLow", BENTO_BLEND_RAMP_LOW)
+        uniform1f(bentoContinuousMaskProgram, "uRampHigh", BENTO_BLEND_RAMP_HIGH)
+        uniform1f(bentoContinuousMaskProgram, "uCoreLow", BENTO_CORE_RAMP_LOW)
+        uniform1f(bentoContinuousMaskProgram, "uCoreHigh", BENTO_CORE_RAMP_HIGH)
+        draw(
+            bentoContinuousMaskProgram,
+            guideWidth,
+            guideHeight,
+            intArrayOf(outputMask),
+        )
+    }
+
+    private fun renderBentoFeatheredMask(
+        adjustedMask: Int,
+        baseGuide: Int,
+        outputMask: Int,
+    ) {
+        check(bentoFeatherMaskProgram != 0) {
+            "Bento feather-mask program is not initialized"
+        }
+        val horizontal = createTexture(guideWidth, guideHeight, GLES30.GL_RG16F, GLES30.GL_NEAREST)
+        try {
+            GLES30.glUseProgram(bentoFeatherMaskProgram)
+            bindTexture(bentoFeatherMaskProgram, "uSourceMask", 0, adjustedMask)
+            bindTexture(bentoFeatherMaskProgram, "uBaseGuide", 1, baseGuide)
+            uniform2i(bentoFeatherMaskProgram, "uSize", guideWidth, guideHeight)
+            uniform2i(bentoFeatherMaskProgram, "uDirection", 1, 0)
+            uniform1f(bentoFeatherMaskProgram, "uSpatialSigma", BENTO_FEATHER_SPATIAL_SIGMA)
+            uniform1f(bentoFeatherMaskProgram, "uRangeSigma", BENTO_FEATHER_RANGE_SIGMA)
+            uniform1f(bentoFeatherMaskProgram, "uGateLow", BENTO_FEATHER_GATE_LOW)
+            uniform1f(bentoFeatherMaskProgram, "uGateHigh", BENTO_FEATHER_GATE_HIGH)
+            uniform1i(bentoFeatherMaskProgram, "uApplyCoreAndGate", 0)
+            draw(
+                bentoFeatherMaskProgram,
+                guideWidth,
+                guideHeight,
+                intArrayOf(horizontal),
+            )
+
+            GLES30.glUseProgram(bentoFeatherMaskProgram)
+            bindTexture(bentoFeatherMaskProgram, "uSourceMask", 0, horizontal)
+            bindTexture(bentoFeatherMaskProgram, "uBaseGuide", 1, baseGuide)
+            uniform2i(bentoFeatherMaskProgram, "uSize", guideWidth, guideHeight)
+            uniform2i(bentoFeatherMaskProgram, "uDirection", 0, 1)
+            uniform1f(bentoFeatherMaskProgram, "uSpatialSigma", BENTO_FEATHER_SPATIAL_SIGMA)
+            uniform1f(bentoFeatherMaskProgram, "uRangeSigma", BENTO_FEATHER_RANGE_SIGMA)
+            uniform1f(bentoFeatherMaskProgram, "uGateLow", BENTO_FEATHER_GATE_LOW)
+            uniform1f(bentoFeatherMaskProgram, "uGateHigh", BENTO_FEATHER_GATE_HIGH)
+            uniform1i(bentoFeatherMaskProgram, "uApplyCoreAndGate", 1)
+            draw(
+                bentoFeatherMaskProgram,
+                guideWidth,
+                guideHeight,
+                intArrayOf(outputMask),
+            )
+        } finally {
+            releaseOwnedTexture(horizontal, "Bento feather horizontal scratch")
+        }
+    }
+
     private fun renderBentoAdjustedMask(
         baseFrame: Int,
         ultrashortFrame: Int,
         highlightMask: Int,
+        continuousMask: Int,
         flow: ConvertedAlignment,
         exposureRatio: Float,
         adjustedMask: Int,
@@ -5907,7 +6062,8 @@ internal class GlesMgcRawSpatialStacker(
         bindTexture(bentoAdjustProgram, "uBaseFrame", 0, baseFrame)
         bindTexture(bentoAdjustProgram, "uUltrashortFrame", 1, ultrashortFrame)
         bindTexture(bentoAdjustProgram, "uHighlightMask", 2, highlightMask)
-        bindTexture(bentoAdjustProgram, "uFlow", 3, flow.texture)
+        bindTexture(bentoAdjustProgram, "uContinuousMask", 3, continuousMask)
+        bindTexture(bentoAdjustProgram, "uFlow", 4, flow.texture)
         uniformFlowScaleOffset(bentoAdjustProgram, flow)
         uniform2i(bentoAdjustProgram, "uSize", guideWidth, guideHeight)
         uniform1f(bentoAdjustProgram, "uExposureRatio", exposureRatio)
@@ -5915,6 +6071,11 @@ internal class GlesMgcRawSpatialStacker(
             bentoAdjustProgram,
             "uMinNormalizedIntensityError",
             BENTO_MIN_NORMALIZED_INTENSITY_ERROR,
+        )
+        uniform1f(
+            bentoAdjustProgram,
+            "uFallbackLow",
+            BENTO_FALLBACK_ERROR_LOW,
         )
         uniform1f(
             bentoAdjustProgram,
@@ -6121,6 +6282,7 @@ internal class GlesMgcRawSpatialStacker(
     private fun createStrengthCapture(
         frameCount: Int,
         referenceCalibration: FrameCalibration,
+        ultrashortFrameIndex: Int = -1,
     ): StrengthCapture {
         val geometry = mgcSpatialDiagnosticGeometry(
             outputMode = outputMode,
@@ -6179,6 +6341,7 @@ internal class GlesMgcRawSpatialStacker(
             frameWeights = FloatArray(frameCount) { SPATIAL_IDENTITY_MULTIPLIER },
             kernelSigmas = FloatArray(frameCount) { SPATIAL_IDENTITY_MULTIPLIER },
             captured = BooleanArray(frameCount),
+            ultrashortFrameIndex = ultrashortFrameIndex,
         )
     }
 
@@ -6410,6 +6573,7 @@ internal class GlesMgcRawSpatialStacker(
             bindTexture(program, "uFrameParams", 2, frameParams)
             uniform1i(program, "uFrames", capture.frameCount)
             uniform1i(program, "uIsBayer", mode)
+            uniform1i(program, "uUltrashortFrameIndex", capture.ultrashortFrameIndex)
             uniform2i(program, "uRejectionSize", gridWidth, gridHeight)
             uniform2i(program, "uFootprintSize", tileWidth, tileHeight)
             uniform1i(program, "uFootprintColumns", footprintLayout.columns)
@@ -6738,11 +6902,107 @@ internal class GlesMgcRawSpatialStacker(
     }
 
     /**
+     * Calibrates the nominal metadata exposure ratio against confident, flat, unclipped tiles
+     * observed in both the reference and ultrashort guides (preferring the highlight collar to
+     * track localized indoor AC lamp flicker and sensor DCG/shutter quantization).
+     */
+    private fun calibrateBentoExposureRatio(
+        nominalRatio: Float,
+        collarValues: FloatArray,
+        gridWidth: Int,
+        gridHeight: Int,
+        highlightMask: ByteArray,
+        tileStride: Int,
+    ): Float {
+        val tileCount = gridWidth * gridHeight
+        if (collarValues.size < tileCount * 4 || tileStride <= 0) return nominalRatio
+        val tileHasHighlight = BooleanArray(tileCount)
+        for (pixel in highlightMask.indices) {
+            if (highlightMask[pixel].toInt() == 0) continue
+            val x = pixel % guideWidth
+            val y = pixel / guideWidth
+            val tx = (x / tileStride).coerceAtMost(gridWidth - 1)
+            val ty = (y / tileStride).coerceAtMost(gridHeight - 1)
+            tileHasHighlight[ty * gridWidth + tx] = true
+        }
+        val tileNearHighlight = BooleanArray(tileCount)
+        for (tile in 0 until tileCount) {
+            if (!tileHasHighlight[tile]) continue
+            val tx = tile % gridWidth
+            val ty = tile / gridWidth
+            for (ny in maxOf(0, ty - BENTO_RATIO_COLLAR_RADIUS)..minOf(gridHeight - 1, ty + BENTO_RATIO_COLLAR_RADIUS)) {
+                for (nx in maxOf(0, tx - BENTO_RATIO_COLLAR_RADIUS)..minOf(gridWidth - 1, tx + BENTO_RATIO_COLLAR_RADIUS)) {
+                    val neighbor = ny * gridWidth + nx
+                    if (!tileHasHighlight[neighbor]) {
+                        tileNearHighlight[neighbor] = true
+                    }
+                }
+            }
+        }
+        val collarSamples = ArrayList<Pair<Float, Float>>()
+        val globalSamples = ArrayList<Pair<Float, Float>>()
+        for (tile in 0 until tileCount) {
+            val offset = tile * 4
+            val ratioSample = collarValues[offset + 1]
+            val ratioWeight = collarValues[offset + 2]
+            if (!ratioSample.isFinite() || !ratioWeight.isFinite() ||
+                ratioWeight <= 0f || ratioSample !in BENTO_RATIO_SAMPLE_MIN..BENTO_RATIO_SAMPLE_MAX
+            ) {
+                continue
+            }
+            val sample = ratioSample to ratioWeight
+            globalSamples += sample
+            if (tileNearHighlight[tile]) {
+                collarSamples += sample
+            }
+        }
+        val (selected, scope) = when {
+            collarSamples.size >= BENTO_RATIO_MIN_COLLAR_TILES -> collarSamples to "collar"
+            globalSamples.size >= BENTO_RATIO_MIN_GLOBAL_TILES -> globalSamples to "global"
+            else -> return nominalRatio
+        }
+        selected.sortBy { it.first }
+        val halfWeight = selected.sumOf { it.second.toDouble() } * 0.5
+        var accumulated = 0.0
+        var medianCorrection = selected.last().first
+        for ((ratio, weight) in selected) {
+            accumulated += weight.toDouble()
+            if (accumulated >= halfWeight) {
+                medianCorrection = ratio
+                break
+            }
+        }
+        if (!medianCorrection.isFinite() ||
+            medianCorrection !in BENTO_RATIO_TRUST_MIN..BENTO_RATIO_TRUST_MAX
+        ) {
+            PLog.i(
+                TAG,
+                "Bento radiometric ratio calibration skipped scope=$scope tiles=${selected.size} " +
+                    "measuredCorrection=$medianCorrection nominal=$nominalRatio",
+            )
+            return nominalRatio
+        }
+        val clampedCorrection = medianCorrection.coerceIn(
+            BENTO_RATIO_CORRECTION_MIN,
+            BENTO_RATIO_CORRECTION_MAX,
+        )
+        val calibrated = (nominalRatio * clampedCorrection).coerceAtLeast(1.01f)
+        PLog.i(
+            TAG,
+            "Bento radiometric ratio calibration scope=$scope tiles=${selected.size} " +
+                "nominal=$nominalRatio measuredCorrection=$medianCorrection " +
+                "appliedCorrection=$clampedCorrection calibrated=$calibrated",
+        )
+        return calibrated
+    }
+
+    /**
      * Verifies a short frame against the linear reference guide. The caller owns the image and
      * input textures. An accepted result retains the RAW/2 short weight and its verified flow.
      */
     private fun prepareBentoShortFrame(
         frame: RawStackFrame,
+        referenceRaw: Int,
         referenceExposure: Double,
         referenceCalibration: FrameCalibration,
         referenceGuide: Int,
@@ -6754,9 +7014,9 @@ internal class GlesMgcRawSpatialStacker(
         kernelTuning: BayerKernelTuning,
         covarianceScratch: Int = 0,
     ): PreparedBentoShortFrame? {
-        val exposureRatio = (referenceExposure / validExposureProduct(frame.exposureProduct)).toFloat()
-        check(exposureRatio.isFinite() && exposureRatio > 1f) {
-            "MGC Bento requires baseTET/ultrashortTET > 1.0, got $exposureRatio"
+        val nominalExposureRatio = (referenceExposure / validExposureProduct(frame.exposureProduct)).toFloat()
+        check(nominalExposureRatio.isFinite() && nominalExposureRatio > 1f) {
+            "MGC Bento requires baseTET/ultrashortTET > 1.0, got $nominalExposureRatio"
         }
         check(referenceHighlightMask != 0)
         var baseHighlightMask: ByteArray? = null
@@ -6799,7 +7059,7 @@ internal class GlesMgcRawSpatialStacker(
                 TAG,
                 "Bento assessment accepted=false reason=no_clipped_pixels " +
                     "clippedRatio=0.0 largestInpaintingArea=0 ultrashortOverlap=0.0 " +
-                    "exposureRatio=$exposureRatio earlyGate=true",
+                    "exposureRatio=$nominalExposureRatio earlyGate=true",
             )
             return null
         }
@@ -6808,16 +7068,16 @@ internal class GlesMgcRawSpatialStacker(
         val transientTextureStart = textures.size
         var accepted: PreparedBentoShortFrame? = null
         try {
-            val mask = createTexture(guideWidth, guideHeight, GLES30.GL_R8, GLES30.GL_LINEAR)
-            val calibration = calibrationForFrame(frame, exposureRatio, kernelTuning)
+            val mask = createTexture(guideWidth, guideHeight, GLES30.GL_R16F, GLES30.GL_LINEAR)
+            val nominalCalibration = calibrationForFrame(frame, nominalExposureRatio, kernelTuning)
             val uploadStartNs = System.nanoTime()
             uploadRaw(frame.image, shortRaw, "ultrashort")
             val uploadNs = System.nanoTime() - uploadStartNs
             val preAlignStartNs = System.nanoTime()
-            val noiseLut = createNoiseLut(referenceCalibration, calibration)
-            renderGuide(shortRaw, noiseLut, calibration, shortGuide, forceReferenceColorRgb = 0f)
+            val noiseLut = createNoiseLut(referenceCalibration, nominalCalibration)
+            renderGuide(shortRaw, noiseLut, nominalCalibration, shortGuide, forceReferenceColorRgb = 0f)
             val covariance = if (covarianceScratch != 0) {
-                renderCovariance(shortRaw, noiseLut, calibration, covarianceScratch)
+                renderCovariance(shortRaw, noiseLut, nominalCalibration, covarianceScratch)
                 copyPersistentTexture(
                     source = covarianceScratch,
                     textureWidth = guideWidth,
@@ -6829,7 +7089,7 @@ internal class GlesMgcRawSpatialStacker(
             } else {
                 0
             }
-            val shortGrayPyramid = buildGrayPyramid(shortRaw, calibration)
+            val shortGrayPyramid = buildGrayPyramid(shortRaw, nominalCalibration)
             val alignStartNs = System.nanoTime()
             // Collar samples are indexed on the same unshifted grid in both directions.
             val forward = alignPyramids(
@@ -6864,6 +7124,19 @@ internal class GlesMgcRawSpatialStacker(
             )
             val highlightMask = baseHighlightMask
                 ?: readR8Mask(referenceHighlightMask, "Bento base highlight regions")
+            val exposureRatio = calibrateBentoExposureRatio(
+                nominalRatio = nominalExposureRatio,
+                collarValues = collarValues,
+                gridWidth = forward.gridWidth,
+                gridHeight = forward.gridHeight,
+                highlightMask = highlightMask,
+                tileStride = forward.tileStride,
+            )
+            val calibration = if (exposureRatio == nominalExposureRatio) {
+                nominalCalibration
+            } else {
+                calibrationForFrame(frame, exposureRatio, kernelTuning)
+            }
             val geometry = BentoRegionAdmission(
                 width = guideWidth,
                 height = guideHeight,
@@ -6895,15 +7168,28 @@ internal class GlesMgcRawSpatialStacker(
                 guideTexture = unscaledGuide,
                 forceReferenceColorRgb = 0f,
             )
+            val continuousMask = createTexture(guideWidth, guideHeight, GLES30.GL_RG8, GLES30.GL_NEAREST)
+            renderBentoContinuousHighlightMask(
+                referenceRaw = referenceRaw,
+                referenceCalibration = referenceCalibration,
+                outputMask = continuousMask,
+            )
+            val adjustedMask = createTexture(guideWidth, guideHeight, GLES30.GL_RG16F, GLES30.GL_NEAREST)
             val inpaintingMask = createTexture(guideWidth, guideHeight, GLES30.GL_R8, GLES30.GL_NEAREST)
             renderBentoAdjustedMask(
                 baseFrame = referenceGuide,
                 ultrashortFrame = unscaledGuide,
                 highlightMask = referenceHighlightMask,
+                continuousMask = continuousMask,
                 flow = flow,
                 exposureRatio = exposureRatio,
-                adjustedMask = mask,
+                adjustedMask = adjustedMask,
                 inpaintingMask = inpaintingMask,
+            )
+            renderBentoFeatheredMask(
+                adjustedMask = adjustedMask,
+                baseGuide = referenceGuide,
+                outputMask = mask,
             )
             // Native CFA clipping is diagnostic. A saturated core can have a recoverable collar.
             val shortClippingMask = renderAlignedRawClippingMask(
@@ -7338,7 +7624,20 @@ internal class GlesMgcRawSpatialStacker(
         }
         val whiteBalance = calculationWhiteBalance
         val overallGain = sabreResolveRawScale
-        val conversionGains = FloatArray(4) { whiteBalance[it] * overallGain }
+        // Prevent signed int16 overflow on high white-balance channels (e.g. blue under warm light)
+        // so normal frames do not clip earlier than the sensor white level while the ultrashort
+        // frame stays below int16 max. Compensate identically in uChannelScale to keep Q14 invariant.
+        val maxConvertedChannel = (0 until 4).maxOf { phase ->
+            (sensorWhiteLevel - referenceBlack[phase]) * whiteBalance[phase] * overallGain
+        }
+        val conversionHeadroomScale = if (maxConvertedChannel > Short.MAX_VALUE.toFloat()) {
+            Short.MAX_VALUE.toFloat() / maxConvertedChannel
+        } else {
+            1f
+        }
+        val conversionGains = FloatArray(4) {
+            whiteBalance[it] * overallGain * conversionHeadroomScale
+        }
         val saturationThreshold = IntArray(4) { phase ->
             round((sensorWhiteLevel - referenceBlack[phase]) * conversionGains[phase])
                 .toInt().coerceIn(1, Short.MAX_VALUE.toInt())
@@ -7358,8 +7657,22 @@ internal class GlesMgcRawSpatialStacker(
         // Red, green and blue sums and the weight sum; R32F is the read/write image format
         // GLES 3.1 guarantees.
         val sums = IntArray(4) { createTexture(width, height, GLES30.GL_R32F, GLES30.GL_NEAREST) }
+        val decoupledShortIndex = if (ultrashortWeight != 0 &&
+            capture.ultrashortFrameIndex in frames.indices
+        ) {
+            capture.ultrashortFrameIndex
+        } else {
+            -1
+        }
+        val orderedFrameIndices = if (decoupledShortIndex >= 0) {
+            frames.indices.filter { it != decoupledShortIndex } + decoupledShortIndex
+        } else {
+            frames.indices.toList()
+        }
         try {
-            frames.forEachIndexed { index, frame ->
+            orderedFrameIndices.forEachIndexed { step, index ->
+                val frame = frames[index]
+                val isDecoupledShort = index == decoupledShortIndex
                 uploadRaw(images[frame.imageIndex], raw, "MGC Spatial RGB merge frame $index")
 
                 var program = spatialRgbConvertProgram
@@ -7393,6 +7706,13 @@ internal class GlesMgcRawSpatialStacker(
                 bindTexture(program, "uAlignmentAtlas", 2, capture.alignmentAtlas)
                 bindTexture(program, "uRejectionAtlas", 3, capture.rejectionAtlas)
                 bindTexture(program, "uSourceChroma", 4, sourceChroma[0])
+                // Always bind a valid float texture even on normal frames.
+                bindTexture(
+                    program,
+                    "uUltrashortWeight",
+                    5,
+                    if (isDecoupledShort) ultrashortWeight else capture.rejectionAtlas,
+                )
                 uniform2i(program, "uRawSize", width, height)
                 uniform2i(program, "uRedSite", redX, redY)
                 uniform4fv(program, "uBlackLevels", referenceBlack)
@@ -7419,13 +7739,16 @@ internal class GlesMgcRawSpatialStacker(
                 uniform3f(
                     program,
                     "uChannelScale",
-                    inputGain / whiteBalance[0],
-                    inputGain / greenWhiteBalance,
-                    inputGain / whiteBalance[3],
+                    inputGain / (whiteBalance[0] * conversionHeadroomScale),
+                    inputGain / (greenWhiteBalance * conversionHeadroomScale),
+                    inputGain / (whiteBalance[3] * conversionHeadroomScale),
                 )
                 uniform1f(program, "uFrameWeight", capture.frameWeights[index])
                 uniform1f(program, "uKernelSigma", capture.kernelSigmas[index])
-                uniform1i(program, "uFirstFrame", if (index == 0) 1 else 0)
+                uniform1i(program, "uFirstFrame", if (step == 0) 1 else 0)
+                uniform1i(program, "uBlendUltrashort", if (isDecoupledShort) 1 else 0)
+                uniform3f(program, "uCameraWhite", cameraWhite[0], cameraWhite[1], cameraWhite[2])
+                uniform1f(program, "uReferenceWhite", referenceWhite)
                 sums.forEachIndexed { unit, texture ->
                     GLES31.glBindImageTexture(
                         unit,
@@ -7465,10 +7788,6 @@ internal class GlesMgcRawSpatialStacker(
             bindTexture(program, "uSumBlue", 2, sums[2])
             bindTexture(program, "uWeightSum", 3, sums[3])
             bindTexture(program, "uLensShading", 4, lensShadingTexture)
-            // Bind a complete float texture even when the branch is disabled.
-            bindTexture(program, "uUltrashortWeight", 5,
-                if (ultrashortWeight != 0) ultrashortWeight else lensShadingTexture)
-            uniform1i(program, "uHasUltrashort", if (ultrashortWeight != 0) 1 else 0)
             uniform3f(program, "uCameraWhite", cameraWhite[0], cameraWhite[1], cameraWhite[2])
             uniform2i(program, "uOutputSize", outputWidth, outputHeight)
             uniform1f(program, "uOutputExposureScale", outputExposureScale)
@@ -8413,6 +8732,7 @@ internal class GlesMgcRawSpatialStacker(
     private fun estimatedTextureBytes(spec: TextureSpec): Long {
         val bytesPerPixel = when (spec.internalFormat) {
             GLES30.GL_R8 -> 1
+            GLES30.GL_RG8,
             GLES30.GL_R16F,
             GLES30.GL_R16I,
             GLES30.GL_R16UI -> 2
@@ -8980,9 +9300,27 @@ internal class GlesMgcRawSpatialStacker(
 
         // Bento option instances recovered from libgcastartup.so.
         const val BENTO_MIN_NORMALIZED_INTENSITY_ERROR = 0.9f
+        const val BENTO_FALLBACK_ERROR_LOW = 0.45f
         const val BENTO_MAX_RGB_CLIPPING = 250f
         const val BENTO_MIN_RGB_FOR_INPAINTING = 128f
         const val BENTO_MAX_INPAINTING_COMPONENT_AREA = 80
+        const val BENTO_BLEND_RAMP_LOW = 0.80f
+        const val BENTO_BLEND_RAMP_HIGH = 0.95f
+        const val BENTO_CORE_RAMP_LOW = 0.92f
+        const val BENTO_CORE_RAMP_HIGH = 0.97f
+        const val BENTO_FEATHER_SPATIAL_SIGMA = 3.0f
+        const val BENTO_FEATHER_RANGE_SIGMA = 0.12f
+        const val BENTO_FEATHER_GATE_LOW = 0.55f
+        const val BENTO_FEATHER_GATE_HIGH = 0.78f
+        const val BENTO_RATIO_COLLAR_RADIUS = 4
+        const val BENTO_RATIO_MIN_COLLAR_TILES = 12
+        const val BENTO_RATIO_MIN_GLOBAL_TILES = 16
+        const val BENTO_RATIO_SAMPLE_MIN = 0.50f
+        const val BENTO_RATIO_SAMPLE_MAX = 2.00f
+        const val BENTO_RATIO_TRUST_MIN = 0.60f
+        const val BENTO_RATIO_TRUST_MAX = 1.65f
+        const val BENTO_RATIO_CORRECTION_MIN = 0.75f
+        const val BENTO_RATIO_CORRECTION_MAX = 1.35f
         const val LONG_FRAME_RAW_CLIPPING_THRESHOLD = 250f / 255f
 
         // The independent classic-Sabre 0x3882c20 table is represented by SABRE_DENOISE_*.
