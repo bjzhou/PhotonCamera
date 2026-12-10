@@ -48,6 +48,7 @@ import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawToneMappingParameters
 import com.hinnka.mycamera.raw.RawWhiteLevelCorrection
 import com.hinnka.mycamera.raw.RawNoiseProfileInfo
+import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.raw.SpectralFilmSelection
 import com.hinnka.mycamera.raw.SpectralFilmUiInfo
 import com.hinnka.mycamera.raw.fotufilm.FotufilmDocument
@@ -1799,11 +1800,12 @@ fun RawDcpSelector(
 @Composable
 fun RawNoiseProfileSelector(
     selectedProfileId: String,
-    profileIdsByLens: Map<String, String> = emptyMap(),
-    lensOptions: List<RawDcpLensOption> = emptyList(),
+    profileIdsByLens: Map<String, String>,
+    inheritedProfileIdsByLens: Map<String, String>,
+    lensOptions: List<RawDcpLensOption>,
     availableProfiles: List<RawNoiseProfileInfo>,
     onSelectProfile: (String) -> Unit,
-    onProfileIdsByLensChange: ((Map<String, String>) -> Unit)? = null,
+    onSelectLensProfile: (lensId: String, profileId: String?) -> Unit,
     onImportProfile: (() -> Unit)? = null,
     onDeleteProfile: ((RawNoiseProfileInfo) -> Unit)? = null,
 ) {
@@ -1811,7 +1813,7 @@ fun RawNoiseProfileSelector(
     var pendingDeleteProfile by remember { mutableStateOf<RawNoiseProfileInfo?>(null) }
     var selectingUnifiedProfile by remember { mutableStateOf(false) }
     var selectingLensId by remember { mutableStateOf<String?>(null) }
-    val supportsLensConfiguration = lensOptions.isNotEmpty() && onProfileIdsByLensChange != null
+    val supportsLensConfiguration = lensOptions.isNotEmpty()
     val unifiedName = rawNoiseProfileDisplayName(selectedProfileId, availableProfiles)
     val scopeName = when {
         supportsLensConfiguration && profileIdsByLens.isNotEmpty() -> stringResource(
@@ -1820,18 +1822,6 @@ fun RawNoiseProfileSelector(
         )
         supportsLensConfiguration -> stringResource(R.string.raw_dcp_scope_all_lenses)
         else -> null
-    }
-
-    fun setLensProfile(lensId: String, profileId: String) {
-        onProfileIdsByLensChange?.invoke(
-            profileIdsByLens.toMutableMap().apply { put(lensId, profileId) }.toMap(),
-        )
-    }
-
-    fun clearLensProfile(lensId: String) {
-        onProfileIdsByLensChange?.invoke(
-            profileIdsByLens.toMutableMap().apply { remove(lensId) }.toMap(),
-        )
     }
 
     fun closePicker() {
@@ -1884,7 +1874,10 @@ fun RawNoiseProfileSelector(
         val selectedLens = lensOptions.firstOrNull { it.id == selectingLensId }
         val isSelectingTarget = selectingUnifiedProfile || selectedLens != null
         AppModalBottomSheet(
-            onDismissRequest = { showSheet = false },
+            onDismissRequest = {
+                closePicker()
+                showSheet = false
+            },
             dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.2f)) },
         ) {
             Column(
@@ -1956,17 +1949,21 @@ fun RawNoiseProfileSelector(
                         items(lensOptions.size, key = { lensOptions[it].id }) { index ->
                             val lens = lensOptions[index]
                             val overrideId = profileIdsByLens[lens.id]
+                            val inheritedId = inheritedProfileIdsByLens[lens.id] ?: selectedProfileId
                             DcpTargetItem(
                                 name = lens.label,
-                                description = if (overrideId != null) {
-                                    stringResource(
+                                description = when {
+                                    overrideId != null -> stringResource(
                                         R.string.raw_noise_profile_lens_override_value,
                                         rawNoiseProfileDisplayName(overrideId, availableProfiles),
                                     )
-                                } else {
-                                    stringResource(
+                                    inheritedId == selectedProfileId -> stringResource(
                                         R.string.raw_noise_profile_lens_uses_unified,
                                         unifiedName,
+                                    )
+                                    else -> stringResource(
+                                        R.string.settings_raw_tuning_inherit_noise_profile,
+                                        rawNoiseProfileDisplayName(inheritedId, availableProfiles),
                                     )
                                 },
                                 isSelected = overrideId != null,
@@ -1974,32 +1971,51 @@ fun RawNoiseProfileSelector(
                             )
                         }
                     } else {
-                        val targetLens = selectedLens
-                        if (targetLens != null) {
+                        val currentId = if (selectedLens == null) {
+                            selectedProfileId
+                        } else {
+                            profileIdsByLens[selectedLens.id]
+                        }
+                        if (selectedLens != null) {
+                            val inheritedId = inheritedProfileIdsByLens[selectedLens.id] ?: selectedProfileId
+                            val effectiveId = currentId ?: inheritedId
+                            if (availableProfiles.none { it.id == effectiveId }) {
+                                item {
+                                    Text(
+                                        text = stringResource(R.string.settings_raw_tuning_profile_unavailable, effectiveId),
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                            }
                             item {
+                                val labelRes = if (inheritedId == selectedProfileId) {
+                                    R.string.raw_noise_profile_use_unified
+                                } else {
+                                    R.string.settings_raw_tuning_inherit_noise_profile
+                                }
                                 DcpItem(
                                     name = stringResource(
-                                        R.string.raw_noise_profile_use_unified,
-                                        unifiedName,
+                                        labelRes,
+                                        rawNoiseProfileDisplayName(inheritedId, availableProfiles),
                                     ),
-                                    isSelected = !profileIdsByLens.containsKey(targetLens.id),
+                                    isSelected = currentId == null,
                                     onClick = {
-                                        clearLensProfile(targetLens.id)
+                                        onSelectLensProfile(selectedLens.id, null)
                                         closePicker()
                                     },
                                 )
                             }
                         }
-                        val currentId = targetLens?.let { profileIdsByLens[it.id] }
-                            ?: selectedProfileId
                         items(availableProfiles.size, key = { availableProfiles[it].id }) { index ->
                             val profile = availableProfiles[index]
                             DcpItem(
                                 name = rawNoiseProfileDisplayName(profile.id, availableProfiles),
                                 isSelected = currentId == profile.id,
                                 onClick = {
-                                    if (targetLens != null) {
-                                        setLensProfile(targetLens.id, profile.id)
+                                    if (selectedLens != null) {
+                                        onSelectLensProfile(selectedLens.id, profile.id)
                                         closePicker()
                                     } else {
                                         onSelectProfile(profile.id)
@@ -2055,6 +2071,7 @@ private fun rawNoiseProfileDisplayName(
     availableProfiles: List<RawNoiseProfileInfo>,
 ): String {
     val profile = availableProfiles.firstOrNull { it.id == profileId }
+        ?: availableProfiles.firstOrNull { it.id == RawNoiseProfileManager.DEFAULT_PROFILE_ID }
     return profile?.nameResId?.let { stringResource(it) }
         ?: profile?.getName()
         ?: stringResource(R.string.raw_noise_profile_system)

@@ -1261,7 +1261,7 @@
     <string name="settings_raw_tuning_delete_failed">删除配置文件失败</string>
     <string name="settings_raw_tuning_missing_profiles">已导入配置文件。未安装的噪声模型暂时使用默认标定。</string>
     <string name="settings_raw_tuning_profile_unavailable">噪声模型不可用（%1$s），当前使用默认标定。</string>
-    <string name="settings_raw_tuning_inherit_noise_profile">使用通用噪声模型</string>
+    <string name="settings_raw_tuning_inherit_noise_profile">使用继承的模型（%1$s）</string>
     <string name="settings_raw_max_default_sharpening_description">设置显影时增强细节的锐化强度。</string>
     <string name="settings_raw_group_development">渲染与色彩</string>
     <string name="settings_raw_group_capture_output">输出</string>

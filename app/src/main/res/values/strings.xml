@@ -1289,7 +1289,7 @@
     <string name="settings_raw_tuning_delete_failed">Could not delete the configuration file</string>
     <string name="settings_raw_tuning_missing_profiles">Configuration file imported. Unavailable noise profiles use the default calibration until installed.</string>
     <string name="settings_raw_tuning_profile_unavailable">Noise profile unavailable (%1$s). Using the default calibration.</string>
-    <string name="settings_raw_tuning_inherit_noise_profile">Use common noise profile</string>
+    <string name="settings_raw_tuning_inherit_noise_profile">Use inherited model (%1$s)</string>
     <string name="settings_raw_max_default_sharpening_description">Set how much fine detail is sharpened during development.</string>
     <string name="settings_raw_group_development">Rendering &amp; Color</string>
     <string name="settings_raw_group_capture_output">Output</string>

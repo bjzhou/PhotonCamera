@@ -108,7 +108,6 @@ import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.processor.MgcRawMaxMode
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
-import com.hinnka.mycamera.raw.RawNoiseProfileManager
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.RawSceneExposureMath
 import androidx.core.net.toUri
@@ -502,16 +501,12 @@ fun SettingsScreen(
     } else {
         emptyList()
     }
-    fun editRawTuning(transform: (RawTuningOverride) -> RawTuningOverride) {
+    fun editRawTuning(scopeId: String?, transform: (RawTuningOverride) -> RawTuningOverride) {
         preferencesRepository.updateAsync {
-            this.rawTuningConfiguration = this.rawTuningConfiguration.edit(editingRawTuningLensId, transform)
+            this.rawTuningConfiguration = this.rawTuningConfiguration.edit(scopeId, transform)
         }
     }
-    fun editProRawTuning(transform: (RawTuningOverride) -> RawTuningOverride) {
-        preferencesRepository.updateAsync {
-            this.rawTuningConfiguration = this.rawTuningConfiguration.edit(null, transform)
-        }
-    }
+    fun editProRawTuning(transform: (RawTuningOverride) -> RawTuningOverride) = editRawTuning(null, transform)
     var isRawSliderAdjusting by remember { mutableStateOf(false) }
     var mainCameraIdOptions by remember { mutableStateOf<List<String>>(emptyList()) }
     var macroCameraIdOptions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -2491,13 +2486,32 @@ fun SettingsScreen(
                         )
 
                         if (availableRawNoiseProfiles.isNotEmpty()) {
+                            val cameras = state.availableCameras.distinctBy { it.cameraId }
+                            val profileIdsByLens = cameras.mapNotNull { camera ->
+                                val lensId = camera.cameraId
+                                rawTuningConfiguration.lenses[lensId]?.rawNoiseProfileId?.let { lensId to it }
+                            }.toMap()
+                            val inheritedProfileIdsByLens = cameras.associate { camera ->
+                                val lensId = camera.cameraId
+                                val inherited = if (lensId in profileIdsByLens) {
+                                    rawTuningConfiguration.edit(lensId) { it.copy(rawNoiseProfileId = null) }
+                                } else {
+                                    rawTuningConfiguration
+                                }
+                                lensId to inherited.settingsForLens(lensId, camera.sensorSizeGroup).rawNoiseProfileId
+                            }
+
                             RawNoiseProfileSelector(
-                                selectedProfileId = proRawTuningValues.rawNoiseProfileId
-                                    .takeIf { id -> availableRawNoiseProfiles.any { it.id == id } }
-                                    ?: RawNoiseProfileManager.DEFAULT_PROFILE_ID,
+                                selectedProfileId = proRawTuningValues.rawNoiseProfileId,
+                                profileIdsByLens = profileIdsByLens,
+                                inheritedProfileIdsByLens = inheritedProfileIdsByLens,
+                                lensOptions = rawDcpLensOptions(cameras),
                                 availableProfiles = availableRawNoiseProfiles,
                                 onSelectProfile = { profileId ->
                                     editProRawTuning { it.copy(rawNoiseProfileId = profileId) }
+                                },
+                                onSelectLensProfile = { lensId, profileId ->
+                                    editRawTuning(lensId) { it.copy(rawNoiseProfileId = profileId) }
                                 },
                                 onImportProfile = {
                                     importRawNoiseProfileLauncher.launch(arrayOf("*/*"))
@@ -2711,7 +2725,7 @@ fun SettingsScreen(
                         values = rawTuningValues,
                         resetValues = rawTuningResetValues,
                         currentOverride = rawTuningLensId?.let(rawTuningConfiguration.lenses::get),
-                        onEdit = ::editRawTuning,
+                        onEdit = { editRawTuning(editingRawTuningLensId, it) },
                         onResetCommon = {
                             preferencesRepository.updateAsync {
                                 RawTuningConfiguration.reloadBundled(context.applicationContext)

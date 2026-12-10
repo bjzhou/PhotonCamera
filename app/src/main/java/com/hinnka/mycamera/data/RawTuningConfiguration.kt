@@ -138,13 +138,13 @@ internal class RawTuningConfiguration private constructor(
     fun edit(lensId: String?, transform: (RawTuningOverride) -> RawTuningOverride): RawTuningConfiguration {
         if (lensId == null) {
             val updatedCommon = transform(common)
-            return if (updatedCommon == RawTuningOverride() && lenses.isEmpty()) empty
+            return if (document == null && updatedCommon == RawTuningOverride() && lenses.isEmpty()) empty
             else RawTuningConfiguration(updatedCommon, lenses, document)
         }
         requireIdentifier(lensId)
         val scope = transform(lenses[lensId] ?: RawTuningOverride())
         val updatedLenses = if (scope == RawTuningOverride()) lenses - lensId else lenses + (lensId to scope)
-        return if (common == RawTuningOverride() && updatedLenses.isEmpty()) empty
+        return if (document == null && common == RawTuningOverride() && updatedLenses.isEmpty()) empty
         else RawTuningConfiguration(common, updatedLenses, document)
     }
 
