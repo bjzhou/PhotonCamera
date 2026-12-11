@@ -1587,4 +1587,8 @@
     <string name="onboarding_ui_style_title">Elige tu interfaz</string>
     <string name="onboarding_ui_style_subtitle">Selecciona tu estilo de cámara y color de acento preferidos. Puedes cambiarlo en cualquier momento en Ajustes.</string>
     <string name="onboarding_ui_style_continue">Comenzar</string>
+    <string name="quick_settings_library">Biblioteca</string>
+    <string name="quick_settings_luts">LUTs</string>
+    <string name="quick_settings_frames">Marcos</string>
+    <string name="quick_settings_presets">Ajustes</string>
 </resources>

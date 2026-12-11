@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -199,5 +200,15 @@ object M3Motion {
     fun <T> effectsSpring() = spring<T>(
         dampingRatio = Spring.DampingRatioNoBouncy,
         stiffness = 800f,
+    )
+
+    fun enterVertical() = tween<IntSize>(
+        durationMillis = 220,
+        easing = EmphasizedDecelerate,
+    )
+
+    fun exitVertical() = tween<IntSize>(
+        durationMillis = 160,
+        easing = EmphasizedAccelerate,
     )
 }

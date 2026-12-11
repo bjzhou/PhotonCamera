@@ -578,4 +578,8 @@
     <string name="onboarding_ui_style_title">Pilih Tampilan</string>
     <string name="onboarding_ui_style_subtitle">Pilih gaya kamera dan warna aksen favorit Anda. Anda dapat mengubahnya kapan saja di Pengaturan.</string>
     <string name="onboarding_ui_style_continue">Mulai</string>
+    <string name="quick_settings_library">Pustaka</string>
+    <string name="quick_settings_luts">LUT</string>
+    <string name="quick_settings_frames">Bingkai</string>
+    <string name="quick_settings_presets">Preset</string>
 </resources>

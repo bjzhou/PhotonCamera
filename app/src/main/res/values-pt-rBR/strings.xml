@@ -579,4 +579,8 @@
     <string name="onboarding_ui_style_title">Escolha sua interface</string>
     <string name="onboarding_ui_style_subtitle">Selecione o estilo de câmera e a cor de destaque preferidos. Você pode alterar isso a qualquer momento nas Configurações.</string>
     <string name="onboarding_ui_style_continue">Começar</string>
+    <string name="quick_settings_library">Biblioteca</string>
+    <string name="quick_settings_luts">LUTs</string>
+    <string name="quick_settings_frames">Molduras</string>
+    <string name="quick_settings_presets">Predef.</string>
 </resources>

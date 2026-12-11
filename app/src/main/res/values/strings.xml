@@ -1651,4 +1651,8 @@
     <string name="onboarding_ui_style_title">Choose Your Interface</string>
     <string name="onboarding_ui_style_subtitle">Pick your preferred camera style and theme color. You can change this anytime in Settings.</string>
     <string name="onboarding_ui_style_continue">Get Started</string>
+    <string name="quick_settings_library">Library</string>
+    <string name="quick_settings_luts">LUTs</string>
+    <string name="quick_settings_frames">Frames</string>
+    <string name="quick_settings_presets">Presets</string>
 </resources>

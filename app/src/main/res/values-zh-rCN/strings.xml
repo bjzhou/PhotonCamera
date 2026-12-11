@@ -1610,4 +1610,8 @@
     <string name="onboarding_ui_style_title">选择界面风格</string>
     <string name="onboarding_ui_style_subtitle">挑选你喜欢的相机界面风格与主题配色，随时可在设置中更改。</string>
     <string name="onboarding_ui_style_continue">开始使用</string>
+    <string name="quick_settings_library">内容管理</string>
+    <string name="quick_settings_luts">滤镜</string>
+    <string name="quick_settings_frames">边框</string>
+    <string name="quick_settings_presets">预设</string>
 </resources>

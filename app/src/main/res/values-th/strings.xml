@@ -1199,4 +1199,8 @@
     <string name="onboarding_ui_style_title">เลือกรูปแบบอินเทอร์เฟซ</string>
     <string name="onboarding_ui_style_subtitle">เลือกสไตล์กล้องและสีเน้นที่คุณชื่นชอบ คุณสามารถเปลี่ยนได้ตลอดเวลาในการตั้งค่า</string>
     <string name="onboarding_ui_style_continue">เริ่มต้นใช้งาน</string>
+    <string name="quick_settings_library">คลัง</string>
+    <string name="quick_settings_luts">LUT</string>
+    <string name="quick_settings_frames">กรอบ</string>
+    <string name="quick_settings_presets">พรีเซ็ต</string>
 </resources>

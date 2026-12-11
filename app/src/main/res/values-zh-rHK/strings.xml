@@ -1521,4 +1521,8 @@
     <string name="onboarding_ui_style_title">選擇介面風格</string>
     <string name="onboarding_ui_style_subtitle">挑選你喜歡的相機介面風格與主題配色，隨時可在設定中更改。</string>
     <string name="onboarding_ui_style_continue">開始使用</string>
+    <string name="quick_settings_library">內容管理</string>
+    <string name="quick_settings_luts">濾鏡</string>
+    <string name="quick_settings_frames">邊框</string>
+    <string name="quick_settings_presets">預設</string>
 </resources>

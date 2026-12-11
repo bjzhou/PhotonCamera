@@ -3,17 +3,19 @@ package com.hinnka.mycamera.ui.camera.m3
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -222,16 +227,16 @@ internal fun M3CameraQuickSettingsSheet(
         )
     }
 
-    // Top-Anchored M3 Sheet with uniform 2-column grid proportions
+    // Top-Anchored M3 Sheet with GPU-only vertical slide (never interferes with inner layouts)
     AnimatedVisibility(
         visible = topPanelVisible,
-        enter = expandVertically(
-            animationSpec = M3Motion.defaultSpatial(),
-            expandFrom = Alignment.Top
+        enter = slideInVertically(
+            animationSpec = tween(durationMillis = 220, easing = M3Motion.EmphasizedDecelerate),
+            initialOffsetY = { -it }
         ) + fadeIn(M3Motion.fastEffects()),
-        exit = shrinkVertically(
-            animationSpec = M3Motion.defaultSpatial(),
-            shrinkTowards = Alignment.Top
+        exit = slideOutVertically(
+            animationSpec = tween(durationMillis = 170, easing = M3Motion.EmphasizedAccelerate),
+            targetOffsetY = { -it }
         ) + fadeOut(M3Motion.fastEffects())
     ) {
         Surface(
@@ -371,21 +376,6 @@ internal fun M3CameraQuickSettingsSheet(
                             modifier = Modifier.weight(1f)
                         )
                     }
-
-                    M3QuickTileRow {
-                        M3ExpressiveActionCard(
-                            title = stringResource(R.string.toolbox_title),
-                            active = false,
-                            onClick = onToolboxClick,
-                            modifier = Modifier.weight(1f)
-                        )
-                        M3ExpressiveActionCard(
-                            title = stringResource(R.string.settings_section_management),
-                            active = showLibraryOptions,
-                            onClick = { showLibraryOptions = !showLibraryOptions },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
                 } else {
                     // Video Encoding Dropdown Rows (uniform 2-column 62.dp cards)
                     M3ExpressiveDropdownRow(
@@ -445,57 +435,79 @@ internal fun M3CameraQuickSettingsSheet(
                         expandedId = expandedMenu,
                         onToggleExpand = { id -> expandedMenu = if (expandedMenu == id) null else id }
                     )
-
-                    M3QuickTileRow {
-                        M3ExpressiveToggleCard(
-                            title = stringResource(R.string.settings_level_indicator),
-                            checked = showLevelIndicator,
-                            onCheckedChange = onLevelIndicatorChange,
-                            modifier = Modifier.weight(1f)
-                        )
-                        M3ExpressiveActionCard(
-                            title = stringResource(R.string.settings_section_management),
-                            active = showLibraryOptions,
-                            onClick = { showLibraryOptions = !showLibraryOptions },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
                 }
 
-                // Expandable Library Sub-panel (sleek 3-column 44.dp chips)
-                AnimatedVisibility(
-                    visible = showLibraryOptions,
-                    enter = expandVertically(M3Motion.defaultSpatial()) + fadeIn(M3Motion.fastEffects()),
-                    exit = shrinkVertically(M3Motion.defaultSpatial()) + fadeOut(M3Motion.fastEffects())
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(QuickGridGap)
+                // Management Row + Expandable Library Sub-panel grouped so the 8dp gap animates smoothly with collapse
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (isPhoto) {
+                        M3QuickTileRow {
+                            M3ExpressiveActionCard(
+                                title = stringResource(R.string.toolbox_title),
+                                active = false,
+                                onClick = onToolboxClick,
+                                modifier = Modifier.weight(1f)
+                            )
+                            M3ExpressiveActionCard(
+                                title = stringResource(R.string.quick_settings_library),
+                                active = showLibraryOptions,
+                                onClick = { showLibraryOptions = !showLibraryOptions },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else {
+                        M3QuickTileRow {
+                            M3ExpressiveToggleCard(
+                                title = stringResource(R.string.settings_level_indicator),
+                                checked = showLevelIndicator,
+                                onCheckedChange = onLevelIndicatorChange,
+                                modifier = Modifier.weight(1f)
+                            )
+                            M3ExpressiveActionCard(
+                                title = stringResource(R.string.quick_settings_library),
+                                active = showLibraryOptions,
+                                onClick = { showLibraryOptions = !showLibraryOptions },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // Expandable Library Sub-panel (sleek 3-column 42.dp chips)
+                    AnimatedVisibility(
+                        visible = showLibraryOptions,
+                        enter = expandVertically(M3Motion.enterVertical()) + fadeIn(M3Motion.fastEffects()),
+                        exit = shrinkVertically(M3Motion.exitVertical()) + fadeOut(M3Motion.fastEffects())
                     ) {
-                        M3CompactSubActionPill(
-                            title = stringResource(R.string.settings_filter_management),
-                            onClick = {
-                                showLibraryOptions = false
-                                onFilterManageClick()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        M3CompactSubActionPill(
-                            title = stringResource(R.string.settings_frame_management),
-                            onClick = {
-                                showLibraryOptions = false
-                                onFrameManageClick()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        M3CompactSubActionPill(
-                            title = stringResource(R.string.settings_preset_management),
-                            onClick = {
-                                showLibraryOptions = false
-                                onPresetManageClick()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = QuickGridGap),
+                            horizontalArrangement = Arrangement.spacedBy(QuickGridGap)
+                        ) {
+                            M3CompactSubActionPill(
+                                title = stringResource(R.string.quick_settings_luts),
+                                onClick = {
+                                    showLibraryOptions = false
+                                    onFilterManageClick()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            M3CompactSubActionPill(
+                                title = stringResource(R.string.quick_settings_frames),
+                                onClick = {
+                                    showLibraryOptions = false
+                                    onFrameManageClick()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            M3CompactSubActionPill(
+                                title = stringResource(R.string.quick_settings_presets),
+                                onClick = {
+                                    showLibraryOptions = false
+                                    onPresetManageClick()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
 
@@ -613,7 +625,6 @@ private data class M3DropdownChoice(
     val onSelect: () -> Unit
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun M3ExpressiveDropdownRow(
     left: M3DropdownSpec,
@@ -621,82 +632,76 @@ private fun M3ExpressiveDropdownRow(
     expandedId: M3QuickDropdownId?,
     onToggleExpand: (M3QuickDropdownId) -> Unit
 ) {
-    val openSpec = when (expandedId) {
-        left.id -> left
-        right.id -> right
-        else -> null
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(QuickGridGap)
+    ) {
+        M3ExpressiveDropdownSlot(
+            spec = left,
+            expanded = expandedId == left.id,
+            onToggleExpand = { onToggleExpand(left.id) },
+            onDismiss = { if (expandedId == left.id) onToggleExpand(left.id) },
+            modifier = Modifier.weight(1f)
+        )
+        M3ExpressiveDropdownSlot(
+            spec = right,
+            expanded = expandedId == right.id,
+            onToggleExpand = { onToggleExpand(right.id) },
+            onDismiss = { if (expandedId == right.id) onToggleExpand(right.id) },
+            modifier = Modifier.weight(1f)
+        )
     }
+}
+
+@Composable
+private fun M3ExpressiveDropdownSlot(
+    spec: M3DropdownSpec,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val colorScheme = MaterialTheme.colorScheme
-
-    Column(verticalArrangement = Arrangement.spacedBy(QuickGridGap)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(QuickGridGap)
+    Box(modifier = modifier) {
+        M3ExpressiveDropdownCard(
+            spec = spec,
+            expanded = expanded,
+            onClick = onToggleExpand,
+            modifier = Modifier.fillMaxWidth()
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            containerColor = colorScheme.surfaceContainerHighest,
+            shape = RoundedCornerShape(18.dp),
+            tonalElevation = 3.dp,
+            modifier = Modifier.widthIn(min = 160.dp)
         ) {
-            M3ExpressiveDropdownCard(
-                spec = left,
-                expanded = expandedId == left.id,
-                onClick = { onToggleExpand(left.id) },
-                modifier = Modifier.weight(1f)
-            )
-            M3ExpressiveDropdownCard(
-                spec = right,
-                expanded = expandedId == right.id,
-                onClick = { onToggleExpand(right.id) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        AnimatedVisibility(
-            visible = openSpec != null,
-            enter = expandVertically(M3Motion.defaultSpatial()) + fadeIn(M3Motion.fastEffects()),
-            exit = shrinkVertically(M3Motion.defaultSpatial()) + fadeOut(M3Motion.fastEffects())
-        ) {
-            openSpec?.let { spec ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = M3CameraShapeTokens.QuickSettingCardShape,
-                    color = colorScheme.surfaceContainerHighest
-                ) {
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        spec.choices.forEach { choice ->
-                            Surface(
-                                onClick = {
-                                    onToggleExpand(spec.id)
-                                    if (!choice.selected) choice.onSelect()
-                                },
-                                shape = CircleShape,
-                                color = if (choice.selected) colorScheme.primary else colorScheme.surfaceContainerHigh,
-                                contentColor = if (choice.selected) colorScheme.onPrimary else colorScheme.onSurface
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (choice.selected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = choice.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (choice.selected) FontWeight.SemiBold else FontWeight.Medium
-                                    )
-                                }
-                            }
+            spec.choices.forEach { choice ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = choice.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (choice.selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (choice.selected) colorScheme.primary else colorScheme.onSurface
+                        )
+                    },
+                    onClick = {
+                        onDismiss()
+                        if (!choice.selected) choice.onSelect()
+                    },
+                    trailingIcon = if (choice.selected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
-                    }
-                }
+                    } else null
+                )
             }
         }
     }
@@ -882,7 +887,7 @@ private fun M3ExpressiveActionCard(
                 color = textColor,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)

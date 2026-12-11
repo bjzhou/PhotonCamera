@@ -1559,4 +1559,8 @@
     <string name="onboarding_ui_style_title">Choisissez votre interface</string>
     <string name="onboarding_ui_style_subtitle">Sélectionnez votre style d’appareil photo et votre couleur d’accentuation. Modifiable à tout moment dans les paramètres.</string>
     <string name="onboarding_ui_style_continue">Commencer</string>
+    <string name="quick_settings_library">Bibliothèque</string>
+    <string name="quick_settings_luts">LUTs</string>
+    <string name="quick_settings_frames">Cadres</string>
+    <string name="quick_settings_presets">Préréglages</string>
 </resources>

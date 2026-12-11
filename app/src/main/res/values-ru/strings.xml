@@ -1587,4 +1587,8 @@
     <string name="onboarding_ui_style_title">Выберите интерфейс</string>
     <string name="onboarding_ui_style_subtitle">Выберите предпочитаемый стиль камеры и цвет акцента. Это можно изменить в любое время в Настройках.</string>
     <string name="onboarding_ui_style_continue">Начать</string>
+    <string name="quick_settings_library">Библиотека</string>
+    <string name="quick_settings_luts">LUT</string>
+    <string name="quick_settings_frames">Рамки</string>
+    <string name="quick_settings_presets">Пресеты</string>
 </resources>

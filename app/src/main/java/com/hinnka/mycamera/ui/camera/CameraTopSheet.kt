@@ -749,7 +749,7 @@ private fun ContentManagementQuickSetting(
     modifier: Modifier = Modifier
 ) {
     QuickSettingButton(
-        title = stringResource(R.string.settings_section_management),
+        title = stringResource(R.string.quick_settings_library),
         icon = AppIcons.Tune,
         onClick = onClick,
         modifier = modifier
@@ -811,19 +811,19 @@ private fun ContentManagementOptionsPanel(
             Spacer(modifier = Modifier.height(12.dp))
             QuickSettingGrid { itemModifier ->
                 QuickSettingButton(
-                    title = stringResource(R.string.settings_filter_management),
+                    title = stringResource(R.string.quick_settings_luts),
                     icon = AppIcons.AutoAwesome,
                     onClick = onFilterManageClick,
                     modifier = itemModifier
                 )
                 QuickSettingButton(
-                    title = stringResource(R.string.settings_frame_management),
+                    title = stringResource(R.string.quick_settings_frames),
                     icon = AppIcons.BorderBottom,
                     onClick = onFrameManageClick,
                     modifier = itemModifier
                 )
                 QuickSettingButton(
-                    title = stringResource(R.string.settings_preset_management),
+                    title = stringResource(R.string.quick_settings_presets),
                     icon = AppIcons.Bookmark,
                     onClick = onPresetManageClick,
                     modifier = itemModifier

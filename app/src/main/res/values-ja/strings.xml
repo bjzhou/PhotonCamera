@@ -1414,4 +1414,8 @@
     <string name="onboarding_ui_style_title">インターフェースを選択</string>
     <string name="onboarding_ui_style_subtitle">お好みのカメラスタイルとテーマカラーを選択してください。設定からいつでも変更できます。</string>
     <string name="onboarding_ui_style_continue">はじめる</string>
+    <string name="quick_settings_library">ライブラリ</string>
+    <string name="quick_settings_luts">LUT</string>
+    <string name="quick_settings_frames">フレーム</string>
+    <string name="quick_settings_presets">プリセット</string>
 </resources>

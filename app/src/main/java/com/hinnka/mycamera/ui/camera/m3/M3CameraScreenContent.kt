@@ -651,11 +651,11 @@ internal fun M3CameraLayout(
                 AnimatedVisibility(
                     visible = isProShootingMode && showParameterRuler,
                     enter = expandVertically(
-                        animationSpec = M3Motion.defaultSpatial(),
+                        animationSpec = M3Motion.enterVertical(),
                         expandFrom = Alignment.Bottom
                     ) + fadeIn(M3Motion.fastEffects()),
                     exit = shrinkVertically(
-                        animationSpec = M3Motion.defaultSpatial(),
+                        animationSpec = M3Motion.exitVertical(),
                         shrinkTowards = Alignment.Bottom
                     ) + fadeOut(M3Motion.fastEffects())
                 ) {

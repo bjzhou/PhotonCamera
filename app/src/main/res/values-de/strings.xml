@@ -578,4 +578,8 @@
     <string name="onboarding_ui_style_title">Oberfläche wählen</string>
     <string name="onboarding_ui_style_subtitle">Wähle deinen bevorzugten Kamerastil und die Akzentfarbe. Du kannst dies jederzeit in den Einstellungen ändern.</string>
     <string name="onboarding_ui_style_continue">Loslegen</string>
+    <string name="quick_settings_library">Mediathek</string>
+    <string name="quick_settings_luts">LUTs</string>
+    <string name="quick_settings_frames">Rahmen</string>
+    <string name="quick_settings_presets">Presets</string>
 </resources>
