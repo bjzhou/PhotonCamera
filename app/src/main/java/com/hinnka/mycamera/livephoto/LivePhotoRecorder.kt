@@ -74,6 +74,7 @@ class LivePhotoRecorder(
 
     @Volatile
     private var audioEncoder: MediaCodec? = null
+    @Volatile
     private var audioRecord: AudioRecord? = null
 
     private var videoFormat: MediaFormat? = null
@@ -90,6 +91,8 @@ class LivePhotoRecorder(
     private var videoDrainJob: Job? = null
     private var audioDrainJob: Job? = null
     private var audioRecordJob: Job? = null
+    @Volatile
+    private var pendingReleaseJob: Job? = null
     private val renderDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val hardwareMutex = Mutex()
 
@@ -139,12 +142,27 @@ class LivePhotoRecorder(
         circularVideoRecorder.stopRecording()
         circularAudioRecorder.stopRecording()
         encodedThroughUs.value = null
-        scope.launch(renderDispatcher) {
+        pendingReleaseJob = scope.launch(renderDispatcher) {
             hardwareMutex.withLock {
                 releaseHardwareLocked()
             }
         }
         PLog.d(TAG, "Live Photo recording stopped")
+    }
+
+    fun stopRecordingAndAwaitRelease(timeoutMs: Long = 500L) {
+        stopRecording()
+        val releaseJob = pendingReleaseJob ?: return
+        if (releaseJob.isCompleted) return
+        val completed = runBlocking {
+            withTimeoutOrNull(timeoutMs) {
+                releaseJob.join()
+                true
+            } ?: false
+        }
+        if (!completed) {
+            PLog.w(TAG, "Timed out waiting ${timeoutMs}ms for Live Photo hardware release")
+        }
     }
 
     /**
@@ -316,19 +334,20 @@ class LivePhotoRecorder(
             ) {
                 return
             }
-            audioRecord = AudioRecord(
+            val recorder = AudioRecord(
                 MediaRecorder.AudioSource.CAMCORDER,
                 AUDIO_SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 bufferSize * 2
-            ).apply {
-                if (state == AudioRecord.STATE_INITIALIZED) {
-                    startRecording()
-                } else {
-                    PLog.e(TAG, "AudioRecord state not initialized")
-                    return
-                }
+            )
+            if (recorder.state == AudioRecord.STATE_INITIALIZED) {
+                audioRecord = recorder
+                recorder.startRecording()
+            } else {
+                PLog.e(TAG, "AudioRecord state not initialized")
+                recorder.release()
+                return
             }
 
             val format = MediaFormat.createAudioFormat(MIME_TYPE_AUDIO, AUDIO_SAMPLE_RATE, AUDIO_CHANNEL_COUNT).apply {
@@ -669,6 +688,12 @@ class LivePhotoRecorder(
         audioDrainJob = null
         audioRecordJob = null
 
+        audioRecord?.let {
+            try {
+                it.stop()
+            } catch (_: Exception) {
+            }
+        }
         jobs.forEach { it.cancel() }
         jobs.joinAll()
 

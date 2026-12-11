@@ -8504,6 +8504,7 @@ class Camera2Controller(private val context: Context) {
             "Video color output: log=${logProfile.name}, mode=${_state.value.videoConfig.logLutMode}, " +
                 "monitorLut=${creativeLutConfig?.title}, recordingLut=${recordingLut?.title}"
         )
+        livePhotoRecorder.stopRecordingAndAwaitRelease()
         val started = videoRecorder.startRecording(
             size = outputSize,
             cameraInputSize = cameraInputSize,

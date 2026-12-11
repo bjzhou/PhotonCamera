@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -36,13 +37,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 internal data class VideoFrameSnapshot(
     val bitmap: Bitmap,
@@ -70,6 +74,13 @@ class VideoRecorder(
         private const val UNSET_TIMESTAMP = Long.MIN_VALUE
         private const val NANOS_PER_SECOND = 1_000_000_000L
         private const val MICROS_PER_SECOND = 1_000_000L
+        private const val MAX_AUDIO_HARDWARE_TIMESTAMP_LAG_NS = 1_000_000_000L
+        private const val MAX_AUDIO_HARDWARE_TIMESTAMP_LEAD_NS = 250_000_000L
+        private const val MAX_CAMERA_REALTIME_DRIFT_NS = 2_000_000_000L
+        private const val AUDIO_EOS_MAX_ATTEMPTS = 200
+        private const val AUDIO_EOS_RETRY_DELAY_MS = 5L
+        private const val AUDIO_STOP_JOIN_TIMEOUT_MS = 300L
+        private const val AUDIO_DRAIN_JOIN_TIMEOUT_MS = 2_000L
     }
 
     private data class AudioCaptureConfig(
@@ -79,9 +90,15 @@ class VideoRecorder(
         val label: String
     )
 
+    private data class AudioRecordPlan(
+        val config: AudioCaptureConfig,
+        val preferredDevice: AudioDeviceInfo?,
+    )
+
     private data class PreparedAudioRecord(
         val recorder: AudioRecord,
-        val config: AudioCaptureConfig
+        val plan: AudioRecordPlan,
+        val remainingPlans: List<AudioRecordPlan>,
     )
 
     private data class EncodedSample(
@@ -121,6 +138,7 @@ class VideoRecorder(
     @Volatile
     private var videoEncoder: MediaCodec? = null
     private var audioEncoder: MediaCodec? = null
+    @Volatile
     private var audioRecord: AudioRecord? = null
     private var inputSurface: Surface? = null
     private var renderer: RealtimeVideoRenderer? = null
@@ -143,7 +161,8 @@ class VideoRecorder(
     private var cameraInputStarted = false
     private var requestedCameraTimestampSource = CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN
     private var requestedSensorOrientationDegrees = 0
-    private var cameraTimestampToBoottimeOffsetNs = UNSET_TIMESTAMP
+    private var cameraTimestampCalibrated = false
+    private var cameraTimestampToBoottimeOffsetNs = 0L
     private var timelineOriginUs = UNSET_TIMESTAMP
     private var pauseIntervals = mutableListOf<PauseInterval>()
     private var activePauseStartTimeUs = UNSET_TIMESTAMP
@@ -157,6 +176,7 @@ class VideoRecorder(
     private var audioTrackIndex = -1
     private var colorMetadataTrackIndex = -1
     private var muxerStarted = false
+    @Volatile
     private var audioEnabled = true
     private var pendingVideoSamples = mutableListOf<EncodedSample>()
     private var pendingAudioSamples = mutableListOf<EncodedSample>()
@@ -166,12 +186,17 @@ class VideoRecorder(
     private var finishCallback: ((Uri?) -> Unit)? = null
     private var audioFramesRead = 0L
     private var audioFallbackStartTimeNs = UNSET_TIMESTAMP
+    private var audioHardwareTimestampBroken = false
     private var firstAudioCaptureTimeUs = UNSET_TIMESTAMP
     private var lastQueuedAudioPresentationTimeUs = UNSET_TIMESTAMP
     private var audioEndPresentationTimeUs = UNSET_TIMESTAMP
     private var activeAudioConfig = monoAudioConfig()
+    private var remainingAudioPlans: List<AudioRecordPlan> = emptyList()
     private var lastMuxedVideoPresentationTimeUs = Long.MIN_VALUE
     private var lastMuxedAudioPresentationTimeUs = Long.MIN_VALUE
+    private var muxedVideoSampleCount = 0
+    private var muxedAudioSampleCount = 0
+    private var droppedPreOriginAudioSampleCount = 0
     private var pendingRealtimeFrameCount = 0
     private val pendingYuvFrames = ArrayDeque<StabilizationImageReader.AcquiredImage>()
     private var pendingSnapshot: ((VideoFrameSnapshot) -> Unit)? = null
@@ -272,7 +297,7 @@ class VideoRecorder(
             }
             createMuxer()
             audioEnabled = initAudioEncoder(startLoop = false)
-            startDrains()
+            startVideoDrain()
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to prepare video recording before start", e)
             cleanupPreparedStart()
@@ -313,15 +338,25 @@ class VideoRecorder(
         scope.launch {
             var publishedUri: Uri? = null
             try {
-                audioRecordJob?.join()
+                stopAudioRecordJobCleanly()
                 withContext(renderDispatcher) {
                     drainRealtimeFrames()
                     renderer?.pauseStabilization()
                     signalVideoEndOfInputStream()
                 }
-                queueAudioEndOfStream()
+                if (audioDrainJob != null) {
+                    queueAudioEndOfStream()
+                }
                 videoDrainJob?.join()
-                audioDrainJob?.join()
+                audioDrainJob?.let { drainJob ->
+                    val drained = withTimeoutOrNull(AUDIO_DRAIN_JOIN_TIMEOUT_MS) {
+                        drainJob.join()
+                        true
+                    } ?: false
+                    if (!drained) {
+                        PLog.w(TAG, "Timed out waiting for audio encoder drain during stop")
+                    }
+                }
 
                 releaseCaptureResources()
                 isRecording = false
@@ -511,31 +546,22 @@ class VideoRecorder(
         }
 
         return try {
-            val preparedAudioRecord = createAudioRecordWithFallback() ?: return false
+            val plans = buildAudioRecordPlans()
+            val preparedAudioRecord = createAudioRecordFromPlans(plans) ?: return false
             audioRecord = preparedAudioRecord.recorder.apply {
                 if (startLoop) {
                     startRecording()
                 }
             }
-            activeAudioConfig = preparedAudioRecord.config
-
-            audioEncoder = MediaCodec.createEncoderByType(AUDIO_MIME).apply {
-                val format = MediaFormat.createAudioFormat(
-                    AUDIO_MIME,
-                    AUDIO_SAMPLE_RATE,
-                    activeAudioConfig.channelCount
-                ).apply {
-                    setInteger(MediaFormat.KEY_BIT_RATE, activeAudioConfig.bitrate)
-                    setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                }
-                configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                start()
-            }
+            activeAudioConfig = preparedAudioRecord.plan.config
+            remainingAudioPlans = preparedAudioRecord.remainingPlans
+            audioEncoder = createAndStartAudioEncoder(activeAudioConfig)
 
             PLog.i(
                 TAG,
                 "Audio encoder initialized: ${activeAudioConfig.label}, " +
-                    "channels=${activeAudioConfig.channelCount}, bitrate=${activeAudioConfig.bitrate}"
+                    "channels=${activeAudioConfig.channelCount}, bitrate=${activeAudioConfig.bitrate}, " +
+                    "device=${preparedAudioRecord.plan.preferredDevice?.toVideoAudioInputId() ?: VIDEO_AUDIO_INPUT_AUTO}"
             )
             if (startLoop) {
                 startAudioLoop()
@@ -545,52 +571,111 @@ class VideoRecorder(
             PLog.e(TAG, "Failed to initialize audio encoder", e)
             audioRecord?.release()
             audioRecord = null
+            remainingAudioPlans = emptyList()
             audioEncoder?.release()
             audioEncoder = null
             false
         }
     }
 
-    private fun createAudioRecordWithFallback(): PreparedAudioRecord? {
-        val configs = listOf(stereoAudioConfig(), monoAudioConfig())
-        for (config in configs) {
-            val minBufferSize = try {
-                AudioRecord.getMinBufferSize(
-                    AUDIO_SAMPLE_RATE,
-                    config.channelMask,
-                    AudioFormat.ENCODING_PCM_16BIT
-                )
-            } catch (e: Exception) {
-                PLog.w(TAG, "AudioRecord min buffer query failed for ${config.label}: ${e.message}")
-                continue
+    private fun createAndStartAudioEncoder(config: AudioCaptureConfig): MediaCodec {
+        return MediaCodec.createEncoderByType(AUDIO_MIME).apply {
+            val format = MediaFormat.createAudioFormat(
+                AUDIO_MIME,
+                AUDIO_SAMPLE_RATE,
+                config.channelCount
+            ).apply {
+                setInteger(MediaFormat.KEY_BIT_RATE, config.bitrate)
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             }
-            if (minBufferSize <= 0) {
-                PLog.w(TAG, "AudioRecord does not support ${config.label}: minBufferSize=$minBufferSize")
-                continue
-            }
+            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            start()
+        }
+    }
 
-            val recorder = try {
-                AudioRecord(
-                    MediaRecorder.AudioSource.CAMCORDER,
-                    AUDIO_SAMPLE_RATE,
-                    config.channelMask,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBufferSize * 2
+    private fun buildAudioRecordPlans(): List<AudioRecordPlan> {
+        val preferredDevice = resolvePreferredAudioInputDevice()
+        val plans = mutableListOf<AudioRecordPlan>()
+        if (preferredDevice != null) {
+            val supportedChannelCounts = preferredDevice.channelCounts
+            val preferredConfigs = if (
+                supportedChannelCounts.isNotEmpty() &&
+                AUDIO_STEREO_CHANNEL_COUNT !in supportedChannelCounts
+            ) {
+                PLog.i(
+                    TAG,
+                    "Preferred audio input ${preferredDevice.toVideoAudioInputId()} reports channelCounts=" +
+                        "${supportedChannelCounts.joinToString()}, preferring mono"
                 )
-            } catch (e: Exception) {
-                PLog.w(TAG, "AudioRecord creation failed for ${config.label}: ${e.message}")
-                continue
+                listOf(monoAudioConfig())
+            } else {
+                listOf(stereoAudioConfig(), monoAudioConfig())
             }
-            if (recorder.state == AudioRecord.STATE_INITIALIZED) {
-                applyPreferredAudioInput(recorder)
-                PLog.i(TAG, "AudioRecord initialized: ${config.label}, bufferSize=${minBufferSize * 2}")
-                return PreparedAudioRecord(recorder, config)
+            preferredConfigs.forEach { config ->
+                plans += AudioRecordPlan(config = config, preferredDevice = preferredDevice)
             }
+        }
+        listOf(stereoAudioConfig(), monoAudioConfig()).forEach { config ->
+            plans += AudioRecordPlan(config = config, preferredDevice = null)
+        }
+        return plans.distinctBy { it.config.channelMask to it.preferredDevice?.id }
+    }
 
-            recorder.release()
-            PLog.w(TAG, "AudioRecord failed to initialize with ${config.label}")
+    private fun createAudioRecordFromPlans(plans: List<AudioRecordPlan>): PreparedAudioRecord? {
+        for (index in plans.indices) {
+            val plan = plans[index]
+            val recorder = createAudioRecord(plan) ?: continue
+            return PreparedAudioRecord(
+                recorder = recorder,
+                plan = plan,
+                remainingPlans = plans.drop(index + 1),
+            )
         }
         PLog.w(TAG, "No supported audio capture channel configuration found")
+        return null
+    }
+
+    private fun createAudioRecord(plan: AudioRecordPlan): AudioRecord? {
+        val config = plan.config
+        val minBufferSize = try {
+            AudioRecord.getMinBufferSize(
+                AUDIO_SAMPLE_RATE,
+                config.channelMask,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+        } catch (e: Exception) {
+            PLog.w(TAG, "AudioRecord min buffer query failed for ${config.label}: ${e.message}")
+            return null
+        }
+        if (minBufferSize <= 0) {
+            PLog.w(TAG, "AudioRecord does not support ${config.label}: minBufferSize=$minBufferSize")
+            return null
+        }
+
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.CAMCORDER,
+                AUDIO_SAMPLE_RATE,
+                config.channelMask,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBufferSize * 2
+            )
+        } catch (e: Exception) {
+            PLog.w(TAG, "AudioRecord creation failed for ${config.label}: ${e.message}")
+            return null
+        }
+        if (recorder.state == AudioRecord.STATE_INITIALIZED) {
+            applyPreferredAudioInput(recorder, plan.preferredDevice)
+            PLog.i(
+                TAG,
+                "AudioRecord initialized: ${config.label}, bufferSize=${minBufferSize * 2}, " +
+                    "device=${plan.preferredDevice?.toVideoAudioInputId() ?: VIDEO_AUDIO_INPUT_AUTO}"
+            )
+            return recorder
+        }
+
+        recorder.release()
+        PLog.w(TAG, "AudioRecord failed to initialize with ${config.label}")
         return null
     }
 
@@ -612,15 +697,22 @@ class VideoRecorder(
         )
     }
 
-    private fun applyPreferredAudioInput(audioRecord: AudioRecord) {
+    private fun resolvePreferredAudioInputDevice(): AudioDeviceInfo? {
         if (preferredAudioInputId == VIDEO_AUDIO_INPUT_AUTO) {
             PLog.d(TAG, "Use system default audio input routing")
-            return
+            return null
         }
         val preferredDevice = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
             .firstOrNull { it.isSource && it.toVideoAudioInputId() == preferredAudioInputId }
         if (preferredDevice == null) {
             PLog.w(TAG, "Preferred audio input not found, fallback to system routing: $preferredAudioInputId")
+        }
+        return preferredDevice
+    }
+
+    private fun applyPreferredAudioInput(audioRecord: AudioRecord, preferredDevice: AudioDeviceInfo?) {
+        if (preferredDevice == null) {
+            PLog.d(TAG, "Use system default audio input routing")
             return
         }
         val routed = audioRecord.setPreferredDevice(preferredDevice)
@@ -645,31 +737,66 @@ class VideoRecorder(
     }
 
     private fun startAudioLoop() {
-        val recorder = audioRecord ?: return
-        val encoder = audioEncoder ?: return
         audioRecordJob = scope.launch {
-            try {
-                if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    audioFallbackStartTimeNs = SystemClock.elapsedRealtimeNanos()
-                    recorder.startRecording()
-                }
-            } catch (e: Exception) {
-                PLog.w(TAG, "Failed to start audio recording loop: ${e.message}")
+            val activePair = startAudioCaptureWithFallback()
+            if (activePair == null) {
+                disableAudioIfMuxerNotStarted("All audio capture configurations failed to start")
                 return@launch
             }
+            val (recorder, encoder) = activePair
+            if (!isRecording || stopRequested) {
+                try {
+                    recorder.stop()
+                } catch (_: Exception) {
+                }
+                return@launch
+            }
+
+            startAudioDrain()
+
             val buffer = ByteArray(4096)
+            var consecutiveReadErrors = 0
             recordingLoop@ while (isRecording && !stopRequested) {
-                val read = recorder.read(buffer, 0, buffer.size)
-                if (read <= 0) continue
-                val frameAlignedRead = read - (read % audioBytesPerFrame())
+                val read = try {
+                    recorder.read(buffer, 0, buffer.size)
+                } catch (e: Exception) {
+                    PLog.e(TAG, "AudioRecord.read threw exception", e)
+                    break@recordingLoop
+                }
+                if (read < 0) {
+                    consecutiveReadErrors += 1
+                    PLog.e(
+                        TAG,
+                        "AudioRecord.read failed: code=$read, consecutive=$consecutiveReadErrors, " +
+                            "config=${activeAudioConfig.label}"
+                    )
+                    val fatalError = read == AudioRecord.ERROR_INVALID_OPERATION ||
+                        read == AudioRecord.ERROR_BAD_VALUE ||
+                        read == AudioRecord.ERROR_DEAD_OBJECT ||
+                        consecutiveReadErrors >= 5
+                    if (fatalError) {
+                        break@recordingLoop
+                    }
+                    delay(5L)
+                    continue
+                }
+                if (read == 0) {
+                    delay(5L)
+                    continue
+                }
+                consecutiveReadErrors = 0
+                val readCompleteBoottimeNs = SystemClock.elapsedRealtimeNanos()
+                val bytesPerFrame = audioBytesPerFrame()
+                val frameAlignedRead = read - (read % bytesPerFrame)
                 if (frameAlignedRead <= 0) continue
 
-                val bytesPerFrame = audioBytesPerFrame()
                 val frameCount = frameAlignedRead / bytesPerFrame
                 val firstFramePosition = audioFramesRead
                 val bufferStartTimeUs = resolveAudioCaptureTimeUs(
                     recorder = recorder,
                     firstFramePosition = firstFramePosition,
+                    frameCount = frameCount,
+                    readCompleteBoottimeNs = readCompleteBoottimeNs,
                 )
                 audioFramesRead += frameCount.toLong()
                 logFirstAudioCaptureTime(bufferStartTimeUs)
@@ -697,6 +824,137 @@ class VideoRecorder(
             try {
                 recorder.stop()
             } catch (_: Exception) {
+            }
+            if (!stopRequested) {
+                disableAudioIfMuxerNotStarted("Audio recording loop exited before audio format was ready")
+            }
+        }
+    }
+
+    private fun startAudioCaptureWithFallback(): Pair<AudioRecord, MediaCodec>? {
+        val initialRecorder = audioRecord
+        val initialEncoder = audioEncoder
+        if (initialRecorder != null && initialEncoder != null && tryStartAudioRecord(initialRecorder)) {
+            return initialRecorder to initialEncoder
+        }
+
+        PLog.w(
+            TAG,
+            "Initial AudioRecord failed to enter RECORDSTATE_RECORDING (${activeAudioConfig.label}), " +
+                "trying ${remainingAudioPlans.size} fallback plan(s)"
+        )
+        try {
+            initialRecorder?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            initialRecorder?.release()
+        } catch (_: Exception) {
+        }
+        audioRecord = null
+
+        val fallbackPlans = remainingAudioPlans
+        remainingAudioPlans = emptyList()
+        for (plan in fallbackPlans) {
+            if (!isRecording || stopRequested) return null
+            val candidateRecorder = createAudioRecord(plan) ?: continue
+            if (!tryStartAudioRecord(candidateRecorder)) {
+                try {
+                    candidateRecorder.stop()
+                } catch (_: Exception) {
+                }
+                try {
+                    candidateRecorder.release()
+                } catch (_: Exception) {
+                }
+                continue
+            }
+
+            val encoder = try {
+                if (audioEncoder != null && plan.config.channelCount == activeAudioConfig.channelCount) {
+                    audioEncoder!!
+                } else {
+                    synchronized(audioCodecLock) {
+                        try {
+                            audioEncoder?.stop()
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            audioEncoder?.release()
+                        } catch (_: Exception) {
+                        }
+                        audioEncoder = null
+                        createAndStartAudioEncoder(plan.config).also { audioEncoder = it }
+                    }
+                }
+            } catch (e: Exception) {
+                PLog.e(TAG, "Failed to reconfigure audio encoder for fallback ${plan.config.label}", e)
+                try {
+                    candidateRecorder.stop()
+                } catch (_: Exception) {
+                }
+                try {
+                    candidateRecorder.release()
+                } catch (_: Exception) {
+                }
+                continue
+            }
+
+            audioRecord = candidateRecorder
+            activeAudioConfig = plan.config
+            PLog.i(
+                TAG,
+                "Audio capture fallback active: ${plan.config.label}, " +
+                    "device=${plan.preferredDevice?.toVideoAudioInputId() ?: VIDEO_AUDIO_INPUT_AUTO}"
+            )
+            return candidateRecorder to encoder
+        }
+
+        return null
+    }
+
+    private fun tryStartAudioRecord(recorder: AudioRecord): Boolean {
+        return try {
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                recorder.startRecording()
+            }
+            val started = recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING
+            if (!started) {
+                PLog.w(TAG, "AudioRecord.startRecording completed but recordingState=${recorder.recordingState}")
+            }
+            started
+        } catch (e: Exception) {
+            PLog.w(TAG, "AudioRecord.startRecording failed: ${e.message}")
+            false
+        }
+    }
+
+    private fun disableAudioIfMuxerNotStarted(reason: String) {
+        synchronized(muxerLock) {
+            if (muxerStarted || audioFormat != null) return
+            if (audioEnabled) {
+                PLog.w(TAG, "Disabling audio track before muxer start: $reason")
+                audioEnabled = false
+                maybeStartMuxerLocked()
+            }
+        }
+    }
+
+    private suspend fun stopAudioRecordJobCleanly() {
+        val job = audioRecordJob ?: return
+        val finishedNaturally = withTimeoutOrNull(AUDIO_STOP_JOIN_TIMEOUT_MS) {
+            job.join()
+            true
+        } ?: false
+        if (!finishedNaturally) {
+            PLog.w(TAG, "AudioRecord read did not finish within ${AUDIO_STOP_JOIN_TIMEOUT_MS}ms; stopping AudioRecord")
+            try {
+                audioRecord?.stop()
+            } catch (_: Exception) {
+            }
+            job.cancel()
+            withTimeoutOrNull(AUDIO_STOP_JOIN_TIMEOUT_MS) {
+                job.join()
             }
         }
     }
@@ -759,20 +1017,53 @@ class VideoRecorder(
     private fun resolveAudioCaptureTimeUs(
         recorder: AudioRecord,
         firstFramePosition: Long,
+        frameCount: Int,
+        readCompleteBoottimeNs: Long,
     ): Long {
-        val timestamp = AudioTimestamp()
-        val timestampAvailable = recorder.getTimestamp(
-            timestamp,
-            AudioTimestamp.TIMEBASE_BOOTTIME,
-        ) == AudioRecord.SUCCESS && timestamp.nanoTime > 0L
-        val captureTimeNs = if (timestampAvailable) {
-            timestamp.nanoTime + audioFramesToDurationNs(firstFramePosition - timestamp.framePosition)
-        } else {
-            val fallbackStartNs = audioFallbackStartTimeNs.takeIf { it != UNSET_TIMESTAMP }
-                ?: SystemClock.elapsedRealtimeNanos().also { audioFallbackStartTimeNs = it }
-            fallbackStartNs + audioFramesToDurationNs(firstFramePosition)
+        val totalFramesAfterRead = firstFramePosition + frameCount.toLong()
+        val expectedBufferStartNs =
+            readCompleteBoottimeNs - audioFramesToDurationNs(frameCount.toLong())
+
+        if (!audioHardwareTimestampBroken) {
+            val timestamp = AudioTimestamp()
+            val status = recorder.getTimestamp(
+                timestamp,
+                AudioTimestamp.TIMEBASE_BOOTTIME,
+            )
+            if (status == AudioRecord.SUCCESS) {
+                if (timestamp.nanoTime > 0L && timestamp.framePosition >= 0L) {
+                    val hardwareTimeNs = timestamp.nanoTime +
+                        audioFramesToDurationNs(firstFramePosition - timestamp.framePosition)
+                    val deltaNs = hardwareTimeNs - expectedBufferStartNs
+                    if (deltaNs in -MAX_AUDIO_HARDWARE_TIMESTAMP_LAG_NS..MAX_AUDIO_HARDWARE_TIMESTAMP_LEAD_NS) {
+                        audioFallbackStartTimeNs =
+                            hardwareTimeNs - audioFramesToDurationNs(firstFramePosition)
+                        return hardwareTimeNs / 1_000L
+                    }
+                    audioHardwareTimestampBroken = true
+                    PLog.w(
+                        TAG,
+                        "AudioRecord hardware timestamp out of BOOTTIME bounds; falling back to " +
+                            "elapsedRealtime clock (framePos=${timestamp.framePosition}, readPos=$firstFramePosition, " +
+                            "hwNano=${timestamp.nanoTime}, expectedStartNs=$expectedBufferStartNs, " +
+                            "deltaMs=${deltaNs / 1_000_000L})"
+                    )
+                } else {
+                    audioHardwareTimestampBroken = true
+                    PLog.w(
+                        TAG,
+                        "AudioRecord hardware timestamp invalid; falling back to elapsedRealtime clock " +
+                            "(framePos=${timestamp.framePosition}, hwNano=${timestamp.nanoTime})"
+                    )
+                }
+            }
         }
-        return captureTimeNs / 1_000L
+
+        val fallbackStartNs = audioFallbackStartTimeNs.takeIf { it != UNSET_TIMESTAMP }
+            ?: (readCompleteBoottimeNs - audioFramesToDurationNs(totalFramesAfterRead)).also {
+                audioFallbackStartTimeNs = it
+            }
+        return (fallbackStartNs + audioFramesToDurationNs(firstFramePosition)) / 1_000L
     }
 
     private fun logFirstAudioCaptureTime(captureTimeUs: Long) {
@@ -870,17 +1161,23 @@ class VideoRecorder(
     }
 
     private fun mapCameraTimestampToBoottimeNs(cameraTimestampNs: Long): Long {
-        if (requestedCameraTimestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME) {
-            return cameraTimestampNs
-        }
-
-        if (cameraTimestampToBoottimeOffsetNs == UNSET_TIMESTAMP) {
-            cameraTimestampToBoottimeOffsetNs = SystemClock.elapsedRealtimeNanos() - cameraTimestampNs
-            PLog.w(
-                TAG,
-                "Camera timestamp source is not REALTIME; calibrated to BOOTTIME with " +
-                    "offsetNs=$cameraTimestampToBoottimeOffsetNs"
-            )
+        if (!cameraTimestampCalibrated) {
+            val nowBoottimeNs = SystemClock.elapsedRealtimeNanos()
+            val driftNs = nowBoottimeNs - cameraTimestampNs
+            cameraTimestampToBoottimeOffsetNs =
+                if (requestedCameraTimestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME &&
+                    abs(driftNs) <= MAX_CAMERA_REALTIME_DRIFT_NS
+                ) {
+                    0L
+                } else {
+                    PLog.w(
+                        TAG,
+                        "Calibrating camera timestamp to BOOTTIME: source=$requestedCameraTimestampSource, " +
+                            "cameraNs=$cameraTimestampNs, boottimeNs=$nowBoottimeNs, offsetMs=${driftNs / 1_000_000L}"
+                    )
+                    driftNs
+                }
+            cameraTimestampCalibrated = true
         }
         return cameraTimestampNs + cameraTimestampToBoottimeOffsetNs
     }
@@ -1015,7 +1312,7 @@ class VideoRecorder(
         statsRenderTimeMaxMs = 0L
     }
 
-    private fun startDrains() {
+    private fun startVideoDrain() {
         videoDrainJob = scope.launch {
             val bufferInfo = MediaCodec.BufferInfo()
             while (isActive) {
@@ -1024,14 +1321,15 @@ class VideoRecorder(
                 }
             }
         }
+    }
 
-        if (audioEnabled) {
-            audioDrainJob = scope.launch {
-                val bufferInfo = MediaCodec.BufferInfo()
-                while (isActive) {
-                    if (!drainAudioEncoderOnce(bufferInfo)) {
-                        break
-                    }
+    private fun startAudioDrain() {
+        if (!audioEnabled || audioDrainJob != null) return
+        audioDrainJob = scope.launch {
+            val bufferInfo = MediaCodec.BufferInfo()
+            while (isActive) {
+                if (!drainAudioEncoderOnce(bufferInfo)) {
+                    break
                 }
             }
         }
@@ -1116,30 +1414,38 @@ class VideoRecorder(
         return true
     }
 
-    private fun queueAudioEndOfStream() {
-        synchronized(audioCodecLock) {
-            val encoder = audioEncoder ?: return
-            val inputIndex = try {
-                encoder.dequeueInputBuffer(10_000L)
-            } catch (_: IllegalStateException) {
-                return
-            }
-            if (inputIndex >= 0) {
-                try {
-                    val endOfStreamTimeUs = audioEndPresentationTimeUs
-                        .takeIf { it != UNSET_TIMESTAMP }
-                        ?: SystemClock.elapsedRealtimeNanos() / 1_000L
-                    encoder.queueInputBuffer(
-                        inputIndex,
-                        0,
-                        0,
-                        endOfStreamTimeUs,
-                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                    )
+    private suspend fun queueAudioEndOfStream() {
+        repeat(AUDIO_EOS_MAX_ATTEMPTS) {
+            val queued = synchronized(audioCodecLock) {
+                val encoder = audioEncoder ?: return
+                val inputIndex = try {
+                    encoder.dequeueInputBuffer(0L)
                 } catch (_: IllegalStateException) {
+                    return
+                }
+                if (inputIndex >= 0) {
+                    try {
+                        val endOfStreamTimeUs = audioEndPresentationTimeUs
+                            .takeIf { it != UNSET_TIMESTAMP }
+                            ?: SystemClock.elapsedRealtimeNanos() / 1_000L
+                        encoder.queueInputBuffer(
+                            inputIndex,
+                            0,
+                            0,
+                            endOfStreamTimeUs,
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                        )
+                    } catch (_: IllegalStateException) {
+                    }
+                    true
+                } else {
+                    false
                 }
             }
+            if (queued) return
+            delay(AUDIO_EOS_RETRY_DELAY_MS)
         }
+        PLog.w(TAG, "Unable to queue audio EOS because encoder input buffers stayed full")
     }
 
     private fun signalVideoEndOfInputStream() {
@@ -1209,6 +1515,9 @@ class VideoRecorder(
         val normalizedSourceTimeUs = synchronized(timelineLock) {
             val originUs = timelineOriginUs
             if (originUs == UNSET_TIMESTAMP || info.presentationTimeUs < originUs) {
+                if (!isVideo && originUs != UNSET_TIMESTAMP) {
+                    droppedPreOriginAudioSampleCount += 1
+                }
                 return null
             }
             info.presentationTimeUs - originUs -
@@ -1265,6 +1574,11 @@ class VideoRecorder(
         val normalizedInfo = normalizeSampleInfo(isVideo = isVideo, info = info) ?: return
         try {
             muxer?.writeSampleData(trackIndex, buffer, normalizedInfo)
+            if (isVideo) {
+                muxedVideoSampleCount += 1
+            } else {
+                muxedAudioSampleCount += 1
+            }
         } catch (e: Exception) {
             PLog.w(TAG, "Video recorder write sample error", e)
         }
@@ -1329,6 +1643,13 @@ class VideoRecorder(
             if (!muxerStarted && videoFormat != null) {
                 maybeStartMuxerLocked()
                 if (!muxerStarted) {
+                    if (audioEnabled) {
+                        PLog.w(
+                            TAG,
+                            "Finalizing video without audio track because audio format was never produced " +
+                                "(audioFramesRead=$audioFramesRead, pendingAudioSamples=${pendingAudioSamples.size})"
+                        )
+                    }
                     videoTrackIndex = muxer?.addTrack(videoFormat!!) ?: -1
                     muxer?.let {
                         it.start()
@@ -1340,6 +1661,13 @@ class VideoRecorder(
             }
 
             flushPendingSamplesLocked()
+            PLog.i(
+                TAG,
+                "Finalizing video output: audioEnabled=$audioEnabled, audioTrackIndex=$audioTrackIndex, " +
+                    "videoSamples=$muxedVideoSampleCount, audioSamples=$muxedAudioSampleCount, " +
+                    "droppedPreOriginAudio=$droppedPreOriginAudioSampleCount, " +
+                    "audioHwTsBroken=$audioHardwareTimestampBroken"
+            )
 
             try {
                 if (muxerStarted) {
@@ -1377,14 +1705,22 @@ class VideoRecorder(
     }
 
     private suspend fun releaseCaptureResources() {
+        try {
+            audioRecord?.stop()
+        } catch (_: Exception) {
+        }
         videoDrainJob?.cancel()
         audioDrainJob?.cancel()
         audioRecordJob?.cancel()
         videoDrainJob?.join()
         audioDrainJob?.join()
+        withTimeoutOrNull(AUDIO_STOP_JOIN_TIMEOUT_MS) {
+            audioRecordJob?.join()
+        }
         videoDrainJob = null
         audioDrainJob = null
         audioRecordJob = null
+        remainingAudioPlans = emptyList()
 
         withContext(renderDispatcher) {
             try {
@@ -1459,15 +1795,21 @@ class VideoRecorder(
             audioFormat = null
             audioFramesRead = 0L
             audioFallbackStartTimeNs = UNSET_TIMESTAMP
+            audioHardwareTimestampBroken = false
             firstAudioCaptureTimeUs = UNSET_TIMESTAMP
             lastQueuedAudioPresentationTimeUs = UNSET_TIMESTAMP
             audioEndPresentationTimeUs = UNSET_TIMESTAMP
             activeAudioConfig = monoAudioConfig()
+            remainingAudioPlans = emptyList()
             lastMuxedVideoPresentationTimeUs = Long.MIN_VALUE
             lastMuxedAudioPresentationTimeUs = Long.MIN_VALUE
+            muxedVideoSampleCount = 0
+            muxedAudioSampleCount = 0
+            droppedPreOriginAudioSampleCount = 0
         }
         synchronized(timelineLock) {
-            cameraTimestampToBoottimeOffsetNs = UNSET_TIMESTAMP
+            cameraTimestampCalibrated = false
+            cameraTimestampToBoottimeOffsetNs = 0L
             timelineOriginUs = UNSET_TIMESTAMP
             pauseIntervals = mutableListOf()
             activePauseStartTimeUs = UNSET_TIMESTAMP
