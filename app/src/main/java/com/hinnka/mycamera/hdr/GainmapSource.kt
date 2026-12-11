@@ -2,6 +2,8 @@ package com.hinnka.mycamera.hdr
 
 import android.graphics.Bitmap
 import android.graphics.Gainmap
+import com.hinnka.mycamera.lut.LutImageProcessor
+import com.hinnka.mycamera.lut.LutRenderLayer
 
 enum class SourceKind {
     RAW,
@@ -26,6 +28,13 @@ data class HdrBuffer(
     val encoding: HdrBufferEncoding,
     val description: String? = null,
     val requiresExposureMatch: Boolean = false,
+    internal val lutStack: HdrLutStack? = null,
+)
+
+/** HDR look to apply on the LUT renderer's context when the gainmap consumes the reference. */
+class HdrLutStack internal constructor(
+    internal val renderer: LutImageProcessor,
+    internal val layers: List<LutRenderLayer>,
 )
 
 data class GainmapSourceSet(
@@ -38,7 +47,7 @@ data class GainmapSourceSet(
     val displayHdrSdrRatio: Float = 0f,
     val rawHdrSidecarTexture: RawHdrSidecarTexture? = null,
     val rawHdrSidecarPixels: RawHdrSidecarPixels? = null,
-    /** Graded HDR RGB in the same geometry as the final SDR bitmap. */
+    /** HDR RGB aligned to the final SDR bitmap, with an optional look to apply on the GPU. */
     val hdrColorReference: HdrBuffer? = null,
 ) {
     internal val referenceBitmap: Bitmap? get() = hdrColorReference?.bitmap ?: hdrReference?.bitmap

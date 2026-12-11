@@ -450,16 +450,11 @@ class PhotoProcessor(
             val referencePixels = pixels ?: texture?.readPixels() ?: return null
             val reference = referencePixels.toRgbBitmap() ?: return null
             var sdr = sdrBitmap
-            var hdr = reference
             var success = false
             try {
                 sdr = lutImageProcessor.applyLutStack(
                     sdrBitmap, colorCorrection.baselineLayer, colorCorrection.creativeLayer, forDetailTiles,
                 )
-                hdr = lutImageProcessor.applyHdrLutStack(
-                    reference, colorCorrection.baselineLayer, colorCorrection.creativeLayer,
-                )
-                success = true
                 return GainmapSourceSet(
                     sdrBase = sdr,
                     sourceKind = SourceKind.RAW,
@@ -467,14 +462,18 @@ class PhotoProcessor(
                     rawHdrSidecarTexture = texture,
                     rawHdrSidecarPixels = pixels,
                     hdrColorReference = HdrBuffer(
-                        hdr, HdrBufferEncoding.LINEAR_SRGB,
+                        reference, HdrBufferEncoding.LINEAR_SRGB,
                         requiresExposureMatch = referencePixels.requiresExposureMatch,
+                        lutStack = lutImageProcessor.prepareHdrLutStack(
+                            colorCorrection.baselineLayer, colorCorrection.creativeLayer,
+                        ),
                     ),
-                )
+                ).also { success = true }
             } finally {
-                if (!success && sdr !== sdrBitmap) sdr.recycle()
-                if (!success || hdr !== reference) reference.recycle()
-                if (!success && hdr !== reference) hdr.recycle()
+                if (!success) {
+                    if (sdr !== sdrBitmap) sdr.recycle()
+                    reference.recycle()
+                }
             }
         }
         val rendered = lutImageProcessor.applyLutStackWithLuminanceGain(

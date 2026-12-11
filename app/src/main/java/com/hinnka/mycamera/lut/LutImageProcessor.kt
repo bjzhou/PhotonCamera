@@ -13,6 +13,8 @@ import android.opengl.GLES30
 import android.opengl.GLES31
 import androidx.core.graphics.createBitmap
 import com.hinnka.mycamera.gallery.PostEditGeometry
+import com.hinnka.mycamera.hdr.GpuReferenceGainmapProducer
+import com.hinnka.mycamera.hdr.HdrLutStack
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.processor.DenoiseStrength
@@ -100,6 +102,7 @@ class LutImageProcessor(context: Context? = null) {
     private var lutTextureId = 0
     private var uploadedLutConfig: LutConfig? = null
     private val hdrLutPass = HdrLutRenderPass()
+    internal val rawColorGainmapPrograms = GpuReferenceGainmapProducer.ColorPrograms()
 
     // 编辑页 GPU 实时直出预览专用资源（与离屏导出/缩略图隔离，避免互相覆盖）
     private var liveWindowSurface: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -843,8 +846,37 @@ class LutImageProcessor(context: Context? = null) {
         baselineLayer: LutRenderLayer?,
         creativeLayer: LutRenderLayer?,
     ): Bitmap {
-        val layers = listOfNotNull(baselineLayer, creativeLayer).filter { HdrLutRenderPass.hasEffect(it) }
+        val layers = hdrLutLayers(baselineLayer, creativeLayer)
         if (layers.isEmpty()) return bitmap
+        val linearSrgb = ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB)
+        var output: Bitmap? = null
+        try {
+            return withHdrLutStackTexture(bitmap, layers) { texture ->
+                hdrLutPass.read(texture, bitmap.width, bitmap.height, linearSrgb).also { output = it }
+            }
+        } catch (failure: Throwable) {
+            output?.recycle()
+            throw failure
+        }
+    }
+
+    internal fun prepareHdrLutStack(
+        baselineLayer: LutRenderLayer?,
+        creativeLayer: LutRenderLayer?,
+    ): HdrLutStack? {
+        val layers = hdrLutLayers(baselineLayer, creativeLayer)
+        return if (layers.isEmpty()) null else HdrLutStack(this, layers)
+    }
+
+    private fun hdrLutLayers(baselineLayer: LutRenderLayer?, creativeLayer: LutRenderLayer?): List<LutRenderLayer> =
+        listOfNotNull(baselineLayer, creativeLayer).filter { HdrLutRenderPass.hasEffect(it) }
+
+    /** Runs [consume] with a linear extended sRGB texture valid only during the callback. */
+    internal suspend fun <T> withHdrLutStackTexture(
+        bitmap: Bitmap,
+        layers: List<LutRenderLayer>,
+        consume: (Int) -> T,
+    ): T {
         val linearSrgb = ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB)
         require(!bitmap.isRecycled && bitmap.config == Bitmap.Config.RGBA_F16 &&
             bitmap.colorSpace?.id == linearSrgb.id) { "HDR LUT requires linear extended sRGB RGBA_F16" }
@@ -857,7 +889,7 @@ class LutImageProcessor(context: Context? = null) {
             }
             var source = hdrLutPass.upload(bitmap)
             var sourcePeak = 0
-            try {
+            val output = try {
                 sourcePeak = hdrLutPass.reducePeak(source, bitmap.width, bitmap.height)
                 for (layer in layers) {
                     currentCoroutineContext().ensureActive()
@@ -881,14 +913,15 @@ class LutImageProcessor(context: Context? = null) {
                     source = next
                 }
                 currentCoroutineContext().ensureActive()
-                val output = hdrLutPass.compressChroma(source, sourcePeak, bitmap.width, bitmap.height)
-                try {
-                    hdrLutPass.read(output, bitmap.width, bitmap.height, linearSrgb)
-                } finally {
-                    MgcGlesSurfaces.deleteTextures(output)
-                }
+                hdrLutPass.compressChroma(source, sourcePeak, bitmap.width, bitmap.height)
             } finally {
                 MgcGlesSurfaces.deleteTextures(sourcePeak, source)
+            }
+            try {
+                currentCoroutineContext().ensureActive()
+                consume(output)
+            } finally {
+                MgcGlesSurfaces.deleteTextures(output)
             }
         }
     }
@@ -3147,6 +3180,7 @@ void main() {
         }
         uploadedLutConfig = null
         hdrLutPass.release()
+        rawColorGainmapPrograms.release()
         previewEngine.release()
         if (rawThumbnailOutputProgram != 0) {
             GLES30.glDeleteProgram(rawThumbnailOutputProgram)
