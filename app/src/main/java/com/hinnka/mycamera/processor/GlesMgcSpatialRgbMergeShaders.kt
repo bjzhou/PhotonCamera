@@ -72,7 +72,6 @@ internal object GlesMgcSpatialRgbMergeShaders {
         uniform int uFirstFrame;
         uniform int uBlendUltrashort;
         uniform vec3 uCameraWhite;
-        uniform float uReferenceWhite;
         layout(r32f, binding = 0) uniform highp image2D uSumRed;
         layout(r32f, binding = 1) uniform highp image2D uSumGreen;
         layout(r32f, binding = 2) uniform highp image2D uSumBlue;
@@ -194,20 +193,13 @@ internal object GlesMgcSpatialRgbMergeShaders {
                             imageLoad(uSumBlue, p).r
                         );
                         float normalWeight = max(imageLoad(uWeightSum, p).r, 1.0e-8);
-                        vec3 normalNorm = (normalSum / normalWeight) * (1.0 / 16384.0);
-                        float normalPeak = max(
-                            normalNorm.r,
-                            max(normalNorm.g, normalNorm.b)
-                        );
-                        float clipGuard = smoothstep(
-                            0.95 * uReferenceWhite,
-                            uReferenceWhite,
-                            normalPeak
-                        );
-                        normalNorm = mix(
-                            normalNorm,
-                            min(normalNorm, uCameraWhite),
-                            clipGuard
+                        // The continuous Bento mask ramps to 1.0 before wbNormalized reaches 1.0
+                        // (uCameraWhite), so bounding normalNorm by uCameraWhite never clips
+                        // unclipped highlights while preventing magenta edge bleed from saturated
+                        // reference plateaus.
+                        vec3 normalNorm = min(
+                            (normalSum / normalWeight) * (1.0 / 16384.0),
+                            uCameraWhite
                         );
                         vec3 shortNorm = (uChannelScale * (resampled / max(weightTotal, 1.0e-8))) *
                             (1.0 / 16384.0);

@@ -1051,6 +1051,7 @@ internal object GlesMgcRawSpatialShaders {
         uniform ivec2 uGuideSize;
         uniform vec4 uPhaseBlackLevels;
         uniform vec4 uPhaseInvRanges;
+        uniform vec4 uPhaseWbScales;
         uniform float uRampLow;
         uniform float uRampHigh;
         uniform float uCoreLow;
@@ -1070,7 +1071,10 @@ internal object GlesMgcRawSpatialShaders {
                 ivec2 rawPixel = min(rawOrigin + phaseOffset, uRawSize - ivec2(1));
                 float rawValue = rawCodeToFloat(texelFetch(uRaw, rawPixel, 0).r);
                 float normalized = (rawValue - uPhaseBlackLevels[phase]) * uPhaseInvRanges[phase];
-                maximum = max(maximum, normalized);
+                // uPhaseWbScales[phase] = wb[phase] / minWb >= 1.0, so wbNormalized reaches 1.0
+                // at the exact neutral-white / CameraWhite ceiling of the reference branch.
+                float wbNormalized = normalized * uPhaseWbScales[phase];
+                maximum = max(maximum, max(normalized, wbNormalized));
             }
             return maximum;
         }
