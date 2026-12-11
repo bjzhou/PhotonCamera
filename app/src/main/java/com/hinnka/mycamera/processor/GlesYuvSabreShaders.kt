@@ -11,6 +11,19 @@ internal object GlesYuvSabreShaders {
     const val NOISE_TILE_SIZE = 32
     private const val NOISE_SIGMA_STORAGE_SCALE = 256
 
+    private val exposureNormalization = """
+        uniform float uExposureScale;
+
+        float normalizeLuma(float luma) {
+            return uExposureScale == 1.0 ? luma : clamp(luma * uExposureScale, 0.0, 1.0);
+        }
+        vec2 normalizeChroma(vec2 chroma) {
+            return uExposureScale == 1.0
+                ? chroma
+                : clamp(0.5 + (chroma - 0.5) * uExposureScale, 0.0, 1.0);
+        }
+    """.trimIndent()
+
     val prepareBlocks = """
         #version 300 es
         precision highp float;
@@ -21,15 +34,17 @@ internal object GlesYuvSabreShaders {
         uniform ivec2 uInputSize;
         uniform ivec2 uChromaSize;
         out vec4 oBlock;
+        ${exposureNormalization.prependIndent("        ")}
         void main() {
             ivec2 q = ivec2(gl_FragCoord.xy);
             float y = 0.0;
             for (int dy = 0; dy < 2; ++dy) {
                 for (int dx = 0; dx < 2; ++dx) {
-                    y += texelFetch(uLuma, min(2 * q + ivec2(dx, dy), uInputSize - 1), 0).r;
+                    y += normalizeLuma(texelFetch(uLuma, min(2 * q + ivec2(dx, dy), uInputSize - 1), 0).r);
                 }
             }
-            oBlock = vec4(y * 0.25, texelFetch(uChroma, min(q, uChromaSize - 1), 0).rg, 0.0);
+            vec2 chroma = normalizeChroma(texelFetch(uChroma, min(q, uChromaSize - 1), 0).rg);
+            oBlock = vec4(y * 0.25, chroma, 0.0);
         }
     """.trimIndent()
 
@@ -97,6 +112,7 @@ internal object GlesYuvSabreShaders {
         shared vec3 sGuideClose[${GlesComputeWorkGroup.LINEAR_SIZE}];
         shared vec3 sGuideWideA[${GlesComputeWorkGroup.LINEAR_SIZE}];
         shared vec3 sGuideWideB[${GlesComputeWorkGroup.LINEAR_SIZE}];
+        ${exposureNormalization.prependIndent("        ")}
 
         ivec2 samplePosition(int sampleIndex, ivec2 begin, ivec2 extent) {
             // Spread the sample lattice over the actual tail cell instead of duplicating its edge.
@@ -137,8 +153,8 @@ internal object GlesYuvSabreShaders {
                     float weight = (x == 0 ? 1.0 : -0.5) * (y == 0 ? 1.0 : -0.5);
                     ivec2 offset = ivec2(x, y);
                     nativeResidual += weight * vec3(
-                        texelFetch(uLuma, p + offset, 0).r,
-                        texelFetch(uChroma, q + offset, 0).rg);
+                        normalizeLuma(texelFetch(uLuma, p + offset, 0).r),
+                        normalizeChroma(texelFetch(uChroma, q + offset, 0).rg));
                     guideResidual += weight * guideAt(q + offset);
                 }
             }
@@ -193,7 +209,7 @@ internal object GlesYuvSabreShaders {
                 const float inverseGaussianMad = 1.4826022185;
                 vec3 nativeSigma = 0.5 * (sNative[63] + sNative[64]) * (inverseGaussianMad / 1.5);
                 vec3 closeSigma = 0.5 * (sGuideClose[63] + sGuideClose[64]) * (inverseGaussianMad * 4.0);
-                float quantizationSigma = uCodeStep * 0.2886751346;
+                float quantizationSigma = uCodeStep * uExposureScale * 0.2886751346;
                 nativeSigma = max(nativeSigma, vec3(quantizationSigma));
                 // 2x2 luma averaging halves sigma; the separable guide filter multiplies it by 3/8.
                 closeSigma = max(closeSigma, quantizationSigma * vec3(0.1875, 0.375, 0.375));
@@ -339,7 +355,7 @@ internal object GlesYuvSabreShaders {
         }
     """.trimIndent()
 
-    val dilation = GlesMgcRawSpatialShaders.dilateRejection
+    val dilation = GlesMgcFusionSharedShaders.dilateRejection
 
     private val mergeCommon = """
         precision highp float;
@@ -351,6 +367,7 @@ internal object GlesYuvSabreShaders {
         uniform ivec2 uInputSize;
         uniform ivec2 uGuideSize;
         uniform int uUseFrameWeight;
+        ${exposureNormalization.prependIndent("        ")}
         vec2 flowAt(vec2 fullPixel) {
             ivec2 tile = clamp(ivec2(floor(fullPixel / 16.0)), ivec2(0), textureSize(uAlignment, 0) - 1);
             return texelFetch(uAlignment, tile, 0).xy;
@@ -395,7 +412,7 @@ internal object GlesYuvSabreShaders {
                     ivec2 q = anchor + ivec2(x, y);
                     if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uInputSize))) continue;
                     float weight = kernelWeight(vec2(q) - source, precisionMatrix);
-                    sum += weight * texelFetch(uCurrentY, q, 0).r;
+                    sum += weight * normalizeLuma(texelFetch(uCurrentY, q, 0).r);
                     sumWeight += weight;
                 }
             }
@@ -431,7 +448,7 @@ internal object GlesYuvSabreShaders {
                     ivec2 q = anchor + ivec2(x, y);
                     if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, chromaSize))) continue;
                     float weight = kernelWeight(2.0 * (vec2(q) - source), precisionMatrix);
-                    sum += weight * texelFetch(uCurrentCbCr, q, 0).rg;
+                    sum += weight * normalizeChroma(texelFetch(uCurrentCbCr, q, 0).rg);
                     sumWeight += weight;
                 }
             }

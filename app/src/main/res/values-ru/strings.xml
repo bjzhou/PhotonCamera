@@ -278,9 +278,6 @@
     <string name="grid_style_golden_triangle">Золотой треугольник</string>
     <string name="grid_style_golden_spiral">Золотая спираль</string>
     <string name="settings_use_jpg_max">Многокадровое шумоподавление</string>
-    <string name="settings_raw_max_spatial_mode">Режим объединения</string>
-    <string name="settings_raw_max_mode_sabre">Sabre</string>
-    <string name="settings_raw_max_mode_spatial">Spatial</string>
     <string name="settings_use_multiple_exposure">Мультиэкспозиция</string>
     <string name="multiple_exposure_finish">Завершить</string>
     <string name="multiple_exposure_undo">Отменить последнее действие</string>

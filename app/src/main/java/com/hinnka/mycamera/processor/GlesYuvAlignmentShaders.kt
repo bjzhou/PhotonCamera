@@ -9,7 +9,7 @@ internal object GlesYuvAlignmentShaders {
      * reconstructed after filtering, so Hessian scale and regularization
      * remain identical to Spatial. Integer pyramids still drive candidate selection/rejection.
      */
-    val blockLucasKanade = """
+    val blockLucasKanade get() = """
         #version 300 es
         precision highp float;
         precision highp int;

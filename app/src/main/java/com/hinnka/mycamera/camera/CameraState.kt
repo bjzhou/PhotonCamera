@@ -5,7 +5,6 @@ import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.RggbChannelVector
 import android.util.Range
 import android.util.Size
-import com.hinnka.mycamera.processor.MgcRawMaxMode
 import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawMetadata
@@ -396,7 +395,6 @@ data class CameraState(
     val jpgMultiFrameDenoiseFrameCount: Int = MultiFrameConfig.DEFAULT_DENOISE_FRAME_COUNT,
     val hdrPlusFrameCount: Int = MultiFrameConfig.DEFAULT_HDR_PLUS_FRAME_COUNT,
     val hdrPlusFrameCountsByCameraId: Map<String, Int> = emptyMap(),
-    val hdrPlusMergeMode: MgcRawMaxMode = MgcRawMaxMode.DEFAULT,
     val useJpgMaxHdrComposition: Boolean = false,
     val hdrPlusBracketExposureEnabled: Boolean = MultiFrameConfig.DEFAULT_HDR_PLUS_BRACKET_EXPOSURE,
     val hdrPlusLongFrameExposureEv: Float = MultiFrameConfig.LONG_FRAME_EXPOSURE_EV.toFloat(),

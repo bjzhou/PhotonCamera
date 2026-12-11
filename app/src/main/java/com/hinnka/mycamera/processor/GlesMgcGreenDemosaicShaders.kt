@@ -167,7 +167,8 @@ internal object GlesMgcGreenDemosaicShaders {
      * `wb_gains_applied` int16 conversion. The including shader declares uRaw, uRawSize, uRedSite,
      * uBlackLevels and uConversionGains.
      */
-    val raw16Ops = """
+    val raw16Ops by lazy {
+        """
         // Halide mirror_image: period 2 * extent, index -1 reads 0 and extent reads extent - 1.
         int mirrorIndex(int index, int extent) {
             int period = 2 * extent;
@@ -210,13 +211,15 @@ internal object GlesMgcGreenDemosaicShaders {
                 (sensorValue(virtualSite) - uBlackLevels[channel]) * uConversionGains[channel]
             );
         }
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     /**
      * DemosaicGreenRaw16 pass 1, `wb_gains_applied` over the padded plane:
      * int16(clamp(roundEven((raw - black[c]) * wb[c] * overallGain), -32768, 32767)).
      */
-    val convertRaw16 = """
+    val convertRaw16 by lazy {
+        """
         ${header.prependIndent("        ").trimStart()}
         uniform highp usampler2D uRaw;
         uniform ivec2 uRawSize;
@@ -232,13 +235,15 @@ internal object GlesMgcGreenDemosaicShaders {
             ivec2 virtualSite = ivec2(gl_FragCoord.xy) - ivec2($PLANE_PADDING);
             oConverted = ivec4(convertedSample(virtualSite), 0, 0, 0);
         }
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     /**
      * Pass 2, `g_gb`: blur = (4G + diagonal G + 4) >> 3 and
      * G' = blur + (((G - blur) * k + 0x8000) >> 16), where k = 0 equalizes Gr/Gb fully.
      */
-    val greenBalance = """
+    val greenBalance by lazy {
+        """
         ${header.prependIndent("        ").trimStart()}
         uniform highp isampler2D uConverted;
         uniform ivec2 uPlaneSize;
@@ -267,13 +272,14 @@ internal object GlesMgcGreenDemosaicShaders {
             );
             oBalanced = ivec4(s16(correction + blur), 0, 0, 0);
         }
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     /**
      * Pass 3, `g_b$1`: green at R/B sites from directional (G + C) / 2 estimates, inverse-gradient
      * candidate blends, log-domain ratio correction and inverse-squared direction costs.
      */
-    val greenAtColor = greenAtColorShader(integerOps)
+    val greenAtColor by lazy { greenAtColorShader(integerOps) }
 
     // Sabre uses the same directional stencil on an already merged CFA. Evaluate the
     // inverse costs continuously so small gradient changes do not switch shift buckets.

@@ -306,9 +306,6 @@
     <string name="grid_style_golden_triangle">Golden Triangle</string>
     <string name="grid_style_golden_spiral">Golden Spiral</string>
     <string name="settings_use_jpg_max">Multi-frame denoise</string>
-    <string name="settings_raw_max_spatial_mode">Merge mode</string>
-    <string name="settings_raw_max_mode_sabre">Sabre</string>
-    <string name="settings_raw_max_mode_spatial">Spatial</string>
     <string name="settings_use_multiple_exposure">Multiple Exposure</string>
     <string name="multiple_exposure_finish">Finish</string>
     <string name="multiple_exposure_undo">Undo</string>

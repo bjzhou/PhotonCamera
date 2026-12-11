@@ -284,9 +284,6 @@
     <string name="grid_style_golden_triangle">黃金三角</string>
     <string name="grid_style_golden_spiral">黃金螺旋</string>
     <string name="settings_use_jpg_max">多幀降噪</string>
-    <string name="settings_raw_max_spatial_mode">融合模式</string>
-    <string name="settings_raw_max_mode_sabre">Sabre</string>
-    <string name="settings_raw_max_mode_spatial">Spatial</string>
     <string name="settings_use_multiple_exposure">多重曝光</string>
     <string name="multiple_exposure_finish">完成</string>
     <string name="multiple_exposure_undo">復原</string>

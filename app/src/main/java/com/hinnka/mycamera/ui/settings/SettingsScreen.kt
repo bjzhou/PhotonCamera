@@ -105,7 +105,6 @@ import com.hinnka.mycamera.ui.theme.PremiumGold
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.OnAccentColor
 import com.hinnka.mycamera.processor.DenoiseStrength
-import com.hinnka.mycamera.processor.MgcRawMaxMode
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
@@ -379,7 +378,6 @@ fun SettingsScreen(
     val logicalCameraBindingWhitelist by preferenceValue { it.logicalCameraBindingWhitelist }
     val jpgMultiFrameDenoiseFrameCount by preferenceValue { it.jpgMultiFrameDenoiseFrameCount }
     val jpgMultiFrameDenoiseOutputScale by viewModel.jpgMultiFrameDenoiseOutputScale.collectAsState()
-    val hdrPlusMergeMode by preferenceValue { it.hdrPlusMergeMode }
     val hdrPlusBracketExposureEnabled by preferenceValue { it.hdrPlusBracketExposureEnabled }
     val hdrPlusLongFrameExposureEv by preferenceValue { it.hdrPlusLongFrameExposureEv }
     val hdrPlusShortFrameExposureEv by preferenceValue { it.hdrPlusShortFrameExposureEv }
@@ -2221,22 +2219,6 @@ fun SettingsScreen(
                     SettingsSection(
                         title = stringResource(R.string.settings_professional_group_max_hdr)
                     ) {
-                        QualityLevelSetting(
-                            title = stringResource(R.string.settings_raw_max_spatial_mode),
-                            description = null,
-                            levels = listOf(
-                                MgcRawMaxMode.SPATIAL to stringResource(R.string.settings_raw_max_mode_spatial),
-                                MgcRawMaxMode.SABRE to stringResource(R.string.settings_raw_max_mode_sabre),
-                            ),
-                            currentLevel = hdrPlusMergeMode,
-                            onLevelSelected = viewModel::setHdrPlusMergeMode,
-                        )
-
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
-
                         RawTuningSlider(
                             lensId = null,
                             title = stringResource(R.string.settings_hdr_plus_frame_count),

@@ -19,7 +19,6 @@ import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.ceil
-import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -28,7 +27,7 @@ import kotlin.math.roundToInt
 /**
  * YUV burst processing with Sabre-style directional reconstruction in the ISP's YCbCr domain.
  * Native luma/chroma grids retain independent weights; guides and measured noise share the
- * same encoded domain. HDR retains its existing Spatial/Mertens processing path.
+ * same encoded domain. Bracketed HDR combines the Sabre zero-EV result and side exposures with Mertens.
  */
 class GlesYuvStacker(
     private val width: Int,
@@ -140,7 +139,6 @@ class GlesYuvStacker(
     private val framebuffers = ArrayList<Int>()
     private val uniformLocations = HashMap<Int, MutableMap<String, Int>>()
     private val alignmentScratch = HashMap<Pair<Int, Int>, IntArray>()
-    private val noiseLuts = HashMap<Pair<Float, Float>, Int>()
     private val globalAlignment = GlesSpatialGlobalAlignment()
     private val timing = GlesYuvTiming()
     private val hardwareInput = GlesYuvHardwareBufferInput()
@@ -148,7 +146,6 @@ class GlesYuvStacker(
     private var hardwareFrameCount = 0
     private var planeFrameCount = 0
     private var inputSamplingComplete = false
-    private var sabreMode = false
     private val sabreAlignmentPlan by lazy { GlesYuvLkPyramidPlan(width, height) }
     private var noiseEstimateProgram = 0
     private var covarianceProgram = 0
@@ -172,10 +169,6 @@ class GlesYuvStacker(
     private var blockLucasKanadeProgram = 0
     private var rejectionProgram = 0
     private var rejectionDownsampleProgram = 0
-    private var clippedGaussianProgram = 0
-    private var rejectionFilterDownsampleProgram = 0
-    private var rejectionFilterProgram = 0
-    private var rejectionPostprocessProgram = 0
     private var accumulateProgram = 0
     private var normalizeProgram = 0
     private var readbackResolveProgram = 0
@@ -217,20 +210,9 @@ class GlesYuvStacker(
     private var currentGuideTexture = 0
     private var zeroFlowTexture = 0
     private var identityWeightTexture = 0
-    private var zeroUnblockerTexture = 0
-    private var mergeAlignmentTexture = 0
     private var rawReverseWeightTexture = 0
-    private var rawPixelDifferenceTexture = 0
-    private var initialWeightTexture = 0
-    private var pixelDifferenceTexture = 0
-    private var pixelDifferenceHorizontalTexture = 0
-    private var smoothedPixelDifferenceTexture = 0
-    private var downsampledLumaTexture = 0
-    private var downsampledRejectionTexture = 0
-    private var filteredRejectionTexture = 0
     private var frameWeightTexture = 0
     private var accumulatorTexture = 0
-    private var currentAccumulatorTexture = 0
     private var hdrZeroTexture = 0
     private var hdrHighTexture = 0
     private var hdrLowTexture = 0
@@ -240,25 +222,10 @@ class GlesYuvStacker(
     private var gridWidth = 0
     private var gridHeight = 0
     private var renderTargetAttachmentCount = 0
-    private val rejectionGeometry by lazy {
-        mgcSpatialRejectionGeometry(width, height, REJECTION_FILTER_DOWNSAMPLE)
-    }
-    private val pixelDifferenceKernel by lazy {
-        val kernel = gaussianKernel(PIXEL_DIFFERENCE_KERNEL_SIZE, PIXEL_DIFFERENCE_SMOOTH_SIGMA)
-        FloatArray(kernel.size).also { paired ->
-            for (i in kernel.indices step 2) {
-                val weight = kernel[i] + kernel[i + 1]
-                paired[i] = weight
-                paired[i + 1] = i - (kernel.size - 1) / 2 + kernel[i + 1] / weight
-            }
-        }
-    }
-    private val guideWidth get() = rejectionGeometry.guideWidth
-    private val guideHeight get() = rejectionGeometry.guideHeight
-    private val mergeWeightWidth get() = if (sabreMode) ceilDiv(width, 4) else rejectionGeometry.mergeWeightWidth
-    private val mergeWeightHeight get() = if (sabreMode) ceilDiv(height, 4) else rejectionGeometry.mergeWeightHeight
-    private val rejectionFilterWidth get() = rejectionGeometry.filterWidth
-    private val rejectionFilterHeight get() = rejectionGeometry.filterHeight
+    private val guideWidth get() = chromaWidth
+    private val guideHeight get() = chromaHeight
+    private val mergeWeightWidth get() = ceilDiv(width, 4)
+    private val mergeWeightHeight get() = ceilDiv(height, 4)
     private val renderOutputWidth = outputWidth
     private val renderOutputHeight = outputHeight
     private val normalizedRotation = normalizeRotation(rotation)
@@ -290,7 +257,6 @@ class GlesYuvStacker(
             return null
         }
 
-        sabreMode = true
         timing.start("mode=YUV-Sabre input=${width}x$height output=${gpuOutputWidth}x$gpuOutputHeight frames=${images.size} format=${formatName(inputFormat)} lanczos=$outputUpscaleEnabled alignment=compute-rg16f-sparse2 noise=local-mad domain=encoded-ycc inputPreference=hardwarebuffer fallbackUpload=ring2")
         var succeeded = false
         val startTime = System.currentTimeMillis()
@@ -316,11 +282,7 @@ class GlesYuvStacker(
 
             val refPyramid = timing.cpu("allocate.referencePyramid") { createPyramid() }
             val curPyramid = timing.cpu("allocate.currentPyramid") { createPyramid(linearSampling = true) }
-            prepareGuideAndPyramid(refY, refCbCr, referenceGuideTexture, refPyramid, 1.0f)
-            val referenceAlignmentProducts = buildReferenceAlignmentProducts(refPyramid)
-            prepareSabreNoiseAndCovariance(refY, refCbCr, referenceGuideTexture, referenceGuideNoiseTexture)
-            clearSabreAccumulators()
-            accumulateSabreFrame(refY, refCbCr, isReference = true)
+            val referenceAlignmentProducts = accumulateSabreReference(refPyramid)
             timing.cpu("scheduler.yield") { GlesGpuScheduler.yieldToUiRenderer() }
 
             for (index in 1 until images.size) {
@@ -329,18 +291,12 @@ class GlesYuvStacker(
                     PLog.w(TAG, "Failed to upload frame $index YUV planes")
                     return null
                 }
-                prepareGuideAndPyramid(curY, curCbCr, currentGuideTexture, curPyramid, 1.0f)
-                val alignment = alignPyramids(refPyramid, curPyramid, referenceAlignmentProducts)
-                mergeAlignmentTexture = alignment.texture
-                prepareSabreNoiseAndCovariance(curY, curCbCr, currentGuideTexture, currentGuideNoiseTexture)
-                renderSabreRejection(alignment)
-                accumulateSabreFrame(curY, curCbCr, isReference = false)
+                accumulateSabreAlternate(refPyramid, curPyramid, referenceAlignmentProducts, exposureScale = 1f)
                 timing.cpu("scheduler.yield") { GlesGpuScheduler.yieldToUiRenderer() }
             }
 
             timing.frame("output")
-            if (outputUpscaleEnabled) resolveSabreAccumulator()
-            normalizeOutput()
+            renderSabreOutput(outputTexture, "normalizeOutput")
             timing.cpu("scheduler.yield") { GlesGpuScheduler.yieldToUiRenderer() }
             val bitmap = readOutputBitmap() ?: return null
             RawStackRuntimeDebug.i(TAG) {
@@ -369,8 +325,7 @@ class GlesYuvStacker(
             return null
         }
 
-        sabreMode = false
-        timing.start("mode=HDR input=${width}x$height output=${gpuOutputWidth}x$gpuOutputHeight frames=${frames.size} format=${formatName(inputFormat)} alignment=rg16f-sparse2 inputPreference=hardwarebuffer fallbackUpload=ring2")
+        timing.start("mode=HDR-Sabre-Mertens input=${width}x$height output=${gpuOutputWidth}x$gpuOutputHeight frames=${frames.size} format=${formatName(inputFormat)} alignment=rg16f-sparse2 inputPreference=hardwarebuffer fallbackUpload=ring2")
         var succeeded = false
         val originalThreadPriority = GlesGpuScheduler.lowerCurrentThreadPriority(TAG)
         try {
@@ -394,10 +349,7 @@ class GlesYuvStacker(
 
             val refPyramid = timing.cpu("allocate.referencePyramid") { createPyramid() }
             val curPyramid = timing.cpu("allocate.currentPyramid") { createPyramid(linearSampling = true) }
-            prepareGuideAndPyramid(refY, refCbCr, referenceGuideTexture, refPyramid, 1.0f)
-            val referenceAlignmentProducts = buildReferenceAlignmentProducts(refPyramid)
-            clearAccumulator()
-            accumulateFrame(refY, refCbCr, isReference = true, currentToReferenceScale = 1.0f)
+            val referenceAlignmentProducts = accumulateSabreReference(refPyramid)
             timing.cpu("scheduler.yield") { GlesGpuScheduler.yieldToUiRenderer() }
 
             for ((index, frame) in frames.withIndex()) {
@@ -409,25 +361,14 @@ class GlesYuvStacker(
                     PLog.w(TAG, "Failed to upload HDR frame $index YUV planes")
                     return null
                 }
-                val currentToReferenceScale = currentToReferenceExposureScale(
-                    referenceExposureProduct = referenceExposureProduct,
-                    currentExposureProduct = frame.exposureProduct,
-                )
 
                 when (frame.role) {
                     HdrFrameRole.ZERO_EV -> {
-                        prepareSpatialTemporalFrame(
-                            referencePyramid = refPyramid,
-                            currentPyramid = curPyramid,
-                            referenceAlignmentProducts = referenceAlignmentProducts,
-                            currentToReferenceScale = currentToReferenceScale,
+                        val exposureScale = currentToReferenceExposureScale(
+                            referenceExposureProduct,
+                            frame.exposureProduct,
                         )
-                        accumulateFrame(
-                            curY,
-                            curCbCr,
-                            isReference = false,
-                            currentToReferenceScale = currentToReferenceScale,
-                        )
+                        accumulateSabreAlternate(refPyramid, curPyramid, referenceAlignmentProducts, exposureScale)
                     }
                     HdrFrameRole.HIGH_EV -> {
                         renderHdrSideFrameToTexture(
@@ -456,12 +397,7 @@ class GlesYuvStacker(
                 return null
             }
             timing.frame("output")
-            renderAccumulatorToTexture(
-                accumulatorTexture = currentAccumulatorTexture,
-                targetTexture = hdrZeroTexture,
-                applyDenoise = false,
-                label = "renderHdrZeroTexture",
-            )
+            renderSabreOutput(hdrZeroTexture, "renderHdrZeroTexture")
             renderMertensFusionToOutput(
                 inputTextures = intArrayOf(hdrZeroTexture, hdrHighTexture, hdrLowTexture),
                 exposureProducts = exposureProducts,
@@ -590,13 +526,11 @@ class GlesYuvStacker(
 
     private fun initPrograms() {
         globalAlignment.init()
-        if (sabreMode) {
-            val limit = IntArray(1)
-            GLES30.glGetIntegerv(GLES31.GL_MAX_IMAGE_UNITS, limit, 0)
-            check(limit[0] >= 2) { "YUV noise estimation requires two image bindings" }
-            GLES30.glGetIntegerv(GLES31.GL_MAX_COMPUTE_IMAGE_UNIFORMS, limit, 0)
-            check(limit[0] >= 2) { "YUV noise estimation requires two compute images" }
-        }
+        val limit = IntArray(1)
+        GLES30.glGetIntegerv(GLES31.GL_MAX_IMAGE_UNITS, limit, 0)
+        check(limit[0] >= 2) { "YUV noise estimation requires two image bindings" }
+        GLES30.glGetIntegerv(GLES31.GL_MAX_COMPUTE_IMAGE_UNIFORMS, limit, 0)
+        check(limit[0] >= 2) { "YUV noise estimation requires two compute images" }
         if (hardwareInput.isSupported()) {
             try {
                 hardwareInputProgram = linkGraphicsProgram(
@@ -610,97 +544,52 @@ class GlesYuvStacker(
         PLog.i(TAG, "YUV input preferred=${if (hardwareInputProgram != 0) "hardwarebuffer" else "planes"}")
         prepareBlocksProgram = linkGraphicsProgram(
             FULLSCREEN_VERTEX_SHADER,
-            if (sabreMode) GlesYuvSabreShaders.prepareBlocks else GlesYuvSpatialShaders.prepareBlocks,
+            GlesYuvSabreShaders.prepareBlocks,
             "yuv_prepare_blocks",
         )
         guideProgram = linkGraphicsProgram(
             FULLSCREEN_VERTEX_SHADER,
-            if (sabreMode) GlesYuvSabreShaders.guideAndAlignment else GlesYuvSpatialShaders.guideAndAlignment,
+            GlesYuvSabreShaders.guideAndAlignment,
             "yuv_guide",
         )
         downsampleProgram = linkGraphicsProgram(
             FULLSCREEN_VERTEX_SHADER,
-            GlesMgcRawSpatialShaders.yuvGrayDownsample,
-            "yuv_spatial_gray_downsample",
+            GlesMgcFusionSharedShaders.yuvGrayDownsample,
+            "yuv_sabre_gray_downsample",
         )
         downsample4Program = linkGraphicsProgram(
             FULLSCREEN_VERTEX_SHADER,
-            GlesMgcRawSpatialShaders.yuvGrayDownsample4,
-            "yuv_spatial_gray_downsample_4x",
+            GlesMgcFusionSharedShaders.yuvGrayDownsample4,
+            "yuv_sabre_gray_downsample_4x",
         )
         alignmentGradientProductsProgram = linkGraphicsProgram(
             FULLSCREEN_VERTEX_SHADER,
-            GlesMgcRawSpatialShaders.yuvAlignmentGradientProducts,
-            "yuv_spatial_alignment_products",
+            GlesMgcFusionSharedShaders.yuvAlignmentGradientProducts,
+            "yuv_sabre_alignment_products",
         )
         upsampleAlignmentProgram = linkGraphicsProgram(
             FULLSCREEN_VERTEX_SHADER,
-            GlesMgcRawSpatialShaders.yuvUpsampleAlignment,
-            "yuv_spatial_upsample_alignment",
+            GlesMgcFusionSharedShaders.yuvUpsampleAlignment,
+            "yuv_sabre_upsample_alignment",
         )
-        blockLucasKanadeProgram = if (sabreMode) linkComputeProgram(
+        blockLucasKanadeProgram = linkComputeProgram(
             GlesYuvAlignmentShaders.blockLucasKanadeCompute, "yuv_sabre_block_lk",
-        ) else linkGraphicsProgram(
-            FULLSCREEN_VERTEX_SHADER,
-            GlesYuvAlignmentShaders.blockLucasKanade,
-            "yuv_spatial_block_lk",
         )
-        if (sabreMode) {
-            noiseEstimateProgram = linkComputeProgram(GlesYuvSabreShaders.noiseEstimate, "yuv_sabre_noise")
-            covarianceProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.covariance, "yuv_sabre_covariance")
-            rejectionProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.rejection, "yuv_sabre_rejection")
-            rejectionDownsampleProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesMgcRawSpatialShaders.dilateRejection, "yuv_sabre_dilation")
-            accumulateProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.mergeLuma, "yuv_sabre_merge_luma")
-            sabreChromaMergeProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.mergeChroma, "yuv_sabre_merge_chroma")
-            if (outputUpscaleEnabled) {
-                sabreResolveProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.resolve, "yuv_sabre_resolve")
-            }
+        noiseEstimateProgram = linkComputeProgram(GlesYuvSabreShaders.noiseEstimate, "yuv_sabre_noise")
+        covarianceProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.covariance, "yuv_sabre_covariance")
+        rejectionProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.rejection, "yuv_sabre_rejection")
+        rejectionDownsampleProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.dilation, "yuv_sabre_dilation")
+        accumulateProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.mergeLuma, "yuv_sabre_merge_luma")
+        sabreChromaMergeProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.mergeChroma, "yuv_sabre_merge_chroma")
+        if (outputUpscaleEnabled) {
+            sabreResolveProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.resolve, "yuv_sabre_resolve")
         } else {
-            rejectionProgram = linkGraphicsProgram(
-                FULLSCREEN_VERTEX_SHADER,
-                GlesYuvSpatialShaders.rejection,
-                "yuv_spatial_rejection",
-            )
-            rejectionDownsampleProgram = linkGraphicsProgram(
-                FULLSCREEN_VERTEX_SHADER,
-                GlesYuvSpatialShaders.rejectionDownsample,
-                "yuv_spatial_rejection_downsample",
-            )
-            clippedGaussianProgram = linkGraphicsProgram(
-                FULLSCREEN_VERTEX_SHADER,
-                GlesYuvSpatialShaders.clippedGaussian,
-                "yuv_spatial_pixel_difference_blur",
-            )
-            rejectionFilterDownsampleProgram = linkGraphicsProgram(
-                FULLSCREEN_VERTEX_SHADER,
-                GlesMgcRawSpatialShaders.rejectionFilterDownsample,
-                "yuv_spatial_rejection_filter_downsample",
-            )
-            rejectionFilterProgram = linkGraphicsProgram(
-                FULLSCREEN_VERTEX_SHADER,
-                GlesMgcRawSpatialShaders.rejectionFilter,
-                "yuv_spatial_rejection_filter",
-            )
-            rejectionPostprocessProgram = linkGraphicsProgram(
-                FULLSCREEN_VERTEX_SHADER,
-                GlesMgcRawSpatialShaders.rejectionPostprocess,
-                "yuv_spatial_rejection_postprocess",
-            )
-            accumulateProgram = linkGraphicsProgram(
-                FULLSCREEN_VERTEX_SHADER,
-                GlesYuvSpatialShaders.merge,
-                "yuv_spatial_merge",
-            )
+            normalizeProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, GlesYuvSabreShaders.normalizedOutput, "yuv_sabre_normalize")
         }
-        normalizeProgram = linkGraphicsProgram(
-            FULLSCREEN_VERTEX_SHADER,
-            if (sabreMode) GlesYuvSabreShaders.normalizedOutput else NORMALIZE_FRAGMENT_SHADER,
-            "normalize",
-        )
         readbackResolveProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, READBACK_RESOLVE_FRAGMENT_SHADER, "readback_resolve")
         if (outputUpscaleEnabled) {
             lanczosOutputProgram = linkGraphicsProgram(
-                FULLSCREEN_VERTEX_SHADER, GlesYuvSpatialShaders.lanczosOutput, "yuv_output_lanczos",
+                FULLSCREEN_VERTEX_SHADER, GlesYuvOutputShaders.lanczosOutput, "yuv_output_lanczos",
             )
         }
         p010LumaProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, P010_LUMA_FRAGMENT_SHADER, "p010_luma")
@@ -737,7 +626,7 @@ class GlesYuvStacker(
         alignedFrameOutputProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, ALIGNED_FRAME_OUTPUT_FRAGMENT_SHADER, "aligned_frame_output")
         if (outputUpscaleEnabled) {
             lanczosFrameOutputProgram = linkGraphicsProgram(
-                FULLSCREEN_VERTEX_SHADER, GlesYuvSpatialShaders.lanczosFrameOutput, "yuv_hdr_frame_lanczos",
+                FULLSCREEN_VERTEX_SHADER, GlesYuvOutputShaders.lanczosFrameOutput, "yuv_hdr_frame_lanczos",
             )
         }
         mertensWeightProgram = linkGraphicsProgram(FULLSCREEN_VERTEX_SHADER, MERTENS_WEIGHT_FRAGMENT_SHADER, "mertens_weight")
@@ -777,39 +666,19 @@ class GlesYuvStacker(
             floatArrayOf(1f),
             GLES30.GL_NEAREST,
         )
-        zeroUnblockerTexture = createFloatTexture(
-            1,
-            1,
-            GLES30.GL_R16F,
-            GLES30.GL_RED,
-            floatArrayOf(0f),
-            GLES30.GL_NEAREST,
-        )
         rawReverseWeightTexture = createTexture2D(guideWidth, guideHeight, GLES30.GL_R8, GLES30.GL_LINEAR)
-        if (sabreMode) {
-            nativeNoiseTexture = createTexture2D(noiseWidth, noiseHeight, GLES30.GL_RGBA16F, GLES30.GL_LINEAR)
-            referenceGuideNoiseTexture = createTexture2D(noiseWidth, noiseHeight, GLES30.GL_RGBA16F, GLES30.GL_LINEAR)
-            currentGuideNoiseTexture = createTexture2D(noiseWidth, noiseHeight, GLES30.GL_RGBA16F, GLES30.GL_LINEAR)
-            covarianceTexture = createTexture2D(guideWidth, guideHeight, GLES30.GL_RGBA16F, GLES30.GL_LINEAR)
-            lumaAccumulatorTexture = createTexture2D(width, height, GLES30.GL_RG16F, GLES30.GL_NEAREST)
-            chromaAccumulatorTexture = createTexture2D(chromaWidth, chromaHeight, GLES30.GL_RGBA16F, GLES30.GL_NEAREST)
-        } else {
-            rawPixelDifferenceTexture = createTexture2D(guideWidth, guideHeight, GLES30.GL_R8, GLES30.GL_LINEAR)
-            initialWeightTexture = createTexture2D(mergeWeightWidth, mergeWeightHeight, GLES30.GL_R8, GLES30.GL_LINEAR)
-            pixelDifferenceTexture = createTexture2D(mergeWeightWidth, mergeWeightHeight, GLES30.GL_R8, GLES30.GL_LINEAR)
-            pixelDifferenceHorizontalTexture = createTexture2D(mergeWeightWidth, mergeWeightHeight, GLES30.GL_R16F, GLES30.GL_LINEAR)
-            smoothedPixelDifferenceTexture = createTexture2D(mergeWeightWidth, mergeWeightHeight, GLES30.GL_R8, GLES30.GL_NEAREST)
-            downsampledLumaTexture = createTexture2D(rejectionFilterWidth, rejectionFilterHeight, GLES30.GL_R32F, GLES30.GL_NEAREST)
-            downsampledRejectionTexture = createTexture2D(rejectionFilterWidth, rejectionFilterHeight, GLES30.GL_R32F, GLES30.GL_NEAREST)
-            filteredRejectionTexture = createTexture2D(rejectionFilterWidth, rejectionFilterHeight, GLES30.GL_R8, GLES30.GL_LINEAR)
-        }
+        nativeNoiseTexture = createTexture2D(noiseWidth, noiseHeight, GLES30.GL_RGBA16F, GLES30.GL_LINEAR)
+        referenceGuideNoiseTexture = createTexture2D(noiseWidth, noiseHeight, GLES30.GL_RGBA16F, GLES30.GL_LINEAR)
+        currentGuideNoiseTexture = createTexture2D(noiseWidth, noiseHeight, GLES30.GL_RGBA16F, GLES30.GL_LINEAR)
+        covarianceTexture = createTexture2D(guideWidth, guideHeight, GLES30.GL_RGBA16F, GLES30.GL_LINEAR)
+        lumaAccumulatorTexture = createTexture2D(width, height, GLES30.GL_RG16F, GLES30.GL_NEAREST)
+        chromaAccumulatorTexture = createTexture2D(chromaWidth, chromaHeight, GLES30.GL_RGBA16F, GLES30.GL_NEAREST)
         frameWeightTexture = createTexture2D(mergeWeightWidth, mergeWeightHeight, GLES30.GL_R8, GLES30.GL_LINEAR)
         // Native output resolves directly from independent accumulators. Lanczos reuses a
         // normalized surface so each of its 36 taps needs one fetch, not five plane fetches.
-        if (!sabreMode || outputUpscaleEnabled) {
+        if (outputUpscaleEnabled) {
             accumulatorTexture = createTexture2D(width, height, GLES30.GL_RGBA16F, GLES30.GL_NEAREST)
         }
-        currentAccumulatorTexture = accumulatorTexture
         outputTexture = createTexture2D(gpuOutputWidth, gpuOutputHeight, GLES30.GL_RGBA8, GLES30.GL_NEAREST)
         if (cpuRotateReadback) {
             readbackTexture = createTexture2D(renderOutputWidth, renderOutputHeight, GLES30.GL_RGBA8, GLES30.GL_NEAREST)
@@ -826,8 +695,8 @@ class GlesYuvStacker(
         hdrLowTexture = createTexture2D(gpuOutputWidth, gpuOutputHeight, GLES30.GL_RGBA8, GLES30.GL_LINEAR)
     }
 
-    private fun createPyramid(linearSampling: Boolean = false): List<TextureLevel> {
-        if (sabreMode) return sabreAlignmentPlan.levels.map { level ->
+    private fun createPyramid(linearSampling: Boolean = false): List<TextureLevel> =
+        sabreAlignmentPlan.levels.map { level ->
             TextureLevel(
                 createTexture2D(level.width, level.height, GLES30.GL_R16I, GLES30.GL_NEAREST),
                 level.width, level.height, level.scale.toFloat(),
@@ -835,31 +704,6 @@ class GlesYuvStacker(
                 level.tileSize, level.gridWidth, level.gridHeight,
             )
         }
-        val levels = ArrayList<TextureLevel>(ALIGN_PYRAMID_DOWNSAMPLE_STEPS.size + 1)
-        var levelWidth = guideWidth
-        var levelHeight = guideHeight
-        var scaleToGuidePixels = 1
-        levels += TextureLevel(
-            createTexture2D(levelWidth, levelHeight, GLES30.GL_R16I, GLES30.GL_NEAREST),
-            levelWidth,
-            levelHeight,
-            scaleToGuidePixels.toFloat(),
-            if (linearSampling) createTexture2D(levelWidth, levelHeight, GLES30.GL_RG16F, GLES30.GL_LINEAR) else 0,
-        )
-        for (step in ALIGN_PYRAMID_DOWNSAMPLE_STEPS) {
-            scaleToGuidePixels *= step
-            levelWidth = ceilDiv(guideWidth, scaleToGuidePixels) + 1
-            levelHeight = ceilDiv(guideHeight, scaleToGuidePixels) + 1
-            levels += TextureLevel(
-                createTexture2D(levelWidth, levelHeight, GLES30.GL_R16I, GLES30.GL_NEAREST),
-                levelWidth,
-                levelHeight,
-                scaleToGuidePixels.toFloat(),
-                if (linearSampling) createTexture2D(levelWidth, levelHeight, GLES30.GL_RG16F, GLES30.GL_LINEAR) else 0,
-            )
-        }
-        return levels
-    }
 
     private fun uploadCurrentFrame(image: SafeImage, label: String): Boolean {
         // After conversion the reference is retained in refY/refCbCr, never in the integer
@@ -1410,7 +1254,7 @@ class GlesYuvStacker(
         cbCrTexture: Int,
         guideTexture: Int,
         levels: List<TextureLevel>,
-        currentToReferenceScale: Float,
+        exposureScale: Float,
     ) {
         bindFramebufferOutput(blockTexture, "prepareYuvBlocks")
         GLES30.glViewport(0, 0, guideWidth, guideHeight)
@@ -1419,7 +1263,7 @@ class GlesYuvStacker(
         bindTexture(prepareBlocksProgram, "uChroma", 1, cbCrTexture)
         GLES30.glUniform2i(uniform(prepareBlocksProgram, "uInputSize"), width, height)
         GLES30.glUniform2i(uniform(prepareBlocksProgram, "uChromaSize"), chromaWidth, chromaHeight)
-        GLES30.glUniform1i(uniform(prepareBlocksProgram, "uIsP010"), if (highPrecisionInput) 1 else 0)
+        GLES30.glUniform1f(uniform(prepareBlocksProgram, "uExposureScale"), exposureScale)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         finishFramebufferPass("prepareYuvBlocks")
 
@@ -1434,23 +1278,13 @@ class GlesYuvStacker(
         GLES30.glUseProgram(guideProgram)
         bindTexture(guideProgram, "uBlocks", 0, blockTexture)
         GLES30.glUniform2i(uniform(guideProgram, "uGuideSize"), guideWidth, guideHeight)
-        GLES30.glUniform1f(uniform(guideProgram, "uExposureScale"), currentToReferenceScale)
-        GLES30.glUniform1f(uniform(guideProgram, "uNoiseAlpha"), NOISE_ALPHA * currentToReferenceScale)
-        GLES30.glUniform1f(
-            uniform(guideProgram, "uNoiseBeta"),
-            NOISE_BETA * currentToReferenceScale * currentToReferenceScale,
-        )
-        GLES30.glUniform1f(
-            uniform(guideProgram, "uGreenClippingPoint"),
-            currentToReferenceScale * GUIDE_CLIPPING_POINT,
-        )
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         finishFramebufferPass("prepareYuvGuideAndAlignment")
 
         for (index in 1 until levels.size) {
             val input = levels[index - 1]
             val output = levels[index]
-            val step = if (sabreMode) sabreAlignmentPlan.levels[index].downsample else ALIGN_PYRAMID_DOWNSAMPLE_STEPS[index - 1]
+            val step = sabreAlignmentPlan.levels[index].downsample
             val program = if (step == 4) downsample4Program else downsampleProgram
             val pyramidOutputs = if (output.linearTexture != 0) {
                 intArrayOf(output.texture, output.linearTexture)
@@ -1511,7 +1345,7 @@ class GlesYuvStacker(
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES31.glMemoryBarrier(
                 GLES31.GL_FRAMEBUFFER_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
-                    if (sabreMode) GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT else 0,
+                    GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT,
             )
             checkGlError(label)
         } finally {
@@ -1519,17 +1353,36 @@ class GlesYuvStacker(
         }
     }
 
-    private fun clearAccumulator() {
-        bindFramebufferOutput(accumulatorTexture, "clearAccumulator")
-        GLES30.glViewport(0, 0, width, height)
-        GLES30.glClearColor(0f, 0f, 0f, 0f)
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        finishFramebufferPass("clearAccumulator")
-        currentAccumulatorTexture = accumulatorTexture
+    private fun accumulateSabreReference(pyramid: List<TextureLevel>): List<ReferenceAlignmentProducts> {
+        prepareGuideAndPyramid(refY, refCbCr, referenceGuideTexture, pyramid, exposureScale = 1f)
+        val alignmentProducts = buildReferenceAlignmentProducts(pyramid)
+        prepareSabreNoiseAndCovariance(refY, refCbCr, referenceGuideTexture, referenceGuideNoiseTexture, exposureScale = 1f)
+        clearSabreAccumulators()
+        accumulateSabreFrame(refY, refCbCr, alignment = null, exposureScale = 1f)
+        return alignmentProducts
+    }
+
+    private fun accumulateSabreAlternate(
+        referencePyramid: List<TextureLevel>,
+        currentPyramid: List<TextureLevel>,
+        referenceAlignmentProducts: List<ReferenceAlignmentProducts>,
+        exposureScale: Float,
+    ) {
+        prepareGuideAndPyramid(curY, curCbCr, currentGuideTexture, currentPyramid, exposureScale)
+        val alignment = alignPyramids(referencePyramid, currentPyramid, referenceAlignmentProducts)
+        prepareSabreNoiseAndCovariance(curY, curCbCr, currentGuideTexture, currentGuideNoiseTexture, exposureScale)
+        renderSabreRejection(alignment)
+        accumulateSabreFrame(curY, curCbCr, alignment, exposureScale)
     }
 
     /** Noise is measured in the same encoded YCbCr domain as guide differences and kernels. */
-    private fun prepareSabreNoiseAndCovariance(y: Int, cbcr: Int, guide: Int, guideNoise: Int) {
+    private fun prepareSabreNoiseAndCovariance(
+        y: Int,
+        cbcr: Int,
+        guide: Int,
+        guideNoise: Int,
+        exposureScale: Float,
+    ) {
         timing.compute("sabre.noise") {
             check(noiseWidth in 1..65535 && noiseHeight in 1..65535)
             GLES30.glUseProgram(noiseEstimateProgram)
@@ -1538,6 +1391,7 @@ class GlesYuvStacker(
             bindTexture(noiseEstimateProgram, "uGuide", 2, guide)
             GLES30.glUniform2i(uniform(noiseEstimateProgram, "uInputSize"), width, height)
             GLES30.glUniform2i(uniform(noiseEstimateProgram, "uGuideSize"), guideWidth, guideHeight)
+            GLES30.glUniform1f(uniform(noiseEstimateProgram, "uExposureScale"), exposureScale)
             GLES30.glUniform1f(uniform(noiseEstimateProgram, "uCodeStep"), if (highPrecisionInput) 64f / 65535f else 1f / 255f)
             GLES31.glBindImageTexture(0, nativeNoiseTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
             GLES31.glBindImageTexture(1, guideNoise, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
@@ -1593,7 +1447,7 @@ class GlesYuvStacker(
         finishFramebufferPass("sabre.dilation")
     }
 
-    private fun accumulateSabreFrame(y: Int, cbcr: Int, isReference: Boolean) {
+    private fun accumulateSabreFrame(y: Int, cbcr: Int, alignment: Alignment?, exposureScale: Float) {
         for (chroma in listOf(false, true)) {
             val program = if (chroma) sabreChromaMergeProgram else accumulateProgram
             val label = if (chroma) "sabre.merge.chroma" else "sabre.merge.luma"
@@ -1603,11 +1457,12 @@ class GlesYuvStacker(
             bindTexture(program, "uCurrentY", 0, y)
             bindTexture(program, "uCurrentCbCr", 1, cbcr)
             bindTexture(program, "uCovariance", 2, covarianceTexture)
-            bindTexture(program, "uAlignment", 3, if (isReference) zeroFlowTexture else mergeAlignmentTexture)
-            bindTexture(program, "uFrameWeight", 4, if (isReference) identityWeightTexture else frameWeightTexture)
+            bindTexture(program, "uAlignment", 3, alignment?.texture ?: zeroFlowTexture)
+            bindTexture(program, "uFrameWeight", 4, if (alignment == null) identityWeightTexture else frameWeightTexture)
             GLES30.glUniform2i(uniform(program, "uInputSize"), width, height)
             GLES30.glUniform2i(uniform(program, "uGuideSize"), guideWidth, guideHeight)
-            GLES30.glUniform1i(uniform(program, "uUseFrameWeight"), if (isReference) 0 else 1)
+            GLES30.glUniform1i(uniform(program, "uUseFrameWeight"), if (alignment == null) 0 else 1)
+            GLES30.glUniform1f(uniform(program, "uExposureScale"), exposureScale)
             GLES30.glEnable(GLES30.GL_BLEND)
             try {
                 GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
@@ -1629,33 +1484,16 @@ class GlesYuvStacker(
         GLES30.glUniform2i(uniform(sabreResolveProgram, "uInputSize"), width, height)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         finishFramebufferPass("sabre.resolve")
-        currentAccumulatorTexture = accumulatorTexture
-    }
-
-    private fun prepareSpatialTemporalFrame(
-        referencePyramid: List<TextureLevel>,
-        currentPyramid: List<TextureLevel>,
-        referenceAlignmentProducts: List<ReferenceAlignmentProducts>,
-        currentToReferenceScale: Float = 1.0f,
-    ) {
-        prepareGuideAndPyramid(curY, curCbCr, currentGuideTexture, currentPyramid, currentToReferenceScale)
-        val alignment = alignPyramids(
-            referencePyramid,
-            currentPyramid,
-            referenceAlignmentProducts,
-        )
-        mergeAlignmentTexture = alignment.texture
-        renderRejection(alignment, currentToReferenceScale, referencePyramid[1].texture)
     }
 
     private fun buildReferenceAlignmentProducts(
         reference: List<TextureLevel>,
     ): List<ReferenceAlignmentProducts> {
-        check(reference.size == if (sabreMode) sabreAlignmentPlan.levels.size else ALIGN_LEVEL_TILE_STRIDES.size)
+        check(reference.size == sabreAlignmentPlan.levels.size)
         return reference.mapIndexed { levelIndex, level ->
-            val tileSize = if (sabreMode) level.tileSize else ALIGN_LEVEL_TILE_STRIDES[levelIndex]
-            val productGridWidth = alignmentGridWidth(level, tileSize)
-            val productGridHeight = alignmentGridHeight(level, tileSize)
+            val tileSize = level.tileSize
+            val productGridWidth = level.gridWidth
+            val productGridHeight = level.gridHeight
             val products0 = createTexture2D(
                 productGridWidth,
                 productGridHeight,
@@ -1707,24 +1545,24 @@ class GlesYuvStacker(
             reference = reference[coarseIndex],
             current = current[coarseIndex],
             initial = null,
-            tileStride = if (sabreMode) reference[coarseIndex].tileSize else ALIGN_LEVEL_TILE_STRIDES[coarseIndex],
-            tileSize = if (sabreMode) reference[coarseIndex].tileSize else ALIGN_LEVEL_TILE_STRIDES[coarseIndex],
+            tileStride = reference[coarseIndex].tileSize,
+            tileSize = reference[coarseIndex].tileSize,
             iterations = if (coarseIndex == 0) ALIGN_LK_ITERATIONS_FINEST else ALIGN_LK_ITERATIONS_COARSER,
             normalize = coarseIndex != 0,
             referenceProducts = referenceProducts[coarseIndex],
         )
         for (levelIndex in coarseIndex - 1 downTo 0) {
             val level = reference[levelIndex]
-            val tileSize = if (sabreMode) level.tileSize else ALIGN_LEVEL_TILE_STRIDES[levelIndex]
-            val globalCandidate = if (sabreMode) timing.compute("alignment.globalHistogram") {
+            val tileSize = level.tileSize
+            val globalCandidate = timing.compute("alignment.globalHistogram") {
                 globalAlignment.estimate(alignment.texture, alignment.gridWidth, alignment.gridHeight)
-            } else 0
+            }
             alignment = renderUpsampledAlignment(
                 reference = level,
                 current = current[levelIndex],
                 initial = alignment,
-                targetGridWidth = alignmentGridWidth(level, tileSize),
-                targetGridHeight = alignmentGridHeight(level, tileSize),
+                targetGridWidth = level.gridWidth,
+                targetGridHeight = level.gridHeight,
                 targetGridMin = ALIGN_LK_GRID_MIN,
                 targetTileStride = tileSize,
                 targetTileSize = tileSize,
@@ -1745,9 +1583,6 @@ class GlesYuvStacker(
                 referenceProducts = referenceProducts[levelIndex],
             )
         }
-        val globalCandidate = if (sabreMode) 0 else timing.compute("alignment.globalHistogram") {
-            globalAlignment.estimate(alignment.texture, alignment.gridWidth, alignment.gridHeight)
-        }
         alignment = renderUpsampledAlignment(
             reference = reference.first(),
             current = current.first(),
@@ -1757,13 +1592,11 @@ class GlesYuvStacker(
             targetGridMin = MERGE_ALIGNMENT_GRID_MIN,
             targetTileStride = MERGE_TILE_SIZE / GUIDE_DOWNSAMPLE,
             targetTileSize = MERGE_TILE_SIZE,
-            globalCandidate = globalCandidate,
         )
         RawStackRuntimeDebug.d(TAG) {
-            "YUV ${if (sabreMode) "Sabre" else "Spatial"} alignment guide=${guideWidth}x$guideHeight " +
+            "YUV Sabre alignment guide=${guideWidth}x$guideHeight " +
                 "flowGrid=${alignment.gridWidth}x${alignment.gridHeight} " +
-                "global=${if (sabreMode) "pyramid-transitions" else "final-grid"} " +
-                "solver=${if (sabreMode) "compute" else "fragment"} levels=${reference.size}"
+                "global=pyramid-transitions solver=compute levels=${reference.size}"
         }
         return alignment
     }
@@ -1778,8 +1611,8 @@ class GlesYuvStacker(
         normalize: Boolean,
         referenceProducts: ReferenceAlignmentProducts,
     ): Alignment {
-        val levelGridWidth = alignmentGridWidth(reference, tileStride)
-        val levelGridHeight = alignmentGridHeight(reference, tileStride)
+        val levelGridWidth = reference.gridWidth
+        val levelGridHeight = reference.gridHeight
         check(
             referenceProducts.referenceTexture == reference.texture &&
                 referenceProducts.gridWidth == levelGridWidth &&
@@ -1791,10 +1624,6 @@ class GlesYuvStacker(
         repeat(iterations) { iteration ->
             val output = alignmentScratchTarget(levelGridWidth, levelGridHeight, input?.texture ?: 0)
             val label = "alignment.lk.scale=${reference.scaleToGuidePixels}.iteration=$iteration"
-            if (!sabreMode) {
-                bindFramebufferOutput(output, label)
-                GLES30.glViewport(0, 0, levelGridWidth, levelGridHeight)
-            }
             GLES30.glUseProgram(blockLucasKanadeProgram)
             bindTexture(blockLucasKanadeProgram, "uReference", 0, reference.texture)
             check(current.linearTexture != 0) { "YUV LK requires a filterable current pyramid" }
@@ -1832,16 +1661,11 @@ class GlesYuvStacker(
                 uniform(blockLucasKanadeProgram, "uHasInitialAlignment"),
                 if (input != null) 1 else 0,
             )
-            if (sabreMode) {
-                timing.compute(label) {
-                    check(levelGridWidth in 1..65535 && levelGridHeight in 1..65535)
-                    GLES31.glBindImageTexture(0, output, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
-                    GLES31.glDispatchCompute(levelGridWidth, levelGridHeight, 1)
-                    finishComputeImages(label, 1, GLES30.GL_RGBA32F)
-                }
-            } else {
-                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-                finishFramebufferPass(label)
+            timing.compute(label) {
+                check(levelGridWidth in 1..65535 && levelGridHeight in 1..65535)
+                GLES31.glBindImageTexture(0, output, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
+                GLES31.glDispatchCompute(levelGridWidth, levelGridHeight, 1)
+                finishComputeImages(label, 1, GLES30.GL_RGBA32F)
             }
             input = Alignment(
                 texture = output,
@@ -1940,298 +1764,17 @@ class GlesYuvStacker(
     }
 
 
-    private fun renderRejection(
-        alignment: Alignment,
-        currentToReferenceScale: Float,
-        referenceRejectionLuma: Int,
-    ) {
-        val currentShotNoise = NOISE_ALPHA * currentToReferenceScale
-        val currentReadNoise = NOISE_BETA * currentToReferenceScale * currentToReferenceScale
-        val noiseLut = noiseLuts.getOrPut(currentShotNoise to currentReadNoise) {
-            createNoiseLut(currentShotNoise, currentReadNoise)
-        }
-        bindFramebufferOutputs(
-            intArrayOf(rawReverseWeightTexture, rawPixelDifferenceTexture),
-            "renderSpatialRejection",
-        )
-        GLES30.glViewport(0, 0, guideWidth, guideHeight)
-        GLES30.glUseProgram(rejectionProgram)
-        bindTexture(rejectionProgram, "uBaseGuide", 0, referenceGuideTexture)
-        bindTexture(rejectionProgram, "uAltGuide", 1, currentGuideTexture)
-        bindTexture(rejectionProgram, "uAlignment", 2, alignment.texture)
-        GLES30.glUniform2i(
-            uniform(rejectionProgram, "uAlignmentGridSize"), alignment.gridWidth, alignment.gridHeight,
-        )
-        GLES30.glUniform1i(
-            uniform(rejectionProgram, "uAlignmentTileSize"),
-            (alignment.tileStride * alignment.scaleToGuidePixels).toInt(),
-        )
-        GLES30.glUniform1i(uniform(rejectionProgram, "uAlignmentGridMin"), alignment.gridMin)
-        GLES30.glUniform1f(uniform(rejectionProgram, "uAlignmentScale"), alignment.scaleToGuidePixels)
-        bindTexture(rejectionProgram, "uUnblocker", 3, zeroUnblockerTexture)
-        bindTexture(rejectionProgram, "uNoiseEstimates", 4, noiseLut)
-        GLES30.glUniform2i(
-            uniform(rejectionProgram, "uGuideSize"),
-            guideWidth,
-            guideHeight,
-        )
-        GLES30.glUniform2i(
-            uniform(rejectionProgram, "uRejectionSize"),
-            guideWidth,
-            guideHeight,
-        )
-        GLES30.glUniform2f(uniform(rejectionProgram, "uUnblockerScale"), 1f, 1f)
-        GLES30.glUniform4f(
-            uniform(rejectionProgram, "uNoiseTextureScaleBias"),
-            0.9f,
-            0.5f,
-            0.05f,
-            0.25f,
-        )
-        GLES30.glUniform2f(
-            uniform(rejectionProgram, "uColorDifferenceMultiplier"),
-            MgcSabreRejectionTuning.COLOR_DIFFERENCE_RGB,
-            MgcSabreRejectionTuning.COLOR_DIFFERENCE_GREEN,
-        )
-        val thresholds = MgcSabreRejectionTuning.flowVariationThresholds(guideWidth)
-        GLES30.glUniform1f(
-            uniform(rejectionProgram, "uUnblockerReductionThreshold"),
-            thresholds.unblockerReduction,
-        )
-        GLES30.glUniform1f(
-            uniform(rejectionProgram, "uExtraMotionRobustnessBoost"),
-            MgcSabreRejectionTuning.EXTRA_MOTION_ROBUSTNESS_BOOST,
-        )
-        GLES30.glUniform1f(
-            uniform(rejectionProgram, "uMotionRobustnessBoostVarianceThreshold"),
-            MgcSabreRejectionTuning.MOTION_ROBUSTNESS_VARIANCE_THRESHOLD,
-        )
-        GLES30.glUniform1f(
-            uniform(rejectionProgram, "uExtraMotionRobustnessMotionThreshold"),
-            thresholds.extraMotionRobustness,
-        )
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-        finishFramebufferPass("renderSpatialRejection")
-
-        renderRejectionDownsample()
-        renderClippedGaussianPixelDifference()
-        renderFilteredRejection(referenceRejectionLuma)
-    }
-
-    private fun renderRejectionDownsample() {
-        bindFramebufferOutputs(
-            intArrayOf(initialWeightTexture, pixelDifferenceTexture), "renderRejectionDownsample",
-        )
-        GLES30.glViewport(0, 0, mergeWeightWidth, mergeWeightHeight)
-        GLES30.glUseProgram(rejectionDownsampleProgram)
-        bindTexture(rejectionDownsampleProgram, "uRejection", 0, rawReverseWeightTexture)
-        bindTexture(rejectionDownsampleProgram, "uPixelDifference", 1, rawPixelDifferenceTexture)
-        GLES30.glUniform2i(uniform(rejectionDownsampleProgram, "uInputSize"), guideWidth, guideHeight)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-        finishFramebufferPass("renderRejectionDownsample")
-    }
-
-    private fun renderClippedGaussianPixelDifference() {
-        renderClippedGaussian(pixelDifferenceTexture, pixelDifferenceHorizontalTexture, horizontal = true)
-        renderClippedGaussian(pixelDifferenceHorizontalTexture, smoothedPixelDifferenceTexture, horizontal = false)
-    }
-
-    private fun renderClippedGaussian(input: Int, output: Int, horizontal: Boolean) {
-        val label = if (horizontal) "renderPixelDifferenceBlurX" else "renderPixelDifferenceBlurY"
-        bindFramebufferOutput(output, label)
-        GLES30.glViewport(0, 0, mergeWeightWidth, mergeWeightHeight)
-        GLES30.glUseProgram(clippedGaussianProgram)
-        bindTexture(clippedGaussianProgram, "uInput", 0, input)
-        GLES30.glUniform2i(uniform(clippedGaussianProgram, "uSize"), mergeWeightWidth, mergeWeightHeight)
-        GLES30.glUniform2f(
-            uniform(clippedGaussianProgram, "uDirection"),
-            if (horizontal) 1f else 0f, if (horizontal) 0f else 1f,
-        )
-        GLES30.glUniform2fv(
-            uniform(clippedGaussianProgram, "uPairedKernel"),
-            pixelDifferenceKernel.size / 2, pixelDifferenceKernel, 0,
-        )
-        GLES30.glUniform1i(uniform(clippedGaussianProgram, "uQuantize"), if (horizontal) 0 else 1)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-        finishFramebufferPass(label)
-    }
-
-    private fun renderFilteredRejection(referenceRejectionLuma: Int) {
-        bindFramebufferOutputs(
-            intArrayOf(downsampledLumaTexture, downsampledRejectionTexture),
-            "renderRejectionFilterDownsample",
-        )
-        GLES30.glViewport(0, 0, rejectionFilterWidth, rejectionFilterHeight)
-        GLES30.glUseProgram(rejectionFilterDownsampleProgram)
-        bindTexture(rejectionFilterDownsampleProgram, "uBaseLuma", 0, referenceRejectionLuma)
-        bindTexture(rejectionFilterDownsampleProgram, "uRejection", 1, initialWeightTexture)
-        GLES30.glUniform2i(
-            uniform(rejectionFilterDownsampleProgram, "uInputSize"),
-            mergeWeightWidth,
-            mergeWeightHeight,
-        )
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-        finishFramebufferPass("renderRejectionFilterDownsample")
-
-        bindFramebufferOutput(filteredRejectionTexture, "renderFilteredRejection")
-        GLES30.glViewport(0, 0, rejectionFilterWidth, rejectionFilterHeight)
-        GLES30.glUseProgram(rejectionFilterProgram)
-        bindTexture(rejectionFilterProgram, "uLuma", 0, downsampledLumaTexture)
-        bindTexture(rejectionFilterProgram, "uRejection", 1, downsampledRejectionTexture)
-        GLES30.glUniform2i(
-            uniform(rejectionFilterProgram, "uSize"),
-            rejectionFilterWidth,
-            rejectionFilterHeight,
-        )
-        GLES30.glUniform1i(
-            uniform(rejectionFilterProgram, "uRadius"),
-            REJECTION_FILTER_MAX_RADIUS,
-        )
-        GLES30.glUniform1f(
-            uniform(rejectionFilterProgram, "uSigmaSpatial"),
-            REJECTION_FILTER_SPATIAL_SIGMA,
-        )
-        GLES30.glUniform1f(
-            uniform(rejectionFilterProgram, "uColorSigma"),
-            REJECTION_FILTER_COLOR_SIGMA,
-        )
-        GLES30.glUniform1f(
-            uniform(rejectionFilterProgram, "uColorSigmaBoost"),
-            REJECTION_FILTER_COLOR_SIGMA_BOOST,
-        )
-        GLES30.glUniform1i(uniform(rejectionFilterProgram, "uClipRejection"), 1)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-        finishFramebufferPass("renderFilteredRejection")
-
-        bindFramebufferOutput(frameWeightTexture, "renderRejectionPostprocess")
-        GLES30.glViewport(0, 0, mergeWeightWidth, mergeWeightHeight)
-        GLES30.glUseProgram(rejectionPostprocessProgram)
-        bindTexture(rejectionPostprocessProgram, "uOriginalWeight", 0, initialWeightTexture)
-        bindTexture(rejectionPostprocessProgram, "uFilteredWeight", 1, filteredRejectionTexture)
-        bindTexture(rejectionPostprocessProgram, "uPixelDifference", 2, smoothedPixelDifferenceTexture)
-        GLES30.glUniform2i(
-            uniform(rejectionPostprocessProgram, "uSize"),
-            mergeWeightWidth,
-            mergeWeightHeight,
-        )
-        GLES30.glUniform1f(
-            uniform(rejectionPostprocessProgram, "uPixelDifferenceThreshold"),
-            PIXEL_DIFFERENCE_THRESHOLD / 255f,
-        )
-        GLES30.glUniform1f(
-            uniform(rejectionPostprocessProgram, "uClippedThreshold"),
-            REJECTION_CLIPPED_THRESHOLD / 255f,
-        )
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-        finishFramebufferPass("renderRejectionPostprocess")
-    }
-
-    private fun createNoiseLut(currentShotNoise: Float, currentReadNoise: Float): Int {
-        val referenceShot = FloatArray(4) { NOISE_ALPHA }
-        val referenceRead = FloatArray(4) { NOISE_BETA }
-        val currentShot = FloatArray(4) { currentShotNoise }
-        val currentRead = FloatArray(4) { currentReadNoise }
-        val values = MgcSpatialNoiseEstimatesLut.create(
-            referenceShotNoise = referenceShot,
-            referenceReadNoise = referenceRead,
-            currentShotNoise = currentShot,
-            currentReadNoise = currentRead,
-        )
-        return createFloatTexture(
-            MgcSpatialNoiseEstimatesLut.WIDTH,
-            MgcSpatialNoiseEstimatesLut.ROWS,
-            GLES30.GL_RGBA16F,
-            GLES30.GL_RGBA,
-            values,
-            GLES30.GL_LINEAR,
-        )
-    }
-
-    private fun spatialGlobalFrameWeight(isReference: Boolean, exposureScale: Float): Float {
-        if (isReference) return 1f
-        return MgcSpatialMergeTuning.maximumMergeWeight(
-            baseReadVariance = NOISE_BETA,
-            alternateReadVariance = NOISE_BETA,
-            exposureScale = exposureScale,
-        )
-    }
-
-    private fun accumulateFrame(
-        yTexture: Int,
-        cbCrTexture: Int,
-        isReference: Boolean,
-        currentToReferenceScale: Float,
-    ) {
-        bindFramebufferOutput(accumulatorTexture, "accumulateFrame")
-        GLES30.glViewport(0, 0, width, height)
-        GLES30.glUseProgram(accumulateProgram)
-        bindTexture(accumulateProgram, "uCurrentY", 0, yTexture)
-        bindTexture(accumulateProgram, "uCurrentCbCr", 1, cbCrTexture)
-        bindTexture(
-            accumulateProgram,
-            "uAlignment",
-            2,
-            if (isReference) zeroFlowTexture else mergeAlignmentTexture,
-        )
-        bindTexture(
-            accumulateProgram,
-            "uFrameWeight",
-            3,
-            if (isReference) identityWeightTexture else frameWeightTexture,
-        )
-        GLES31.glUniform2i(GLES31.glGetUniformLocation(accumulateProgram, "uImageSize"), width, height)
-        GLES31.glUniform1f(
-            GLES31.glGetUniformLocation(accumulateProgram, "uExposureScale"),
-            currentToReferenceScale,
-        )
-        val globalFrameWeight = spatialGlobalFrameWeight(isReference, currentToReferenceScale)
-        GLES31.glUniform1f(
-            GLES31.glGetUniformLocation(accumulateProgram, "uGlobalFrameWeight"),
-            globalFrameWeight,
-        )
-        GLES31.glUniform1f(
-            GLES31.glGetUniformLocation(accumulateProgram, "uKernelSigma"),
-            MgcSpatialMergeTuning.kernelSigma(SPATIAL_BASE_SCALE, globalFrameWeight),
-        )
-        GLES31.glUniform1i(
-            GLES31.glGetUniformLocation(accumulateProgram, "uUseFrameWeight"),
-            if (isReference) 0 else 1,
-        )
-        GLES30.glEnable(GLES30.GL_BLEND)
-        try {
-            GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
-            GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE)
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-        } finally {
-            GLES30.glDisable(GLES30.GL_BLEND)
-        }
-        finishFramebufferPass("accumulateFrame")
-        currentAccumulatorTexture = accumulatorTexture
-    }
-
-    private fun normalizeOutput() {
-        renderAccumulatorToOutput(currentAccumulatorTexture, applyDenoise = false)
-    }
-
-    private fun renderAccumulatorToOutput(accumulatorTexture: Int, applyDenoise: Boolean) {
-        renderAccumulatorToTexture(accumulatorTexture, outputTexture, applyDenoise, "normalizeOutput")
-    }
-
-    private fun renderAccumulatorToTexture(
-        accumulatorTexture: Int,
-        targetTexture: Int,
-        applyDenoise: Boolean,
-        label: String,
-    ) {
+    private fun renderSabreOutput(targetTexture: Int, label: String) {
+        if (outputUpscaleEnabled) resolveSabreAccumulator()
         val program = if (outputUpscaleEnabled) lanczosOutputProgram else normalizeProgram
         bindFramebufferOutput(targetTexture, label)
         GLES30.glViewport(0, 0, gpuOutputWidth, gpuOutputHeight)
         GLES30.glUseProgram(program)
-        if (sabreMode && !outputUpscaleEnabled) {
+        if (outputUpscaleEnabled) {
+            bindTexture(program, "uAccumulator", 0, accumulatorTexture)
+        } else {
             bindTexture(program, "uLumaAccumulator", 0, lumaAccumulatorTexture)
             bindTexture(program, "uChromaAccumulator", 1, chromaAccumulatorTexture)
-        } else {
-            bindTexture(program, "uAccumulator", 0, accumulatorTexture)
         }
         GLES31.glUniform2i(GLES31.glGetUniformLocation(program, "uInputSize"), width, height)
         val transform = if (outputUpscaleEnabled) computeOutputResampleTransform() else computeRenderTransform()
@@ -2247,9 +1790,7 @@ class GlesYuvStacker(
             transform[4],
             transform[5],
         )
-        GLES31.glUniform1f(GLES31.glGetUniformLocation(program, "uNoiseBeta"), NOISE_BETA)
         GLES31.glUniform1i(GLES31.glGetUniformLocation(program, "uIsP010"), if (highPrecisionInput) 1 else 0)
-        GLES31.glUniform1i(GLES31.glGetUniformLocation(program, "uApplyDenoise"), if (applyDenoise) 1 else 0)
         val directOffset = computeDirectSourceOffset()
         GLES31.glUniform1i(GLES31.glGetUniformLocation(program, "uDirectSource"), if (cpuRotateReadback) 1 else 0)
         GLES31.glUniform2i(GLES31.glGetUniformLocation(program, "uDirectOffset"), directOffset[0], directOffset[1])
@@ -2974,21 +2515,6 @@ class GlesYuvStacker(
         return java.lang.String.format(java.util.Locale.US, "%.1fMiB", this.toDouble() / (1024.0 * 1024.0))
     }
 
-    private fun alignmentGridWidth(level: TextureLevel, tileStride: Int): Int =
-        if (sabreMode) level.gridWidth else alignmentGridExtent(
-            ceilDiv(guideWidth, level.scaleToGuidePixels.toInt()),
-            tileStride,
-        )
-
-    private fun alignmentGridHeight(level: TextureLevel, tileStride: Int): Int =
-        if (sabreMode) level.gridHeight else alignmentGridExtent(
-            ceilDiv(guideHeight, level.scaleToGuidePixels.toInt()),
-            tileStride,
-        )
-
-    private fun alignmentGridExtent(nominalExtent: Int, tileStride: Int): Int =
-        max(1, ceilDiv(nominalExtent, tileStride) - 2)
-
     private fun uniform(program: Int, name: String): Int =
         uniformLocations.getOrPut(program) { HashMap() }.getOrPut(name) {
             GLES30.glGetUniformLocation(program, name)
@@ -2996,18 +2522,6 @@ class GlesYuvStacker(
 
     private fun ceilDiv(value: Int, divisor: Int): Int =
         ceil(value.toDouble() / divisor.toDouble()).toInt().coerceAtLeast(1)
-
-    private fun gaussianKernel(size: Int, sigma: Float): FloatArray {
-        require(size > 0 && sigma.isFinite() && sigma > 0f)
-        val center = (size - 1) / 2
-        val denominator = 2.0 * sigma.toDouble() * sigma.toDouble()
-        val values = DoubleArray(size) { index ->
-            val distance = (index - center).toDouble()
-            exp(-(distance * distance) / denominator)
-        }
-        val sum = values.sum()
-        return FloatArray(size) { index -> (values[index] / sum).toFloat() }
-    }
 
     companion object {
         private const val TAG = "GlesYuvStacker"
@@ -3021,21 +2535,6 @@ class GlesYuvStacker(
         private const val ALIGN_LK_ITERATIONS_COARSER = 3
         private const val ALIGN_LK_GRID_MIN = 1
         private const val MERGE_ALIGNMENT_GRID_MIN = 0
-        private val ALIGN_PYRAMID_DOWNSAMPLE_STEPS = intArrayOf(2, 4, 4)
-        private val ALIGN_LEVEL_TILE_STRIDES = intArrayOf(32, 32, 16, 8)
-        private const val NOISE_ALPHA = 0.005f
-        private const val NOISE_BETA = 0.001f
-        private const val GUIDE_CLIPPING_POINT = 0.99f
-        private const val SPATIAL_BASE_SCALE = 0.32f
-        private const val PIXEL_DIFFERENCE_KERNEL_SIZE = 20
-        private const val PIXEL_DIFFERENCE_SMOOTH_SIGMA = 500f
-        private const val PIXEL_DIFFERENCE_THRESHOLD = 150f
-        private const val REJECTION_FILTER_DOWNSAMPLE = 4
-        private const val REJECTION_FILTER_COLOR_SIGMA = 0.00005f
-        private const val REJECTION_FILTER_SPATIAL_SIGMA = 4f
-        private const val REJECTION_FILTER_COLOR_SIGMA_BOOST = 500f
-        private const val REJECTION_FILTER_MAX_RADIUS = 3
-        private const val REJECTION_CLIPPED_THRESHOLD = 3f
         private const val DEFAULT_MERTENS_CONTRAST_WEIGHT = 1.0f
         private const val DEFAULT_MERTENS_SATURATION_WEIGHT = 1.0f
         private const val DEFAULT_MERTENS_EXPOSURE_WEIGHT = 1.0f
@@ -3140,437 +2639,6 @@ class GlesYuvStacker(
                     float(texelFetch(uCb, cbP, 0).r),
                     float(texelFetch(uCr, crP, 0).r)
                 ) * (1.0 / 65535.0);
-            }
-        """.trimIndent()
-
-        private val DOWNSAMPLE_FRAGMENT_SHADER = """
-            #version 300 es
-            precision highp float;
-            uniform sampler2D uInput;
-            uniform ivec2 uInputSize;
-            out vec4 fragColor;
-
-            void main() {
-                ivec2 p = ivec2(gl_FragCoord.xy);
-                ivec2 src = p * 2;
-                float sum = 0.0;
-                for (int y = 0; y < 2; ++y) {
-                    for (int x = 0; x < 2; ++x) {
-                        ivec2 q = clamp(src + ivec2(x, y), ivec2(0), uInputSize - ivec2(1));
-                        sum += texelFetch(uInput, q, 0).r;
-                    }
-                }
-                float v = sum * 0.25;
-                fragColor = vec4(v, 0.0, 0.0, 1.0);
-            }
-        """.trimIndent()
-
-        private val STRUCTURE_FRAGMENT_SHADER = """
-            #version 300 es
-            precision highp float;
-            uniform sampler2D uLuma;
-            uniform ivec2 uImageSize;
-            uniform float uNoiseAlpha;
-            uniform float uNoiseBeta;
-            out vec4 fragColor;
-
-            float readY(ivec2 p) {
-                p = clamp(p, ivec2(0), uImageSize - ivec2(1));
-                return texelFetch(uLuma, p, 0).r;
-            }
-
-            void main() {
-                ivec2 p = ivec2(gl_FragCoord.xy);
-                float sIxIx = 0.0;
-                float sIyIy = 0.0;
-                float sIxIy = 0.0;
-                for (int y = -2; y <= 2; ++y) {
-                    for (int x = -2; x <= 2; ++x) {
-                        ivec2 q = p + ivec2(x, y);
-                        float ix = 0.5 * (readY(q + ivec2(1, 0)) - readY(q - ivec2(1, 0)));
-                        float iy = 0.5 * (readY(q + ivec2(0, 1)) - readY(q - ivec2(0, 1)));
-                        sIxIx += ix * ix;
-                        sIyIy += iy * iy;
-                        sIxIy += ix * iy;
-                    }
-                }
-
-                float jxx = sIxIx / 25.0;
-                float jyy = sIyIy / 25.0;
-                float jxy = sIxIy / 25.0;
-                float trace = jxx + jyy;
-                float diff = jxx - jyy;
-                float root = sqrt(max(diff * diff + 4.0 * jxy * jxy, 0.0));
-                float lambda1 = 0.5 * (trace + root);
-                float lambda2 = 0.5 * (trace - root);
-
-                float noiseVar = uNoiseAlpha * 0.5 + max(uNoiseBeta, 1e-10);
-                float snr = lambda1 / max(2.0 * noiseVar * 9.0, 1e-12);
-                float flatness = 1.0 - smoothstep(0.35, 4.0, snr);
-                float anisotropy = 1.0 + sqrt(max(lambda1 - lambda2, 0.0) / max(lambda1 + lambda2, 1e-7));
-
-                float kDetail = 0.30;
-                float kDenoise = 1.0;
-                float kShrink = 3.0;
-                float kStretch = 5.0;
-                float k1Base = anisotropy > 1.6 ? 1.0 / kShrink : 1.0;
-                float k2Base = anisotropy > 1.6 ? kStretch : 1.0;
-                float preK1 = kDetail * mix(k1Base, kDenoise, flatness);
-                float preK2 = kDetail * mix(k2Base, kDenoise, flatness);
-                float k1 = 1.0 / max(preK1 * preK1, 1e-7);
-                float k2 = 1.0 / max(preK2 * preK2, 1e-7);
-
-                float len = sqrt(max(diff * diff + 4.0 * jxy * jxy, 0.0));
-                float cos2t = len < 1e-9 ? 1.0 : diff / len;
-                float sin2t = len < 1e-9 ? 0.0 : 2.0 * jxy / len;
-                fragColor = vec4(k1, k2, cos2t, sin2t);
-            }
-        """.trimIndent()
-
-        private val ALIGN_FRAGMENT_SHADER = """
-            #version 300 es
-            precision highp float;
-            uniform sampler2D uReference;
-            uniform sampler2D uCurrent;
-            uniform ivec2 uLevelSize;
-            uniform ivec2 uGridSize;
-            uniform int uTileSize;
-            uniform int uAlignWindowSize;
-            uniform int uLevelScale;
-            uniform int uSearchRadius;
-            uniform int uSampleStep;
-            uniform float uCurrentToReferenceScale;
-            out vec4 fragColor;
-
-            float readTex(sampler2D tex, ivec2 p) {
-                p = clamp(p, ivec2(0), uLevelSize - ivec2(1));
-                return texelFetch(tex, p, 0).r;
-            }
-
-            float readCurrentForReference(ivec2 p) {
-                return clamp(readTex(uCurrent, p) * uCurrentToReferenceScale, 0.0, 1.0);
-            }
-
-            void main() {
-                ivec2 tile = ivec2(gl_FragCoord.xy);
-                ivec2 fullCenter = tile * uTileSize;
-                ivec2 levelCenter = fullCenter / uLevelScale;
-                int levelTile = max(4, uAlignWindowSize / uLevelScale);
-                ivec2 levelStart = levelCenter - ivec2(levelTile / 2);
-                float bestSad = 1e20;
-                ivec2 bestShift = ivec2(0);
-
-                for (int dy = -uSearchRadius; dy <= uSearchRadius; ++dy) {
-                    for (int dx = -uSearchRadius; dx <= uSearchRadius; ++dx) {
-                        float sad = 0.0;
-                        float count = 0.0;
-                        for (int sy = 1; sy < levelTile - 1; sy += uSampleStep) {
-                            for (int sx = 1; sx < levelTile - 1; sx += uSampleStep) {
-                                ivec2 rp = levelStart + ivec2(sx, sy);
-                                ivec2 cp = rp + ivec2(dx, dy);
-                                float rv = readTex(uReference, rp);
-                                float cv = readCurrentForReference(cp);
-                                sad += abs(rv - cv);
-                                count += 1.0;
-                            }
-                        }
-                        sad /= max(count, 1.0);
-                        float shiftPenalty = 0.0006 * float(dx * dx + dy * dy);
-                        sad += shiftPenalty;
-                        if (sad < bestSad) {
-                            bestSad = sad;
-                            bestShift = ivec2(dx, dy);
-                        }
-                    }
-                }
-
-                vec2 flow = vec2(bestShift) * float(uLevelScale);
-                fragColor = vec4(flow, 0.0, 1.0);
-            }
-        """.trimIndent()
-
-        private val SMOOTH_FLOW_FRAGMENT_SHADER = """
-            #version 300 es
-            precision highp float;
-            uniform sampler2D uInputFlow;
-            uniform ivec2 uGridSize;
-            uniform float uOutlierThreshold;
-            out vec4 fragColor;
-
-            vec2 readFlow(ivec2 p) {
-                p = clamp(p, ivec2(0), uGridSize - ivec2(1));
-                return texelFetch(uInputFlow, p, 0).rg;
-            }
-
-            void main() {
-                ivec2 p = ivec2(gl_FragCoord.xy);
-                vec2 center = readFlow(p);
-                vec2 sum = center * 4.0;
-                float weight = 4.0;
-                for (int y = -1; y <= 1; ++y) {
-                    for (int x = -1; x <= 1; ++x) {
-                        if (x == 0 && y == 0) {
-                            continue;
-                        }
-                        vec2 f = readFlow(p + ivec2(x, y));
-                        float d = length(f - center);
-                        float w = d > uOutlierThreshold ? 0.15 : 1.0;
-                        sum += f * w;
-                        weight += w;
-                    }
-                }
-                fragColor = vec4(sum / weight, 0.0, 1.0);
-            }
-        """.trimIndent()
-
-        private val ROBUSTNESS_FRAGMENT_SHADER = """
-            #version 300 es
-            precision highp float;
-            uniform sampler2D uReferenceY;
-            uniform sampler2D uReferenceCbCr;
-            uniform sampler2D uCurrentY;
-            uniform sampler2D uCurrentCbCr;
-            uniform sampler2D uFlowGrid;
-            uniform ivec2 uImageSize;
-            uniform ivec2 uGridSize;
-            uniform int uTileSize;
-            uniform float uNoiseAlpha;
-            uniform float uNoiseBeta;
-            uniform float uCurrentToReferenceScale;
-            out vec4 fragColor;
-
-            vec2 flowAt(vec2 pixel) {
-                vec2 grid = pixel / float(uTileSize);
-                vec2 uv = (grid + vec2(0.5)) / vec2(uGridSize);
-                return texture(uFlowGrid, clamp(uv, vec2(0.0), vec2(1.0))).rg;
-            }
-
-            float refY(ivec2 p) {
-                p = clamp(p, ivec2(0), uImageSize - ivec2(1));
-                return texelFetch(uReferenceY, p, 0).r;
-            }
-
-            float curYRaw(vec2 pixel) {
-                vec2 uv = (pixel + vec2(0.5)) / vec2(uImageSize);
-                return texture(uCurrentY, clamp(uv, vec2(0.0), vec2(1.0))).r;
-            }
-
-            float curYNorm(vec2 pixel) {
-                return clamp(curYRaw(pixel) * uCurrentToReferenceScale, 0.0, 1.0);
-            }
-
-            vec2 chromaUv(vec2 pixel) {
-                ivec2 chromaSize = (uImageSize + ivec2(1)) / 2;
-                vec2 chromaPixel = floor(pixel * 0.5);
-                return clamp((chromaPixel + vec2(0.5)) / vec2(chromaSize), vec2(0.0), vec2(1.0));
-            }
-
-            void main() {
-                ivec2 p = ivec2(gl_FragCoord.xy);
-                vec2 flow = flowAt(vec2(p));
-                vec2 curPixel = vec2(p) + flow;
-                if (curPixel.x < 1.0 || curPixel.y < 1.0 ||
-                    curPixel.x > float(uImageSize.x - 2) || curPixel.y > float(uImageSize.y - 2)) {
-                    fragColor = vec4(0.0);
-                    return;
-                }
-
-                float center = refY(p);
-                float gx = refY(p + ivec2(1, 0)) - refY(p - ivec2(1, 0));
-                float gy = refY(p + ivec2(0, 1)) - refY(p - ivec2(0, 1));
-                float localVar = 0.0;
-                float minR = 1.0;
-                float sumR = 0.0;
-
-                for (int y = -1; y <= 1; ++y) {
-                    for (int x = -1; x <= 1; ++x) {
-                        ivec2 rp = p + ivec2(x, y);
-                        float ry = refY(rp);
-                        vec2 cp = curPixel + vec2(x, y);
-                        float cy = curYNorm(cp);
-                        float d = ry - cy;
-                        float sigmaNoise = max(uNoiseAlpha * max(ry, 0.05) + uNoiseBeta, 1e-10);
-                        float sigma = max(sigmaNoise, 0.0004);
-                        float residual = max(0.0, d * d - 2.0 * sigmaNoise) / sigma;
-                        float r = exp(-0.5 * pow(residual, 4.0));
-                        minR = min(minR, r);
-                        sumR += r;
-                        float dc = ry - center;
-                        localVar += dc * dc;
-                    }
-                }
-
-                localVar /= 9.0;
-                float edgeStrength = sqrt((gx * gx + gy * gy) / max(localVar + uNoiseBeta, 1e-6));
-                float edgeRelax = smoothstep(1.2, 5.0, edgeStrength);
-
-                vec2 refC = texture(uReferenceCbCr, chromaUv(vec2(p))).rg;
-                vec2 curC = texture(uCurrentCbCr, chromaUv(curPixel)).rg;
-                float chromaResidual = dot(refC - curC, refC - curC);
-                float chromaPenalty = exp(-chromaResidual / 0.018);
-
-                float flowPenalty = length(flow) > 15.0 ? exp(-0.1 * (length(flow) - 15.0)) : 1.0;
-                float avgR = sumR / 9.0;
-                float centerMix = mix(0.35, 0.55, edgeRelax);
-                float minMix = mix(0.35, 0.15, edgeRelax);
-                float robust = (minR * minMix + avgR * (1.0 - minMix)) * chromaPenalty * flowPenalty;
-                robust = mix(robust, avgR * chromaPenalty * flowPenalty, centerMix * 0.25);
-                float outR = clamp(robust, 0.0, 1.0);
-                fragColor = vec4(outR, outR, outR, 1.0);
-            }
-        """.trimIndent()
-
-        private val TILE_MASK_FRAGMENT_SHADER = """
-            #version 300 es
-            precision highp float;
-            uniform sampler2D uReferenceY;
-            uniform sampler2D uRobustness;
-            uniform ivec2 uImageSize;
-            uniform ivec2 uGridSize;
-            uniform int uTileSize;
-            out vec4 fragColor;
-
-            float readY(ivec2 p) {
-                p = clamp(p, ivec2(0), uImageSize - ivec2(1));
-                return texelFetch(uReferenceY, p, 0).r;
-            }
-
-            void main() {
-                ivec2 tile = ivec2(gl_FragCoord.xy);
-                ivec2 start = tile * uTileSize;
-                float robustSum = 0.0;
-                float weakCount = 0.0;
-                float detailSum = 0.0;
-                float count = 0.0;
-
-                for (int y = 0; y < uTileSize; y += 4) {
-                    for (int x = 0; x < uTileSize; x += 4) {
-                        ivec2 p = start + ivec2(x, y);
-                        if (p.x >= uImageSize.x || p.y >= uImageSize.y) {
-                            continue;
-                        }
-                        float r = texelFetch(uRobustness, p, 0).r;
-                        float c = readY(p);
-                        float detail = abs(readY(p + ivec2(1, 0)) - readY(p - ivec2(1, 0))) +
-                            abs(readY(p + ivec2(0, 1)) - readY(p - ivec2(0, 1))) +
-                            0.5 * abs(4.0 * c - readY(p + ivec2(1, 0)) - readY(p - ivec2(1, 0)) -
-                                readY(p + ivec2(0, 1)) - readY(p - ivec2(0, 1)));
-                        robustSum += r;
-                        weakCount += r < 0.5 ? 1.0 : 0.0;
-                        detailSum += detail;
-                        count += 1.0;
-                    }
-                }
-
-                float meanR = robustSum / max(count, 1.0);
-                float weak = weakCount / max(count, 1.0);
-                float detail = detailSum / max(count, 1.0);
-                float robustNorm = clamp((meanR - 0.58) / 0.24, 0.0, 1.0);
-                float weakPenalty = clamp(1.0 - max(0.0, weak - 0.10) / 0.30, 0.0, 1.0);
-                float detailBoost = detail > 0.055 ? 1.0 : (detail > 0.025 ? 0.70 : 0.35);
-                float mask = clamp((0.55 * robustNorm + 0.45 * weakPenalty) * (0.55 + 0.45 * detailBoost), 0.0, 1.0);
-                if (detail > 0.055) {
-                    mask = max(mask, 0.35);
-                } else if (detail > 0.025) {
-                    mask = max(mask, 0.20);
-                }
-                fragColor = vec4(mask, mask, mask, 1.0);
-            }
-        """.trimIndent()
-
-        private val ACCUMULATE_FRAGMENT_SHADER = """
-            #version 300 es
-            precision highp float;
-            uniform sampler2D uCurrentY;
-            uniform sampler2D uCurrentCbCr;
-            uniform sampler2D uFlowGrid;
-            uniform sampler2D uRobustness;
-            uniform sampler2D uTileMask;
-            uniform sampler2D uKernel;
-            uniform sampler2D uAccumulatorInput;
-            uniform ivec2 uImageSize;
-            uniform ivec2 uGridSize;
-            uniform int uTileSize;
-            uniform int uIsReference;
-            uniform float uFrameWeight;
-            out vec4 fragColor;
-
-            vec2 flowAt(vec2 pixel) {
-                vec2 grid = pixel / float(uTileSize);
-                vec2 uv = (grid + vec2(0.5)) / vec2(uGridSize);
-                return texture(uFlowGrid, clamp(uv, vec2(0.0), vec2(1.0))).rg;
-            }
-
-            vec2 gridUv(vec2 pixel) {
-                return clamp((pixel / float(uTileSize) + vec2(0.5)) / vec2(uGridSize), vec2(0.0), vec2(1.0));
-            }
-
-            float kernelWeight(vec2 tap, vec4 kp) {
-                float cosT = sqrt(max(0.0, 0.5 * (1.0 + kp.z)));
-                float sinT = sign(kp.w) * sqrt(max(0.0, 0.5 * (1.0 - kp.z)));
-                float u = cosT * tap.x + sinT * tap.y;
-                float v = -sinT * tap.x + cosT * tap.y;
-                float e = 0.25 * (kp.x * u * u + kp.y * v * v);
-                return exp(-0.5 * e);
-            }
-
-            vec3 sampleYcc(vec2 pixel) {
-                vec2 uv = (pixel + vec2(0.5)) / vec2(uImageSize);
-                uv = clamp(uv, vec2(0.0), vec2(1.0));
-                float y = texture(uCurrentY, uv).r;
-                ivec2 chromaSize = (uImageSize + ivec2(1)) / 2;
-                vec2 chromaPixel = floor(pixel * 0.5);
-                vec2 chromaUv = clamp((chromaPixel + vec2(0.5)) / vec2(chromaSize), vec2(0.0), vec2(1.0));
-                vec2 cbcr = texture(uCurrentCbCr, chromaUv).rg;
-                return vec3(y, cbcr);
-            }
-
-            void main() {
-                ivec2 p = ivec2(gl_FragCoord.xy);
-                vec4 prev = texelFetch(uAccumulatorInput, p, 0);
-                if (uIsReference != 0) {
-                    vec3 ycc = sampleYcc(vec2(p));
-                    float weight = max(uFrameWeight, 1e-6);
-                    fragColor = prev + vec4(ycc * weight, weight);
-                    return;
-                }
-
-                vec2 flow = flowAt(vec2(p));
-                vec2 source = vec2(p) + flow;
-                if (source.x < 1.0 || source.y < 1.0 ||
-                    source.x > float(uImageSize.x - 2) || source.y > float(uImageSize.y - 2)) {
-                    fragColor = prev;
-                    return;
-                }
-
-                vec2 uv = (vec2(p) + vec2(0.5)) / vec2(uImageSize);
-                float robust = texture(uRobustness, uv).r;
-                float local = texture(uTileMask, gridUv(vec2(p))).r;
-                float baseWeight = uFrameWeight * local * max(robust, 0.01 * local);
-                if (baseWeight <= 0.001) {
-                    fragColor = prev;
-                    return;
-                }
-
-                vec4 kp = texelFetch(uKernel, p, 0);
-                vec3 sum = vec3(0.0);
-                float weight = 0.0;
-                for (int y = -1; y <= 1; ++y) {
-                    for (int x = -1; x <= 1; ++x) {
-                        vec2 tap = vec2(x, y);
-                        float kw = kernelWeight(tap, kp);
-                        vec3 ycc = sampleYcc(source + tap);
-                        float w = baseWeight * kw;
-                        sum += ycc * w;
-                        weight += w;
-                    }
-                }
-
-                if (weight > 1e-5) {
-                    fragColor = prev + vec4(sum, weight);
-                } else {
-                    fragColor = prev;
-                }
             }
         """.trimIndent()
 
@@ -4005,116 +3073,5 @@ class GlesYuvStacker(
                 fragColor = texelFetch(uInputTexture, src, 0);
             }
         """.trimIndent()
-
-        private val NORMALIZE_FRAGMENT_SHADER = """
-            #version 300 es
-            precision highp float;
-            // Keep integer-to-float pixel transforms exact beyond the FP16 integer range.
-            precision highp int;
-            uniform sampler2D uAccumulator;
-            uniform ivec2 uInputSize;
-            uniform vec3 uTransformX;
-            uniform vec3 uTransformY;
-            uniform float uNoiseBeta;
-            uniform int uIsP010;
-            uniform int uDirectSource;
-            uniform ivec2 uDirectOffset;
-            uniform int uApplyDenoise;
-            out vec4 fragColor;
-
-            bool valid(vec2 p) {
-                return p.x >= 0.0 && p.y >= 0.0 &&
-                    p.x <= float(uInputSize.x - 1) &&
-                    p.y <= float(uInputSize.y - 1);
-            }
-
-            vec4 readAccumulator(ivec2 p) {
-                p = clamp(p, ivec2(0), uInputSize - ivec2(1));
-                return texelFetch(uAccumulator, p, 0);
-            }
-
-            ivec2 sourceTexel(vec2 pixel) {
-                return clamp(ivec2(floor(pixel + vec2(0.5))), ivec2(0), uInputSize - ivec2(1));
-            }
-
-            bool validTexel(ivec2 p) {
-                return p.x >= 0 && p.y >= 0 && p.x < uInputSize.x && p.y < uInputSize.y;
-            }
-
-            vec3 readYcc(ivec2 p) {
-                vec4 a = readAccumulator(p);
-                if (a.a <= 1e-4) {
-                    return vec3(0.0, 0.5, 0.5);
-                }
-                return clamp(a.rgb / a.a, vec3(0.0), vec3(1.0));
-            }
-
-            float readWeight(ivec2 p) {
-                return readAccumulator(p).a;
-            }
-
-            vec3 yccToRgb(vec3 ycc) {
-                float y = ycc.x;
-                float cb = ycc.y - 0.5;
-                float cr = ycc.z - 0.5;
-                if (uIsP010 != 0) {
-                    return vec3(
-                        y + 1.4746 * cr,
-                        y - 0.16455 * cb - 0.57135 * cr,
-                        y + 1.8814 * cb
-                    );
-                }
-                return vec3(
-                    y + 1.402 * cr,
-                    y - 0.344136 * cb - 0.714136 * cr,
-                    y + 1.772 * cb
-                );
-            }
-
-            void main() {
-                ivec2 outP = ivec2(gl_FragCoord.xy);
-                ivec2 srcP;
-                if (uDirectSource != 0) {
-                    srcP = clamp(outP + uDirectOffset, ivec2(0), uInputSize - ivec2(1));
-                } else {
-                    vec2 src = vec2(
-                        float(outP.x) * uTransformX.x + float(outP.y) * uTransformX.y + uTransformX.z,
-                        float(outP.x) * uTransformY.x + float(outP.y) * uTransformY.y + uTransformY.z
-                    );
-                    srcP = sourceTexel(src);
-                }
-
-                vec3 ycc = readYcc(srcP);
-                if (uApplyDenoise != 0) {
-                    float accumWeight = readWeight(srcP);
-                    float mean = 0.0;
-                    float mean2 = 0.0;
-                    float count = 0.0;
-                    for (int y = -1; y <= 1; ++y) {
-                        for (int x = -1; x <= 1; ++x) {
-                            ivec2 q = srcP + ivec2(x, y);
-                            if (!validTexel(q)) {
-                                continue;
-                            }
-                            float yy = readYcc(q).x;
-                            mean += yy;
-                            mean2 += yy * yy;
-                            count += 1.0;
-                        }
-                    }
-                    mean /= max(count, 1.0);
-                    mean2 /= max(count, 1.0);
-                    float variance = max(mean2 - mean * mean, 0.0);
-                    float noise = uNoiseBeta / max(accumWeight, 1.0);
-                    float wienerGain = max(variance - noise, 0.0) / max(variance, 1e-6);
-                    float flatness = 1.0 - smoothstep(0.0004, 0.006, variance);
-                    ycc.x = mix(ycc.x, mean + wienerGain * (ycc.x - mean), 0.55 * flatness);
-                }
-
-                vec3 rgb = clamp(yccToRgb(ycc), vec3(0.0), vec3(1.0));
-                fragColor = vec4(rgb, 1.0);
-            }
-        """.trimIndent()
-
     }
 }

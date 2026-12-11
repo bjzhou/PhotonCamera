@@ -43,7 +43,6 @@ import com.hinnka.mycamera.lut.isVideoTransformerExportSupported
 import com.hinnka.mycamera.ml.DepthModel
 import com.hinnka.mycamera.model.SafeImage
 import com.hinnka.mycamera.processor.BokehStyle
-import com.hinnka.mycamera.processor.GpuBayerSource
 import com.hinnka.mycamera.processor.GpuLinearRgbSource
 import com.hinnka.mycamera.processor.GpuLinearRgbStorage
 import com.hinnka.mycamera.processor.MgcSpatialOutputMode
@@ -62,7 +61,7 @@ import com.hinnka.mycamera.raw.DngCameraRawProfileXmp
 import com.hinnka.mycamera.raw.ColorSpace as RawColorSpace
 import com.hinnka.mycamera.raw.DngProfileGainTableMap
 import com.hinnka.mycamera.raw.GpuDemosaicedRawSource
-import com.hinnka.mycamera.raw.MgcSpatialGpuDenoiseMode
+import com.hinnka.mycamera.raw.MgcSabreGpuDenoiseMode
 import com.hinnka.mycamera.raw.RawAdrcReplayCapture
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawDefaultCropOverride
@@ -4259,8 +4258,6 @@ object GalleryManager {
         frameFocusDistances: List<Float?> = emptyList(),
         rawStackFrames: List<RawStackFrame> = emptyList(),
         rawMaxHdrFusionEnabled: Boolean = true,
-        rawMaxSpatialOutputMode: MgcSpatialOutputMode = MgcSpatialOutputMode.BAYER,
-        rawMaxMergeMethod: MgcMergeMethod = MgcMergeMethod.SPATIAL_BAYER,
         rawNoiseProfileId: String,
         imagingTuning: PhotonImagingProfile,
         imagingTuningJson: String,
@@ -4270,11 +4267,10 @@ object GalleryManager {
         var ownsDngWriteSlot = true
         var stackProcessor: RawDemosaicProcessor? = null
         var gpuSourceToRelease: GpuLinearRgbSource? = null
-        var gpuBayerSourceToRelease: GpuBayerSource? = null
         var deferredDngWrite: (suspend () -> Boolean)? = null
         var hdrSidecarTexture: RawHdrSidecarTexture? = null
         var releaseStackCpuBuffer: (() -> Unit)? = null
-        DngCaptureDiagnostics.put("pipeline", rawMaxMergeMethod.name)
+        DngCaptureDiagnostics.put("pipeline", MgcMergeMethod.SABRE.name)
         DngCaptureDiagnostics.put("capture.frameCount", images.size)
         DngCaptureDiagnostics.put("capture.rotation", rotation)
         DngCaptureDiagnostics.put("capture.hdrFusionEnabled", rawMaxHdrFusionEnabled)
@@ -4381,9 +4377,7 @@ object GalleryManager {
                 )
             }
 
-            val currentUseSuperResolution =
-                useSuperResolution && rawMaxSpatialOutputMode == MgcSpatialOutputMode.RGB
-            val rawStackOutputScale = if (currentUseSuperResolution) {
+            val rawStackOutputScale = if (useSuperResolution) {
                 MultiFrameConfig.normalizeOutputScale(superResolutionScale)
             } else {
                 1f
@@ -4479,7 +4473,7 @@ object GalleryManager {
                         focusDistanceDiopters = frameFocusDistances.getOrNull(index)
                             ?.takeIf { it.isFinite() }
                             ?: Float.NaN,
-                        // Spatial resolves Camera2 versus calibrated profiles itself so that a
+                        // The stacker resolves Camera2 versus calibrated profiles itself so that a
                         // canonical profile is never reinterpreted as CFA-phase-ordered Camera2.
                         channelNoiseProfile = captureRawMetadata.channelNoiseProfile
                             .takeIf { it.size >= 8 },
@@ -4488,7 +4482,7 @@ object GalleryManager {
             }
             val processor = RawDemosaicProcessor.getInstance()
             stackProcessor = processor
-            DngCaptureDiagnostics.put("merge.outputMode", rawMaxSpatialOutputMode.name)
+            DngCaptureDiagnostics.put("merge.outputMode", MgcSpatialOutputMode.RGB.name)
             DngCaptureDiagnostics.put("merge.outputScale", rawStackOutputScale)
             DngCaptureDiagnostics.put("merge.blackLevel", stackBlackLevel.contentToString())
             DngCaptureDiagnostics.put("merge.whiteLevel", stackWhiteLevel)
@@ -4529,8 +4523,6 @@ object GalleryManager {
                 lensShadingHeight = rawMetadata.lensShadingMapHeight,
                 applyLensShadingCorrection = applyRawLensShading,
                 enableHdrFusion = rawMaxHdrFusionEnabled,
-                mergeMethod = rawMaxMergeMethod,
-                outputMode = rawMaxSpatialOutputMode,
                 photonSensorSizeGroup = photonSensorSizeGroup,
                 imagingTuningJson = imagingTuningJson,
                 cameraId = metadata.cameraId,
@@ -4540,11 +4532,9 @@ object GalleryManager {
                 MultiFrameStacker.processBurstRaw(
                     frames = effectiveRawStackFrames,
                     cfaPattern = stackCfaPattern,
-                    outputMode = rawMaxSpatialOutputMode,
                     masterBlackLevel = stackBlackLevel,
                     whiteLevel = stackWhiteLevel,
                     whiteBalanceGains = rawMetadata.whiteBalanceGains,
-                    cameraWhite = rawMetadata.cameraWhite,
                     noiseProfileSelection = noiseProfileSelection,
                     lensShading = rawMetadata.lensShadingMap,
                     lensShadingWidth = rawMetadata.lensShadingMapWidth,
@@ -4555,7 +4545,6 @@ object GalleryManager {
                     exportGpuLinearRgbSource = true,
                     gpuLinearRgbStorage = GpuLinearRgbStorage.RGBA16F,
                     enableHdrFusion = rawMaxHdrFusionEnabled,
-                    mergeMethod = rawMaxMergeMethod,
                     imagingTuning = imagingTuning,
                     prepareBaseFrame = prepareBaseFrame,
                 )
@@ -4574,7 +4563,6 @@ object GalleryManager {
             DngCaptureDiagnostics.put("merge.readNoise", finalStackResult.mgcDenoiseReadNoise?.contentToString())
             DngCaptureDiagnostics.put("merge.shotNoise", finalStackResult.mgcDenoiseShotNoise?.contentToString())
             gpuSourceToRelease = finalStackResult.gpuLinearRgbSource
-            gpuBayerSourceToRelease = finalStackResult.gpuBayerSource
             fun releaseInitialFusedBuffer() {
                 val buffer = finalStackResult.fusedBayerBuffer ?: return
                 finalStackResult.fusedBayerBuffer = null
@@ -4585,12 +4573,10 @@ object GalleryManager {
             }
             releaseStackCpuBuffer = ::releaseInitialFusedBuffer
 
-            val spatialInputSamples = finalStackResult.inputColStepSamples
-                ?: if (finalStackResult.bufferLayout == RawStackBufferLayout.LINEAR_RGB) 3 else 1
-            val spatialInputRowStepSamples = finalStackResult.inputRowStepSamples
-                ?: finalStackResult.width * spatialInputSamples
-            val reconstructedQuad = RawMetadata.isQuadBayer(stackCfaPattern) &&
-                finalStackResult.bufferLayout == RawStackBufferLayout.LINEAR_RGB
+            val mergeInputSamples = finalStackResult.inputColStepSamples ?: 3
+            val mergeInputRowStepSamples = finalStackResult.inputRowStepSamples
+                ?: finalStackResult.width * mergeInputSamples
+            val reconstructedQuad = RawMetadata.isQuadBayer(stackCfaPattern)
             val mergeOutputMetadata = rawMetadata.copy(
                 width = finalStackResult.width,
                 height = finalStackResult.height,
@@ -4631,31 +4617,19 @@ object GalleryManager {
             val defaultDenoiseRequested =
                 (configuredRawMaxLumaStrength * rawMaxDenoiseTuning.lumaStrengthScale > 0f ||
                     configuredRawMaxChromaStrength * rawMaxDenoiseTuning.chromaStrengthScale > 0f)
-            val defaultDenoiseMode = when {
-                !defaultDenoiseRequested ->
-                    MgcSpatialGpuDenoiseMode.BYPASS_DEFAULT_DENOISE
-                rawMaxMergeMethod == MgcMergeMethod.SABRE ->
-                    MgcSpatialGpuDenoiseMode.SABRE_DEFAULT
-                else -> MgcSpatialGpuDenoiseMode.SPATIAL_DEFAULT
+            val defaultDenoiseMode = if (defaultDenoiseRequested) {
+                MgcSabreGpuDenoiseMode.SABRE_DEFAULT
+            } else {
+                MgcSabreGpuDenoiseMode.BYPASS_DEFAULT_DENOISE
             }
-            val defaultDenoiseModelAvailable = when (defaultDenoiseMode) {
-                MgcSpatialGpuDenoiseMode.SABRE_DEFAULT ->
-                    finalStackResult.mgcDenoiseCorrelation?.size == 128 &&
-                        finalStackResult.mgcDenoiseReadNoise?.size == 3 &&
-                        finalStackResult.mgcDenoiseShotNoise?.size == 3
-                MgcSpatialGpuDenoiseMode.SPATIAL_DEFAULT ->
-                    MultiFrameConfig.ENABLE_MGC_SPATIAL_DEFAULT_DENOISE &&
-                        !finalStackResult.mgcSpatialReferenceOnlyDiagnostic &&
-                        finalStackResult.mgcDenoiseCorrelation?.size == 128 &&
-                        finalStackResult.mgcDenoiseReadNoise?.size == 3 &&
-                        finalStackResult.mgcDenoiseShotNoise?.size == 3
-                MgcSpatialGpuDenoiseMode.BYPASS_DEFAULT_DENOISE -> true
-            }
+            val defaultDenoiseModelAvailable = finalStackResult.mgcDenoiseCorrelation?.size == 128 &&
+                finalStackResult.mgcDenoiseReadNoise?.size == 3 &&
+                finalStackResult.mgcDenoiseShotNoise?.size == 3
             if (defaultDenoiseRequested && !defaultDenoiseModelAvailable) {
                 PLog.e(
                     TAG,
                     "RAW stack aborted: configured RAWmax base denoise cannot be baked " +
-                        "without a complete ${rawMaxMergeMethod.name} noise model",
+                        "without a complete Sabre noise model",
                 )
                 return@withContext
             }
@@ -4663,15 +4637,13 @@ object GalleryManager {
             DngCaptureDiagnostics.put("denoise.requested", defaultDenoiseRequested)
             DngCaptureDiagnostics.put("denoise.lumaStrength", configuredRawMaxLumaStrength)
             DngCaptureDiagnostics.put("denoise.chromaStrength", configuredRawMaxChromaStrength)
-            val defaultDenoised = processor.processMgcSpatialGpuLinearRgb(
-                context = context,
+            val defaultDenoised = processor.processMgcSabreGpuLinearRgb(
                 rawData = finalStackResult.fusedBayerBuffer,
                 width = finalStackResult.width,
                 height = finalStackResult.height,
-                rowStride = spatialInputRowStepSamples * Short.SIZE_BYTES,
-                samplesPerPixel = spatialInputSamples,
+                rowStride = mergeInputRowStepSamples * Short.SIZE_BYTES,
+                samplesPerPixel = mergeInputSamples,
                 gpuLinearRgbSource = finalStackResult.gpuLinearRgbSource,
-                gpuBayerSource = finalStackResult.gpuBayerSource,
                 metadata = mergeOutputMetadata,
                 sourcePixelsIncludeLensShadingCorrection =
                     finalStackResult.lensShadingCorrectionApplied,
@@ -4691,9 +4663,7 @@ object GalleryManager {
             if (defaultDenoised == null) {
                 PLog.e(
                     TAG,
-                    "RAW stack aborted: MGC ${rawMaxMergeMethod.name} processing did not " +
-                        "produce a GPU " +
-                        "LinearRaw source",
+                    "RAW stack aborted: MGC Sabre processing did not produce a GPU LinearRaw source",
                 )
                 return@withContext
             }
@@ -4702,13 +4672,11 @@ object GalleryManager {
             // consumed. Downstream consumers keep the normalized default-denoised result on GPU.
             releaseInitialFusedBuffer()
             gpuSourceToRelease = defaultDenoisedGpuSource
-            gpuBayerSourceToRelease = null
             if (finalStackResult.gpuLinearRgbSource?.textureId !=
                 defaultDenoisedGpuSource.textureId
             ) {
                 processor.releaseGpuLinearRgbSource(finalStackResult.gpuLinearRgbSource)
             }
-            processor.releaseGpuBayerSource(finalStackResult.gpuBayerSource)
             val stackedRawMetadata = mergeOutputMetadata.copy(
                 blackLevel = FloatArray(4),
                 whiteLevel = 65535f,
@@ -5220,7 +5188,6 @@ object GalleryManager {
                     releaseProcessingRawHdrSidecar(photoId, hdrSidecarTexture)
                     releaseStackCpuBuffer?.invoke()
                     stackProcessor?.releaseGpuLinearRgbSource(gpuSourceToRelease)
-                    stackProcessor?.releaseGpuBayerSource(gpuBayerSourceToRelease)
                 }
             } finally {
                 if (ownsDngWriteSlot) rawDngWriteSlots.release()
@@ -5615,8 +5582,6 @@ object GalleryManager {
         frameFocusDistances: List<Float?> = emptyList(),
         rawStackFrames: List<RawStackFrame> = emptyList(),
         rawMaxHdrFusionEnabled: Boolean = true,
-        rawMaxSpatialOutputMode: MgcSpatialOutputMode = MgcSpatialOutputMode.BAYER,
-        rawMaxMergeMethod: MgcMergeMethod = MgcMergeMethod.SPATIAL_BAYER,
         rawNoiseProfileId: String,
         imagingTuning: PhotonImagingProfile,
         imagingTuningJson: String,
@@ -5665,8 +5630,6 @@ object GalleryManager {
                     frameFocusDistances = frameFocusDistances,
                     rawStackFrames = rawStackFrames,
                     rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,
-                    rawMaxSpatialOutputMode = rawMaxSpatialOutputMode,
-                    rawMaxMergeMethod = rawMaxMergeMethod,
                     rawNoiseProfileId = rawNoiseProfileId,
                     imagingTuning = imagingTuning,
                     imagingTuningJson = imagingTuningJson,

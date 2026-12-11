@@ -5,29 +5,23 @@ import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.utils.PLog
 
 /**
- * Entry point for the MGC RAW fusion pipelines.
+ * Entry point for MGC Sabre RAW fusion.
  *
- * MGC selects a non-ultrashort base frame before SpatialMergeProcessor::Run. Photon preserves that
- * contract with MGC's RAW-content sharpness objective: reference candidacy and merge admission are
- * separate, so choosing a base never removes another normal frame from the stack. Long frames
- * must exceed the selected reference's TET, and a single short frame must have the lowest TET.
+ * Select a normal base frame using RAW-content sharpness while keeping all normal frames in the
+ * merge. Long frames must exceed the selected reference's TET, and a single short frame must have
+ * the lowest TET.
  */
 internal class GlesMgcRawFusion(
-    private val sourceWidth: Int,
-    private val sourceHeight: Int,
     private val sourceBounds: Rect,
     private val cfaPattern: Int,
     private val blackLevel: FloatArray,
     private val whiteLevel: Int,
     private val whiteBalanceGains: FloatArray,
-    private val cameraWhite: FloatArray,
     private val noiseProfileSelection: RawNoiseProfileSelection,
     private val imagingTuning: PhotonImagingProfile,
     private val lensShading: FloatArray?,
     private val lensShadingWidth: Int,
     private val lensShadingHeight: Int,
-    private val outputMode: MgcSpatialOutputMode,
-    private val mergeMethod: MgcMergeMethod,
     private val useCurrentGlContext: Boolean,
     private val exportGpuLinearRgbSource: Boolean,
     private val gpuLinearRgbStorage: GpuLinearRgbStorage,
@@ -35,17 +29,10 @@ internal class GlesMgcRawFusion(
 ) {
     private val width = sourceBounds.width()
     private val height = sourceBounds.height()
-    private val mergeLabel =
-        if (mergeMethod == MgcMergeMethod.SABRE) "Sabre" else "Spatial ${outputMode.name}"
 
     fun processFrames(frames: List<RawStackFrame>): RawStackResult? {
         if (frames.isEmpty()) return null
         if (RawMetadata.isQuadBayer(cfaPattern)) {
-            if (mergeMethod != MgcMergeMethod.SABRE || outputMode != MgcSpatialOutputMode.RGB) {
-                PLog.e(TAG, "Quad Bayer burst capture requires Sabre linear RGB output")
-                frames.forEach { it.image.close() }
-                return null
-            }
             val base = frames.firstOrNull { it.role == RawBurstFrameRole.NORMAL }
             if (base != null && !prepareSelectedBase(frames, base)) return null
             return processSabre(frames)
@@ -53,56 +40,39 @@ internal class GlesMgcRawFusion(
         if (cfaPattern !in 0..3) {
             PLog.e(
                 TAG,
-                "MGC $mergeLabel merge only supports the four 2x2 Bayer layouts; " +
+                "MGC Sabre merge only supports the four 2x2 Bayer layouts; " +
                     "cfaPattern=$cfaPattern",
             )
             frames.forEach { it.image.close() }
             return null
         }
-        val normalIndicesBeforeSelection = frames.indices.filter { index ->
-            frames[index].role == RawBurstFrameRole.NORMAL
-        }
-        if (normalIndicesBeforeSelection.isEmpty()) {
-            PLog.e(TAG, "MGC $mergeLabel merge has no NORMAL reference candidate")
+        val normalFrameCount = frames.count { it.role == RawBurstFrameRole.NORMAL }
+        if (normalFrameCount == 0) {
+            PLog.e(TAG, "MGC Sabre merge has no NORMAL reference candidate")
             frames.forEach { it.image.close() }
             return null
         }
-        val canReuseSpatialReferenceUpload =
-            normalIndicesBeforeSelection.size == 1 &&
-                mergeMethod != MgcMergeMethod.SABRE &&
-                width >= 8 && height >= 8
-        val baseFrameSelection = if (canReuseSpatialReferenceUpload) {
-            GlesMgcRawBaseFrameSelection(
-                referenceIndex = normalIndicesBeforeSelection.single(),
-                candidateIndices = normalIndicesBeforeSelection.toIntArray(),
-                prunedLatestIndex = null,
-                measurements = emptyMap(),
-            )
-        } else {
-            GlesMgcRawBaseFrameSelector(
-                width = width,
-                height = height,
-                sourceBounds = sourceBounds,
-                cfaPattern = cfaPattern,
-                canonicalBlackLevel = blackLevel,
-                whiteLevel = whiteLevel,
-                noiseProfileSelection = noiseProfileSelection,
-                useCurrentGlContext = useCurrentGlContext,
-            ).select(
-                frames = frames,
-            )
-        }
+        val baseFrameSelection = GlesMgcRawBaseFrameSelector(
+            width = width,
+            height = height,
+            sourceBounds = sourceBounds,
+            cfaPattern = cfaPattern,
+            canonicalBlackLevel = blackLevel,
+            whiteLevel = whiteLevel,
+            noiseProfileSelection = noiseProfileSelection,
+            useCurrentGlContext = useCurrentGlContext,
+        ).select(frames)
         if (baseFrameSelection == null) {
-            PLog.e(TAG, "MGC $mergeLabel RAW-content base-frame selection failed")
+            PLog.e(TAG, "MGC Sabre RAW-content base-frame selection failed")
             frames.forEach { it.image.close() }
             return null
         }
-        return processSelectedFrames(frames, normalIndicesBeforeSelection, baseFrameSelection)
+        return processSelectedFrames(frames, normalFrameCount, baseFrameSelection)
     }
 
     private fun processSelectedFrames(
         frames: List<RawStackFrame>,
-        normalIndicesBeforeSelection: List<Int>,
+        normalFrameCount: Int,
         baseFrameSelection: GlesMgcRawBaseFrameSelection,
     ): RawStackResult? {
         val selectedBaseIndex = baseFrameSelection.referenceIndex
@@ -119,9 +89,9 @@ internal class GlesMgcRawFusion(
         }
         PLog.i(
             TAG,
-            "MGC $mergeLabel baseFrame=" +
+            "MGC Sabre baseFrame=" +
                 "${selectedBaseFrame.frameNumber} inputIndex=$selectedBaseIndex source=" +
-                if (normalIndicesBeforeSelection.size == 1) {
+                if (normalFrameCount == 1) {
                     "single_normal"
                 } else {
                     "gles_raw_sharpness"
@@ -130,7 +100,7 @@ internal class GlesMgcRawFusion(
         if (!prepareSelectedBase(frames, selectedBaseFrame)) return null
         val baseIndex = referenceFirstFrames.indexOfFirst { it.role == RawBurstFrameRole.NORMAL }
         if (baseIndex < 0) {
-            PLog.e(TAG, "MGC $mergeLabel merge has no NORMAL base frame")
+            PLog.e(TAG, "MGC Sabre merge has no NORMAL base frame")
             referenceFirstFrames.forEach { it.image.close() }
             return null
         }
@@ -197,36 +167,14 @@ internal class GlesMgcRawFusion(
         }
         PLog.i(
             TAG,
-            "MGC $mergeLabel schedule " +
+            "MGC Sabre schedule " +
                 "baseFrame=${referenceFirstFrames[baseIndex].frameNumber} " +
                 "normal=${normalIndices.size} long=${longIndices.size} " +
                 "ultrashort=${if (shortIndex != null) 1 else 0} " +
                 "shortRatio=${shortRatio ?: "none"} excluded=${excludedIndices.size} " +
                 "AI alignment=disabled",
         )
-        if (mergeMethod == MgcMergeMethod.SABRE) {
-            return processSabre(scheduledFrames)
-        }
-        return GlesMgcRawSpatialStacker(
-            width = width,
-            height = height,
-            sourceBounds = sourceBounds,
-            cfaPattern = cfaPattern,
-            blackLevel = blackLevel,
-            whiteLevel = whiteLevel,
-            whiteBalanceGains = whiteBalanceGains,
-            cameraWhite = cameraWhite,
-            noiseProfileSelection = noiseProfileSelection,
-            imagingTuning = imagingTuning,
-            lensShading = lensShading,
-            lensShadingWidth = lensShadingWidth,
-            lensShadingHeight = lensShadingHeight,
-            outputMode = outputMode,
-            mergeMethod = mergeMethod,
-            useCurrentGlContext = useCurrentGlContext,
-            exportGpuLinearRgbSource = exportGpuLinearRgbSource,
-            gpuLinearRgbStorage = gpuLinearRgbStorage,
-        ).processFrames(scheduledFrames)
+        return processSabre(scheduledFrames)
     }
 
     private fun processSabre(frames: List<RawStackFrame>): RawStackResult? =

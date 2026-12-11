@@ -667,9 +667,6 @@
     <string name="camera_preview_stabilization">Stabilisation de l\'aperçu</string>
     <string name="settings_photo_preview_stabilization_description">Stabilise le viseur photo grâce au gyroscope. La photo enregistrée n\'est pas modifiée ; caméras arrière uniquement.</string>
     <string name="settings_use_jpg_max">Réduction du bruit multi-image</string>
-    <string name="settings_raw_max_spatial_mode">Mode de fusion</string>
-    <string name="settings_raw_max_mode_sabre">Sabre</string>
-    <string name="settings_raw_max_mode_spatial">Spatial</string>
     <string name="settings_use_multiple_exposure">Exposition multiple</string>
     <string name="multiple_exposure_finish">Terminer</string>
     <string name="multiple_exposure_undo">Annuler</string>

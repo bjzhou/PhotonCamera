@@ -31,7 +31,7 @@ enum class MgcMergeMethod(val mgcValue: Int) {
     SPATIAL_RGB(3),
 }
 
-/** HDR+ fusion modes exposed in professional-mode settings. */
+/** Legacy HDR+ fusion mode mapping. Live captures always use Sabre. */
 enum class MgcRawMaxMode {
     SABRE,
     SPATIAL;
@@ -51,8 +51,8 @@ enum class MgcRawMaxMode {
 }
 
 /**
- * Physical storage of an opaque LinearRaw texture. RGBA16F is used only for the direct Spatial
- * default-denoise handoff; persistent render/DNG sources use RGBA16UI.
+ * Physical storage of an opaque LinearRaw texture. RGBA16F carries the merge output into GPU
+ * denoise; persistent render/DNG sources use RGBA16UI.
  */
 enum class GpuLinearRgbStorage {
     RGBA16UI,
@@ -275,15 +275,9 @@ object MultiFrameStacker {
     fun processBurstRaw(
         frames: List<RawStackFrame>,
         cfaPattern: Int,
-        outputMode: MgcSpatialOutputMode = MgcSpatialOutputMode.BAYER,
-        mergeMethod: MgcMergeMethod = when (outputMode) {
-            MgcSpatialOutputMode.BAYER -> MgcMergeMethod.SPATIAL_BAYER
-            MgcSpatialOutputMode.RGB -> MgcMergeMethod.SPATIAL_RGB
-        },
         masterBlackLevel: FloatArray = floatArrayOf(0f, 0f, 0f, 0f),
         whiteLevel: Int = 1023,
         whiteBalanceGains: FloatArray = floatArrayOf(1f, 1f, 1f, 1f),
-        cameraWhite: FloatArray,
         noiseProfileSelection: RawNoiseProfileSelection,
         lensShading: FloatArray? = null,
         lensShadingWidth: Int = 0,
@@ -313,8 +307,7 @@ object MultiFrameStacker {
         ) { "RAW physical crop must contain complete Bayer cells: $physicalSourceBounds" }
         // Fusion and FinishRaw consume the native sensor grid. Display scaling follows sharpening.
         RawStackRuntimeDebug.d(TAG) {
-            "Starting MGC ${if (mergeMethod == MgcMergeMethod.SABRE) "Sabre" else "Spatial ${outputMode.name}"} " +
-                "fusion for ${images.size} frames source=${sourceWidth}x$sourceHeight " +
+            "Starting MGC Sabre fusion for ${images.size} frames source=${sourceWidth}x$sourceHeight " +
                 "physicalCrop=$physicalSourceBounds " +
                 "Pattern=$cfaPattern " +
                 "BL=${masterBlackLevel.joinToString()} WL=$whiteLevel " +
@@ -325,24 +318,19 @@ object MultiFrameStacker {
             lensShading = lensShading,
             width = lensShadingWidth,
             height = lensShadingHeight,
-            enabled = applyLensShadingCorrection && outputMode == MgcSpatialOutputMode.RGB,
+            enabled = applyLensShadingCorrection,
         )
         return GlesMgcRawFusion(
-            sourceWidth = sourceWidth,
-            sourceHeight = sourceHeight,
             sourceBounds = physicalSourceBounds,
             cfaPattern = cfaPattern,
             blackLevel = masterBlackLevel,
             whiteLevel = whiteLevel,
             whiteBalanceGains = whiteBalanceGains,
-            cameraWhite = cameraWhite,
             noiseProfileSelection = noiseProfileSelection,
             imagingTuning = imagingTuning,
             lensShading = stackLensShading,
             lensShadingWidth = if (stackLensShading != null) lensShadingWidth else 0,
             lensShadingHeight = if (stackLensShading != null) lensShadingHeight else 0,
-            outputMode = outputMode,
-            mergeMethod = mergeMethod,
             useCurrentGlContext = useCurrentGlContext,
             exportGpuLinearRgbSource = exportGpuLinearRgbSource,
             gpuLinearRgbStorage = gpuLinearRgbStorage,

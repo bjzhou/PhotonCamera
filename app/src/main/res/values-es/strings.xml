@@ -278,9 +278,6 @@
     <string name="grid_style_golden_triangle">Triángulo áureo</string>
     <string name="grid_style_golden_spiral">Espiral áurea</string>
     <string name="settings_use_jpg_max">Reducción de ruido con varios fotogramas</string>
-    <string name="settings_raw_max_spatial_mode">Modo de fusión</string>
-    <string name="settings_raw_max_mode_sabre">Sabre</string>
-    <string name="settings_raw_max_mode_spatial">Spatial</string>
     <string name="settings_use_multiple_exposure">Exposición múltiple</string>
     <string name="multiple_exposure_finish">Finalizar</string>
     <string name="multiple_exposure_undo">Deshacer</string>

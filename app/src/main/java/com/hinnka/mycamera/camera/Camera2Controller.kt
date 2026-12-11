@@ -47,7 +47,6 @@ import com.hinnka.mycamera.lut.LutConfig
 import com.hinnka.mycamera.lut.VideoColorEffectLayer
 import com.hinnka.mycamera.model.SafeImage
 import com.hinnka.mycamera.model.ColorRecipeParams
-import com.hinnka.mycamera.processor.MgcRawMaxMode
 import com.hinnka.mycamera.stabilization.ExternalLensStabilizationConfig
 import com.hinnka.mycamera.stabilization.RealtimeStabilizationCoordinator
 import com.hinnka.mycamera.stabilization.StabilizationImageReader
@@ -8817,10 +8816,6 @@ class Camera2Controller(private val context: Context) {
                 effectiveFrameCount(key, RawTuningOverride::ultraHighResolutionFrameCount)?.let { key to it }
             }.toMap(),
         )
-    }
-
-    fun setHdrPlusMergeMode(mode: MgcRawMaxMode) {
-        _state.update { it.copy(hdrPlusMergeMode = mode) }
     }
 
     fun setUseJpgMaxHdrComposition(enabled: Boolean) {

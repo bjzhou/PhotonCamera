@@ -1,6 +1,6 @@
 package com.hinnka.mycamera.processor
 
-/** Reduces the Spatial noise moments and packs the quarter-resolution Q8 map for readback. */
+/** Reduces the Spatial noise moments. */
 internal object GlesMgcSpatialNoiseReductionShaders {
     val reduce = """
         #version 300 es
@@ -49,36 +49,6 @@ internal object GlesMgcSpatialNoiseReductionShaders {
             oShot = vec4(shot * uOutputScale, 0.0);
             oWeight = vec4(weight * uOutputScale, 0.0);
             oDiag1 = vec4(diag1 * uOutputScale, 0.0);
-        }
-    """.trimIndent()
-
-    /** Four 32-bit words per texel contain eight consecutive unsigned Q8 values. */
-    val packStrength = """
-        #version 300 es
-        precision highp float;
-        precision highp int;
-        precision highp usampler2D;
-
-        uniform usampler2D uStrength;
-        uniform int uWidth;
-        layout(location = 0) out uvec4 oPacked;
-
-        uint packPair(ivec2 p) {
-            uint lo = p.x < uWidth ? texelFetch(uStrength, p, 0).r : 0u;
-            p.x += 1;
-            uint hi = p.x < uWidth ? texelFetch(uStrength, p, 0).r : 0u;
-            return lo | (hi << 16);
-        }
-
-        void main() {
-            ivec2 start = ivec2(gl_FragCoord.xy);
-            start.x *= 8;
-            oPacked = uvec4(
-                packPair(start),
-                packPair(start + ivec2(2, 0)),
-                packPair(start + ivec2(4, 0)),
-                packPair(start + ivec2(6, 0))
-            );
         }
     """.trimIndent()
 }

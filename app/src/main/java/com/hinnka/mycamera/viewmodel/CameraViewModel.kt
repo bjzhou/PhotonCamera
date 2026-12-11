@@ -71,9 +71,6 @@ import com.hinnka.mycamera.preview.EyeFocusPreviewFrame
 import com.hinnka.mycamera.preview.PreviewEyeFocusProcessor
 import com.hinnka.mycamera.processor.CaptureProcessingQueue
 import com.hinnka.mycamera.processor.RawBurstFrameRole
-import com.hinnka.mycamera.processor.MgcSpatialOutputMode
-import com.hinnka.mycamera.processor.MgcMergeMethod
-import com.hinnka.mycamera.processor.MgcRawMaxMode
 import com.hinnka.mycamera.processor.RawmaxExposurePlanner
 import com.hinnka.mycamera.processor.RawStackFrame
 import com.hinnka.mycamera.raw.ColorSpace
@@ -2008,9 +2005,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         it.jpgMultiFrameDenoiseFrameCount
                     )
                 }
-                if (currentCameraState.hdrPlusMergeMode != it.hdrPlusMergeMode) {
-                    cameraController.setHdrPlusMergeMode(it.hdrPlusMergeMode)
-                }
                 cameraController.setRawTuningFrameCounts(it.rawTuningConfiguration)
                 if (currentCameraState.useJpgMaxHdrComposition != it.useJpgMaxHdrComposition) {
                     cameraController.setUseJpgMaxHdrComposition(it.useJpgMaxHdrComposition)
@@ -2167,11 +2161,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 userPreferencesRepository.userPreferences,
                 contentRepository.availableDcps,
                 state.map { camera ->
-                    val isLinearRawCapture = camera.isRawMaxEnabled &&
-                        camera.hdrPlusMergeMode.outputMode == MgcSpatialOutputMode.RGB
                     Triple(
                         camera.currentCameraId to camera.getCurrentCameraInfo()?.sensorSizeGroup,
-                        isLinearRawCapture,
+                        camera.isRawMaxEnabled,
                         camera.isRawCaptureEnabled,
                     )
                 }.distinctUntilChanged(),
@@ -2284,7 +2276,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraController.setJpgMultiFrameDenoiseFrameCount(
                     prefs.jpgMultiFrameDenoiseFrameCount
                 )
-                cameraController.setHdrPlusMergeMode(prefs.hdrPlusMergeMode)
                 cameraController.setRawTuningFrameCounts(prefs.rawTuningConfiguration)
                 cameraController.setUseJpgMaxHdrComposition(prefs.useJpgMaxHdrComposition)
                 cameraController.setHdrPlusBracketExposureEnabled(
@@ -3495,7 +3486,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     captureResult = it.captureResult,
                 )
             }.sortedBy { it.frame.sensorTimestampNs }
-            val rawMaxMode = if (captureInfo.isUltraHighResolutionRaw) MgcRawMaxMode.SABRE else photo.state.hdrPlusMergeMode
             val rawMaxHdrFusionEnabled = photo.state.isHdrPlusBracketExposureEnabled
             val exposurePlan = RawmaxExposurePlanner.plan(
                 exposureProducts = chronologicalFrames.map { it.frame.exposureProduct },
@@ -3566,7 +3556,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 },
                 captureResult = referenceMetadataFrame?.captureResult ?: captureResult,
                 rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,
-                rawMaxMode = rawMaxMode,
                 settings = settings,
             )
         } else {
@@ -4784,13 +4773,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setHdrPlusMergeMode(mode: MgcRawMaxMode) {
-        cameraController.setHdrPlusMergeMode(mode)
-        viewModelScope.launch {
-            userPreferencesRepository.update { hdrPlusMergeMode = mode }
-        }
-    }
-
     fun setHdrPlusFrameCount(count: Int) {
         val normalizedCount = MultiFrameConfig.normalizeHdrPlusFrameCount(
             count,
@@ -5891,7 +5873,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         characteristics: CameraCharacteristics?,
         captureResult: CaptureResult?,
         rawMaxHdrFusionEnabled: Boolean,
-        rawMaxMode: MgcRawMaxMode,
         settings: CaptureSettingsSnapshot,
     ) {
         try {
@@ -5944,20 +5925,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // 应用方向偏移
             val rotation = (baseRotation + orientationOffset) % 360
 
-            val rawSpatialOutputMode = if (isRawStack) {
-                rawMaxMode.outputMode
-            } else {
-                MgcSpatialOutputMode.BAYER
-            }
-            val rawMaxMergeMethod = if (isRawStack) {
-                rawMaxMode.mergeMethod
-            } else {
-                MgcMergeMethod.SPATIAL_BAYER
-            }
             val rawUpscaleMode = settings.rawTuningSettings.rawOutputUpscaleMode
             val superResScale = when {
                 captureInfo.isUltraHighResolutionRaw -> 1f
-                isRawStack && settings.preferences.useRawMax && rawSpatialOutputMode == MgcSpatialOutputMode.RGB ->
+                isRawStack && settings.preferences.useRawMax ->
                     settings.rawTuningSettings.rawMaxOutputScale
                 isRawStack -> 1f
                 else -> MultiFrameConfig.normalizeOutputScale(
@@ -5969,7 +5940,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (isRawStack) {
                 PLog.i(
                     TAG,
-                    "RAWmax mergeMode=${rawMaxMode.name} output layout=${rawSpatialOutputMode.name} " +
+                    "RAWmax Sabre " +
                         "upscaleMode=${rawUpscaleMode.name} outputScale=$superResScale " +
                         "superResolution=$useSuperRes",
                 )
@@ -6115,8 +6086,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     capturePreviewThumbnail = settings.originalThumbnail,
                     rawStackFrames = frames,
                     rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,
-                    rawMaxSpatialOutputMode = rawSpatialOutputMode,
-                    rawMaxMergeMethod = rawMaxMergeMethod,
                     rawNoiseProfileId = settings.rawTuningSettings.rawNoiseProfileId,
                     imagingTuning = settings.rawTuningImaging.profile,
                     imagingTuningJson = settings.rawTuningImaging.json,

@@ -729,4 +729,34 @@ internal object GlesMgcRawSabreShaders {
             oColor = vec4(vec3(1.0) / max(weights, vec3(1.0e-7)), targetAlpha);
         }
     """.trimIndent()
+
+    /** Four 32-bit words per texel contain eight consecutive unsigned Q8 values. */
+    val packNoiseStrength = """
+        #version 300 es
+        precision highp float;
+        precision highp int;
+        precision highp usampler2D;
+
+        uniform usampler2D uStrength;
+        uniform int uWidth;
+        layout(location = 0) out uvec4 oPacked;
+
+        uint packPair(ivec2 p) {
+            uint lo = p.x < uWidth ? texelFetch(uStrength, p, 0).r : 0u;
+            p.x += 1;
+            uint hi = p.x < uWidth ? texelFetch(uStrength, p, 0).r : 0u;
+            return lo | (hi << 16);
+        }
+
+        void main() {
+            ivec2 start = ivec2(gl_FragCoord.xy);
+            start.x *= 8;
+            oPacked = uvec4(
+                packPair(start),
+                packPair(start + ivec2(2, 0)),
+                packPair(start + ivec2(4, 0)),
+                packPair(start + ivec2(6, 0))
+            );
+        }
+    """.trimIndent()
 }

@@ -44,7 +44,7 @@ internal class GlesMgcRawSabreProcessor(
             admitted.forEach { it.image.close() }
             return null
         }
-        return GlesMgcRawSpatialStacker(
+        return GlesMgcRawStacker(
             width = width,
             height = height,
             sourceBounds = sourceBounds,
@@ -57,12 +57,9 @@ internal class GlesMgcRawSabreProcessor(
             lensShading = lensShading,
             lensShadingWidth = lensShadingWidth,
             lensShadingHeight = lensShadingHeight,
-            outputMode = MgcSpatialOutputMode.RGB,
-            mergeMethod = MgcMergeMethod.SABRE,
             useCurrentGlContext = useCurrentGlContext,
             exportGpuLinearRgbSource = exportGpuLinearRgbSource,
             gpuLinearRgbStorage = gpuLinearRgbStorage,
-            processorPipeline = MgcRawProcessorPipeline.SABRE,
         ).processFrames(admitted)
     }
 

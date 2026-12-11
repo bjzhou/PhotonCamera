@@ -491,7 +491,6 @@
     <string name="settings_photo_preview_stabilization">写真プレビュー手ブレ補正</string>
     <string name="camera_preview_stabilization">プレビュー手ブレ補正</string>
     <string name="settings_use_jpg_max">マルチフレームNR</string>
-    <string name="settings_raw_max_spatial_mode">合成モード</string>
     <string name="settings_use_multiple_exposure">多重露光</string>
     <string name="multiple_exposure_finish">完了</string>
     <string name="multiple_exposure_undo">元に戻す</string>

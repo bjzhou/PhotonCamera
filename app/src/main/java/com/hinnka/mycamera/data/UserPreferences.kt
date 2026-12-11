@@ -33,7 +33,6 @@ import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.LutSelectorMode
 import com.hinnka.mycamera.processor.BokehStyle
-import com.hinnka.mycamera.processor.MgcRawMaxMode
 import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.raw.CanonPictureStyle
 import com.hinnka.mycamera.raw.ColorSpace
@@ -511,9 +510,6 @@ class UserPreferences internal constructor(
         p[K.JPG_MULTI_FRAME_DENOISE_OUTPUT_SCALE] =
             MultiFrameConfig.normalizeOutputScale(outputScale = v, fallback = MultiFrameConfig.DEFAULT_SUPER_RESOLUTION_SCALE)
     }
-    var hdrPlusMergeMode: MgcRawMaxMode by stored({ p ->
-        MgcRawMaxMode.entries.firstOrNull { it.name == p[K.HDR_PLUS_MERGE_MODE] } ?: MgcRawMaxMode.DEFAULT
-    }) { p, v -> p[K.HDR_PLUS_MERGE_MODE] = v.name }
     /** 包围曝光限制应用于当前镜头的有效帧数。 */
     var hdrPlusBracketExposureEnabled: Boolean by stored({ p ->
         p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] ?: MultiFrameConfig.DEFAULT_HDR_PLUS_BRACKET_EXPOSURE
@@ -1038,7 +1034,6 @@ internal object PreferenceKeys {
     val JPG_MULTI_FRAME_DENOISE_OUTPUT_SCALE = floatPreferencesKey("jpg_multi_frame_denoise_output_scale")
     val HDR_PLUS_FRAME_COUNT = intPreferencesKey("hdr_plus_frame_count")
     val ULTRA_HIGH_RESOLUTION_FRAME_COUNT = intPreferencesKey("ultra_high_resolution_frame_count")
-    val HDR_PLUS_MERGE_MODE = stringPreferencesKey("hdr_plus_merge_mode")
     val HDR_PLUS_BRACKET_EXPOSURE_ENABLED = booleanPreferencesKey("hdr_plus_bracket_exposure_enabled")
     val HDR_PLUS_LONG_FRAME_EXPOSURE_EV = floatPreferencesKey("hdr_plus_long_frame_exposure_ev")
     val HDR_PLUS_SHORT_FRAME_EXPOSURE_EV = floatPreferencesKey("hdr_plus_short_frame_exposure_ev")

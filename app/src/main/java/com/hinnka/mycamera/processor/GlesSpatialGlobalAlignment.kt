@@ -27,13 +27,13 @@ internal class GlesSpatialGlobalAlignment(private val cpuCompatibleMean: Boolean
     fun init() {
         if (initialized) return
         checkLimits()
-        GlesComputeWorkGroup.requireBaselineCompatible(CLEAR_SHADER, "Spatial global alignment clear")
-        GlesComputeWorkGroup.requireBaselineCompatible(HISTOGRAM_SHADER, "Spatial global alignment histogram")
-        GlesComputeWorkGroup.requireBaselineCompatible(REDUCE_SHADER, "Spatial global alignment reduction")
+        GlesComputeWorkGroup.requireBaselineCompatible(CLEAR_SHADER, "MGC global alignment clear")
+        GlesComputeWorkGroup.requireBaselineCompatible(HISTOGRAM_SHADER, "MGC global alignment histogram")
+        GlesComputeWorkGroup.requireBaselineCompatible(REDUCE_SHADER, "MGC global alignment reduction")
         try {
-            clearProgram = linkCompute(CLEAR_SHADER, "Spatial global alignment clear")
-            histogramProgram = linkCompute(HISTOGRAM_SHADER, "Spatial global alignment histogram")
-            reduceProgram = linkCompute(REDUCE_SHADER, "Spatial global alignment reduction")
+            clearProgram = linkCompute(CLEAR_SHADER, "MGC global alignment clear")
+            histogramProgram = linkCompute(HISTOGRAM_SHADER, "MGC global alignment histogram")
+            reduceProgram = linkCompute(REDUCE_SHADER, "MGC global alignment reduction")
             clearBinCount = GLES31.glGetUniformLocation(clearProgram, "uBinCount")
             histogramAlignment = GLES31.glGetUniformLocation(histogramProgram, "uAlignment")
             histogramSize = GLES31.glGetUniformLocation(histogramProgram, "uSize")
@@ -61,7 +61,7 @@ internal class GlesSpatialGlobalAlignment(private val cpuCompatibleMean: Boolean
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
             GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGBA32F, 1, 1)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
-            checkGl("Spatial global alignment allocation RGBA32F write-only / SSBO binding=0")
+            checkGl("MGC global alignment allocation RGBA32F write-only / SSBO binding=0")
             initialized = true
         } catch (error: Throwable) {
             release()
@@ -75,7 +75,7 @@ internal class GlesSpatialGlobalAlignment(private val cpuCompatibleMean: Boolean
         require(alignmentTexture != 0 && width > 0 && height > 0)
         val pixelCount = Math.multiplyExact(width, height)
         require(pixelCount <= Int.MAX_VALUE / MAX_ABS_BIN) {
-            "Spatial global alignment grid is too large for signed histogram sums"
+            "MGC global alignment grid is too large for signed histogram sums"
         }
 
         // The preceding frame sampled outputTexture and the preceding reduction read the SSBO.
@@ -121,7 +121,7 @@ internal class GlesSpatialGlobalAlignment(private val cpuCompatibleMean: Boolean
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
         GLES31.glUseProgram(0)
-        checkGl("Spatial global alignment estimate")
+        checkGl("MGC global alignment estimate")
         return outputTexture
     }
 
@@ -154,10 +154,10 @@ internal class GlesSpatialGlobalAlignment(private val cpuCompatibleMean: Boolean
         GLES31.glGetIntegeri_v(GLES31.GL_MAX_COMPUTE_WORK_GROUP_SIZE, 2, group, 2)
         GLES30.glGetIntegerv(GLES31.GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, value, 0)
         val ssboBindings = value[0]
-        require(value[0] >= 1) { "Spatial global alignment requires one SSBO binding" }
+        require(value[0] >= 1) { "MGC global alignment requires one SSBO binding" }
         GLES30.glGetIntegerv(GLES31.GL_MAX_IMAGE_UNITS, value, 0)
         val imageUnits = value[0]
-        require(value[0] >= 1) { "Spatial global alignment requires one image unit" }
+        require(value[0] >= 1) { "MGC global alignment requires one image unit" }
         GLES30.glGetIntegerv(GLES31.GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, value, 0)
         val invocations = value[0]
         require(value[0] >= GlesComputeWorkGroup.LINEAR_SIZE &&
@@ -168,7 +168,7 @@ internal class GlesSpatialGlobalAlignment(private val cpuCompatibleMean: Boolean
         require(maxBlock[0] >= BIN_COUNT.toLong() * 3L * Int.SIZE_BYTES)
         PLog.i(
             TAG,
-            "Spatial global alignment GL vendor=${GLES30.glGetString(GLES30.GL_VENDOR).orEmpty()} " +
+            "MGC global alignment GL vendor=${GLES30.glGetString(GLES30.GL_VENDOR).orEmpty()} " +
                 "renderer=${GLES30.glGetString(GLES30.GL_RENDERER).orEmpty()} version=$version " +
                 "group=${group.contentToString()} invocations=$invocations " +
                 "ssboBindings=$ssboBindings imageUnits=$imageUnits ssboBlock=${maxBlock[0]}",
@@ -206,7 +206,7 @@ internal class GlesSpatialGlobalAlignment(private val cpuCompatibleMean: Boolean
     }
 
     companion object {
-        private const val TAG = "GlesSpatialGlobalAlignment"
+        private const val TAG = "GlesMgcGlobalAlignment"
         private const val BIN_SIDE = 129
         private const val BIN_COUNT = BIN_SIDE * BIN_SIDE
         private const val MAX_ABS_BIN = 64

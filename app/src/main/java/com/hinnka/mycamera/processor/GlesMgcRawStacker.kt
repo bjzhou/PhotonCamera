@@ -29,7 +29,7 @@ import kotlin.math.round
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-internal enum class MgcRawProcessorPipeline {
+private enum class MgcRawProcessorPipeline {
     SPATIAL,
     SABRE,
 }
@@ -43,18 +43,8 @@ internal fun resolveFusionReferenceSignal(
     return fallbackSignal.takeIf { it.isFinite() && it >= 0f } ?: 0.18f
 }
 
-/**
- * Independent GLES MGC Spatial RAW merge pipeline.
- *
- * The stage order, constants and shader equations come from this APK's libgcastartup.so. The
- * recovered MGC parameter-generation equations are cross-checked against Google's published
- * kernel units and SNR tuning range. The Bayer output preserves the CFA lattice. The RGB output
- * executes MGC 9.7.047 V25's complete native-grid MergeRgbRaw16F16 AOT, including its internal
- * full-resolution green reconstruction. Sabre likewise completes fusion and ResolveSabre on
- * the native grid. Display scaling follows FinishRaw/GuidedUpsample in the RAW renderer.
- * MGC alignment, rejection, Bento admission and propagated-noise postprocessing remain authoritative.
- */
-internal class GlesMgcRawSpatialStacker(
+/** GLES RAW stacker with Sabre resolve on the native RAW grid. */
+internal class GlesMgcRawStacker(
     private val width: Int,
     private val height: Int,
     private val sourceBounds: Rect = Rect(0, 0, width, height),
@@ -67,17 +57,15 @@ internal class GlesMgcRawSpatialStacker(
     private val lensShading: FloatArray?,
     private val lensShadingWidth: Int,
     private val lensShadingHeight: Int,
-    private val outputMode: MgcSpatialOutputMode,
-    private val mergeMethod: MgcMergeMethod = when (outputMode) {
-        MgcSpatialOutputMode.BAYER -> MgcMergeMethod.SPATIAL_BAYER
-        MgcSpatialOutputMode.RGB -> MgcMergeMethod.SPATIAL_RGB
-    },
     private val useCurrentGlContext: Boolean,
     private val exportGpuLinearRgbSource: Boolean,
     private val gpuLinearRgbStorage: GpuLinearRgbStorage = GpuLinearRgbStorage.RGBA16UI,
-    private val processorPipeline: MgcRawProcessorPipeline = MgcRawProcessorPipeline.SPATIAL,
-    private val cameraWhite: FloatArray? = null,
 ) {
+    private val outputMode = MgcSpatialOutputMode.RGB
+    private val mergeMethod = MgcMergeMethod.SABRE
+    private val processorPipeline = MgcRawProcessorPipeline.SABRE
+    private val cameraWhite: FloatArray? = null
+
     private data class TextureLevel(
         val texture: Int,
         val width: Int,
@@ -495,10 +483,12 @@ internal class GlesMgcRawSpatialStacker(
     private var maxShaderStorageBlockBytes = 0L
     private var maxComputePackGroupsX = 0
     private var maxComputePackGroupsY = 0
-    private val pixelDifferenceKernel = gaussianKernel(
-        size = PIXEL_DIFFERENCE_KERNEL_SIZE,
-        sigma = PIXEL_DIFFERENCE_SMOOTH_SIGMA,
-    )
+    private val pixelDifferenceKernel by lazy {
+        gaussianKernel(
+            size = PIXEL_DIFFERENCE_KERNEL_SIZE,
+            sigma = PIXEL_DIFFERENCE_SMOOTH_SIGMA,
+        )
+    }
     private val usesV25SharpenTuning = imagingTuning.sharpen.v25Nodes != null
     private val requiresSpatialOutputNoise =
         MultiFrameConfig.ENABLE_MGC_SPATIAL_DEFAULT_DENOISE || usesV25SharpenTuning
@@ -510,12 +500,14 @@ internal class GlesMgcRawSpatialStacker(
             SABRE_ALIGN_MAX_TILE_SIZE
         },
     )
-    private val conservativeRgbFlowBounds = MgcSpatialRgbFlowBounds(
-        -alignmentPlan.maximumDisplacement,
-        -alignmentPlan.maximumDisplacement,
-        alignmentPlan.maximumDisplacement,
-        alignmentPlan.maximumDisplacement,
-    )
+    private val conservativeRgbFlowBounds by lazy {
+        MgcSpatialRgbFlowBounds(
+            -alignmentPlan.maximumDisplacement,
+            -alignmentPlan.maximumDisplacement,
+            alignmentPlan.maximumDisplacement,
+            alignmentPlan.maximumDisplacement,
+        )
+    }
 
     fun processFrames(frames: List<RawStackFrame>): RawStackResult? {
         if (frames.isNotEmpty()) {
@@ -527,10 +519,13 @@ internal class GlesMgcRawSpatialStacker(
                     }}",
             )
         }
-        if (processorPipeline == MgcRawProcessorPipeline.SABRE) {
-            if (RawMetadata.isQuadBayer(cfaPattern)) return processQuadBayerFrames(frames)
-            return processSabreFrames(frames)
-        }
+        if (RawMetadata.isQuadBayer(cfaPattern)) return processQuadBayerFrames(frames)
+        return processSabreFrames(frames)
+    }
+
+    // Retained for reference after retiring the Spatial fusion pipeline.
+    @Suppress("unused")
+    private fun processSpatialFrames(frames: List<RawStackFrame>): RawStackResult? {
         val images = frames.map { it.image }
         require(
             outputMode != MgcSpatialOutputMode.RGB ||
@@ -587,7 +582,7 @@ internal class GlesMgcRawSpatialStacker(
                 frame.role == RawBurstFrameRole.SHADOW_LONG
             }
             val programInitStartNs = System.nanoTime()
-            initPrograms(
+            initSpatialPrograms(
                 includeBentoAssessment = hasBentoCandidate,
                 includeReferenceHighlightMask = hasBentoCandidate || hasShadowLongFrame,
                 includeTemporalProcessing = hasAuxiliaryFrames,
@@ -972,7 +967,7 @@ internal class GlesMgcRawSpatialStacker(
                     check(ultrashortIndex >= 0) {
                         "Accepted Bento merge has no selected ultrashort frame"
                     }
-                    initBentoMergePrograms()
+                    initSpatialBentoMergePrograms()
                     val selectedLinearKernelMask = createTexture(
                         mergeWeightWidth,
                         mergeWeightHeight,
@@ -1005,7 +1000,7 @@ internal class GlesMgcRawSpatialStacker(
                 }
             }
 
-            if (bentoAccepted || hasShadowLongFrame) initBentoMergePrograms()
+            if (bentoAccepted || hasShadowLongFrame) initSpatialBentoMergePrograms()
             val bentoBaseWeight = if (bentoAccepted) {
                 createTexture(
                     mergeWeightWidth,
@@ -3697,10 +3692,10 @@ internal class GlesMgcRawSpatialStacker(
             GlesMgcRawSabreShaders.baseFrameReferenceColor,
             "mgc_sabre_base_frame_reference_color",
         )
-        initSabreAlignmentPrograms(GlesMgcRawSpatialShaders.rawToGray, "mgc_sabre")
-        unblockerProgram = linkProgram(GlesMgcRawSpatialShaders.unblocker, "mgc_sabre_unblocker")
+        initSabreAlignmentPrograms(GlesMgcFusionSharedShaders.rawToGray, "mgc_sabre")
+        unblockerProgram = linkProgram(GlesMgcFusionSharedShaders.unblocker, "mgc_sabre_unblocker")
         unblockerBlurProgram = linkProgram(
-            GlesMgcRawSpatialShaders.unblockerBlur,
+            GlesMgcFusionSharedShaders.unblockerBlur,
             "mgc_sabre_unblocker_blur",
         )
         rejectionProgram = linkProgram(
@@ -3708,7 +3703,7 @@ internal class GlesMgcRawSpatialStacker(
             "mgc_sabre_rejection",
         )
         dilationProgram = linkProgram(
-            GlesMgcRawSpatialShaders.dilateRejection,
+            GlesMgcFusionSharedShaders.dilateRejection,
             "mgc_sabre_dilate_rejection",
         )
         sabreMergeProgram = linkProgram(GlesMgcRawSabreShaders.merge, "mgc_sabre_merge")
@@ -3744,7 +3739,7 @@ internal class GlesMgcRawSpatialStacker(
         if (exportGpuLinearRgbSource && gpuLinearRgbStorage == GpuLinearRgbStorage.RGBA16F
         ) {
             copyRgb16ToFloatProgram = linkComputeProgram(
-                GlesMgcRawSpatialShaders.copyRgb16ToFloat,
+                GlesMgcFusionSharedShaders.copyRgb16ToFloat,
                 "mgc_sabre_rgb16_to_rgba16f",
             )
         }
@@ -3761,19 +3756,19 @@ internal class GlesMgcRawSpatialStacker(
     private fun initSabreAlignmentPrograms(guideShader: String, prefix: String) {
         rawToGrayProgram = linkProgram(guideShader, "${prefix}_raw_to_gray")
         downsampleProgram = linkProgram(
-            GlesMgcRawSpatialShaders.grayDownsample, "${prefix}_gray_downsample",
+            GlesMgcFusionSharedShaders.grayDownsample, "${prefix}_gray_downsample",
         )
         downsample4Program = linkProgram(
-            GlesMgcRawSpatialShaders.grayDownsample4, "${prefix}_gray_downsample_4x",
+            GlesMgcFusionSharedShaders.grayDownsample4, "${prefix}_gray_downsample_4x",
         )
         alignmentGradientProductsProgram = linkProgram(
-            GlesMgcRawSpatialShaders.alignmentGradientProducts,
+            GlesMgcFusionSharedShaders.alignmentGradientProducts,
             "${prefix}_alignment_gradient_products",
         )
         upsampleAlignmentProgram = initMergeUpsampleAlignment()
         initBlockLucasKanade("${prefix}_block_lucas_kanade")
         convertAlignmentProgram = linkProgram(
-            GlesMgcRawSpatialShaders.convertAlignment, "${prefix}_convert_alignment",
+            GlesMgcFusionSharedShaders.convertAlignment, "${prefix}_convert_alignment",
         )
     }
 
@@ -3782,9 +3777,9 @@ internal class GlesMgcRawSpatialStacker(
         // fragment per tile with the same sampling and solve functions.
         blockLucasKanadeUsesCompute = supportsComputePrograms
         blockLucasKanadeProgram = if (blockLucasKanadeUsesCompute) {
-            linkComputeProgram(GlesMgcRawSpatialShaders.blockLucasKanadeCompute, "${name}_compute")
+            linkComputeProgram(GlesMgcFusionSharedShaders.blockLucasKanadeCompute, "${name}_compute")
         } else {
-            linkProgram(GlesMgcRawSpatialShaders.blockLucasKanade, name)
+            linkProgram(GlesMgcFusionSharedShaders.blockLucasKanade, name)
         }
         DngCaptureDiagnostics.put(
             "merge.lkDispatch",
@@ -3793,30 +3788,25 @@ internal class GlesMgcRawSpatialStacker(
     }
 
     private fun initMergeUpsampleAlignment(): Int {
-        if (processorPipeline == MgcRawProcessorPipeline.SPATIAL) {
-            medianAlignmentProgram = linkProgram(
-                GlesMgcRawSpatialShaders.medianAlignment, "mgc_median_alignment",
-            )
-        }
         if (supportsComputePrograms) {
             val reduction = GlesSpatialGlobalAlignment(cpuCompatibleMean = true)
             try {
                 reduction.init()
                 val program = linkProgram(
-                    GlesMgcRawSpatialShaders.rawUpsampleAlignment,
+                    GlesMgcFusionSharedShaders.rawUpsampleAlignment,
                     "mgc_upsample_alignment_gpu_candidate",
                 )
                 globalAlignment = reduction
                 return program
             } catch (error: Exception) {
                 reduction.release()
-                PLog.w(TAG, "Spatial GPU global alignment unavailable; using CPU histogram: $error")
+                PLog.w(TAG, "GPU global alignment unavailable; using CPU histogram: $error")
             }
         }
-        return linkProgram(GlesMgcRawSpatialShaders.upsampleAlignment, "mgc_upsample_alignment")
+        return linkProgram(GlesMgcFusionSharedShaders.upsampleAlignment, "mgc_upsample_alignment")
     }
 
-    private fun initPrograms(
+    private fun initSpatialPrograms(
         includeBentoAssessment: Boolean,
         includeReferenceHighlightMask: Boolean = includeBentoAssessment,
         includeTemporalProcessing: Boolean = true,
@@ -3841,6 +3831,9 @@ internal class GlesMgcRawSpatialStacker(
             alignmentGradientProductsProgram = linkProgram(
                 GlesMgcRawSpatialShaders.alignmentGradientProducts,
                 "mgc_alignment_gradient_products",
+            )
+            medianAlignmentProgram = linkProgram(
+                GlesMgcRawSpatialShaders.medianAlignment, "mgc_median_alignment",
             )
             upsampleAlignmentProgram = initMergeUpsampleAlignment()
             initBlockLucasKanade("mgc_block_lucas_kanade")
@@ -3979,7 +3972,7 @@ internal class GlesMgcRawSpatialStacker(
 
     private fun initNoiseStrengthPackProgram() {
         noiseStrengthPackProgram = linkProgram(
-            GlesMgcSpatialNoiseReductionShaders.packStrength, "mgc_noise_strength_pack",
+            GlesMgcRawSabreShaders.packNoiseStrength, "mgc_noise_strength_pack",
         )
     }
 
@@ -3997,7 +3990,7 @@ internal class GlesMgcRawSpatialStacker(
                     width: Int,
                     height: Int,
                     label: String,
-                ): Int = this@GlesMgcRawSpatialStacker.createTexture(
+                ): Int = this@GlesMgcRawStacker.createTexture(
                     textureWidth = width,
                     textureHeight = height,
                     internalFormat = GLES30.GL_RGBA16UI,
@@ -4005,16 +3998,16 @@ internal class GlesMgcRawSpatialStacker(
                 )
 
                 override fun deleteTexture(texture: Int, label: String) {
-                    this@GlesMgcRawSpatialStacker.detachRenderTargets()
-                    this@GlesMgcRawSpatialStacker.releaseOwnedTexture(texture, label)
+                    this@GlesMgcRawStacker.detachRenderTargets()
+                    this@GlesMgcRawStacker.releaseOwnedTexture(texture, label)
                 }
 
                 override fun transferTextureOwnership(texture: Int, label: String) {
-                    this@GlesMgcRawSpatialStacker.transferOwnedTexture(texture, label)
+                    this@GlesMgcRawStacker.transferOwnedTexture(texture, label)
                 }
 
                 override fun checkGlError(label: String) {
-                    this@GlesMgcRawSpatialStacker.checkGlError(label)
+                    this@GlesMgcRawStacker.checkGlError(label)
                 }
 
                 override fun yieldToUiRenderer() {
@@ -4029,29 +4022,29 @@ internal class GlesMgcRawSpatialStacker(
         includeReferenceHighlightMask: Boolean,
     ) {
         if (includeReferenceHighlightMask && guideProgram == 0) {
-            guideProgram = linkProgram(GlesMgcRawSpatialShaders.guide, "mgc_bento_linear_guide")
+            guideProgram = linkProgram(GlesMgcFusionSharedShaders.guide, "mgc_bento_linear_guide")
         }
         if (includeBentoAssessment) {
             bentoContinuousMaskProgram = linkProgram(
-                GlesMgcRawSpatialShaders.bentoContinuousHighlightMask,
+                GlesMgcFusionSharedShaders.bentoContinuousHighlightMask,
                 "mgc_bento_continuous_mask",
             )
             bentoFeatherMaskProgram = linkProgram(
-                GlesMgcRawSpatialShaders.bentoFeatherMask,
+                GlesMgcFusionSharedShaders.bentoFeatherMask,
                 "mgc_bento_feather_mask",
             )
             bentoAdjustProgram = linkProgram(
-                GlesMgcRawSpatialShaders.bentoAdjustHighlightMask,
+                GlesMgcFusionSharedShaders.bentoAdjustHighlightMask,
                 "mgc_bento_adjust_mask",
             )
             bentoCollarSupportProgram = linkProgram(
-                GlesMgcRawSpatialShaders.bentoCollarSupport,
+                GlesMgcFusionSharedShaders.bentoCollarSupport,
                 "mgc_bento_collar_support",
             )
             if (supportsComputeReadback) {
                 runCatching {
                     bentoHighlightCountProgram = linkComputeProgram(
-                        GlesMgcRawSpatialShaders.bentoCountHighlightMask,
+                        GlesMgcFusionSharedShaders.bentoCountHighlightMask,
                         "mgc_bento_count_highlight_mask",
                     )
                 }.onFailure { error ->
@@ -4066,11 +4059,11 @@ internal class GlesMgcRawSpatialStacker(
         }
         if (includeReferenceHighlightMask) {
             bentoHighlightProgram = linkProgram(
-                GlesMgcRawSpatialShaders.bentoGenerateHighlightMask,
+                GlesMgcFusionSharedShaders.bentoGenerateHighlightMask,
                 "mgc_bento_highlight_mask",
             )
             alignedRawClippingMaskProgram = linkProgram(
-                GlesMgcRawSpatialShaders.alignedRawClippingMask,
+                GlesMgcFusionSharedShaders.alignedRawClippingMask,
                 "mgc_aligned_raw_clipping_mask",
             )
         }
@@ -4079,11 +4072,15 @@ internal class GlesMgcRawSpatialStacker(
     private fun initBentoMergePrograms() {
         if (bentoRewriteWeightProgram == 0) {
             bentoRewriteWeightProgram = linkProgram(
-                GlesMgcRawSpatialShaders.bentoRewriteWeight,
+                GlesMgcFusionSharedShaders.bentoRewriteWeight,
                 "mgc_bento_rewrite_weight",
             )
         }
-        if (processorPipeline == MgcRawProcessorPipeline.SPATIAL && linearKernelMaskProgram == 0) {
+    }
+
+    private fun initSpatialBentoMergePrograms() {
+        initBentoMergePrograms()
+        if (linearKernelMaskProgram == 0) {
             linearKernelMaskProgram = linkProgram(
                 GlesMgcRawSpatialShaders.updateLinearKernelMask,
                 "mgc_bento_linear_kernel_mask",
@@ -7855,7 +7852,7 @@ internal class GlesMgcRawSpatialStacker(
         imageHeight: Int = outputHeight,
     ) {
         check(copyRgb16ToFloatProgram != 0) {
-            "MGC Spatial RGB16-to-float program is not initialized"
+            "MGC RGB16-to-float program is not initialized"
         }
         GLES31.glUseProgram(copyRgb16ToFloatProgram)
         uniform2i(copyRgb16ToFloatProgram, "uImageSize", imageWidth, imageHeight)
@@ -7901,7 +7898,7 @@ internal class GlesMgcRawSpatialStacker(
             GLES31.GL_WRITE_ONLY,
             GLES30.GL_RGBA16F,
         )
-        checkGlError("MGC Spatial RGB RGBA16F handoff")
+        checkGlError("MGC RGB RGBA16F handoff")
     }
 
     private fun readRgbTile(
@@ -9063,7 +9060,7 @@ internal class GlesMgcRawSpatialStacker(
         }
         val version = GLES30.glGetString(GLES30.GL_VERSION).orEmpty()
         check(version.contains("OpenGL ES 3.")) {
-            "MGC Spatial merge requires GLES3, got: $version"
+            "MGC RAW stacker requires GLES3, got: $version"
         }
         maxShaderStorageBlockBytes = 0L
         maxComputePackGroupsX = 0
@@ -9123,7 +9120,7 @@ internal class GlesMgcRawSpatialStacker(
         }
         PLog.i(
             TAG,
-            "MGC Spatial GL vendor=${GLES30.glGetString(GLES30.GL_VENDOR).orEmpty()} " +
+            "MGC RAW stacker GL vendor=${GLES30.glGetString(GLES30.GL_VENDOR).orEmpty()} " +
             "renderer=${GLES30.glGetString(GLES30.GL_RENDERER).orEmpty()} version=$version " +
                 "floatSamplerPrecision=highp " +
                 "strengthSsboMax=$maxShaderStorageBlockBytes " +
@@ -9258,7 +9255,7 @@ internal class GlesMgcRawSpatialStacker(
             return FloatArray(size) { index -> (values[index] / sum).toFloat() }
         }
 
-        const val TAG = "GlesMgcRawSpatial"
+        const val TAG = "GlesMgcRawStacker"
         const val SABRE_TAG = "GlesMgcRawSabre"
         const val QUAD_MIN_EXPOSURE_GAIN = 0.70710677f
         const val QUAD_MAX_EXPOSURE_GAIN = 1.4142135f

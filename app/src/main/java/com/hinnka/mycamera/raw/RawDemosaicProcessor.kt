@@ -77,13 +77,12 @@ private data class ShadowsHighlightsParams(
     }
 }
 
-internal data class MgcSpatialGpuDenoiseResult(
+internal data class MgcSabreGpuDenoiseResult(
     val gpuLinearRgbSource: GpuLinearRgbSource,
     val pixelsIncludeLensShadingCorrection: Boolean,
 )
 
-internal enum class MgcSpatialGpuDenoiseMode {
-    SPATIAL_DEFAULT,
+internal enum class MgcSabreGpuDenoiseMode {
     SABRE_DEFAULT,
     BYPASS_DEFAULT_DENOISE,
 }
@@ -879,29 +878,26 @@ class RawDemosaicProcessor {
 
     /**
      * Produces normalized RGBA16UI LinearRaw while keeping the MGC merge pipeline GPU-resident.
-     * Bayer input is converted to un-white-balanced camera RGB first; merged RGB input stays in
-     * the same camera domain. Default luma and chroma denoise keep camera RGB on the GPU.
+     * Sabre's merged input stays in un-white-balanced camera RGB through luma and chroma denoise.
      * MeasureMoire reads the Q14 Y plane and quarter-resolution strength map for eligible captures.
      */
-    internal suspend fun processMgcSpatialGpuLinearRgb(
-        context: Context,
+    internal suspend fun processMgcSabreGpuLinearRgb(
         rawData: ByteBuffer?,
         width: Int,
         height: Int,
         rowStride: Int,
         samplesPerPixel: Int,
         gpuLinearRgbSource: GpuLinearRgbSource?,
-        gpuBayerSource: GpuBayerSource?,
         metadata: RawMetadata,
         sourcePixelsIncludeLensShadingCorrection: Boolean,
         applyLensShadingCorrection: Boolean,
-        mode: MgcSpatialGpuDenoiseMode = MgcSpatialGpuDenoiseMode.SPATIAL_DEFAULT,
+        mode: MgcSabreGpuDenoiseMode,
         lumaStrengthScale: Float = RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH,
         chromaStrengthScale: Float = RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH,
-    ): MgcSpatialGpuDenoiseResult? = withContext(glDispatcher) {
+    ): MgcSabreGpuDenoiseResult? = withContext(glDispatcher) {
         val requestedLumaStrength = DenoiseStrength.clamp(lumaStrengthScale)
         val requestedChromaStrength = DenoiseStrength.clamp(chromaStrengthScale)
-        val applyDefaultDenoise = mode != MgcSpatialGpuDenoiseMode.BYPASS_DEFAULT_DENOISE &&
+        val applyDefaultDenoise = mode != MgcSabreGpuDenoiseMode.BYPASS_DEFAULT_DENOISE &&
             (requestedLumaStrength > 0f || requestedChromaStrength > 0f)
         val resolvedLumaStrength = if (applyDefaultDenoise) {
             requestedLumaStrength
@@ -918,28 +914,13 @@ class RawDemosaicProcessor {
         val validGeometry = width > 0 && height > 0 &&
             rgbaBytes in 1..Int.MAX_VALUE.toLong() &&
             rgbBytes in 1..Int.MAX_VALUE.toLong()
-        val validLayout = samplesPerPixel == 1 || samplesPerPixel in 3..4
-        val validSource =
-            rawData != null || gpuLinearRgbSource != null || gpuBayerSource != null
+        val validLayout = samplesPerPixel in 3..4
+        val validSource = rawData != null || gpuLinearRgbSource != null
         if (!validGeometry || !validLayout || !validSource || rowStride <= 0) {
             PLog.e(
                 TAG,
-                "MGC Spatial GPU denoise rejected input: size=${width}x$height " +
-                    "rowStride=$rowStride samples=$samplesPerPixel source=${when {
-                        gpuLinearRgbSource != null -> "GPU"
-                        gpuBayerSource != null -> "GPU_BAYER"
-                        rawData != null -> "CPU"
-                        else -> "none"
-                    }}",
-            )
-            return@withContext null
-        }
-        if (mode == MgcSpatialGpuDenoiseMode.SABRE_DEFAULT &&
-            (samplesPerPixel !in 3..4 || gpuBayerSource != null)
-        ) {
-            PLog.e(
-                TAG,
-                "MGC Sabre default denoise requires the Sabre linear-RGB resolve output",
+                "MGC Sabre GPU denoise rejected input: size=${width}x$height " +
+                    "rowStride=$rowStride samples=$samplesPerPixel",
             )
             return@withContext null
         }
@@ -948,8 +929,7 @@ class RawDemosaicProcessor {
             // persistent RGBA16UI. samplesPerPixel still describes the logical/persisted
             // LinearRaw layout (normally packed RGB16), so the storage alpha channel must not
             // leak into the LinearRaw/DNG contract.
-            val validGpuSource = samplesPerPixel in 3..4 &&
-                gpuLinearRgbSource.textureId != 0 &&
+            val validGpuSource = gpuLinearRgbSource.textureId != 0 &&
                 gpuLinearRgbSource.width == width &&
                 gpuLinearRgbSource.height == height &&
                 gpuLinearRgbSource.samplesPerPixel == 4 &&
@@ -957,29 +937,12 @@ class RawDemosaicProcessor {
             if (!validGpuSource) {
                 PLog.e(
                     TAG,
-                    "MGC Spatial default denoise rejected GPU source " +
+                    "MGC Sabre default denoise rejected GPU source " +
                         "texture=${gpuLinearRgbSource.textureId} " +
                         "source=${gpuLinearRgbSource.width}x${gpuLinearRgbSource.height}" +
                         "x${gpuLinearRgbSource.samplesPerPixel} " +
                         "expected=${width}x${height}x4 " +
                         "logicalSamples=$samplesPerPixel",
-                )
-                return@withContext null
-            }
-        }
-        if (gpuBayerSource != null) {
-            val validGpuSource = samplesPerPixel == 1 &&
-                gpuBayerSource.textureId != 0 &&
-                gpuBayerSource.width == width &&
-                gpuBayerSource.height == height &&
-                exportedStackTextureIds.contains(gpuBayerSource.textureId)
-            if (!validGpuSource) {
-                PLog.e(
-                    TAG,
-                    "MGC Spatial GPU denoise rejected GPU Bayer source " +
-                        "texture=${gpuBayerSource.textureId} " +
-                        "source=${gpuBayerSource.width}x${gpuBayerSource.height} " +
-                        "expected=${width}x$height logicalSamples=$samplesPerPixel",
                 )
                 return@withContext null
             }
@@ -999,32 +962,11 @@ class RawDemosaicProcessor {
         DngCaptureDiagnostics.recordCurrentGl()
 
         val hasLensShading = hasValidLensShadingMap(metadata)
-        val isBayerInput = samplesPerPixel == 1
-        val applyLensShadingToBayer =
-            isBayerInput && applyLensShadingCorrection && hasLensShading
-        if (!isBayerInput && applyLensShadingCorrection && hasLensShading &&
-            !sourcePixelsIncludeLensShadingCorrection
-        ) {
-            PLog.e(
-                TAG,
-                "Spatial RGB requested LSC but its pixels do not contain LSC; " +
-                    "refusing to invent a second RGB correction path",
-            )
+        if (applyLensShadingCorrection && hasLensShading && !sourcePixelsIncludeLensShadingCorrection) {
+            PLog.e(TAG, "Sabre merge output is missing the requested lens-shading correction")
             return@withContext null
         }
-        val outputIncludesLensShading =
-            sourcePixelsIncludeLensShadingCorrection || applyLensShadingToBayer
-        val pixelPreparationMetadata = if (applyLensShadingToBayer) {
-            metadata
-        } else {
-            metadata.copy(
-                lensShadingMap = null,
-                lensShadingMapWidth = 0,
-                lensShadingMapHeight = 0,
-                lensShadingMapGrid = null,
-            )
-        }
-        val denoiseMetadata = if (outputIncludesLensShading && hasLensShading) {
+        val denoiseMetadata = if (sourcePixelsIncludeLensShadingCorrection && hasLensShading) {
             metadata
         } else {
             metadata.copy(
@@ -1038,15 +980,10 @@ class RawDemosaicProcessor {
         var createdExportedTexture = false
         var completed = false
         var borrowedTexture = false
-        var workingFloatTexture = 0
+        var workingFloatTexture: Int
         var transientDenoiseTargetTexture = 0
-        var demosaicNoiseTransfer: DemosaicNoiseTransfer? = null
         val timing = MgcDenoiseTiming(applyDefaultDenoise && RawStackRuntimeDebug.mgcDefaultDenoiseTimingEnabled)
-        val sourceTimeline = if (gpuLinearRgbSource != null) {
-            gpuLinearRgbSource.stackCompletionTimeline
-        } else {
-            gpuBayerSource?.stackCompletionTimeline
-        }
+        val sourceTimeline = gpuLinearRgbSource?.stackCompletionTimeline
         val totalStartNs = System.nanoTime()
         try {
             val hasDirectFloatSource =
@@ -1055,228 +992,58 @@ class RawDemosaicProcessor {
                 setupFullResFramebuffer(width, height)
             }
             val preparationStartNs = System.nanoTime()
-            val sourceLabel = when {
-                gpuLinearRgbSource != null -> {
-                    GLES31.glMemoryBarrier(
-                        GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
-                            GLES31.GL_FRAMEBUFFER_BARRIER_BIT or
-                            GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
-                    )
-                    // Producer and consumer share this GL context and submit in command order.
-                    if (!timing.enabled) sourceTimeline?.releasePending()
-                    if (gpuLinearRgbSource.storage == GpuLinearRgbStorage.RGBA16F) {
-                        workingFloatTexture = gpuLinearRgbSource.textureId
-                        "SPATIAL_RGB16F_GPU"
-                    } else {
-                        if (rawTextureId != 0 &&
-                            rawTextureId != gpuLinearRgbSource.textureId
-                        ) {
-                            GLES30.glDeleteTextures(1, intArrayOf(rawTextureId), 0)
-                        }
-                        rawTextureId = gpuLinearRgbSource.textureId
-                        borrowedTexture = true
-                        renderLinearRawRgbToTexture(
-                            sourceTextureId = rawTextureId,
-                            sourceSamplesPerPixel = gpuLinearRgbSource.samplesPerPixel,
-                            targetTextureId = demosaicTextureId,
-                            width = width,
-                            height = height,
-                        )
-                        workingFloatTexture = demosaicTextureId
-                        "SPATIAL_RGB16UI_GPU"
-                    }
-                }
-
-                gpuBayerSource != null -> {
-                    GLES31.glMemoryBarrier(
+            val sourceLabel = if (gpuLinearRgbSource != null) {
+                GLES31.glMemoryBarrier(
+                    GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
                         GLES31.GL_FRAMEBUFFER_BARRIER_BIT or
-                            GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
-                    )
-                    if (!timing.enabled) sourceTimeline?.releasePending()
-                    if (rawTextureId != 0 && rawTextureId != gpuBayerSource.textureId) {
+                        GLES31.GL_TEXTURE_FETCH_BARRIER_BIT,
+                )
+                // Producer and consumer share this GL context and submit in command order.
+                if (!timing.enabled) sourceTimeline?.releasePending()
+                if (gpuLinearRgbSource.storage == GpuLinearRgbStorage.RGBA16F) {
+                    workingFloatTexture = gpuLinearRgbSource.textureId
+                    "SABRE_RGB16F_GPU"
+                } else {
+                    if (rawTextureId != 0 && rawTextureId != gpuLinearRgbSource.textureId) {
                         GLES30.glDeleteTextures(1, intArrayOf(rawTextureId), 0)
                     }
-                    rawTextureId = gpuBayerSource.textureId
+                    rawTextureId = gpuLinearRgbSource.textureId
                     borrowedTexture = true
-                    if (RawMetadata.isQuadBayer(metadata.cfaPattern)) {
-                        check(ensureQuadReconstructionPrograms()) {
-                            "Unable to initialize Quad Bayer programs for Spatial GPU denoise"
-                        }
-                        val quadMetadata = if (applyDefaultDenoise) {
-                            spatialOutputNoiseMetadata(pixelPreparationMetadata)
-                        } else {
-                            pixelPreparationMetadata
-                        }
-                        if (applyDefaultDenoise) {
-                            demosaicNoiseTransfer = checkNotNull(
-                                demosaicNoisePropagationCalibrator.measure(
-                                    quadMetadata,
-                                    demosaicCalculationWbGains(quadMetadata),
-                                ),
-                            ) { "Unable to propagate Spatial noise through Quad Bayer demosaic" }
-                        }
-                        runQuadBayerReconstruction(
-                            metadata = quadMetadata,
-                            width = width,
-                            height = height,
-                            highlightReconstructionEnabled = true,
-                        )
-                        "SPATIAL_QUAD_BAYER_SABRE_GPU"
-                    } else {
-                        check(metadata.cfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_BGGR) {
-                            "Unsupported Spatial Bayer CFA=${metadata.cfaPattern}"
-                        }
-                        check(ensureVgnPrograms()) {
-                            "Unable to initialize Standard Bayer VGN programs for Spatial GPU denoise"
-                        }
-                        val vgnMetadata = if (applyDefaultDenoise) {
-                            spatialOutputNoiseMetadata(pixelPreparationMetadata)
-                        } else {
-                            pixelPreparationMetadata
-                        }
-                        if (applyDefaultDenoise) {
-                            demosaicNoiseTransfer = checkNotNull(
-                                demosaicNoisePropagationCalibrator.measure(
-                                    vgnMetadata,
-                                    demosaicCalculationWbGains(vgnMetadata),
-                                ),
-                            ) { "Unable to propagate Spatial noise through VGN" }
-                        }
-                        runStandardBayerVgnDemosaic(
-                            metadata = vgnMetadata,
-                            width = width,
-                            height = height,
-                            highlightReconstructionEnabled = true,
-                        )
-                        if (applyDefaultDenoise) {
-                            "SPATIAL_BAYER_VGN_MGC_DENOISE_GPU"
-                        } else {
-                            "SPATIAL_BAYER_VGN_GPU"
-                        }
-                    }
-                }
-
-                samplesPerPixel in 3..4 -> {
-                    uploadLinearRawRgbTextureFromBuffer(
-                        buffer = requireNotNull(rawData).duplicate()
-                            .order(ByteOrder.nativeOrder()),
-                        width = width,
-                        height = height,
-                        rowStride = rowStride,
-                        samplesPerPixel = samplesPerPixel,
-                    )
                     renderLinearRawRgbToTexture(
                         sourceTextureId = rawTextureId,
-                        sourceSamplesPerPixel = samplesPerPixel,
+                        sourceSamplesPerPixel = gpuLinearRgbSource.samplesPerPixel,
                         targetTextureId = demosaicTextureId,
                         width = width,
                         height = height,
                     )
-                    "SPATIAL_RGB_CPU"
+                    workingFloatTexture = demosaicTextureId
+                    "SABRE_RGB16UI_GPU"
                 }
-
-                RawMetadata.isQuadBayer(metadata.cfaPattern) -> {
-                    uploadRawTextureFromBuffer(
-                        buffer = requireNotNull(rawData).duplicate()
-                            .order(ByteOrder.nativeOrder()),
-                        width = width,
-                        height = height,
-                        rowStride = rowStride,
-                    )
-                    check(ensureQuadReconstructionPrograms()) {
-                        "Unable to initialize Quad Bayer programs for Spatial default denoise"
-                    }
-                    val quadMetadata = if (applyDefaultDenoise) {
-                        spatialOutputNoiseMetadata(pixelPreparationMetadata)
-                    } else {
-                        pixelPreparationMetadata
-                    }
-                    if (applyDefaultDenoise) {
-                        demosaicNoiseTransfer = checkNotNull(
-                            demosaicNoisePropagationCalibrator.measure(
-                                quadMetadata,
-                                demosaicCalculationWbGains(quadMetadata),
-                            ),
-                        ) { "Unable to propagate Spatial noise through Quad Bayer demosaic" }
-                    }
-                    runQuadBayerReconstruction(
-                        metadata = quadMetadata,
-                        width = width,
-                        height = height,
-                        highlightReconstructionEnabled = true,
-                    )
-                    "SPATIAL_QUAD_BAYER_SABRE"
-                }
-
-                else -> {
-                    check(metadata.cfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_BGGR) {
-                        "Unsupported Spatial Bayer CFA=${metadata.cfaPattern}"
-                    }
-                    uploadRawTextureFromBuffer(
-                        buffer = requireNotNull(rawData).duplicate()
-                            .order(ByteOrder.nativeOrder()),
-                        width = width,
-                        height = height,
-                        rowStride = rowStride,
-                    )
-                    check(ensureVgnPrograms()) {
-                        "Unable to initialize Standard Bayer VGN programs for Spatial GPU denoise"
-                    }
-                    val vgnMetadata = if (applyDefaultDenoise) {
-                        spatialOutputNoiseMetadata(pixelPreparationMetadata)
-                    } else {
-                        pixelPreparationMetadata
-                    }
-                    if (applyDefaultDenoise) {
-                        demosaicNoiseTransfer = checkNotNull(
-                            demosaicNoisePropagationCalibrator.measure(
-                                vgnMetadata,
-                                demosaicCalculationWbGains(vgnMetadata),
-                            ),
-                        ) { "Unable to propagate Spatial noise through VGN" }
-                    }
-                    runStandardBayerVgnDemosaic(
-                        metadata = vgnMetadata,
-                        width = width,
-                        height = height,
-                        highlightReconstructionEnabled = true,
-                    )
-                    if (applyDefaultDenoise) {
-                        "SPATIAL_BAYER_VGN_MGC_DENOISE"
-                    } else {
-                        "SPATIAL_BAYER_VGN"
-                    }
-                }
-            }
-            if (workingFloatTexture == 0) {
+            } else {
+                uploadLinearRawRgbTextureFromBuffer(
+                    buffer = requireNotNull(rawData).duplicate().order(ByteOrder.nativeOrder()),
+                    width = width,
+                    height = height,
+                    rowStride = rowStride,
+                    samplesPerPixel = samplesPerPixel,
+                )
+                renderLinearRawRgbToTexture(
+                    sourceTextureId = rawTextureId,
+                    sourceSamplesPerPixel = samplesPerPixel,
+                    targetTextureId = demosaicTextureId,
+                    width = width,
+                    height = height,
+                )
                 workingFloatTexture = demosaicTextureId
+                "SABRE_RGB_CPU"
             }
             val preparationMs = (System.nanoTime() - preparationStartNs) / 1_000_000L
             var parameterMs = 0L
             var denoiseMs = 0L
             var noiseModel = "not-applied"
             if (applyDefaultDenoise) {
-                val preparedTransfer = demosaicNoiseTransfer.takeIf {
-                    mode == MgcSpatialGpuDenoiseMode.SPATIAL_DEFAULT
-                }
-                val applyLscStrength = mode == MgcSpatialGpuDenoiseMode.SABRE_DEFAULT
                 val parameterStartNs = System.nanoTime()
-                val defaultDenoiseMetadata = when (mode) {
-                    MgcSpatialGpuDenoiseMode.SPATIAL_DEFAULT ->
-                        spatialOutputNoiseMetadata(denoiseMetadata)
-                    MgcSpatialGpuDenoiseMode.SABRE_DEFAULT ->
-                        sabreOutputNoiseMetadata(denoiseMetadata)
-                    MgcSpatialGpuDenoiseMode.BYPASS_DEFAULT_DENOISE ->
-                        error("Bypass mode entered the MGC default-denoise boundary")
-                }
-                val defaultDenoisePass = when (mode) {
-                    MgcSpatialGpuDenoiseMode.SPATIAL_DEFAULT ->
-                        MgcFullResolutionDenoise.Pass.SPATIAL_DEFAULT
-                    MgcSpatialGpuDenoiseMode.SABRE_DEFAULT ->
-                        MgcFullResolutionDenoise.Pass.SABRE_DEFAULT
-                    MgcSpatialGpuDenoiseMode.BYPASS_DEFAULT_DENOISE ->
-                        error("Bypass mode has no MGC full-resolution pass")
-                }
+                val defaultDenoiseMetadata = sabreOutputNoiseMetadata(denoiseMetadata)
                 val propagatedSnr = checkNotNull(metadata.mgcDenoiseTuningSnr?.takeIf {
                     it.isFinite() && it >= 0f
                 }) {
@@ -1311,11 +1078,10 @@ class RawDemosaicProcessor {
                             fullHeight = height,
                             outputScale = 1f,
                             metadata = defaultDenoiseMetadata,
-                            sourceIsBayer = isBayerInput,
-                            preparedYuvNoiseModel = preparedTransfer,
-                            applyLensShadingToDenoiseStrength = applyLscStrength,
+                            sourceIsBayer = false,
+                            applyLensShadingToDenoiseStrength = true,
                             tuningSnr = propagatedSnr,
-                            pass = defaultDenoisePass,
+                            pass = MgcFullResolutionDenoise.Pass.SABRE_DEFAULT,
                             lumaStrengthScale = resolvedLumaStrength,
                             chromaStrengthScale = resolvedChromaStrength,
                             observedStackNoise = observedStackNoise,
@@ -1395,12 +1161,12 @@ class RawDemosaicProcessor {
             completed = true
             PLog.i(
                 TAG,
-                "MGC Spatial GPU LinearRaw ready: source=$sourceLabel " +
+                "MGC Sabre GPU LinearRaw ready: source=$sourceLabel " +
                     "size=${width}x$height " +
                     "pass=${if (applyDefaultDenoise) {
                         mode.name
                     } else {
-                        MgcSpatialGpuDenoiseMode.BYPASS_DEFAULT_DENOISE.name
+                        MgcSabreGpuDenoiseMode.BYPASS_DEFAULT_DENOISE.name
                     }} " +
                     "luma=$resolvedLumaStrength " +
                     "chroma=$resolvedChromaStrength " +
@@ -1411,18 +1177,7 @@ class RawDemosaicProcessor {
                     "strengthMap=${metadata.mgcSpatialStrengthMap?.let {
                         "${it.width}x${it.height}"
                     } ?: "none"} " +
-                    "lscIn=$sourcePixelsIncludeLensShadingCorrection " +
-                    "lscAppliedToBayer=$applyLensShadingToBayer " +
-                    "lscOut=$outputIncludesLensShading " +
-                    "demosaicNoiseTransfer=${demosaicNoiseTransfer?.let {
-                        "yuvRead=${it.normalizedRead.contentToString()}," +
-                            "lumaShot=${it.normalizedLumaShot}," +
-                            "chromaShot=${it.normalizedChromaShot}"
-                    } ?: if (applyDefaultDenoise) {
-                        "analytic-rgb-to-yuv-luma-slice"
-                    } else {
-                        "not-applied"
-                    }} " +
+                    "lsc=$sourcePixelsIncludeLensShadingCorrection " +
                     "prepareSubmitMs=$preparationMs " +
                     "parameterMs=$parameterMs denoiseMs=$denoiseMs " +
                     "gpuReturnSubmitMs=$gpuReturnSubmitMs " +
@@ -1430,7 +1185,7 @@ class RawDemosaicProcessor {
                     "result=RGBA16UI_GPU " +
                     "totalMs=${(System.nanoTime() - totalStartNs) / 1_000_000L}",
             )
-            MgcSpatialGpuDenoiseResult(
+            MgcSabreGpuDenoiseResult(
                 gpuLinearRgbSource = GpuLinearRgbSource(
                     textureId = exportedTexture,
                     width = width,
@@ -1439,10 +1194,10 @@ class RawDemosaicProcessor {
                     stackCompletionTimeline = null,
                     storage = GpuLinearRgbStorage.RGBA16UI,
                 ),
-                pixelsIncludeLensShadingCorrection = outputIncludesLensShading,
+                pixelsIncludeLensShadingCorrection = sourcePixelsIncludeLensShadingCorrection,
             )
         } catch (error: Exception) {
-            PLog.e(TAG, "Failed to process MGC Spatial GPU output", error)
+            PLog.e(TAG, "Failed to process MGC Sabre GPU output", error)
             null
         } finally {
             if (timing.enabled) sourceTimeline?.releasePending()
@@ -6015,41 +5770,6 @@ class RawDemosaicProcessor {
     }
 
 
-
-    /**
-     * Exposes Spatial's propagated output model as the noise profile of the one
-     * merged Bayer image. frameCount is one here only to prevent VGN's single-frame threshold
-     * resolver from dividing the AOT coefficients by the burst count a second time.
-     */
-    private fun spatialOutputNoiseMetadata(metadata: RawMetadata): RawMetadata {
-        val read = checkNotNull(metadata.mgcDenoiseReadNoise) {
-            "Spatial output read coefficients are unavailable"
-        }
-        val shot = checkNotNull(metadata.mgcDenoiseShotNoise) {
-            "Spatial output shot coefficients are unavailable"
-        }
-        check(
-            read.size == 3 && shot.size == 3 &&
-                read.all { it.isFinite() && it >= 0f } &&
-                shot.all { it.isFinite() && it >= 0f } &&
-                (read.any { it > 0f } || shot.any { it > 0f }),
-        ) { "Spatial output noise coefficients are malformed" }
-        PLog.i(
-            TAG,
-            "MGC Spatial default denoise noise source=spatial-gles " +
-                "captureFrames=${metadata.frameCount} " +
-                "read=${read.contentToString()} shot=${shot.contentToString()}",
-        )
-        return metadata.copy(
-            frameCount = 1,
-            channelNoiseProfile = floatArrayOf(
-                shot[0], read[0],
-                shot[1], read[1],
-                shot[2], read[2],
-            ),
-            noiseProfileLayout = RawNoiseProfileLayout.DNG_RGB,
-        )
-    }
 
     /** Consume the classic Sabre merged model once, without reference-model or frame-count scaling. */
     private fun sabreOutputNoiseMetadata(metadata: RawMetadata): RawMetadata {
