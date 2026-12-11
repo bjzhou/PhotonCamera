@@ -562,9 +562,11 @@ class PhotoProcessor(
             sdr = replace(sdr, lutImageProcessor.applyLutStack(
                 sdr, colorCorrection.baselineLayer, colorCorrection.creativeLayer, forDetailTiles,
             ))
-            hdr = replace(hdr, lutImageProcessor.applyHdrLutStack(
+            val gradedHdr = lutImageProcessor.applyHdrLutStack(
                 hdr, colorCorrection.baselineLayer, colorCorrection.creativeLayer,
-            ))
+            )
+            val hasColorLook = gradedHdr !== hdr || metadata.computationalAperture != null
+            hdr = replace(hdr, gradedHdr)
             sdr = replace(sdr, applyPostEditGeometry(sdr, metadata, "raw_sdr", recycleIntermediates = true))
             hdr = replace(hdr, applyPostEditGeometry(hdr, metadata, "raw_hdr", recycleIntermediates = true))
             hdr = replace(hdr, alignHdrReferenceSizeToSdr(sdr, hdr, "raw_post_crop"))
@@ -572,7 +574,7 @@ class PhotoProcessor(
                 sdrBase = sdr,
                 sourceKind = SourceKind.RAW,
                 displayHdrSdrRatio = readDisplayHdrSdrRatio(),
-                hdrColorReference = HdrBuffer(hdr, HdrBufferEncoding.LINEAR_SRGB),
+                hdrColorReference = HdrBuffer(hdr, HdrBufferEncoding.LINEAR_SRGB, hasColorLook = hasColorLook),
             )
             result
         } finally {

@@ -9,7 +9,12 @@ import kotlin.math.pow
 
 /** Matches a developed SDR/HDR pair in linear sRGB and encodes the remaining RGB difference. */
 internal object RawColorGainmap {
-    const val OFFSET = RawGainmapMath.OFFSET
+    /** ISO 21496-1 / Ultra HDR offset for 3-channel RGB gainmaps; stabilizes log ratios near black. */
+    const val COLOR_OFFSET = 1f / 64f
+    /** Small offset for 1-channel luminance gainmaps so saturated zero channels stay unlifted. */
+    const val SCALAR_OFFSET = RawGainmapMath.OFFSET
+    const val MIN_RESIDUAL_EV = -2f
+    const val MAX_RESIDUAL_EV = 4f
     const val FIT_SIZE = 64
     const val REDUCTION_BLOCK = 8
 
@@ -200,6 +205,8 @@ internal object RawColorGainmap {
         precision highp int;
         uniform float uExposure;
         uniform float uStrength;
+        uniform float uOffset;
+        uniform int uScalarMode;
         out vec4 fragColor;
         $PAIR_FUNCTIONS
 
@@ -211,11 +218,41 @@ internal object RawColorGainmap {
                 fragColor = vec4(0.0, 0.0, 0.0, $INVALID_SAMPLE_EV);
                 return;
             }
-            hdr = toBasePrimaries(mix(sdr, hdr * uExposure, uStrength));
-            vec3 residual = log2((hdr + $OFFSET) / (sdr + $OFFSET));
+            vec3 hdrTarget = toBasePrimaries(hdr * uExposure);
+            if (uStrength <= 1.0) {
+                hdr = mix(sdr, hdrTarget, uStrength);
+            } else {
+                float sdrY = luma(sdr);
+                float hdrY = luma(hdrTarget);
+                if (hdrY > sdrY) {
+                    float baseRatio = (hdrY + uOffset) / (sdrY + uOffset);
+                    float boostedRatio = 1.0 + (baseRatio - 1.0) * uStrength;
+                    hdr = hdrTarget * (boostedRatio / baseRatio);
+                } else {
+                    hdr = hdrTarget;
+                }
+            }
+            vec3 residual;
+            vec3 clampedHdr;
+            if (uScalarMode != 0) {
+                float lumaResidual = clamp(
+                    log2((luma(hdr) + uOffset) / (luma(sdr) + uOffset)),
+                    $MIN_RESIDUAL_EV,
+                    $MAX_RESIDUAL_EV
+                );
+                residual = vec3(lumaResidual);
+                clampedHdr = max((sdr + uOffset) * exp2(lumaResidual) - uOffset, vec3(0.0));
+            } else {
+                residual = clamp(
+                    log2((hdr + uOffset) / (sdr + uOffset)),
+                    vec3($MIN_RESIDUAL_EV),
+                    vec3($MAX_RESIDUAL_EV)
+                );
+                clampedHdr = max((sdr + uOffset) * exp2(residual) - uOffset, vec3(0.0));
+            }
             // The maximum component of the reconstructed HDR endpoint governs full-display
             // headroom. Storing the peak in stops avoids half-float overflow for bright sources.
-            fragColor = vec4(residual, log2(max(peak(hdr), 1.0)));
+            fragColor = vec4(residual, log2(max(peak(clampedHdr), 1.0)));
         }
     """.trimIndent()
 
@@ -270,8 +307,45 @@ internal object RawColorGainmap {
 
         void main() {
             vec3 residual = texelFetch(uSource, ivec2(gl_FragCoord.xy), 0).rgb;
-            vec3 normalized = (residual - uGainRange.x) / (uGainRange.y - uGainRange.x);
+            // Achromatic IGN dithering breaks 8-bit iso-contours while preserving R == G == B.
+            float ign = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+            float dither = (ign - 0.5) * (0.98 / 255.0);
+            vec3 normalized = (residual - uGainRange.x) / (uGainRange.y - uGainRange.x) + dither;
             fragColor = vec4(clamp(normalized, 0.0, 1.0), 1.0);
+        }
+    """.trimIndent()
+
+    val PACK_ALPHA_FRAGMENT = """
+        #version 300 es
+        precision highp float;
+        precision highp int;
+        uniform highp sampler2D uSource;
+        uniform ivec2 uSourceSize;
+        uniform int uPackedWidth;
+        uniform int uRowBytes;
+        out vec4 fragColor;
+
+        float readBitmapByte(ivec2 packedPosition, int lane) {
+            int row = packedPosition.y;
+            int column = packedPosition.x * 4 + lane;
+            int packedRowBytes = uPackedWidth * 4;
+            if (uRowBytes != packedRowBytes) {
+                int byteIndex = row * packedRowBytes + column;
+                row = byteIndex / uRowBytes;
+                column = byteIndex - row * uRowBytes;
+            }
+            if (row >= uSourceSize.y || column >= uSourceSize.x) return 0.0;
+            return texelFetch(uSource, ivec2(column, row), 0).r;
+        }
+
+        void main() {
+            ivec2 position = ivec2(gl_FragCoord.xy);
+            fragColor = vec4(
+                readBitmapByte(position, 0),
+                readBitmapByte(position, 1),
+                readBitmapByte(position, 2),
+                readBitmapByte(position, 3)
+            );
         }
     """.trimIndent()
 }

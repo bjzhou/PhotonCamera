@@ -180,7 +180,14 @@ class GpuReferenceGainmapProducer : GainmapProducer {
         fun render(texture: Int, programs: ColorPrograms): GainmapResult? {
             GLES30.glDisable(GLES30.GL_DITHER)
             return renderColorGainmap(
-                source, texture, reference.requiresExposureMatch, width, height, strength, programs,
+                source = source,
+                hdrTexture = texture,
+                requiresExposureMatch = reference.requiresExposureMatch,
+                scalarMode = reference.usesScalarGain,
+                width = width,
+                height = height,
+                strength = strength,
+                programs = programs,
             ).also { result = it }
         }
 
@@ -211,11 +218,13 @@ class GpuReferenceGainmapProducer : GainmapProducer {
         source: GainmapSourceSet,
         hdrTexture: Int,
         requiresExposureMatch: Boolean,
+        scalarMode: Boolean,
         width: Int,
         height: Int,
         strength: Float,
         programs: ColorPrograms,
     ): GainmapResult? {
+        val offset = if (scalarMode) RawColorGainmap.SCALAR_OFFSET else RawColorGainmap.COLOR_OFFSET
         val (residual, exposure) = withBitmapTexture(source.sdrBase) sdrUpload@{ sdrTexture ->
             // The SDR-derived HDR rendition already shares the SDR exposure anchor.
             val alignedExposure = if (requiresExposureMatch) {
@@ -239,6 +248,8 @@ class GpuReferenceGainmapProducer : GainmapProducer {
                     GLES30.glUniform1f(
                         GLES30.glGetUniformLocation(program, "uStrength"), HdrGainmapStrength.coerce(strength),
                     )
+                    GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uOffset"), offset)
+                    GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uScalarMode"), if (scalarMode) 1 else 0)
                 }
                 colorResidual to alignedExposure
             } catch (failure: Throwable) {
@@ -258,22 +269,37 @@ class GpuReferenceGainmapProducer : GainmapProducer {
                         GLES30.glGetUniformLocation(program, "uGainRange"), range.minEv, range.maxEv,
                     )
                 }
-                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888, false)
+                val bitmap = if (scalarMode) {
+                    readColorAlphaBitmap(encoded, programs.packAlpha) ?: return null
+                } else {
+                    val rgbBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888, false)
+                    var readOk = false
+                    try {
+                        readColorPixels(encoded, rgbBitmap.rowBytes) { rgbBitmap.copyPixelsFromBuffer(it) }
+                            ?: return null
+                        readOk = true
+                        rgbBitmap
+                    } finally {
+                        if (!readOk) rgbBitmap.recycle()
+                    }
+                }
                 var complete = false
                 try {
-                    readColorPixels(encoded, bitmap.rowBytes) { bitmap.copyPixelsFromBuffer(it) } ?: return null
                     val gainmap = Gainmap(bitmap).apply {
                         setRatioMin(range.minRatio, range.minRatio, range.minRatio)
                         setRatioMax(range.maxRatio, range.maxRatio, range.maxRatio)
                         setGamma(1f, 1f, 1f)
-                        val offset = RawColorGainmap.OFFSET
                         setEpsilonSdr(offset, offset, offset)
                         setEpsilonHdr(offset, offset, offset)
                         setMinDisplayRatioForHdrTransition(1f)
                         setDisplayRatioForFullHdr(range.fullDisplayRatio)
                     }
                     complete = true
-                    PLog.d(TAG, "RAW RGB gainmap exposure=$exposure range=$range size=${width}x$height")
+                    PLog.d(
+                        TAG,
+                        "RAW ${if (scalarMode) "luma" else "RGB"} gainmap exposure=$exposure " +
+                            "offset=$offset range=$range size=${width}x$height",
+                    )
                     return GainmapResult(gainmap, source.sourceKind, source.confidence)
                 } finally {
                     if (!complete) bitmap.recycle()
@@ -283,6 +309,32 @@ class GpuReferenceGainmapProducer : GainmapProducer {
             }
         } finally {
             residual.release()
+        }
+    }
+
+    private fun readColorAlphaBitmap(source: RenderTarget, packProgram: Int): Bitmap? {
+        val bitmap = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ALPHA_8)
+        var success = false
+        try {
+            val packedWidth = (bitmap.rowBytes + 3) / 4
+            val packedRowBytes = packedWidth.toLong() * 4
+            val packedHeight = ((bitmap.byteCount + packedRowBytes - 1) / packedRowBytes).toInt()
+            val packed = createRenderTarget(packedWidth, packedHeight)
+            try {
+                drawColorPass(packed, packProgram) {
+                    bindSampler(packProgram, "uSource", 0, source.textureId)
+                    GLES30.glUniform2i(GLES30.glGetUniformLocation(packProgram, "uSourceSize"), source.width, source.height)
+                    GLES30.glUniform1i(GLES30.glGetUniformLocation(packProgram, "uPackedWidth"), packed.width)
+                    GLES30.glUniform1i(GLES30.glGetUniformLocation(packProgram, "uRowBytes"), bitmap.rowBytes)
+                }
+                readColorPixels(packed) { bitmap.copyPixelsFromBuffer(it) } ?: return null
+                success = true
+                return bitmap
+            } finally {
+                packed.release()
+            }
+        } finally {
+            if (!success) bitmap.recycle()
         }
     }
 
@@ -853,6 +905,7 @@ class GpuReferenceGainmapProducer : GainmapProducer {
         val range get() = program("rawColorRange", RawColorGainmap.RANGE_FRAGMENT)
         val rangeReadback get() = program("rawColorRangeReadback", RawColorGainmap.RANGE_READBACK_FRAGMENT)
         val encode get() = program("rawColorEncode", RawColorGainmap.ENCODE_FRAGMENT)
+        val packAlpha get() = program("rawColorPackAlpha", RawColorGainmap.PACK_ALPHA_FRAGMENT)
 
         private fun program(name: String, fragment: String): Int = programs.getOrPut(name) {
             RawGlesProgram.linkFragment(VERTEX_SHADER, fragment, name).also {

@@ -168,7 +168,7 @@ object GalleryManager {
     /** 8-bit depth PNG of versions before the float cache; never read any more. */
     private const val LEGACY_DEPTH_CACHE_FILE = "depthmap.png"
     private const val DETAIL_HDR_FILE = "detail_hdr.jpg"
-    private const val RAW_HDR_TILE_RENDER_VERSION = 5
+    private const val RAW_HDR_TILE_RENDER_VERSION = 6
     private const val MULTIPLE_EXPOSURE_DIR = "multiple_exposure_sessions"
     private const val MULTIPLE_EXPOSURE_PREVIEW_FILE = "preview.jpg"
     private const val HDR_BRACKET_FRAME_COUNT = 3
@@ -1010,7 +1010,7 @@ object GalleryManager {
             if (!canRender(bitmap.width, bitmap.height, isDngFallback) ||
                 detailHdrTileGeneration(context, photoId, metadata) != generation
             ) return@withContext false
-            FileOutputStream(output).use { writeFinalJpeg(bitmap, it, quality = 95) }
+            writeDetailGainmapJpeg(bitmap, output, quality = 95)
         } finally {
             bitmap.gainmap?.gainmapContents?.recycle()
             bitmap.recycle()
@@ -1511,10 +1511,47 @@ object GalleryManager {
         return EmbeddedGainmapReusePolicy.canReuse(metadata)
     }
 
-    private fun isRawColorGainmap(result: GainmapResult?): Boolean =
+    private fun isColorGainmap(gainmap: Gainmap?): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            result?.sourceKind == SourceKind.RAW &&
-            result.gainmap.gainmapContents.config != Bitmap.Config.ALPHA_8
+            gainmap != null &&
+            gainmap.gainmapContents.config != Bitmap.Config.ALPHA_8
+
+    private fun isRawColorGainmap(result: GainmapResult?): Boolean =
+        result?.sourceKind == SourceKind.RAW && isColorGainmap(result.gainmap)
+
+    private fun writeDetailGainmapJpeg(
+        bitmap: Bitmap,
+        outputFile: File,
+        quality: Int,
+        gainmapResult: GainmapResult? = null,
+    ): Boolean {
+        val effectiveGainmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            gainmapResult?.gainmap ?: bitmap.gainmap
+        } else {
+            null
+        }
+        if (isColorGainmap(effectiveGainmap) && Jpeg444ExportEncoder.isSupported) {
+            val resultForEncoder = gainmapResult ?: GainmapResult(
+                gainmap = checkNotNull(effectiveGainmap),
+                sourceKind = SourceKind.RAW,
+            )
+            if (Jpeg444ExportEncoder.write(
+                    bitmap = bitmap,
+                    outputFile = outputFile,
+                    quality = quality,
+                    gainmapResult = resultForEncoder,
+                    captureInfo = null,
+                    use444Base = false,
+                )
+            ) {
+                return true
+            }
+            PLog.w(TAG, "4:4:4 RGB gainmap detail JPEG failed, falling back to Android JPEG")
+        }
+        return FileOutputStream(outputFile).use { outputStream ->
+            writeFinalJpeg(bitmap, outputStream, quality, gainmapResult)
+        }
+    }
 
     private fun writeFinalJpeg(
         bitmap: Bitmap,
@@ -1723,11 +1760,9 @@ object GalleryManager {
                 gainmapResult = gainmapResult
             )
             try {
-                FileOutputStream(tempFile).use { outputStream ->
-                    if (!writeFinalJpeg(hdrOutput.bitmap, outputStream, quality, hdrOutput.gainmapResult)) {
-                        tempFile.delete()
-                        return@withContext false
-                    }
+                if (!writeDetailGainmapJpeg(hdrOutput.bitmap, tempFile, quality, hdrOutput.gainmapResult)) {
+                    tempFile.delete()
+                    return@withContext false
                 }
             } finally {
                 if (hdrOutput.bitmap !== ultraHdrSource.sdrBase && !hdrOutput.bitmap.isRecycled) {

@@ -29,7 +29,10 @@ data class HdrBuffer(
     val description: String? = null,
     val requiresExposureMatch: Boolean = false,
     internal val lutStack: HdrLutStack? = null,
-)
+    val hasColorLook: Boolean = lutStack != null,
+) {
+    internal val usesScalarGain: Boolean get() = !requiresExposureMatch && !hasColorLook && lutStack == null
+}
 
 /** HDR look to apply on the LUT renderer's context when the gainmap consumes the reference. */
 class HdrLutStack internal constructor(
