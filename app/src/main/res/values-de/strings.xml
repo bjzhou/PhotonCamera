@@ -582,4 +582,6 @@
     <string name="quick_settings_luts">LUTs</string>
     <string name="quick_settings_frames">Rahmen</string>
     <string name="quick_settings_presets">Presets</string>
+    <string name="settings_classic_viewfinder_rounded_corners">Abgerundeter Sucher</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">Rundet die Ecken des Suchers in der klassischen Oberfläche ab</string>
 </resources>

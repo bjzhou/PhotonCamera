@@ -1652,4 +1652,6 @@
     <string name="quick_settings_luts">LUTs</string>
     <string name="quick_settings_frames">Frames</string>
     <string name="quick_settings_presets">Presets</string>
+    <string name="settings_classic_viewfinder_rounded_corners">Rounded Viewfinder Corners</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">Apply rounded corners to the viewfinder in Classic UI</string>
 </resources>

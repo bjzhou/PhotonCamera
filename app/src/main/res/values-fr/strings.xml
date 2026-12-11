@@ -1560,4 +1560,6 @@
     <string name="quick_settings_luts">LUTs</string>
     <string name="quick_settings_frames">Cadres</string>
     <string name="quick_settings_presets">Préréglages</string>
+    <string name="settings_classic_viewfinder_rounded_corners">Coins arrondis du viseur</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">Applique des coins arrondis au viseur dans l’interface classique</string>
 </resources>

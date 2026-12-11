@@ -583,4 +583,6 @@
     <string name="quick_settings_luts">LUT</string>
     <string name="quick_settings_frames">프레임</string>
     <string name="quick_settings_presets">프리셋</string>
+    <string name="settings_classic_viewfinder_rounded_corners">뷰파인더 둥근 모서리</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">클래식 UI에서 뷰파인더에 둥근 모서리를 적용합니다</string>
 </resources>

@@ -1588,4 +1588,6 @@
     <string name="quick_settings_luts">LUTs</string>
     <string name="quick_settings_frames">Marcos</string>
     <string name="quick_settings_presets">Ajustes</string>
+    <string name="settings_classic_viewfinder_rounded_corners">Esquinas redondeadas del visor</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">Aplica esquinas redondeadas al visor en la interfaz clásica</string>
 </resources>

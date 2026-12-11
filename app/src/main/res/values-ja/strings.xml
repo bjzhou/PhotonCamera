@@ -1417,4 +1417,6 @@
     <string name="quick_settings_luts">LUT</string>
     <string name="quick_settings_frames">フレーム</string>
     <string name="quick_settings_presets">プリセット</string>
+    <string name="settings_classic_viewfinder_rounded_corners">ファインダーの角丸</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">クラシックUIでファインダーに角丸を適用します</string>
 </resources>

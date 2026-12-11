@@ -1588,4 +1588,6 @@
     <string name="quick_settings_luts">LUT</string>
     <string name="quick_settings_frames">Рамки</string>
     <string name="quick_settings_presets">Пресеты</string>
+    <string name="settings_classic_viewfinder_rounded_corners">Скруглённые углы видоискателя</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">Применить скруглённые углы к видоискателю в классическом интерфейсе</string>
 </resources>

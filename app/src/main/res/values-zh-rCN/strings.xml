@@ -1611,4 +1611,6 @@
     <string name="quick_settings_luts">滤镜</string>
     <string name="quick_settings_frames">边框</string>
     <string name="quick_settings_presets">预设</string>
+    <string name="settings_classic_viewfinder_rounded_corners">取景器圆角</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">在经典 UI 中为取景器启用圆角外观</string>
 </resources>

@@ -583,4 +583,6 @@
     <string name="quick_settings_luts">LUTs</string>
     <string name="quick_settings_frames">Molduras</string>
     <string name="quick_settings_presets">Predef.</string>
+    <string name="settings_classic_viewfinder_rounded_corners">Cantos arredondados do visor</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">Aplica cantos arredondados ao visor na interface clássica</string>
 </resources>

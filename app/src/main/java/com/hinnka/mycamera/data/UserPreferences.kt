@@ -160,6 +160,7 @@ class UserPreferences internal constructor(
     var developAnimationStyle by enum("develop_animation_style", DevelopAnimationStyle.FILM)
     var uiStyle by enum("camera_ui_style", CameraUiStyle.CLASSIC)
     var useDynamicColor by bool("m3_dynamic_color", true)
+    var classicViewfinderRoundedCorners by bool("classic_viewfinder_rounded_corners", false)
     var uiStyleOnboardingCompleted by bool("ui_style_onboarding_completed", false)
     var backgroundImage by string("background_image", "camera_bg")  // 背景图资源名或文件路径
     var captureButtonColor by int("capture_button_color", 0xFFFFFFFF.toInt())

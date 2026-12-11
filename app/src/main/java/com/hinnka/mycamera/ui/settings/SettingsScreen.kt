@@ -2880,7 +2880,23 @@ fun SettingsScreen(
 
                             BackgroundSetting(
                                 viewModel = viewModel,
-                                modifier = Modifier.padding(bottom = 16.dp)
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+
+                            SwitchSettingItem(
+                                title = stringResource(R.string.settings_classic_viewfinder_rounded_corners),
+                                description = stringResource(R.string.settings_classic_viewfinder_rounded_corners_description),
+                                checked = userPreferences.classicViewfinderRoundedCorners,
+                                onCheckedChange = { enabled ->
+                                    preferencesRepository.updateAsync {
+                                        this.classicViewfinderRoundedCorners = enabled
+                                    }
+                                }
                             )
                         }
 

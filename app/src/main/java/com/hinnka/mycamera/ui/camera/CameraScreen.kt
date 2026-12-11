@@ -94,6 +94,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import coil.compose.AsyncImage
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
+import com.hinnka.mycamera.ui.theme.M3CameraShapeTokens
 import com.hinnka.mycamera.ui.theme.accentContentColor
 import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.ui.camera.m3.M3CameraControlsSheet
@@ -414,6 +415,7 @@ fun CameraScreen(
     val glassPanelVisible = activePanel != ActivePanel.NONE || filterPanelVisible ||
         settingsPanelVisibility.currentState || !settingsPanelVisibility.isIdle
     val isM3Ui = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val classicViewfinderRoundedCorners by preferenceValue { it.classicViewfinderRoundedCorners }
     val panelBackdrop = rememberCameraPanelBackdrop(
         surfaceView = previewSurfaceView,
         enabled = !isM3Ui && state.isPreviewActive && glassPanelVisible,
@@ -1762,15 +1764,26 @@ fun CameraScreen(
         }
 
         val viewfinder = @Composable {
+            val classicViewfinderShape = RoundedCornerShape(
+                when {
+                    isXpan -> XpanViewfinderInnerBorder
+                    classicViewfinderRoundedCorners -> M3CameraShapeTokens.ViewfinderCornerRadius
+                    else -> 0.dp
+                }
+            )
             Card(
                 modifier = Modifier
                     .animateContentSize(alignment = Alignment.Center)
                     .width(cardWidth)
                     .height(cardHeight),
-                shape = RoundedCornerShape(if (isXpan) XpanViewfinderInnerBorder else 0.dp),
+                shape = classicViewfinderShape,
                 colors = CardDefaults.cardColors(containerColor = Color.Black)
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(classicViewfinderShape)
+                ) {
                     viewfinderInnerContent(viewfinderTopOverlayPadding)
                 }
             }

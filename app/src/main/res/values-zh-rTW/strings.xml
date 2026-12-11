@@ -1528,4 +1528,6 @@
     <string name="quick_settings_luts">濾鏡</string>
     <string name="quick_settings_frames">邊框</string>
     <string name="quick_settings_presets">預設</string>
+    <string name="settings_classic_viewfinder_rounded_corners">取景器圓角</string>
+    <string name="settings_classic_viewfinder_rounded_corners_description">在經典 UI 中為取景器啟用圓角外觀</string>
 </resources>
