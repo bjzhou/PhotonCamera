@@ -14,7 +14,8 @@ enum class TransferCurve {
   APPLE_LOG = 6,
   HLG = 7,
   ACES_CCT = 8,
-  LEICA_LLOG = 11
+  LEICA_LLOG = 11,
+  CANON_LOG3 = 12
 };
 
 inline float clamp(float v, float min, float max) {
@@ -78,6 +79,11 @@ float fromLinear(float linear, TransferCurve curve) {
     return (linear <= 0.006f)
                ? 8.0f * linear + 0.09f
                : 0.27f * std::log10(1.3f * linear + 0.0115f) + 0.6f;
+  case TransferCurve::CANON_LOG3:
+    return (linear < 0.0126f)
+               ? 2.1949776f * linear + 0.12512219f
+               : 0.36726845f * std::log10(16.648056f * linear + 1.0f) +
+                     0.12240537f;
   }
   return linear;
 }
@@ -138,6 +144,11 @@ float toLinear(float value, TransferCurve curve) {
     return (value <= 0.138f)
                ? (value - 0.09f) / 8.0f
                : (std::pow(10.0f, (value - 0.6f) / 0.27f) - 0.0115f) / 1.3f;
+  case TransferCurve::CANON_LOG3:
+    return (value < 0.15277891f)
+               ? (value - 0.12512219f) / 2.1949776f
+               : (std::pow(10.0f, (value - 0.12240537f) / 0.36726845f) - 1.0f) /
+                     16.648056f;
   }
   return value;
 }

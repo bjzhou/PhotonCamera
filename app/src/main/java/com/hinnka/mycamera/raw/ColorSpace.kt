@@ -97,6 +97,13 @@ enum class ColorSpace(
         0.150f, 0.060f,
         0.3127f, 0.3290f
     ),
+    // Keep new entries last: the ordinal is persisted in .plut files.
+    CanonCinemaGamut(
+        0.740f, 0.270f,
+        0.170f, 1.140f,
+        0.080f, -0.100f,
+        0.3127f, 0.3290f
+    ),
 ;
 
     val primaries: FloatArray
