@@ -96,7 +96,8 @@ fun CameraPreviewGL(
     videoPreviewStabilizationLookahead: Int = DEFAULT_VIDEO_STABILIZATION_LOOKAHEAD,
     modifier: Modifier = Modifier
 ) {
-    val rotationDegrees = OrientationObserver.rotationDegrees
+    // Live Photo 视频需要保留反向竖屏的 180°，界面旋转会将其折叠为 0°。
+    val captureRotationDegrees = OrientationObserver.captureRotationDegrees.toInt()
     val lifecycleOwner = LocalLifecycleOwner.current
     var glSurfaceViewRef by remember { mutableStateOf<CameraGLSurfaceView?>(null) }
     var resumeGeneration by remember { mutableIntStateOf(0) }
@@ -257,7 +258,7 @@ fun CameraPreviewGL(
                         viewHeight = glSurfaceView.height
                         glSurfaceView.setSensorOrientation(sensorOrientation)
                         glSurfaceView.setLensFacing(lensFacing)
-                        glSurfaceView.setDeviceRotation(rotationDegrees.toInt())
+                        glSurfaceView.setDeviceRotation(captureRotationDegrees)
                         glSurfaceView.setCalibrationOffset(calibrationOffset)
                         glSurfaceView.setFrameOpticalInversionResolver(frameOpticalInversionResolver)
                         glSurfaceView.setCaptureAspectRatio(aspectRatio)
