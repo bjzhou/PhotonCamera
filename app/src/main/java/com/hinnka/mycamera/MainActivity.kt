@@ -315,7 +315,7 @@ open class MainActivity : AppCompatActivity() {
 
         splashScreen.setKeepOnScreenCondition {
             val cameraInitialized = cameraViewModel.isInitialized.value
-            val galleryInitialized = galleryViewModel.isInitialized.value
+            val galleryInitialized = isSecureCamera || galleryViewModel.isInitialized.value
             !(cameraInitialized && galleryInitialized)
         }
 
@@ -343,7 +343,7 @@ open class MainActivity : AppCompatActivity() {
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         val cameraInitialized by cameraViewModel.isInitialized.collectAsState()
-                        val galleryInitialized by galleryViewModel.isInitialized.collectAsState()
+                        val galleryInitialized = isSecureCamera || galleryViewModel.isInitialized.collectAsState().value
 
                         LaunchedEffect(cameraInitialized, galleryInitialized) {
                             if (cameraInitialized && galleryInitialized) {
@@ -367,7 +367,9 @@ open class MainActivity : AppCompatActivity() {
 
                         if (hasPermissions) {
                             val activeOnboarding = onboardingState
-                            if (shouldShowUiStyleOnboarding && activeOnboarding != null) {
+                            if (isSecureCamera) {
+                                CameraContent(cameraViewModel, galleryViewModel = null, navigate = ::openUnlocked)
+                            } else if (shouldShowUiStyleOnboarding && activeOnboarding != null) {
                                 UiStyleOnboardingScreen(
                                     currentStyle = activeOnboarding.uiStyle,
                                     useDynamicColor = activeOnboarding.useDynamicColor,
@@ -399,9 +401,7 @@ open class MainActivity : AppCompatActivity() {
                                     onExternalGalleryReviewBack = {
                                         externalGalleryReviewReturnToCaller = false
                                         finish()
-                                    },
-                                    isSecureCamera = isSecureCamera,
-                                    onSecureNavigate = ::openUnlocked
+                                    }
                                 )
                             }
                         } else {
@@ -677,6 +677,59 @@ private fun AppUpdateInstallPrompt() {
 }
 
 @Composable
+private fun CameraContent(
+    cameraViewModel: CameraViewModel,
+    galleryViewModel: GalleryViewModel?,
+    modifier: Modifier = Modifier,
+    navigate: (String) -> Unit
+) {
+    CameraScreen(
+        viewModel = cameraViewModel,
+        galleryViewModel = galleryViewModel,
+        onGalleryClick = {
+            if (galleryViewModel == null) {
+                val savedId = cameraViewModel.capturedThumbnail.value?.savedPhotoId
+                navigate(savedId?.let { Routes.photoDetail(photoId = it) } ?: Routes.GALLERY)
+            } else {
+                val pendingId = cameraViewModel.capturedThumbnail.value
+                    ?.takeUnless { it.finalThumbnailLoaded }
+                    ?.let { captured ->
+                        captured.savedPhotoId ?: captured.photoId.takeIf {
+                            it in GalleryManager.processingPhotos.value ||
+                                it in galleryViewModel.processingPhotos.value
+                        }
+                    }
+                val recentId = galleryViewModel.latestPhoto.value?.takeIf {
+                    !cameraViewModel.isExpanded && System.currentTimeMillis() - it.dateAdded < 3 * 60 * 1000
+                }?.id
+                val photoId = pendingId ?: recentId
+                if (photoId != null) {
+                    galleryViewModel.setCurrentPhotoById(photoId)
+                    navigate(Routes.photoDetail(photoId = photoId))
+                } else {
+                    navigate(Routes.GALLERY)
+                }
+            }
+        },
+        onSettingsClick = { navigate(Routes.SETTINGS) },
+        onFilterManagementClick = { lutId ->
+            navigate(
+                Routes.filterManagement(
+                    locateLutId = lutId,
+                    videoLut = cameraViewModel.state.value.captureMode == CaptureMode.VIDEO &&
+                        cameraViewModel.userPreferences.value.separateVideoLutEnabled
+                )
+            )
+        },
+        onFrameManagementClick = { navigate(Routes.FRAME_MANAGEMENT) },
+        onToolboxClick = { navigate(Routes.TOOLBOX) },
+        onPresetEditClick = { navigate(Routes.presetEditor(it)) },
+        onPresetManagementClick = { navigate(Routes.PRESET_MANAGEMENT) },
+        modifier = modifier
+    )
+}
+
+@Composable
 fun NavigationHost(
     cameraViewModel: CameraViewModel,
     galleryViewModel: GalleryViewModel,
@@ -685,9 +738,7 @@ fun NavigationHost(
     pendingLutImportUris: List<Uri> = emptyList(),
     onLutImportHandled: () -> Unit = {},
     externalGalleryReviewReturnToCaller: Boolean = false,
-    onExternalGalleryReviewBack: () -> Unit = {},
-    isSecureCamera: Boolean = false,
-    onSecureNavigate: (String) -> Unit = {}
+    onExternalGalleryReviewBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -746,119 +797,20 @@ fun NavigationHost(
             }
         ) {
             composable(Routes.CAMERA) {
-                val navigateFromCamera: (String) -> Unit = { route ->
-                    if (isSecureCamera) onSecureNavigate(route) else navController.navigate(route)
-                }
-                if (cameraViewModel.isExpanded && !isSecureCamera) {
+                val navigate: (String) -> Unit = { navController.navigate(it) }
+                if (cameraViewModel.isExpanded) {
                     Row {
-                        CameraScreen(
-                            viewModel = cameraViewModel,
-                            galleryViewModel = galleryViewModel,
-                            onGalleryClick = {
-                                val pendingId = cameraViewModel.capturedThumbnail.value
-                                    ?.takeUnless { it.finalThumbnailLoaded }
-                                    ?.let { captured ->
-                                        captured.savedPhotoId ?: captured.photoId.takeIf {
-                                            it in GalleryManager.processingPhotos.value ||
-                                                it in galleryViewModel.processingPhotos.value
-                                        }
-                                    }
-                                if (pendingId != null) {
-                                    galleryViewModel.setCurrentPhotoById(pendingId)
-                                    navigateFromCamera(Routes.photoDetail(photoId = pendingId))
-                                } else {
-                                    navigateFromCamera(Routes.GALLERY)
-                                }
-                            },
-                            onSettingsClick = {
-                                navigateFromCamera(Routes.SETTINGS)
-                            },
-                            onFilterManagementClick = { lutId ->
-                                navigateFromCamera(
-                                    Routes.filterManagement(
-                                        locateLutId = lutId,
-                                        videoLut = cameraViewModel.state.value.captureMode ==
-                                            CaptureMode.VIDEO &&
-                                            cameraViewModel.userPreferences.value.separateVideoLutEnabled
-                                    )
-                                )
-                            },
-                            onFrameManagementClick = {
-                                navigateFromCamera(Routes.FRAME_MANAGEMENT)
-                            },
-                            onToolboxClick = {
-                                navigateFromCamera(Routes.TOOLBOX)
-                            },
-                            onPresetEditClick = { id ->
-                                navigateFromCamera(Routes.presetEditor(id))
-                            },
-                            onPresetManagementClick = {
-                                navigateFromCamera(Routes.PRESET_MANAGEMENT)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                        CameraContent(cameraViewModel, galleryViewModel, Modifier.weight(1f), navigate)
                         GalleryDetailScreen(
                             viewModel = galleryViewModel,
                             isExpanded = true,
-                            onEdit = {
-                                navigateFromCamera(Routes.PHOTO_EDIT)
-                            },
-                            onViewBurst = { photoId ->
-                                navigateFromCamera(Routes.burstDetail(photoId))
-                            },
+                            onEdit = { navigate(Routes.PHOTO_EDIT) },
+                            onViewBurst = { navigate(Routes.burstDetail(it)) },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 } else {
-                    CameraScreen(
-                        viewModel = cameraViewModel,
-                        galleryViewModel = galleryViewModel,
-                        onGalleryClick = {
-                            val pendingId = cameraViewModel.capturedThumbnail.value
-                                ?.takeUnless { it.finalThumbnailLoaded }
-                                ?.let { captured ->
-                                    captured.savedPhotoId ?: captured.photoId.takeIf {
-                                        it in GalleryManager.processingPhotos.value ||
-                                            it in galleryViewModel.processingPhotos.value
-                                    }
-                                }
-                            val latestPhoto = galleryViewModel.latestPhoto.value
-                            if (pendingId != null) {
-                                galleryViewModel.setCurrentPhotoById(pendingId)
-                                navigateFromCamera(Routes.photoDetail(photoId = pendingId))
-                            } else if (latestPhoto != null && System.currentTimeMillis() - latestPhoto.dateAdded < 3 * 60 * 1000) {
-                                galleryViewModel.setCurrentPhotoById(latestPhoto.id)
-                                navigateFromCamera(Routes.photoDetail(photoId = latestPhoto.id))
-                            } else {
-                                navigateFromCamera(Routes.GALLERY)
-                            }
-                        },
-                        onSettingsClick = {
-                            navigateFromCamera(Routes.SETTINGS)
-                        },
-                        onFilterManagementClick = { lutId ->
-                            navigateFromCamera(
-                                Routes.filterManagement(
-                                    locateLutId = lutId,
-                                    videoLut = cameraViewModel.state.value.captureMode ==
-                                        CaptureMode.VIDEO &&
-                                        cameraViewModel.userPreferences.value.separateVideoLutEnabled
-                                )
-                            )
-                        },
-                        onFrameManagementClick = {
-                            navigateFromCamera(Routes.FRAME_MANAGEMENT)
-                        },
-                        onToolboxClick = {
-                            navigateFromCamera(Routes.TOOLBOX)
-                        },
-                        onPresetEditClick = { id ->
-                            navigateFromCamera(Routes.presetEditor(id))
-                        },
-                        onPresetManagementClick = {
-                            navigateFromCamera(Routes.PRESET_MANAGEMENT)
-                        },
-                    )
+                    CameraContent(cameraViewModel, galleryViewModel, navigate = navigate)
                 }
             }
 

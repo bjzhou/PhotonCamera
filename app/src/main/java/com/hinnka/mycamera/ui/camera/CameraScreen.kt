@@ -116,6 +116,7 @@ import com.hinnka.mycamera.data.DevelopAnimationStyle
 import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.LutSelectorMode
+import com.hinnka.mycamera.raw.DcpInfo
 import com.hinnka.mycamera.raw.SpectralFilmSelection
 import com.hinnka.mycamera.ui.components.*
 import com.hinnka.mycamera.utils.OrientationObserver
@@ -248,7 +249,7 @@ internal fun CameraParameter.defaultResetValue(): Float? {
 @Composable
 fun CameraScreen(
     viewModel: CameraViewModel,
-    galleryViewModel: GalleryViewModel,
+    galleryViewModel: GalleryViewModel?,
     onGalleryClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onFilterManagementClick: (String?) -> Unit,
@@ -263,7 +264,9 @@ fun CameraScreen(
     val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsState()
     val isCameraInitialized by viewModel.isInitialized.collectAsState()
-    val latestPhoto by galleryViewModel.latestPhoto.collectAsState()
+    // The lock-screen camera has no access to gallery history or profile management.
+    val isSecureCamera = galleryViewModel == null
+    val latestPhoto = galleryViewModel?.latestPhoto?.collectAsState()?.value
     var showLevelIndicator by rememberPreference(UserPreferences::showLevelIndicator)
     val focusPeakingEnabled by preferenceValue { it.focusPeakingEnabled }
     val focusMagnifierEnabled by preferenceValue { it.focusMagnifierEnabled }
@@ -497,11 +500,26 @@ fun CameraScreen(
     val dcpImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
         onResult = { uris ->
-            if (uris.isNotEmpty()) {
+            if (!isSecureCamera && uris.isNotEmpty()) {
                 viewModel.importRawDcps(uris) { _, _ -> }
             }
         }
     )
+
+    val importRawDcp: (() -> Unit)? = if (isSecureCamera) null else {
+        { dcpImportLauncher.launch(arrayOf("*/*")) }
+    }
+    val deleteRawDcp: ((DcpInfo) -> Unit)? = if (isSecureCamera) null else {
+        { dcp ->
+            viewModel.deleteRawDcp(dcp.id) { success ->
+                android.widget.Toast.makeText(
+                    context,
+                    if (success) R.string.raw_dcp_delete_success else R.string.raw_dcp_delete_failed,
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
 
     LaunchedEffect(activePanel) {
         if (activePanel == ActivePanel.FILTERS) viewModel.clearLookThumbnails()
@@ -524,7 +542,7 @@ fun CameraScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.checkAndRecoverCamera()
         viewModel.setLocationTrackingForeground(true)
-        galleryViewModel.refreshLatestPhoto()
+        galleryViewModel?.refreshLatestPhoto()
 
         // Handle automated ghost mode permission sequence
         if (isGhostPermissionFlowActive) {
@@ -575,7 +593,7 @@ fun CameraScreen(
     // 监听照片保存完成事件，立即刷新缩略图
     LaunchedEffect(Unit) {
         viewModel.imageSavedEvent.collect {
-            galleryViewModel.refreshLatestPhoto()
+            galleryViewModel?.refreshLatestPhoto()
             MyCameraApplication.updateWidgets(context)
         }
     }
@@ -2124,16 +2142,8 @@ fun CameraScreen(
                 rawFotufilmDocument = rawFotufilmDocument,
                 ultraHdrEnabled = ultraHdrEnabled,
                 onUltraHdrToggle = { preferencesRepository.updateAsync { this.ultraHdrGainMapEnabled = it } },
-                onImportRawDcp = { dcpImportLauncher.launch(arrayOf("*/*")) },
-                onDeleteRawDcp = { dcp ->
-                    viewModel.deleteRawDcp(dcp.id) { success ->
-                        android.widget.Toast.makeText(
-                            context,
-                            if (success) R.string.raw_dcp_delete_success else R.string.raw_dcp_delete_failed,
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                },
+                onImportRawDcp = importRawDcp,
+                onDeleteRawDcp = deleteRawDcp,
                 onRawToneMappingParametersChange = { preferencesRepository.updateAsync { this.rawToneMappingParameters = it } },
                 showHistogram = showHistogram,
                 onHistogramChange = { showHistogram = it },
@@ -2324,16 +2334,8 @@ fun CameraScreen(
             onRawDcpChange = { viewModel.setRawDcpId(it) },
             onRawDcpIdsByLensChange = { viewModel.setRawDcpIdsByLens(it) },
             onRawHncsFilmCurveModeChange = { viewModel.setRawHncsFilmCurveMode(it) },
-            onImportRawDcp = { dcpImportLauncher.launch(arrayOf("*/*")) },
-            onDeleteRawDcp = { dcp ->
-                viewModel.deleteRawDcp(dcp.id) { success ->
-                    android.widget.Toast.makeText(
-                        context,
-                        if (success) R.string.raw_dcp_delete_success else R.string.raw_dcp_delete_failed,
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
-            },
+            onImportRawDcp = importRawDcp,
+            onDeleteRawDcp = deleteRawDcp,
             onRawColorEngineChange = { viewModel.setRawColorEngine(it) },
             onRawToneMappingParametersChange = { preferencesRepository.updateAsync { this.rawToneMappingParameters = it } },
             onRawSpectralFilmSelectionChange = { viewModel.setRawSpectralFilmSelection(it) },
@@ -2507,7 +2509,7 @@ fun MultipleExposureOverlay(
 private fun Controls(
     state: CameraState,
     viewModel: CameraViewModel,
-    galleryViewModel: GalleryViewModel,
+    galleryViewModel: GalleryViewModel?,
     latestPhoto: com.hinnka.mycamera.gallery.MediaData?,
     useMultipleExposure: Boolean,
     multipleExposureState: com.hinnka.mycamera.viewmodel.MultipleExposureSessionState,

@@ -147,7 +147,7 @@ private val M3VideoRecordRed = Color(0xFFEF5350)
 internal fun M3CaptureDock(
     state: CameraState,
     viewModel: CameraViewModel,
-    galleryViewModel: GalleryViewModel,
+    galleryViewModel: GalleryViewModel?,
     latestPhoto: MediaData?,
     useMultipleExposure: Boolean,
     multipleExposureState: MultipleExposureSessionState,
@@ -383,7 +383,7 @@ internal fun M3CaptureDock(
 @Composable
 private fun M3GalleryButton(
     latestPhoto: MediaData?,
-    viewModel: GalleryViewModel,
+    viewModel: GalleryViewModel?,
     capturedThumbnail: CapturedThumbnail?,
     pendingCount: Int,
     onCapturedThumbnailLoaded: (Long) -> Unit,
@@ -393,7 +393,7 @@ private fun M3GalleryButton(
 ) {
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
-    val refreshKey = latestPhoto?.id?.let { viewModel.getPreparedPhotoThumbnailRefreshKey(it) } ?: 0L
+    val refreshKey = latestPhoto?.id?.let { viewModel?.getPreparedPhotoThumbnailRefreshKey(it) } ?: 0L
     var finalThumbnailLoaded by remember(capturedThumbnail?.captureId) { mutableStateOf(false) }
     val finalCaptureId = capturedThumbnail?.takeIf {
         it.processingFinished && it.savedPhotoId == latestPhoto?.id

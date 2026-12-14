@@ -35,14 +35,14 @@ import com.hinnka.mycamera.ui.icons.AppIcons
 @Composable
 fun GalleryThumbnail(
     latestPhoto: MediaData?,
-    viewModel: GalleryViewModel,
+    viewModel: GalleryViewModel?,
     onClick: () -> Unit,
     capturedThumbnail: CapturedThumbnail? = null,
     onCapturedThumbnailLoaded: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val refreshKey = latestPhoto?.id?.let { viewModel.getPreparedPhotoThumbnailRefreshKey(it) } ?: 0L
+    val refreshKey = latestPhoto?.id?.let { viewModel?.getPreparedPhotoThumbnailRefreshKey(it) } ?: 0L
     val buttonShape = RoundedCornerShape(10.dp)
     val thumbnailShape = RoundedCornerShape(7.dp)
     var finalThumbnailLoaded by remember(capturedThumbnail?.captureId) { mutableStateOf(false) }
