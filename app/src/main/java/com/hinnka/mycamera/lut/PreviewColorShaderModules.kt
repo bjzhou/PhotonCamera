@@ -320,6 +320,9 @@ internal object PreviewColorShaderModules {
             if (curveType == 10) {
                 return mix(8.0 * l + 0.09, 0.27 * log10(max(1.3 * l + 0.0115, vec3(1e-6))) + 0.6, step(0.006, l));
             }
+            if (curveType == 11) {
+                return mix(2.1949776 * l + 0.12512219, 0.36726845 * log10(max(16.648056 * l + 1.0, vec3(1e-6))) + 0.12240537, step(0.0126, l));
+            }
             return l;
         }
     """.trimIndent()
@@ -357,6 +360,9 @@ internal object PreviewColorShaderModules {
             }
             if (colorSpace == 9) {
                 return mat3(0.541973, 0.076993, 0.058875, 0.360148, 0.767969, 0.273495, 0.097891, 0.155019, 0.667533) * rgb;
+            }
+            if (colorSpace == 10) {
+                return mat3(0.556186, 0.082355, 0.033071, 0.329189, 0.757503, 0.225822, 0.114699, 0.160113, 0.741059) * rgb;
             }
             return rgb;
         }

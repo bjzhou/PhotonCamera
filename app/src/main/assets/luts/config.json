@@ -260,6 +260,16 @@
       "path": "log/log_restore_llog.plut",
       "category": "Log",
       "isVip": false
+    },
+    {
+      "id": "log_restore_clog3",
+      "name": {
+        "en": "C-Log3 Restore",
+        "zh": "C-Log3 还原"
+      },
+      "path": "log/log_restore_clog3.plut",
+      "category": "Log",
+      "isVip": false
     }
   ]
 }

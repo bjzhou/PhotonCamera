@@ -22,6 +22,7 @@ internal object LutShaderMappings {
             ColorSpace.ACES_AP1 -> 6
             ColorSpace.VGamut -> 7
             ColorSpace.RED -> 9
+            ColorSpace.CanonCinemaGamut -> 10
             ColorSpace.FilmLightEGamut -> 0
         }
     }

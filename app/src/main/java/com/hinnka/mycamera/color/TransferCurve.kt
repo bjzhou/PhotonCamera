@@ -80,6 +80,11 @@ enum class TransferCurve(
         11, 10,
         1.3f, 0.0115f, 0.27f, 0.6f, 8.0f, 0.09f,
         0.006f, 0.138f, 0.4353139f, 23.3f, 0
+    ),
+    CLOG3(
+        12, 11,
+        16.648056f, 1.0f, 0.36726845f, 0.12240537f, 2.1949776f, 0.12512219f,
+        0.0126f, 0.15277891f, 0.34338937f, 14.668301f, 0
     );
 
     val isLog: Boolean
@@ -175,6 +180,7 @@ enum class TransferCurve(
                 "LOG_C" -> LOGC4
                 "LOG_3G10", "RED_LOG3G10" -> LOG3G10
                 "L_LOG", "LEICA_LLOG", "LEICA_L_LOG" -> LLOG
+                "C_LOG3", "CANON_LOG3", "CANON_CLOG3" -> CLOG3
                 else -> entries.firstOrNull { it.name == name } ?: SRGB
             }
         }
