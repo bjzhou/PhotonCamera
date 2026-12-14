@@ -836,7 +836,7 @@ private class VideoLutShaderProgram(
             GLES30.glUniform1i(GLES30.glGetUniformLocation(programId, "uLutEnabled"), 1)
             GLES30.glUniform1i(GLES30.glGetUniformLocation(programId, "uLutMaskType"), 0) // 默认不加遮罩
             GLES30.glUniform1i(GLES30.glGetUniformLocation(programId, "uLutCurve"), currentLutConfig.curve.shaderId)
-            GLES30.glUniform1i(GLES30.glGetUniformLocation(programId, "uLutColorSpace"), currentLutConfig.colorSpace.ordinal)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(programId, "uLutColorSpace"), LutShaderMappings.colorSpaceId(currentLutConfig.colorSpace))
         } else {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
             GLES30.glUniform1i(GLES30.glGetUniformLocation(programId, "uLutTexture"), 1)
