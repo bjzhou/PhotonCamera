@@ -18,9 +18,20 @@ internal object PreviewColorShader {
         val needsLogInput = variant.includeVideoLog ||
             variant.includeExtendedLutCurves
         val prepareSource = when {
+            variant.hlgInput -> "sampled.rgb = hlgToExtendedSrgb(sampled.rgb);"
             variant.sceneLinearInput -> "sampled.rgb = linearToSrgb(clamp(sampled.rgb, 0.0, 1.0));"
             variant.includeEnginePreview -> "sampled.rgb = sampleEnginePreview(sampled.rgb);"
             else -> ""
+        }
+        // HLG sources reach above 1.0. Operators defined on display range only keep that headroom by
+        // passing the part outside the range through unchanged.
+        fun displayRangeOp(expression: (String) -> String) = if (variant.hlgInput) {
+            """{
+                vec3 inRange = clamp(color.rgb, 0.0, 1.0);
+                color.rgb = ${expression("inRange")} + (color.rgb - inRange);
+            }"""
+        } else {
+            "color.rgb = ${expression("color.rgb")};"
         }
         fun op(bit: Int, code: String) = if (variant.recipeOps and bit != 0) code else ""
         return """
@@ -94,6 +105,7 @@ internal object PreviewColorShader {
 
             ${PreviewColorShaderModules.COLOR_TRANSFER_CORE}
             ${if (needsLogInput) LogInputGl.GLSL else ""}
+            ${if (variant.hlgInput) HlgInputGl.GLSL else ""}
             ${PreviewColorShaderModules.EXPOSURE}
             ${ContrastShader.GLSL}
             ${DirectFlashShader.GLSL}
@@ -194,7 +206,7 @@ internal object PreviewColorShader {
                     """)}
 
                     ${op(RecipeOps.BASIC_TONE, """
-                    color.rgb = applyBasicToneLut(color.rgb);
+                    ${displayRangeOp { "applyBasicToneLut($it)" }}
                     color.rgb = sanitizeColor(color.rgb);
                     """)}
 
@@ -212,7 +224,7 @@ internal object PreviewColorShader {
                     }
 
                     if (abs(uVibrance) > 0.001) {
-                        color.rgb = applyOklchDensity(color.rgb, uVibrance);
+                        ${displayRangeOp { "applyOklchDensity($it, uVibrance)" }}
                         color.rgb = sanitizeColor(color.rgb);
                     }
 
@@ -222,7 +234,7 @@ internal object PreviewColorShader {
                     """)}
 
                     ${if (variant.includeLchMixer) """
-                    color.rgb = applyLchColorMixer(color.rgb);
+                    ${displayRangeOp { "applyLchColorMixer($it)" }}
                     color.rgb = sanitizeColor(color.rgb);
                     """ else ""}
 
@@ -306,28 +318,31 @@ internal object PreviewColorShader {
                     float r = texture(uCurveTexture, vec2(clamped.r, 0.5)).r;
                     float g = texture(uCurveTexture, vec2(clamped.g, 0.5)).g;
                     float b = texture(uCurveTexture, vec2(clamped.b, 0.5)).b;
-                    color.rgb = sanitizeColor(vec3(r, g, b));
+                    color.rgb = sanitizeColor(vec3(r, g, b)${if (variant.hlgInput) " + (color.rgb - clamped)" else ""});
                 }
 
 
                 ${if (variant.includePreLogFilmGrain) """
                 if (uFilmGrain > 0.001) {
-                    color.rgb = applyDensityFilmGrain(
-                        color.rgb,
-                        gl_FragCoord.xy,
-                        uFilmGrain,
-                        uFilmGrainSeed,
-                        uFilmGrainPixelScale
-                    );
+                    ${displayRangeOp {
+                        "applyDensityFilmGrain($it, gl_FragCoord.xy, uFilmGrain, uFilmGrainSeed, uFilmGrainPixelScale)"
+                    }}
                     color.rgb = sanitizeColor(color.rgb);
                 }
                 """ else ""}
 
                 ${if (variant.includeVideoLog) """
                 if (uVideoLogEnabled) {
+                    ${if (variant.hlgInput) """
+                    // Already scene-linear: there is no display tone curve to undo. Negative BT.709
+                    // components hold wide-gamut colour, so clip only in the target gamut.
+                    vec3 linearColor = srgbToLinear(color.rgb);
+                    vec3 outputColorSpace = max(applyLutColorSpace(linearColor, uVideoColorSpace), vec3(0.0));
+                    """ else """
                     vec3 linearColor = srgbToLinear(max(color.rgb, vec3(0.0)));
                     linearColor = prepareLogLinearInput(linearColor);
                     vec3 outputColorSpace = applyLutColorSpace(linearColor, uVideoColorSpace);
+                    """}
                     color.rgb = sanitizeColor(applyLutCurve(outputColorSpace, uVideoLogCurve));
                 }
                 """ else ""}
