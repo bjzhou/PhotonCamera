@@ -146,7 +146,7 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         bind(gainProgram, "uOutputCurve", 4, curve.id)
         bind(gainProgram, "uExposure", 5, exposure)
         GLES31.glUniform2i(uniform(gainProgram, "uSize"), input.width, input.height)
-        GLES31.glUniform1i(uniform(gainProgram, "uCurveLast"), MgcOutputCurve.samples().lastIndex)
+        GLES31.glUniform1i(uniform(gainProgram, "uCurveLast"), MgcOutputCurve.ltmSamples().lastIndex)
         GLES31.glUniform1f(uniform(gainProgram, "uBaselineGain"), baselineGain)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, matchBuffer)
         try {
@@ -162,7 +162,7 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
 
     private fun ensureOutputCurve(): Boolean {
         if (curve.id != 0) return true
-        val samples = MgcOutputCurve.samples()
+        val samples = MgcOutputCurve.ltmSamples()
         val height = (samples.size + CURVE_WIDTH - 1) / CURVE_WIDTH
         if (!curve.ensure(CURVE_WIDTH, height, GLES30.GL_R32F)) return false
         val buffer = directFloats(CURVE_WIDTH * height)

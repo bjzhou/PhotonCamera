@@ -371,8 +371,8 @@ class UserPreferences internal constructor(
     }) { p, v ->
         p.put(K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY, v?.persistedValue)
     }
-    var googleLtmDehazeEnabled: Boolean by bool("google_ltm_dehaze_enabled", true)
-    var googleLtmDhaEnabled: Boolean by bool("google_ltm_dha_enabled", true)
+    var googleLtmDehazeEnabled: Boolean by bool("google_ltm_dehaze_enabled", false)
+    var googleLtmDhaEnabled: Boolean by bool("google_ltm_dha_enabled", false)
     internal val googleLtmDehazeOptions: RawGoogleLtmDehazeOptions
         get() = RawGoogleLtmDehazeOptions(googleLtmDehazeEnabled, googleLtmDhaEnabled)
 
