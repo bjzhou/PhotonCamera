@@ -2790,7 +2790,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 chromaNoiseReduction =
                     editChromaNoiseReduction.value.takeUnless { sourceIsRaw },
                 frameId = editFrameId.value,
-                customProperties = customProperties - VideoColorMetadata.OVERRIDE_KEY,
+                customProperties = RawMgcTuningSnr.stripCaptureProperties(customProperties) -
+                    VideoColorMetadata.OVERRIDE_KEY,
                 computationalAperture = editComputationalAperture.value,
                 computationalBokehStyle = editBokehStyle.value.persistedName,
                 computationalDepthModel = editDepthModel.value.persistedName,

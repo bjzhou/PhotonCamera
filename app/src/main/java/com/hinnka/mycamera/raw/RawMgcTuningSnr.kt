@@ -24,7 +24,7 @@ data class RawMgcTuningSnr(
         private const val SENSOR_SIZE_GROUP_PROPERTY = "photonSensorSizeGroup"
         private const val IMAGING_TUNING_PROPERTY = "photonRawImagingTuning"
         private const val SHARPEN_ATTENUATION_PROPERTY = "mgcSharpenAttenuationScale"
-        private val CAPTURE_PROPERTIES = setOf(
+        private val TUNING_PROPERTIES = setOf(
             SHARPEN_PROPERTY,
             FINISH_SHARPEN_PROPERTY,
             DENOISE_PROPERTY,
@@ -33,11 +33,37 @@ data class RawMgcTuningSnr(
             SHARPEN_ATTENUATION_PROPERTY,
         )
 
+        // All per-photo capture/source properties stored in MediaMetadata.customProperties.
+        // Never transferred across photos when copying/pasting edit settings or saving frame fields.
+        private val PRESERVED_CAPTURE_PROPERTIES = TUNING_PROPERTIES + setOf(
+            "photonHdrNetRatio",
+            "photonHdrNetRatioContract",
+            "photonHdrNetSourceToShortGain",
+            "photonHdrNetSourceToShortGainContract",
+            "captureAeExposureCompensationEv",
+            "rawDigitalZoomResamplingEnabled",
+            "rawPhysicalOutputWidth",
+            "rawPhysicalOutputHeight",
+            "rawDisplayOutputScale",
+            "rawDisplayOutputUpscaleMode",
+            "rawJpegSource",
+            "rawJpegLensShading",
+            "rawJpegNoiseProfile",
+            "rawJpegMgcSharpenAttenuation",
+            "captureSource",
+            "mgcSourcePackage",
+            "mgcSource",
+        )
+
+        internal fun stripCaptureProperties(
+            properties: Map<String, String>,
+        ): Map<String, String> = properties - PRESERVED_CAPTURE_PROPERTIES
+
         internal fun preserveCaptureProperties(
             original: Map<String, String>,
             edited: Map<String, String>,
         ): Map<String, String> =
-            (edited - CAPTURE_PROPERTIES) + original.filterKeys { it in CAPTURE_PROPERTIES }
+            (edited - PRESERVED_CAPTURE_PROPERTIES) + original.filterKeys { it in PRESERVED_CAPTURE_PROPERTIES }
 
         fun write(
             properties: Map<String, String>,
@@ -48,7 +74,7 @@ data class RawMgcTuningSnr(
             sharpenAttenuationScale: Float? = null,
             sharpenUsesFinishSnr: Boolean = false,
         ): Map<String, String> = properties.toMutableMap().apply {
-            keys.removeAll(CAPTURE_PROPERTIES)
+            keys.removeAll(TUNING_PROPERTIES)
             val sharpenKey = if (sharpenUsesFinishSnr) FINISH_SHARPEN_PROPERTY else SHARPEN_PROPERTY
             sharpen?.takeIf { it.isFinite() && it >= 0f }?.let { put(sharpenKey, it.toString()) }
             denoise?.takeIf { it.isFinite() && it >= 0f }?.let { put(DENOISE_PROPERTY, it.toString()) }
