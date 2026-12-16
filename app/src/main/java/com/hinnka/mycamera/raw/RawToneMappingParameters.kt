@@ -9,6 +9,7 @@ data class RawToneMappingParameters(
     val filmicWhiteRelativeExposure: Float = FILMIC_WHITE_RELATIVE_EXPOSURE_DEFAULT,
     val useProfileToneMap: Boolean = true,
     val useOppoMasterToneMap: Boolean = false,
+    val useFilmToneMap: Boolean = false,
     val usePhotonHdr: Boolean = RawAdaptiveExposureMode.DEFAULT.usesHdrNet,
     val useQualcommAdrc: Boolean = RawAdaptiveExposureMode.DEFAULT.usesQualcommAdrc,
     val lumixPhotoStyle: LumixPhotoStyle = LumixPhotoStyle.Standard,
@@ -52,6 +53,7 @@ data class RawToneMappingParameters(
 
     val profileToneMapMode: RawProfileToneMapMode
         get() = when {
+            useFilmToneMap -> RawProfileToneMapMode.Film
             useOppoMasterToneMap -> RawProfileToneMapMode.OppoMaster
             useProfileToneMap -> RawProfileToneMapMode.Profile
             else -> RawProfileToneMapMode.Default
@@ -89,7 +91,15 @@ data class RawToneMappingParameters(
 
     fun withOppoMasterToneMap(enabled: Boolean): RawToneMappingParameters {
         return copy(
-            useOppoMasterToneMap = enabled
+            useOppoMasterToneMap = enabled,
+            useFilmToneMap = if (enabled) false else useFilmToneMap,
+        ).normalized()
+    }
+
+    fun withFilmToneMap(enabled: Boolean): RawToneMappingParameters {
+        return copy(
+            useFilmToneMap = enabled,
+            useOppoMasterToneMap = if (enabled) false else useOppoMasterToneMap,
         ).normalized()
     }
 
@@ -120,7 +130,8 @@ data class RawToneMappingParameters(
     fun withProfileToneMapMode(mode: RawProfileToneMapMode): RawToneMappingParameters {
         return copy(
             useProfileToneMap = mode == RawProfileToneMapMode.Profile,
-            useOppoMasterToneMap = mode == RawProfileToneMapMode.OppoMaster
+            useOppoMasterToneMap = mode == RawProfileToneMapMode.OppoMaster,
+            useFilmToneMap = mode == RawProfileToneMapMode.Film,
         ).normalized()
     }
 

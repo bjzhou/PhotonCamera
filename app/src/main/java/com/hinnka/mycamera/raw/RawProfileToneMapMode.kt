@@ -4,4 +4,5 @@ enum class RawProfileToneMapMode {
     Default,
     Profile,
     OppoMaster,
+    Film,
 }

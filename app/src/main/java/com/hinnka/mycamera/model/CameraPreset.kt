@@ -44,6 +44,7 @@ data class CameraPreset(
     val rawBlackPointCorrection: Float = 0f,
     val rawWhitePointCorrection: Float = 0f,
     val rawOppoMasterToneMap: Boolean = false,
+    val rawFilmToneMap: Boolean = false,
     val rawLumixPhotoStyle: String = LumixPhotoStyle.Standard.assetName,
     val rawCanonPictureStyle: String = CanonPictureStyle.Standard.persistedValue,
     val rawCanonExposureCompensationEv: Float = RawToneMappingParameters.CANON_EXPOSURE_COMPENSATION_DEFAULT,
@@ -177,7 +178,8 @@ data class CameraPreset(
                 rawShadowsAdjustment = rawShadowsAdjustment.coerceIn(-1f, 1f),
                 rawBlackPointCorrection = rawBlackPointCorrection.coerceIn(-1f, 1f),
                 rawWhitePointCorrection = rawWhitePointCorrection.coerceIn(-1f, 1f),
-                rawOppoMasterToneMap = rawOppoMasterToneMap,
+                rawOppoMasterToneMap = rawOppoMasterToneMap && !rawFilmToneMap,
+                rawFilmToneMap = rawFilmToneMap,
                 rawLumixPhotoStyle = LumixPhotoStyle.fromPersistedValue(rawLumixPhotoStyle).assetName,
                 rawCanonPictureStyle = CanonPictureStyle.fromPersistedValue(rawCanonPictureStyle).persistedValue,
                 rawCanonExposureCompensationEv = RawToneMappingParameters.normalizeCanonExposureCompensation(

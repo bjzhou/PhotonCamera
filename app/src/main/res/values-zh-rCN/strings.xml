@@ -966,6 +966,7 @@
     <string name="settings_raw_profile_tone_map_default">默认</string>
     <string name="settings_raw_profile_tone_map_embedded">内嵌</string>
     <string name="settings_raw_profile_tone_map_oppo_master">OPPO 大师</string>
+    <string name="settings_raw_profile_tone_map_film">胶片</string>
     <string name="settings_raw_photon_hdr">动态范围优化</string>
     <string name="settings_raw_photon_hdr_edit_description">对当前导入的 RAW 应用 HDRNet 动态范围优化，默认关闭。</string>
     <string name="settings_google_ltm_dehaze">去雾</string>

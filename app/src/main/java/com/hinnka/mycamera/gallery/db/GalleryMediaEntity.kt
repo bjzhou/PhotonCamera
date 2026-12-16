@@ -91,6 +91,8 @@ data class GalleryMediaEntity(
     @ColumnInfo(defaultValue = "1")
     val rawProfileToneMap: Boolean,
     val rawOppoMasterToneMap: Boolean,
+    @ColumnInfo(defaultValue = "0")
+    val rawFilmToneMap: Boolean = false,
     @ColumnInfo(name = "rawPhotonPgtmToneMap")
     val rawPhotonHdr: Boolean,
     val rawAppleProRawToneMap: Boolean,

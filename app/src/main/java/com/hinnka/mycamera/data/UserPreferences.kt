@@ -340,6 +340,7 @@ class UserPreferences internal constructor(
                 ?: RawToneMappingParameters.FILMIC_WHITE_RELATIVE_EXPOSURE_DEFAULT,
             useProfileToneMap = p[K.RAW_PROFILE_TONE_MAP_KEY] ?: true,
             useOppoMasterToneMap = p[K.RAW_OPPO_MASTER_TONE_MAP_KEY] ?: false,
+            useFilmToneMap = p[K.RAW_FILM_TONE_MAP_KEY] ?: false,
             lumixPhotoStyle = LumixPhotoStyle.fromPersistedValue(p[K.RAW_LUMIX_PHOTO_STYLE_KEY]),
             canonPictureStyle = CanonPictureStyle.fromPersistedValue(p[K.RAW_CANON_PICTURE_STYLE_KEY]),
             canonExposureCompensationEv = p[K.RAW_CANON_EXPOSURE_COMPENSATION_KEY]
@@ -358,6 +359,7 @@ class UserPreferences internal constructor(
         p[K.RAW_FILMIC_WHITE_RELATIVE_EXPOSURE_KEY] = v.filmicWhiteRelativeExposure
         p[K.RAW_PROFILE_TONE_MAP_KEY] = v.useProfileToneMap
         p[K.RAW_OPPO_MASTER_TONE_MAP_KEY] = v.useOppoMasterToneMap
+        p[K.RAW_FILM_TONE_MAP_KEY] = v.useFilmToneMap
         p[K.RAW_LUMIX_PHOTO_STYLE_KEY] = v.lumixPhotoStyle.assetName
         p[K.RAW_CANON_PICTURE_STYLE_KEY] = v.canonPictureStyle.persistedValue
         p[K.RAW_CANON_EXPOSURE_COMPENSATION_KEY] = v.canonExposureCompensationEv
@@ -992,6 +994,7 @@ internal object PreferenceKeys {
     val RAW_FILMIC_WHITE_RELATIVE_EXPOSURE_KEY = floatPreferencesKey("raw_filmic_white_relative_exposure")
     val RAW_PROFILE_TONE_MAP_KEY = booleanPreferencesKey("raw_profile_tone_map")
     val RAW_OPPO_MASTER_TONE_MAP_KEY = booleanPreferencesKey("raw_oppo_master_tone_map")
+    val RAW_FILM_TONE_MAP_KEY = booleanPreferencesKey("raw_film_tone_map")
     val RAW_ADAPTIVE_EXPOSURE_MODE_KEY = stringPreferencesKey("raw_adaptive_exposure_mode")
     val RAW_LUMIX_PHOTO_STYLE_KEY = stringPreferencesKey("raw_lumix_photo_style")
     val RAW_CANON_PICTURE_STYLE_KEY = stringPreferencesKey("raw_canon_picture_style")

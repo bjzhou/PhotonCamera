@@ -302,6 +302,17 @@ internal class RawForwardPreviewEngineGl(
                     lookTable = null,
                     toneCurveLut = null,
                 )).copy(toneCurveLut = DngProfileToneCurve.oppoEmbeddedToneCurveLut())
+                RawProfileToneMapMode.Film -> (dcp ?: DcpRenderPlan(
+                    profileName = "Film Tone Map",
+                    workingColorSpace = ColorSpace.ProPhoto,
+                    baselineExposureOffset = 0f,
+                    defaultBlackRender = generatedBlackRender,
+                    colorCorrectionMatrix = metadata.colorCorrectionMatrix,
+                    cameraWhite = metadata.cameraWhite,
+                    hueSatMap = null,
+                    lookTable = null,
+                    toneCurveLut = null,
+                )).copy(toneCurveLut = FilmCurve.samples())
             }
         } else null
         val target = assets.target?.calibration

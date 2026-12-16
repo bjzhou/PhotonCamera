@@ -110,6 +110,7 @@ fun PresetEditorScreen(
     var rawLeicaUseM9ColorMatrix by remember { mutableStateOf(sourcePreset.rawLeicaUseM9ColorMatrix) }
     var rawCanonExposureCompensationEv by remember { mutableStateOf(sourcePreset.rawCanonExposureCompensationEv) }
     var rawOppoMasterToneMap by remember { mutableStateOf(sourcePreset.rawOppoMasterToneMap) }
+    var rawFilmToneMap by remember { mutableStateOf(sourcePreset.rawFilmToneMap) }
     var rawSpectralFilmStock by remember { mutableStateOf(sourcePreset.rawSpectralFilmStock) }
     var rawSpectralFilmPrint by remember { mutableStateOf(sourcePreset.rawSpectralFilmPrint) }
     var rawFotufilmDocument by remember {
@@ -155,6 +156,7 @@ fun PresetEditorScreen(
         rawBlackPointCorrection = rawBlackPointCorrection,
         rawWhitePointCorrection = rawWhitePointCorrection,
         rawOppoMasterToneMap = rawOppoMasterToneMap,
+        rawFilmToneMap = rawFilmToneMap,
         rawLumixPhotoStyle = rawLumixPhotoStyle.assetName,
         rawCanonPictureStyle = rawCanonPictureStyle.persistedValue,
         rawCanonExposureCompensationEv = rawCanonExposureCompensationEv,
@@ -602,8 +604,10 @@ fun PresetEditorScreen(
                         val toneMapLabels = mapOf(
                             RawProfileToneMapMode.Default to stringResource(R.string.settings_raw_profile_tone_map_default),
                             RawProfileToneMapMode.OppoMaster to stringResource(R.string.settings_raw_profile_tone_map_oppo_master),
+                            RawProfileToneMapMode.Film to stringResource(R.string.settings_raw_profile_tone_map_film),
                         )
                         val selectedToneMapMode = when {
+                            rawFilmToneMap -> RawProfileToneMapMode.Film
                             rawOppoMasterToneMap -> RawProfileToneMapMode.OppoMaster
                             else -> RawProfileToneMapMode.Default
                         }
@@ -620,6 +624,7 @@ fun PresetEditorScreen(
                                     ?.key
                                     ?: RawProfileToneMapMode.Default
                                 rawOppoMasterToneMap = selectedMode == RawProfileToneMapMode.OppoMaster
+                                rawFilmToneMap = selectedMode == RawProfileToneMapMode.Film
                             }
                         )
 

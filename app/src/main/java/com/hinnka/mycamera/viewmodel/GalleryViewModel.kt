@@ -2845,6 +2845,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             rawBlackPointCorrection = editRawBlackPointCorrection.value,
             rawWhitePointCorrection = editRawWhitePointCorrection.value,
             rawOppoMasterToneMap = toneMapping.useOppoMasterToneMap,
+            rawFilmToneMap = toneMapping.useFilmToneMap,
             rawLumixPhotoStyle = toneMapping.lumixPhotoStyle.assetName,
             rawCanonPictureStyle = toneMapping.canonPictureStyle.persistedValue,
             rawCanonExposureCompensationEv = toneMapping.canonExposureCompensationEv,

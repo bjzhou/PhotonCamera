@@ -1064,6 +1064,7 @@ private fun RawProfileToneMapSwitches(
             else -> RawProfileToneMapMode.Default.name
         }
         RawProfileToneMapMode.OppoMaster -> RawProfileToneMapMode.OppoMaster.name
+        RawProfileToneMapMode.Film -> RawProfileToneMapMode.Film.name
     }
     RawChoiceSetting(
         title = stringResource(R.string.settings_raw_profile_tone_map),
@@ -1080,6 +1081,10 @@ private fun RawProfileToneMapSwitches(
             add(
                 RawProfileToneMapMode.OppoMaster.name to
                     stringResource(R.string.settings_raw_profile_tone_map_oppo_master)
+            )
+            add(
+                RawProfileToneMapMode.Film.name to
+                    stringResource(R.string.settings_raw_profile_tone_map_film)
             )
         },
         currentLevel = currentLevel,

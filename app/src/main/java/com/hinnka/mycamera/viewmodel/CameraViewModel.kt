@@ -331,6 +331,7 @@ private data class PresetMatchSnapshot(
     val rawBlackPointCorrection: Float,
     val rawWhitePointCorrection: Float,
     val rawOppoMasterToneMap: Boolean,
+    val rawFilmToneMap: Boolean,
     val rawLumixPhotoStyle: LumixPhotoStyle,
     val rawCanonPictureStyle: CanonPictureStyle,
     val rawCanonExposureCompensationEv: Float,
@@ -385,6 +386,7 @@ private data class PresetMatchSnapshot(
             rawCanonUseR5ColorMatrix == preset.rawCanonUseR5ColorMatrix &&
             rawLeicaUseM9ColorMatrix == preset.rawLeicaUseM9ColorMatrix &&
             rawOppoMasterToneMap == preset.rawOppoMasterToneMap &&
+            rawFilmToneMap == preset.rawFilmToneMap &&
             rawEngineToneCurve == preset.rawEngineToneCurve() &&
             rawSpectralFilmStock == preset.rawSpectralFilmStock &&
             rawSpectralFilmPrint == preset.rawSpectralFilmPrint &&
@@ -512,6 +514,12 @@ private data class PresetMatchSnapshot(
                             "preset=${preset.rawOppoMasterToneMap}"
                     )
                 }
+                if (rawFilmToneMap != preset.rawFilmToneMap) {
+                    add(
+                        "rawFilmToneMap current=$rawFilmToneMap " +
+                            "preset=${preset.rawFilmToneMap}"
+                    )
+                }
                 if (rawEngineToneCurve != preset.rawEngineToneCurve()) {
                     add("rawEngineToneCurve current=$rawEngineToneCurve preset=${preset.rawEngineToneCurve()}")
                 }
@@ -605,6 +613,7 @@ private data class CameraFeatureUpdate(
     val rawWhitePointCorrection: SettingValue<Float>? = null,
     val rawProfileToneMapMode: SettingValue<RawProfileToneMapMode>? = null,
     val rawOppoMasterToneMap: SettingValue<Boolean>? = null,
+    val rawFilmToneMap: SettingValue<Boolean>? = null,
     val rawLumixPhotoStyle: SettingValue<LumixPhotoStyle>? = null,
     val rawCanonPictureStyle: SettingValue<CanonPictureStyle>? = null,
     val rawCanonExposureCompensationEv: SettingValue<Float>? = null,
@@ -851,6 +860,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawBlackPointCorrection = userPreferences.value.rawBlackPointCorrection,
             rawWhitePointCorrection = userPreferences.value.rawWhitePointCorrection,
             rawOppoMasterToneMap = userPreferencesRepository.current.rawToneMappingParameters.useOppoMasterToneMap,
+            rawFilmToneMap = userPreferencesRepository.current.rawToneMappingParameters.useFilmToneMap,
             rawLumixPhotoStyle = userPreferencesRepository.current.rawToneMappingParameters.lumixPhotoStyle.assetName,
             rawCanonPictureStyle = userPreferencesRepository.current.rawToneMappingParameters.canonPictureStyle.persistedValue,
             rawCanonExposureCompensationEv = userPreferencesRepository.current.rawToneMappingParameters.canonExposureCompensationEv,
@@ -955,6 +965,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawBlackPointCorrection = SettingValue(this?.rawBlackPointCorrection ?: 0f),
             rawWhitePointCorrection = SettingValue(this?.rawWhitePointCorrection ?: 0f),
             rawOppoMasterToneMap = SettingValue(this?.rawOppoMasterToneMap ?: false),
+            rawFilmToneMap = SettingValue(this?.rawFilmToneMap ?: false),
             rawLumixPhotoStyle = SettingValue(LumixPhotoStyle.fromPersistedValue(this?.rawLumixPhotoStyle)),
             rawCanonPictureStyle = SettingValue(CanonPictureStyle.fromPersistedValue(this?.rawCanonPictureStyle)),
             rawCanonExposureCompensationEv = SettingValue(this?.rawCanonExposureCompensationEv
@@ -1124,7 +1135,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         val rawToneMappingUpdate = if (
             update.rawProfileToneMapMode != null ||
-            update.rawOppoMasterToneMap != null || update.rawLumixPhotoStyle != null ||
+            update.rawOppoMasterToneMap != null || update.rawFilmToneMap != null ||
+            update.rawLumixPhotoStyle != null ||
             update.rawCanonPictureStyle != null || update.rawCanonExposureCompensationEv != null ||
             update.rawLumixColorMatchingEnabled != null || update.rawHncsColorMatchingEnabled != null ||
             update.rawCanonUseR5ColorMatrix != null ||
@@ -1136,6 +1148,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             update.rawOppoMasterToneMap?.let {
                 toneMappingParameters = toneMappingParameters.withOppoMasterToneMap(it.value)
+            }
+            update.rawFilmToneMap?.let {
+                toneMappingParameters = toneMappingParameters.withFilmToneMap(it.value)
             }
             update.rawLumixPhotoStyle?.let {
                 toneMappingParameters = toneMappingParameters.copy(lumixPhotoStyle = it.value)
@@ -1418,6 +1433,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawBlackPointCorrection = prefs.rawBlackPointCorrection,
             rawWhitePointCorrection = prefs.rawWhitePointCorrection,
             rawOppoMasterToneMap = prefs.rawToneMappingParameters.useOppoMasterToneMap,
+            rawFilmToneMap = prefs.rawToneMappingParameters.useFilmToneMap,
             rawLumixPhotoStyle = prefs.rawToneMappingParameters.lumixPhotoStyle,
             rawCanonPictureStyle = prefs.rawToneMappingParameters.canonPictureStyle,
             rawCanonExposureCompensationEv = prefs.rawToneMappingParameters.canonExposureCompensationEv,

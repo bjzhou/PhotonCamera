@@ -247,6 +247,7 @@ object GalleryMediaStore {
             legacyPhotonToneMap = false,
             rawProfileToneMap = metadata.rawToneMappingParameters.useProfileToneMap,
             rawOppoMasterToneMap = metadata.rawToneMappingParameters.useOppoMasterToneMap,
+            rawFilmToneMap = metadata.rawToneMappingParameters.useFilmToneMap,
             rawLumixPhotoStyle = metadata.rawToneMappingParameters.lumixPhotoStyle.assetName,
             rawCanonPictureStyle = metadata.rawToneMappingParameters.canonPictureStyle.persistedValue,
             rawCanonExposureCompensationEv = RawToneMappingParameters.normalizeCanonExposureCompensation(
@@ -455,6 +456,7 @@ object GalleryMediaStore {
                 filmicWhiteRelativeExposure = rawFilmicWhiteRelativeExposure,
                 useProfileToneMap = rawProfileToneMap,
                 useOppoMasterToneMap = rawOppoMasterToneMap,
+                useFilmToneMap = rawFilmToneMap,
                 lumixPhotoStyle = LumixPhotoStyle.fromPersistedValue(rawLumixPhotoStyle),
                 canonPictureStyle = CanonPictureStyle.fromPersistedValue(rawCanonPictureStyle),
                 canonExposureCompensationEv = rawCanonExposureCompensationEv,

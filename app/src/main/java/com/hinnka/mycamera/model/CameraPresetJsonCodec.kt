@@ -117,6 +117,7 @@ internal object CameraPresetJsonCodec {
                 RawToneMappingParameters.FILMIC_WHITE_RELATIVE_EXPOSURE_DEFAULT,
             ),
             rawOppoMasterToneMap = obj.boolean("rawOppoMasterToneMap", false),
+            rawFilmToneMap = obj.boolean("rawFilmToneMap", false),
             rawSpectralFilmStock = obj.stringOrNull("rawSpectralFilmStock"),
             rawSpectralFilmPrint = obj.stringOrNull("rawSpectralFilmPrint"),
             rawFotufilmDocument = obj.stringOrNull("rawFotufilmDocument"),

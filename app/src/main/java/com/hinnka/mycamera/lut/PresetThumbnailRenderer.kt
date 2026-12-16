@@ -57,7 +57,8 @@ class PresetThumbnailRenderer(private val context: Context) {
                     }
                     val stock = preset.rawSpectralFilmStock ?: "kodak_portra_400"
                     val tone = input.tone.withEngineToneCurveFrom(preset.rawEngineToneCurve()).copy(
-                        useOppoMasterToneMap = preset.rawOppoMasterToneMap,
+                        useOppoMasterToneMap = preset.rawOppoMasterToneMap && !preset.rawFilmToneMap,
+                        useFilmToneMap = preset.rawFilmToneMap,
                         lumixPhotoStyle = LumixPhotoStyle.fromPersistedValue(preset.rawLumixPhotoStyle),
                         canonPictureStyle = CanonPictureStyle.fromPersistedValue(preset.rawCanonPictureStyle),
                         canonExposureCompensationEv = preset.rawCanonExposureCompensationEv,

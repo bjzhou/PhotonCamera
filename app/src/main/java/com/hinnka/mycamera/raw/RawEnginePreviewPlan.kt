@@ -174,6 +174,7 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
                 RawProfileToneMapMode.Profile -> base
                 RawProfileToneMapMode.Default -> base.copy(toneCurveLut = null)
                 RawProfileToneMapMode.OppoMaster -> base.copy(toneCurveLut = DngProfileToneCurve.oppoEmbeddedToneCurveLut())
+                RawProfileToneMapMode.Film -> base.copy(toneCurveLut = FilmCurve.samples())
             }
         }
         val exposure = RawProfileExposureGl.compute(

@@ -29,6 +29,7 @@ object RawToneMappingGl {
     fun adobeCurveSamplesFor(params: RawToneMappingParameters): FloatArray {
         val normalized = params.normalized()
         return when (normalized.profileToneMapMode) {
+            RawProfileToneMapMode.Film -> FilmCurve.samples()
             RawProfileToneMapMode.OppoMaster -> OPPO_MASTER_ADOBE_CURVE
             RawProfileToneMapMode.Default,
             RawProfileToneMapMode.Profile -> ACR3Curve.samples()

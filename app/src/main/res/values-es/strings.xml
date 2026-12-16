@@ -945,6 +945,7 @@
     <string name="settings_raw_profile_tone_map_default">Predeterminada</string>
     <string name="settings_raw_profile_tone_map_embedded">Integrada</string>
     <string name="settings_raw_profile_tone_map_oppo_master">OPPO Master</string>
+    <string name="settings_raw_profile_tone_map_film">Film</string>
     <string name="settings_raw_photon_hdr">Optimización de rango dinámico</string>
     <string name="settings_raw_photon_hdr_edit_description">Optimiza el rango dinámico de este RAW importado con HDRNet. Está desactivado de forma predeterminada.</string>
     <string name="settings_google_ltm_dehaze">Eliminar neblina</string>

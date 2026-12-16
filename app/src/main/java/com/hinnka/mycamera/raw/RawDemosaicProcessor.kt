@@ -2901,7 +2901,9 @@ class RawDemosaicProcessor {
             }
 
         val oppoMasterToneMapActive = useAdobeProfilePipeline &&
-            normalizedToneMappingParameters.useOppoMasterToneMap
+            normalizedToneMappingParameters.profileToneMapMode == RawProfileToneMapMode.OppoMaster
+        val filmToneMapActive = useAdobeProfilePipeline &&
+            normalizedToneMappingParameters.profileToneMapMode == RawProfileToneMapMode.Film
         val selectedEmbeddedProfileIsActive = useAdobeProfilePipeline &&
             !hasDcpSelection &&
             normalizedToneMappingParameters.profileToneMapMode == RawProfileToneMapMode.Profile
@@ -2960,11 +2962,22 @@ class RawDemosaicProcessor {
         )
         val profileBaseDcpRenderPlan = resolvedDcpRenderPlan
         val activeDcpRenderPlan = when {
-            oppoMasterToneMapActive -> {
-                oppoMasterToneMapRenderPlan(
+            filmToneMapActive -> {
+                customToneCurveRenderPlan(
                     basePlan = profileBaseDcpRenderPlan,
                     metadata = actualMetadata,
-                    workingColorSpace = profileWorkingColorSpace
+                    workingColorSpace = profileWorkingColorSpace,
+                    curveName = "Film Tone Map",
+                    toneCurveLut = FilmCurve.samples(),
+                )
+            }
+            oppoMasterToneMapActive -> {
+                customToneCurveRenderPlan(
+                    basePlan = profileBaseDcpRenderPlan,
+                    metadata = actualMetadata,
+                    workingColorSpace = profileWorkingColorSpace,
+                    curveName = "OPPO Master Tone Map",
+                    toneCurveLut = DngProfileToneCurve.oppoEmbeddedToneCurveLut(),
                 )
             }
             normalizedToneMappingParameters.profileToneMapMode ==
@@ -2974,6 +2987,11 @@ class RawDemosaicProcessor {
             else -> profileBaseDcpRenderPlan
         }
         val profilePlanSource = when {
+            filmToneMapActive -> when {
+                dcpRenderPlan != null -> "provided+film-tone-map"
+                rawDcpId != null -> "$rawDcpId+film-tone-map"
+                else -> "film-tone-map"
+            }
             oppoMasterToneMapActive -> when {
                 dcpRenderPlan != null -> "provided+oppo-master-tone-map"
                 rawDcpId != null -> "$rawDcpId+oppo-master-tone-map"
@@ -7492,14 +7510,16 @@ class RawDemosaicProcessor {
         }
     }
 
-    private fun oppoMasterToneMapRenderPlan(
+    private fun customToneCurveRenderPlan(
         basePlan: DcpRenderPlan?,
         metadata: RawMetadata,
-        workingColorSpace: ColorSpace
+        workingColorSpace: ColorSpace,
+        curveName: String,
+        toneCurveLut: FloatArray,
     ): DcpRenderPlan {
         return DcpRenderPlan(
-            profileName = basePlan?.profileName?.let { "$it + OPPO Master Tone Map" }
-                ?: "OPPO Master Tone Map",
+            profileName = basePlan?.profileName?.let { "$it + $curveName" }
+                ?: curveName,
             workingColorSpace = basePlan?.workingColorSpace ?: workingColorSpace,
             baselineExposureOffset = basePlan?.baselineExposureOffset ?: 0f,
             defaultBlackRender = basePlan?.defaultBlackRender ?: DcpDefaultBlackRender.Auto,
@@ -7508,7 +7528,7 @@ class RawDemosaicProcessor {
             cameraWhite = basePlan?.cameraWhite ?: metadata.cameraWhite,
             hueSatMap = basePlan?.hueSatMap,
             lookTable = basePlan?.lookTable,
-            toneCurveLut = DngProfileToneCurve.oppoEmbeddedToneCurveLut()
+            toneCurveLut = toneCurveLut
         )
     }
 

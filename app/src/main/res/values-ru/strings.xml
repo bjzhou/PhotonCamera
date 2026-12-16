@@ -945,6 +945,7 @@
     <string name="settings_raw_profile_tone_map_default">По умолчанию</string>
     <string name="settings_raw_profile_tone_map_embedded">Встроенная</string>
     <string name="settings_raw_profile_tone_map_oppo_master">OPPO Master</string>
+    <string name="settings_raw_profile_tone_map_film">Film</string>
     <string name="settings_raw_photon_hdr">Оптимизация динамического диапазона</string>
     <string name="settings_raw_photon_hdr_edit_description">Применить оптимизацию динамического диапазона HDRNet к импортированному RAW. По умолчанию выключено.</string>
     <string name="settings_google_ltm_dehaze">Удаление дымки</string>
