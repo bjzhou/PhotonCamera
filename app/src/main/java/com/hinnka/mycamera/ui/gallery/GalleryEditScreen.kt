@@ -1905,6 +1905,7 @@ fun GalleryEditScreen(
                                             onManageClick = { onFilterManagementClick(it) },
                                             categoryOrder = categoryOrder,
                                             showHorizontalHeader = false,
+                                            pinNoneToCategoryBar = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                         if (!currentPhoto.isVideo) {

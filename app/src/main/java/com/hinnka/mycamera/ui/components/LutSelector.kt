@@ -216,6 +216,7 @@ fun LutSelector(
     showExpandedOptions: Boolean = true,
     cameraBackdropBottomLeft: Offset? = null,
     scrollCaption: Boolean = true,
+    pinNoneToCategoryBar: Boolean = false,
 ) {
     val favoriteText = stringResource(R.string.favorite)
     val uncategorizedText = stringResource(R.string.uncategorized)
@@ -224,8 +225,9 @@ fun LutSelector(
     val presetText = stringResource(R.string.preset_title)
 
     val expanded = presentation == LutSelectorPresentation.Expanded
-    val categorizedLuts = remember(availableLuts, expanded) {
-        if (expanded) availableLuts.filterNot { it.id == NoLutId } else availableLuts
+    val hasPinnedNoneButton = expanded || (pinNoneToCategoryBar && availableLuts.any { it.id == NoLutId })
+    val categorizedLuts = remember(availableLuts, hasPinnedNoneButton) {
+        if (hasPinnedNoneButton) availableLuts.filterNot { it.id == NoLutId } else availableLuts
     }
     val categoryTabs = remember(categorizedLuts, categoryOrder, favoriteText, uncategorizedText) {
         orderedLutCategoryTitles(categorizedLuts, categoryOrder, uncategorizedText, favoriteText)
@@ -366,8 +368,10 @@ fun LutSelector(
     }
     val styleCategoryRow: @Composable (Modifier, PaddingValues) -> Unit = { rowModifier, contentPadding ->
         val tabIndex = categoryTabs.indexOf(selectedCategory).coerceAtLeast(0)
-        val tabListState = rememberLazyListState(initialFirstVisibleItemIndex = if (expanded) tabIndex else 0)
-        if (expanded) {
+        val tabListState = rememberLazyListState(
+            initialFirstVisibleItemIndex = if (expanded || hasPinnedNoneButton) tabIndex else 0
+        )
+        if (expanded || hasPinnedNoneButton) {
             LaunchedEffect(selectedCategory, tabIndex, activeLutId) {
                 val layout = tabListState.layoutInfo
                 val fullyVisible = layout.visibleItemsInfo.any {
@@ -437,6 +441,22 @@ fun LutSelector(
                     }
                 }
             }
+        } else if (!expanded && hasPinnedNoneButton && emptyStyleList) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(LutPanelOptionSize + lutFooterHeight),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(
+                        if (selectedCategory == favoriteText) R.string.favorite_empty_title
+                        else R.string.category_empty_title
+                    ),
+                    color = Color.White.copy(alpha = 0.6f),
+                    fontSize = 13.sp
+                )
+            }
         } else {
             optionContent()
         }
@@ -444,7 +464,23 @@ fun LutSelector(
 
     val browserContent = @Composable {
         if (actualMode == LutSelectorMode.Style) {
-            styleCategoryRow(Modifier.fillMaxWidth(), PaddingValues(horizontal = 8.dp))
+            if (hasPinnedNoneButton) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LutClearFilterButton(
+                        expanded = false,
+                        onClick = { applyLutSelection(NoLutId) }
+                    )
+                    Spacer(Modifier.width(ExpandedLutCategorySpacing))
+                    styleCategoryRow(Modifier.weight(1f), PaddingValues(end = 8.dp))
+                }
+            } else {
+                styleCategoryRow(Modifier.fillMaxWidth(), PaddingValues(horizontal = 8.dp))
+            }
         }
         optionsOrEmptyContent()
     }
@@ -561,27 +597,10 @@ fun LutSelector(
                 CameraLookSubBar {
                     when (actualMode) {
                         LutSelectorMode.Style -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClick = { applyLutSelection(NoLutId) }
-                                    )
-                                    .padding(
-                                        start = 8.dp,
-                                        end = 8.dp,
-                                        bottom = CameraLookSubBarIndicatorSpacing + CameraLookSubBarIndicatorHeight
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.Block,
-                                    contentDescription = stringResource(R.string.lut_clear_filter),
-                                    modifier = Modifier.size(18.dp),
-                                    tint = Color.White.copy(alpha = 0.88f)
-                                )
-                            }
+                            LutClearFilterButton(
+                                expanded = true,
+                                onClick = { applyLutSelection(NoLutId) }
+                            )
                             Spacer(Modifier.width(ExpandedLutCategorySpacing))
                             styleCategoryRow(Modifier.weight(1f), PaddingValues(0.dp))
                         }
@@ -721,6 +740,40 @@ fun LutSelector(
             modeContent()
             browserContent()
         }
+    }
+}
+
+@Composable
+private fun LutClearFilterButton(
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .then(if (expanded) Modifier.fillMaxHeight() else Modifier)
+            .clickable(
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(
+                start = 8.dp,
+                end = 8.dp,
+                top = if (expanded) 0.dp else CameraLookSubBarTabVerticalPadding,
+                bottom = if (expanded) {
+                    CameraLookSubBarIndicatorSpacing + CameraLookSubBarIndicatorHeight
+                } else {
+                    CameraLookSubBarTabVerticalPadding
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = AppIcons.Block,
+            contentDescription = stringResource(R.string.lut_clear_filter),
+            modifier = Modifier.size(18.dp),
+            tint = Color.White.copy(alpha = 0.88f)
+        )
     }
 }
 
