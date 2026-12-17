@@ -8,6 +8,16 @@ internal object AdobeCurveToneShader {
         uniform mat3 uOutputTransform;
         uniform float uCurveSize;
         uniform bool uCurveEnabled;
+        uniform sampler3D uDcpRgbTableTexture;
+        uniform int uDcpRgbTableEnabled;
+        uniform float uDcpRgbTableDivisions;
+        uniform int uDcpRgbTableGamma;
+        uniform mat3 uDcpRgbTableInMatrix;
+        uniform mat3 uDcpRgbTableOutMatrix;
+        uniform sampler2D uRgbCurveTexture;
+        uniform float uRgbCurveSize;
+        uniform int uRgbCurveEnabled;
+        uniform int uConvertToGrayscale;
     """.trimIndent()
     val ADOBE_PROFILE_COMBINED_UNIFORMS = """
         uniform sampler3D uDcpHueSatTexture;
@@ -388,9 +398,109 @@ internal object AdobeCurveToneShader {
         }
     """.trimIndent()
     val ADOBE_COMBINED_FUNCTIONS = """
+        float encodeRgbTableGammaChannel(float value, int gammaMode) {
+            float v = clamp(value, 0.0, 1.0);
+            if (gammaMode == 1) {
+                return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+            }
+            if (gammaMode == 2) {
+                return pow(v, 1.0 / 1.8);
+            }
+            if (gammaMode == 3) {
+                return pow(v, 1.0 / 2.2);
+            }
+            if (gammaMode == 4) {
+                return v < 0.018053968510807
+                    ? 4.5 * v
+                    : 1.09929682680944 * pow(v, 0.45) - 0.09929682680944;
+            }
+            return v;
+        }
+
+        float decodeRgbTableGammaChannel(float value, int gammaMode) {
+            float v = clamp(value, 0.0, 1.0);
+            if (gammaMode == 1) {
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+            }
+            if (gammaMode == 2) {
+                return pow(v, 1.8);
+            }
+            if (gammaMode == 3) {
+                return pow(v, 2.2);
+            }
+            if (gammaMode == 4) {
+                return v < 0.0812428582986315
+                    ? v / 4.5
+                    : pow((v + 0.09929682680944) / 1.09929682680944, 1.0 / 0.45);
+            }
+            return v;
+        }
+
+        vec3 applyRgbToneCurves(vec3 color) {
+            if (uRgbCurveEnabled == 0 || uRgbCurveSize <= 1.0) {
+                return color;
+            }
+            vec3 encoded = vec3(
+                encodeRgbTableGammaChannel(color.r, 1),
+                encodeRgbTableGammaChannel(color.g, 1),
+                encodeRgbTableGammaChannel(color.b, 1)
+            );
+            float scale = (uRgbCurveSize - 1.0) / uRgbCurveSize;
+            float offset = 0.5 / uRgbCurveSize;
+            vec3 curved = vec3(
+                texture(uRgbCurveTexture, vec2(encoded.r * scale + offset, 0.5)).r,
+                texture(uRgbCurveTexture, vec2(encoded.g * scale + offset, 0.5)).g,
+                texture(uRgbCurveTexture, vec2(encoded.b * scale + offset, 0.5)).b
+            );
+            return vec3(
+                decodeRgbTableGammaChannel(curved.r, 1),
+                decodeRgbTableGammaChannel(curved.g, 1),
+                decodeRgbTableGammaChannel(curved.b, 1)
+            );
+        }
+
+        vec3 applyDcpRgbTable(vec3 color) {
+            if (uDcpRgbTableEnabled == 0 || uDcpRgbTableDivisions <= 1.0) {
+                return color;
+            }
+            vec3 tableRgb = uDcpRgbTableInMatrix * color;
+            vec3 encoded = vec3(
+                encodeRgbTableGammaChannel(tableRgb.r, uDcpRgbTableGamma),
+                encodeRgbTableGammaChannel(tableRgb.g, uDcpRgbTableGamma),
+                encodeRgbTableGammaChannel(tableRgb.b, uDcpRgbTableGamma)
+            );
+            float scale = (uDcpRgbTableDivisions - 1.0) / uDcpRgbTableDivisions;
+            float offset = 0.5 / uDcpRgbTableDivisions;
+            vec3 sampled;
+            if (uDcpRgbTableEnabled == 1) {
+                sampled = vec3(
+                    texture(uDcpRgbTableTexture, vec3(encoded.r * scale + offset, 0.5, 0.5)).r,
+                    texture(uDcpRgbTableTexture, vec3(encoded.g * scale + offset, 0.5, 0.5)).g,
+                    texture(uDcpRgbTableTexture, vec3(encoded.b * scale + offset, 0.5, 0.5)).b
+                );
+            } else {
+                // dng_rgb_table stores samples with R outer (Z), G middle (Y), B inner (X).
+                vec3 uvw = vec3(encoded.b, encoded.g, encoded.r) * scale + offset;
+                sampled = texture(uDcpRgbTableTexture, uvw).rgb;
+            }
+            vec3 decoded = vec3(
+                decodeRgbTableGammaChannel(sampled.r, uDcpRgbTableGamma),
+                decodeRgbTableGammaChannel(sampled.g, uDcpRgbTableGamma),
+                decodeRgbTableGammaChannel(sampled.b, uDcpRgbTableGamma)
+            );
+            return uDcpRgbTableOutMatrix * decoded;
+        }
+
         vec3 applyEngineTone(vec3 color) {
             color = applyAdobeCurve(color);
-            return uOutputTransform * color;
+            color = applyRgbToneCurves(color);
+            color = applyDcpRgbTable(color);
+            color = uOutputTransform * color;
+            if (uConvertToGrayscale != 0) {
+                float gray = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+                color = vec3(gray);
+            }
+            return color;
         }
     """.trimIndent()
 
@@ -443,7 +553,72 @@ internal class AdobeCurveToneAlgorithm(
             program = program,
             curve = input.dcpRenderPlan?.toneCurveLut ?: ACR3Curve.samples(),
         )
+        bindRgbTable(program, input.dcpRenderPlan?.rgbTable?.takeIf { it.isValid })
+        bindRgbToneCurves(program, input.dcpRenderPlan?.rgbToneCurves?.takeIf { it.isValid })
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(program, "uConvertToGrayscale"),
+            if (input.dcpRenderPlan?.convertToGrayscale == true) 1 else 0,
+        )
         RawGlesProgram.logErrors("AdobeCurveToneAlgorithm.bindEngineResources")
+    }
+
+    private fun bindRgbTable(program: Int, rgbTable: DcpRgbTable?) {
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uDcpRgbTableTexture"), RGB_TABLE_TEXTURE_UNIT)
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(program, "uDcpRgbTableEnabled"),
+            rgbTable?.dimensions ?: 0,
+        )
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(program, "uDcpRgbTableDivisions"),
+            (rgbTable?.divisions ?: 1).toFloat(),
+        )
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(program, "uDcpRgbTableGamma"),
+            rgbTable?.gamma ?: DcpRgbTable.GAMMA_LINEAR,
+        )
+        val inMatrix = rgbTable?.proPhotoToTableMatrix() ?: RawToneMappingGl.identityMatrix3x3()
+        val outMatrix = rgbTable?.tableToProPhotoMatrix() ?: RawToneMappingGl.identityMatrix3x3()
+        GLES30.glUniformMatrix3fv(
+            GLES30.glGetUniformLocation(program, "uDcpRgbTableInMatrix"),
+            1,
+            false,
+            RawToneMappingGl.transposeMatrix3x3(inMatrix),
+            0,
+        )
+        GLES30.glUniformMatrix3fv(
+            GLES30.glGetUniformLocation(program, "uDcpRgbTableOutMatrix"),
+            1,
+            false,
+            RawToneMappingGl.transposeMatrix3x3(outMatrix),
+            0,
+        )
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + RGB_TABLE_TEXTURE_UNIT)
+        GLES30.glBindTexture(
+            GLES30.GL_TEXTURE_3D,
+            rgbTable?.let(dcpTextures::ensureRgbTableTexture) ?: dcpTextures.ensureDummyTexture(),
+        )
+    }
+
+    private fun bindRgbToneCurves(program: Int, curves: DcpRgbToneCurves?) {
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uRgbCurveTexture"), RGB_CURVE_TEXTURE_UNIT)
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(program, "uRgbCurveEnabled"),
+            if (curves != null) 1 else 0,
+        )
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(program, "uRgbCurveSize"),
+            (curves?.sampleCount ?: 1).toFloat(),
+        )
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + RGB_CURVE_TEXTURE_UNIT)
+        GLES30.glBindTexture(
+            GLES30.GL_TEXTURE_2D,
+            curves?.let(dcpTextures::ensureRgbCurveTexture) ?: dcpTextures.ensureDummy2DTexture(),
+        )
+    }
+
+    companion object {
+        private const val RGB_TABLE_TEXTURE_UNIT = 5
+        private const val RGB_CURVE_TEXTURE_UNIT = 6
     }
 
     private fun bindDcpTable(

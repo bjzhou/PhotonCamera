@@ -30,10 +30,12 @@ data class CameraPreset(
     // 专业模式参数
     val rawDcpId: String? = null,
     val rawDcpIdsByLens: Map<String, String?> = emptyMap(),
+    val rawCalibrationDcpId: String? = null,
+    val rawCalibrationDcpIdsByLens: Map<String, String?> = emptyMap(),
     val rawHncsProfileId: String? = HncsProfileManager.DEFAULT_PROFILE_ID,
     val rawHncsRenderIntent: String = HncsRenderIntent.Standard.assetValue,
     val rawHncsFilmCurveMode: String = HncsFilmCurveMode.Standard.persistedValue,
-    val rawRenderingEngine: String = RawRenderingEngine.AdobeCurve.name,
+    val rawRenderingEngine: String = RawRenderingEngine.Standard.name,
     @SerializedName(CameraPresetJsonCodec.RAW_SHARPENING_KEY)
     val rawMaxSharpening: Float = RawSharpeningDefaults.DEFAULT_STRENGTH,
     val rawMaxNoiseReduction: Float = RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH,
@@ -88,8 +90,22 @@ data class CameraPreset(
         }
     }
 
+    fun rawCalibrationDcpIdForLens(lensId: String?): String? {
+        val normalizedLensId = lensId?.takeIf { it.isNotBlank() } ?: return rawCalibrationDcpId
+        return if (rawCalibrationDcpIdsByLens.containsKey(normalizedLensId)) {
+            rawCalibrationDcpIdsByLens[normalizedLensId]
+        } else {
+            rawCalibrationDcpId
+        }
+    }
+
     fun hasRawDcpSelection(): Boolean {
-        return rawDcpId != null || rawDcpIdsByLens.values.any { it != null }
+        return !com.hinnka.mycamera.raw.DcpManager.isStandardBuiltInId(rawDcpId) ||
+            rawDcpIdsByLens.values.any { !com.hinnka.mycamera.raw.DcpManager.isStandardBuiltInId(it) } ||
+            rawCalibrationDcpId != null ||
+            rawCalibrationDcpIdsByLens.values.any { it != null } ||
+            rawFilmToneMap ||
+            rawOppoMasterToneMap
     }
 
     /**
@@ -102,11 +118,15 @@ data class CameraPreset(
         ).distinct()
     }
 
-    /** 返回该预设依赖的全部 DCP 键，包括统一 DCP 与镜头覆盖 DCP。 */
+    /** 返回该预设依赖的全部 DCP/XMP 键，包括配置与相机色彩标定（含镜头覆盖）。 */
     fun referencedDcpIds(): List<String> {
         return buildList {
             rawDcpId?.takeIf { it.isNotBlank() }?.let(::add)
             rawDcpIdsByLens.values.forEach { dcpId ->
+                dcpId?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            rawCalibrationDcpId?.takeIf { it.isNotBlank() }?.let(::add)
+            rawCalibrationDcpIdsByLens.values.forEach { dcpId ->
                 dcpId?.takeIf { it.isNotBlank() }?.let(::add)
             }
         }.distinct()
@@ -139,6 +159,8 @@ data class CameraPreset(
             frameId = resolvedFrameId,
             rawDcpId = resolveDcp(rawDcpId),
             rawDcpIdsByLens = rawDcpIdsByLens.mapValues { (_, dcpId) -> resolveDcp(dcpId) },
+            rawCalibrationDcpId = resolveDcp(rawCalibrationDcpId),
+            rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens.mapValues { (_, dcpId) -> resolveDcp(dcpId) },
             rawBaselineLutId = resolveLut(rawBaselineLutId),
         )
     }
@@ -164,6 +186,8 @@ data class CameraPreset(
                 lutId = normalizeLutId(lutId),
                 rawDcpId = rawDcpId?.takeIf { it.isNotBlank() },
                 rawDcpIdsByLens = normalizeRawDcpIdsByLens(rawDcpIdsByLens),
+                rawCalibrationDcpId = rawCalibrationDcpId?.takeIf { it.isNotBlank() },
+                rawCalibrationDcpIdsByLens = normalizeRawDcpIdsByLens(rawCalibrationDcpIdsByLens),
                 rawHncsProfileId = HncsProfileManager.DEFAULT_PROFILE_ID,
                 rawHncsRenderIntent = HncsRenderIntent.Standard.assetValue,
                 rawHncsFilmCurveMode = HncsFilmCurveMode.fromPersistedValue(

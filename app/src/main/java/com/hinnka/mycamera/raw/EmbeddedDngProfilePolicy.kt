@@ -13,7 +13,7 @@ internal object EmbeddedDngProfilePolicy {
         hasDcpSelection: Boolean,
     ): EmbeddedDngProfileDecision {
         val applyEmbeddedProfile = hasEmbeddedProfile &&
-            colorEngine == RawRenderingEngine.AdobeCurve &&
+            colorEngine == RawRenderingEngine.Standard &&
             !hasDcpSelection
         return EmbeddedDngProfileDecision(
             hasEmbeddedProfile = hasEmbeddedProfile,

@@ -452,8 +452,8 @@ private fun PresetManagementItem(
                         PresetFeatureText("FILM")
                     }
                     if (preset.lutId != null) PresetFeatureText("LUT")
-                    if (rawRenderingEngine == RawRenderingEngine.AdobeCurve && preset.hasRawDcpSelection()) {
-                        PresetFeatureText("DCP")
+                    if (rawRenderingEngine == RawRenderingEngine.Standard && preset.hasRawDcpSelection()) {
+                        PresetFeatureText(stringResource(R.string.raw_dcp_title))
                     }
                 }
             }

@@ -36,6 +36,9 @@ import com.hinnka.mycamera.R
 import com.hinnka.mycamera.camera.CameraInfo
 import com.hinnka.mycamera.lut.LutInfo
 import com.hinnka.mycamera.raw.DcpInfo
+import com.hinnka.mycamera.raw.DcpManager
+import com.hinnka.mycamera.raw.DcpProfileGroup
+import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.MeteringSystem
 import com.hinnka.mycamera.raw.RawCfaCorrection
@@ -94,7 +97,8 @@ fun rawDcpLensOptions(cameras: List<CameraInfo>): List<RawDcpLensOption> {
 @Composable
 fun RawEditPanel(
     selectedDcpId: String?,
-    rawDcpIdsByLens: Map<String, String?> = emptyMap(),
+    selectedCalibrationDcpId: String? = null,
+    rawCalibrationDcpIdsByLens: Map<String, String?> = emptyMap(),
     dcpLensOptions: List<RawDcpLensOption> = emptyList(),
     availableDcps: List<DcpInfo>,
     selectedBaselineLutId: String?,
@@ -117,8 +121,9 @@ fun RawEditPanel(
     spectralFilmSelection: SpectralFilmSelection?,
     spectralFilmPrint: String?,
     onSelectDcp: (String?) -> Unit,
-    onRawDcpIdsByLensChange: ((Map<String, String?>) -> Unit)? = null,
-    onImportDcp: (() -> Unit)?,
+    onSelectCalibrationDcp: ((String?) -> Unit)? = null,
+    onRawCalibrationDcpIdsByLensChange: ((Map<String, String?>) -> Unit)? = null,
+    onImportDcp: ((DcpRole) -> Unit)?,
     onDeleteDcp: ((DcpInfo) -> Unit)?,
     onRawExposureCompensationChange: (Float) -> Unit,
     onRawHighlightsAdjustmentChange: (Float) -> Unit,
@@ -186,7 +191,8 @@ fun RawEditPanel(
 
         RawRenderingEngineSettingsPanel(
             selectedDcpId = selectedDcpId,
-            rawDcpIdsByLens = rawDcpIdsByLens,
+            selectedCalibrationDcpId = selectedCalibrationDcpId,
+            rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens,
             dcpLensOptions = dcpLensOptions,
             availableDcps = availableDcps,
             rawRenderingEngine = rawRenderingEngine,
@@ -195,7 +201,8 @@ fun RawEditPanel(
             spectralFilmSelection = spectralFilmSelection,
             spectralFilmPrint = spectralFilmPrint,
             onSelectDcp = onSelectDcp,
-            onRawDcpIdsByLensChange = onRawDcpIdsByLensChange,
+            onSelectCalibrationDcp = onSelectCalibrationDcp,
+            onRawCalibrationDcpIdsByLensChange = onRawCalibrationDcpIdsByLensChange,
             onImportDcp = onImportDcp,
             onDeleteDcp = onDeleteDcp,
             onRawColorEngineChange = onRawColorEngineChange,
@@ -360,7 +367,8 @@ internal fun RawLightAdjustmentSliders(
 @Composable
 fun RawRenderingEngineSettingsPanel(
     selectedDcpId: String?,
-    rawDcpIdsByLens: Map<String, String?> = emptyMap(),
+    selectedCalibrationDcpId: String? = null,
+    rawCalibrationDcpIdsByLens: Map<String, String?> = emptyMap(),
     dcpLensOptions: List<RawDcpLensOption> = emptyList(),
     availableDcps: List<DcpInfo>,
     rawRenderingEngine: RawRenderingEngine,
@@ -369,8 +377,9 @@ fun RawRenderingEngineSettingsPanel(
     spectralFilmSelection: SpectralFilmSelection?,
     spectralFilmPrint: String?,
     onSelectDcp: (String?) -> Unit,
-    onRawDcpIdsByLensChange: ((Map<String, String?>) -> Unit)? = null,
-    onImportDcp: (() -> Unit)?,
+    onSelectCalibrationDcp: ((String?) -> Unit)? = null,
+    onRawCalibrationDcpIdsByLensChange: ((Map<String, String?>) -> Unit)? = null,
+    onImportDcp: ((DcpRole) -> Unit)?,
     onDeleteDcp: ((DcpInfo) -> Unit)?,
     onRawColorEngineChange: (RawRenderingEngine) -> Unit,
     onRawToneMappingParametersChange: (RawToneMappingParameters) -> Unit,
@@ -520,26 +529,54 @@ fun RawRenderingEngineSettingsPanel(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
-        if (rawRenderingEngine == RawRenderingEngine.AdobeCurve) {
+        if (rawRenderingEngine == RawRenderingEngine.Standard) {
+            val normalizedTone = rawToneMappingParameters.normalized()
+            val activeEmbeddedProfile = if (selectedDcpId == null &&
+                normalizedTone.profileToneMapMode == RawProfileToneMapMode.Profile
+            ) {
+                embeddedDngProfiles.firstOrNull { it.id == selectedEmbeddedDngProfileId }
+            } else {
+                null
+            }
+            val effectiveSelectedProfileId = if (activeEmbeddedProfile != null) {
+                null
+            } else {
+                DcpManager.resolveEffectiveProfileId(selectedDcpId, normalizedTone)
+                    ?: DcpManager.DEFAULT_PROFILE_ID
+            }
+            val selectedProfileTakesOverCalibration = activeEmbeddedProfile != null ||
+                availableDcps.firstOrNull { it.id == effectiveSelectedProfileId }?.takesOverCameraCalibration == true
+
+            if (onSelectCalibrationDcp != null) {
+                RawCameraCalibrationSelector(
+                    selectedCalibrationDcpId = selectedCalibrationDcpId,
+                    rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens,
+                    lensOptions = dcpLensOptions,
+                    availableDcps = availableDcps,
+                    isTakenOverByProfile = selectedProfileTakesOverCalibration,
+                    onSelectCalibrationDcp = onSelectCalibrationDcp,
+                    onRawCalibrationDcpIdsByLensChange = onRawCalibrationDcpIdsByLensChange,
+                    onImportDcp = onImportDcp?.let { importHandler ->
+                        { importHandler(DcpRole.CAMERA_CALIBRATION) }
+                    },
+                    onDeleteDcp = onDeleteDcp,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
             RawDcpSelector(
                 selectedDcpId = selectedDcpId,
-                rawDcpIdsByLens = rawDcpIdsByLens,
-                lensOptions = dcpLensOptions,
                 availableDcps = availableDcps,
                 onSelectDcp = onSelectDcp,
-                onRawDcpIdsByLensChange = onRawDcpIdsByLensChange,
-                onImportDcp = onImportDcp,
+                onImportDcp = onImportDcp?.let { importHandler ->
+                    { importHandler(DcpRole.PROFILE) }
+                },
                 onDeleteDcp = onDeleteDcp,
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            RawProfileToneMapSwitches(
-                params = rawToneMappingParameters.normalized(),
-                selectedDcpName = availableDcps.firstOrNull { it.id == selectedDcpId }?.getName(),
-                hasSelectedDcpId = selectedDcpId != null,
                 embeddedDngProfiles = embeddedDngProfiles,
                 selectedEmbeddedDngProfileId = selectedEmbeddedDngProfileId,
                 onSelectEmbeddedDngProfile = onSelectEmbeddedDngProfile,
-                onParamsChange = onRawToneMappingParametersChange,
+                toneMappingParameters = normalizedTone,
+                onToneMappingParametersChange = onRawToneMappingParametersChange,
                 onAdjustmentEnd = onAdjustmentEnd,
             )
             Spacer(modifier = Modifier.height(16.dp))
@@ -1043,88 +1080,6 @@ private fun RawNumberInputSetting(
     }
 }
 
-@Composable
-private fun RawProfileToneMapSwitches(
-    params: RawToneMappingParameters,
-    selectedDcpName: String?,
-    hasSelectedDcpId: Boolean,
-    embeddedDngProfiles: List<RawEmbeddedDngProfileOption>,
-    selectedEmbeddedDngProfileId: String?,
-    onSelectEmbeddedDngProfile: ((RawEmbeddedDngProfileOption) -> Unit)?,
-    onParamsChange: (RawToneMappingParameters) -> Unit,
-    onAdjustmentEnd: () -> Unit
-) {
-    val currentLevel = when (params.profileToneMapMode) {
-        RawProfileToneMapMode.Default -> RawProfileToneMapMode.Default.name
-        RawProfileToneMapMode.Profile -> when {
-            selectedDcpName != null -> PROFILE_TONE_MAP_DCP_LEVEL
-            hasSelectedDcpId -> RawProfileToneMapMode.Default.name
-            embeddedDngProfiles.any { it.id == selectedEmbeddedDngProfileId } ->
-                embeddedProfileLevel(selectedEmbeddedDngProfileId.orEmpty())
-            else -> RawProfileToneMapMode.Default.name
-        }
-        RawProfileToneMapMode.OppoMaster -> RawProfileToneMapMode.OppoMaster.name
-        RawProfileToneMapMode.Film -> RawProfileToneMapMode.Film.name
-    }
-    RawChoiceSetting(
-        title = stringResource(R.string.settings_raw_profile_tone_map),
-        description = stringResource(R.string.settings_raw_profile_tone_map_description),
-        levels = buildList {
-            add(
-                RawProfileToneMapMode.Default.name to
-                    stringResource(R.string.settings_raw_profile_tone_map_default)
-            )
-            selectedDcpName?.let { add(PROFILE_TONE_MAP_DCP_LEVEL to it) }
-            embeddedDngProfiles.forEach { profile ->
-                add(embeddedProfileLevel(profile.id) to profile.name)
-            }
-            add(
-                RawProfileToneMapMode.OppoMaster.name to
-                    stringResource(R.string.settings_raw_profile_tone_map_oppo_master)
-            )
-            add(
-                RawProfileToneMapMode.Film.name to
-                    stringResource(R.string.settings_raw_profile_tone_map_film)
-            )
-        },
-        currentLevel = currentLevel,
-        onLevelSelected = { selected ->
-            when (selected) {
-                PROFILE_TONE_MAP_DCP_LEVEL -> {
-                    onParamsChange(params.withProfileToneMapMode(RawProfileToneMapMode.Profile))
-                }
-                else -> {
-                    val embeddedProfile = embeddedDngProfiles.firstOrNull {
-                        embeddedProfileLevel(it.id) == selected
-                    }
-                    if (embeddedProfile != null) {
-                        if (onSelectEmbeddedDngProfile != null) {
-                            onSelectEmbeddedDngProfile(embeddedProfile)
-                        } else {
-                            onParamsChange(
-                                params.withProfileToneMapMode(RawProfileToneMapMode.Profile)
-                            )
-                        }
-                    } else {
-                        val mode = RawProfileToneMapMode.values()
-                            .firstOrNull { it.name == selected }
-                            ?: RawProfileToneMapMode.Default
-                        onParamsChange(params.withProfileToneMapMode(mode))
-                    }
-                }
-            }
-            onAdjustmentEnd()
-        }
-    )
-}
-
-private const val PROFILE_TONE_MAP_DCP_LEVEL = "profile:dcp"
-private const val PROFILE_TONE_MAP_EMBEDDED_PREFIX = "profile:embedded:"
-
-private fun embeddedProfileLevel(profileId: String): String {
-    return PROFILE_TONE_MAP_EMBEDDED_PREFIX + profileId
-}
-
 /** AgX / Filmic 引擎的曲线参数滑块；其它引擎不绘制内容。 */
 @Composable
 fun RawEngineToneCurveControls(
@@ -1456,7 +1411,7 @@ private fun RawRenderingEngineSelector(
 @Composable
 private fun rawRenderingEngineName(engine: RawRenderingEngine): String {
     return when (engine) {
-        RawRenderingEngine.AdobeCurve -> stringResource(R.string.settings_raw_color_engine_adobe_curve)
+        RawRenderingEngine.Standard -> stringResource(R.string.settings_raw_color_engine_adobe_curve)
         RawRenderingEngine.AgX -> stringResource(R.string.settings_raw_color_engine_agx)
         RawRenderingEngine.DarktableSigmoid -> stringResource(R.string.settings_raw_color_engine_darktable_sigmoid)
         RawRenderingEngine.DarktableFilmic -> stringResource(R.string.settings_raw_color_engine_darktable_filmic)
@@ -1472,7 +1427,7 @@ private fun rawRenderingEngineName(engine: RawRenderingEngine): String {
 @Composable
 private fun rawColorEngineDescription(engine: RawRenderingEngine): String {
     return when (engine) {
-        RawRenderingEngine.AdobeCurve -> stringResource(R.string.settings_raw_color_engine_adobe_curve_description)
+        RawRenderingEngine.Standard -> stringResource(R.string.settings_raw_color_engine_adobe_curve_description)
         RawRenderingEngine.AgX -> stringResource(R.string.settings_raw_color_engine_agx_description)
         RawRenderingEngine.DarktableSigmoid -> stringResource(R.string.settings_raw_color_engine_darktable_sigmoid_description)
         RawRenderingEngine.DarktableFilmic -> stringResource(R.string.settings_raw_color_engine_darktable_filmic_description)
@@ -1532,49 +1487,54 @@ private fun RawColorEngineItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RawDcpSelector(
-    selectedDcpId: String?,
-    rawDcpIdsByLens: Map<String, String?> = emptyMap(),
+fun RawCameraCalibrationSelector(
+    selectedCalibrationDcpId: String?,
+    rawCalibrationDcpIdsByLens: Map<String, String?> = emptyMap(),
     lensOptions: List<RawDcpLensOption> = emptyList(),
     availableDcps: List<DcpInfo>,
-    onSelectDcp: (String?) -> Unit,
-    onRawDcpIdsByLensChange: ((Map<String, String?>) -> Unit)? = null,
+    isTakenOverByProfile: Boolean = false,
+    onSelectCalibrationDcp: (String?) -> Unit,
+    onRawCalibrationDcpIdsByLensChange: ((Map<String, String?>) -> Unit)? = null,
     onImportDcp: (() -> Unit)? = null,
-    onDeleteDcp: ((DcpInfo) -> Unit)? = null
+    onDeleteDcp: ((DcpInfo) -> Unit)? = null,
 ) {
     var showSheet by remember { mutableStateOf(false) }
     var pendingDeleteDcp by remember { mutableStateOf<DcpInfo?>(null) }
-    var selectingUnifiedDcp by remember { mutableStateOf(false) }
+    var selectingUnified by remember { mutableStateOf(false) }
     var selectingLensId by remember { mutableStateOf<String?>(null) }
-    val supportsLensConfiguration = lensOptions.isNotEmpty() && onRawDcpIdsByLensChange != null
-    val unifiedDcpName = dcpDisplayName(selectedDcpId, availableDcps)
-    val selectedName = unifiedDcpName
+    val supportsLensConfiguration = lensOptions.isNotEmpty() && onRawCalibrationDcpIdsByLensChange != null
+    val calibrationDcps = remember(availableDcps) {
+        availableDcps.filter { it.isCameraCalibration }
+    }
+    val customCalibrations = remember(calibrationDcps) {
+        calibrationDcps.filter { !it.isBuiltIn }
+    }
+    val builtInCalibrations = remember(calibrationDcps) {
+        calibrationDcps.filter { it.isBuiltIn }
+    }
+    val unifiedCalibrationName = calibrationDisplayName(selectedCalibrationDcpId, calibrationDcps)
     val scopeName = when {
-        supportsLensConfiguration && rawDcpIdsByLens.isNotEmpty() -> {
-            stringResource(R.string.raw_dcp_summary_with_overrides, rawDcpIdsByLens.size)
+        supportsLensConfiguration && rawCalibrationDcpIdsByLens.isNotEmpty() -> {
+            stringResource(R.string.raw_calibration_summary_with_overrides, rawCalibrationDcpIdsByLens.size)
         }
         supportsLensConfiguration -> stringResource(R.string.raw_dcp_scope_all_lenses)
         else -> null
     }
 
-    fun selectDcp(dcpId: String?) {
-        onSelectDcp(dcpId)
-    }
-
-    fun setLensDcp(lensId: String, dcpId: String?) {
-        val updated = rawDcpIdsByLens.toMutableMap()
+    fun setLensCalibration(lensId: String, dcpId: String?) {
+        val updated = rawCalibrationDcpIdsByLens.toMutableMap()
         updated[lensId] = dcpId
-        onRawDcpIdsByLensChange?.invoke(updated.toMap())
+        onRawCalibrationDcpIdsByLensChange?.invoke(updated.toMap())
     }
 
-    fun clearLensDcp(lensId: String) {
-        val updated = rawDcpIdsByLens.toMutableMap()
+    fun clearLensCalibration(lensId: String) {
+        val updated = rawCalibrationDcpIdsByLens.toMutableMap()
         updated.remove(lensId)
-        onRawDcpIdsByLensChange?.invoke(updated.toMap())
+        onRawCalibrationDcpIdsByLensChange?.invoke(updated.toMap())
     }
 
-    fun closeDcpPicker() {
-        selectingUnifiedDcp = false
+    fun closePicker() {
+        selectingUnified = false
         selectingLensId = null
     }
 
@@ -1588,21 +1548,29 @@ fun RawDcpSelector(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = stringResource(R.string.raw_dcp_title),
-                color = Color.White,
+                text = stringResource(R.string.raw_camera_calibration_title),
+                color = Color.White.copy(alpha = if (isTakenOverByProfile) 0.6f else 1f),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Normal
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                    text = selectedName,
-                color = Color.White.copy(alpha = 0.6f),
+                text = unifiedCalibrationName,
+                color = Color.White.copy(alpha = if (isTakenOverByProfile) 0.42f else 0.6f),
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (scopeName != null) {
+            if (isTakenOverByProfile) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.raw_camera_calibration_taken_over_hint),
+                    color = AccentColor.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+            } else if (scopeName != null) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = scopeName,
@@ -1626,9 +1594,12 @@ fun RawDcpSelector(
 
     if (showSheet) {
         val selectedLens = lensOptions.firstOrNull { it.id == selectingLensId }
-        val isSelectingTarget = selectingUnifiedDcp || selectedLens != null
+        val isSelectingTarget = selectingUnified || selectedLens != null
         AppModalBottomSheet(
-            onDismissRequest = { showSheet = false },
+            onDismissRequest = {
+                closePicker()
+                showSheet = false
+            },
             dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.2f)) }
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -1640,7 +1611,7 @@ fun RawDcpSelector(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         if (isSelectingTarget) {
                             IconButton(
-                                onClick = { closeDcpPicker() },
+                                onClick = { closePicker() },
                                 modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
@@ -1653,9 +1624,9 @@ fun RawDcpSelector(
                         }
                         Text(
                             text = when {
-                                selectingUnifiedDcp -> stringResource(R.string.raw_dcp_unified_title)
+                                selectingUnified -> stringResource(R.string.raw_calibration_unified_title)
                                 selectedLens != null -> selectedLens.label
-                                else -> stringResource(R.string.raw_dcp_title)
+                                else -> stringResource(R.string.raw_camera_calibration_title)
                             },
                             color = Color.White,
                             fontSize = 20.sp,
@@ -1687,24 +1658,24 @@ fun RawDcpSelector(
                     if (supportsLensConfiguration && !isSelectingTarget) {
                         item {
                             DcpTargetItem(
-                                name = stringResource(R.string.raw_dcp_unified_title),
-                                description = unifiedDcpName,
-                                onClick = { selectingUnifiedDcp = true }
+                                name = stringResource(R.string.raw_calibration_unified_title),
+                                description = unifiedCalibrationName,
+                                onClick = { selectingUnified = true }
                             )
                         }
                         items(lensOptions.size, key = { lensOptions[it].id }) { index ->
                             val lens = lensOptions[index]
-                            val hasOverride = rawDcpIdsByLens.containsKey(lens.id)
-                            val dcpId = rawDcpIdsByLens[lens.id]
+                            val hasOverride = rawCalibrationDcpIdsByLens.containsKey(lens.id)
+                            val lensCalibrationId = rawCalibrationDcpIdsByLens[lens.id]
                             DcpTargetItem(
                                 name = lens.label,
                                 description = if (hasOverride) {
                                     stringResource(
-                                        R.string.raw_dcp_lens_override_value,
-                                        dcpDisplayName(dcpId, availableDcps)
+                                        R.string.raw_calibration_lens_override_value,
+                                        calibrationDisplayName(lensCalibrationId, calibrationDcps)
                                     )
                                 } else {
-                                    stringResource(R.string.raw_dcp_lens_uses_unified, unifiedDcpName)
+                                    stringResource(R.string.raw_calibration_lens_uses_unified, unifiedCalibrationName)
                                 },
                                 isSelected = hasOverride,
                                 onClick = { selectingLensId = lens.id }
@@ -1713,62 +1684,336 @@ fun RawDcpSelector(
                     } else {
                         val targetLens = selectedLens
                         if (targetLens != null) {
-                            item {
+                            item(key = "use_unified") {
                                 DcpItem(
-                                    name = stringResource(R.string.raw_dcp_use_unified, unifiedDcpName),
-                                    isSelected = !rawDcpIdsByLens.containsKey(targetLens.id),
+                                    name = stringResource(R.string.raw_calibration_use_unified, unifiedCalibrationName),
+                                    isSelected = !rawCalibrationDcpIdsByLens.containsKey(targetLens.id),
                                     onClick = {
-                                        clearLensDcp(targetLens.id)
-                                        closeDcpPicker()
+                                        clearLensCalibration(targetLens.id)
+                                        closePicker()
                                     }
                                 )
                             }
                         }
-                        val currentDcpId = targetLens?.let { rawDcpIdsByLens[it.id] } ?: selectedDcpId
-                        val hasLensOverride = targetLens?.let { rawDcpIdsByLens.containsKey(it.id) } == true
-                        item {
+                        val hasLensOverride = targetLens?.let { rawCalibrationDcpIdsByLens.containsKey(it.id) } == true
+                        val currentId = targetLens?.let { rawCalibrationDcpIdsByLens[it.id] } ?: selectedCalibrationDcpId
+
+                        fun isItemSelected(id: String?): Boolean {
+                            return if (targetLens != null) {
+                                hasLensOverride && currentId == id
+                            } else {
+                                currentId == id
+                            }
+                        }
+
+                        fun onItemClick(id: String?) {
+                            if (targetLens != null) {
+                                setLensCalibration(targetLens.id, id)
+                                closePicker()
+                            } else {
+                                onSelectCalibrationDcp(id)
+                                if (supportsLensConfiguration) closePicker() else showSheet = false
+                            }
+                        }
+
+                        item(key = "default_raw_calibration") {
                             DcpItem(
-                                name = stringResource(R.string.none),
-                                isSelected = if (targetLens != null) {
-                                    hasLensOverride && currentDcpId == null
-                                } else {
-                                    currentDcpId == null
-                                },
+                                name = stringResource(R.string.raw_camera_calibration_default),
+                                isSelected = isItemSelected(null),
+                                onClick = { onItemClick(null) },
+                            )
+                        }
+
+                        if (customCalibrations.isNotEmpty()) {
+                            item(key = "header_custom_calibration") {
+                                ProfileGroupHeader(stringResource(R.string.raw_profile_group_custom))
+                            }
+                            items(customCalibrations.size, key = { customCalibrations[it].id }) { index ->
+                                val dcp = customCalibrations[index]
+                                DcpItem(
+                                    name = dcp.getName(),
+                                    isSelected = isItemSelected(dcp.id),
+                                    onClick = { onItemClick(dcp.id) },
+                                    isCustom = onDeleteDcp != null,
+                                    onDelete = if (onDeleteDcp != null) {
+                                        { pendingDeleteDcp = dcp }
+                                    } else {
+                                        null
+                                    }
+                                )
+                            }
+                        }
+
+                        if (builtInCalibrations.isNotEmpty()) {
+                            item(key = "header_builtin_calibration") {
+                                ProfileGroupHeader(stringResource(R.string.raw_camera_calibration_group_built_in))
+                            }
+                            items(builtInCalibrations.size, key = { builtInCalibrations[it].id }) { index ->
+                                val dcp = builtInCalibrations[index]
+                                DcpItem(
+                                    name = dcp.getName(),
+                                    isSelected = isItemSelected(dcp.id),
+                                    onClick = { onItemClick(dcp.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDeleteDcp?.let { dcp ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteDcp = null },
+            title = { Text(stringResource(R.string.delete_confirm_title)) },
+            text = { Text(stringResource(R.string.delete_dcp_confirm_message, dcp.getName())) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteDcp?.invoke(dcp)
+                        pendingDeleteDcp = null
+                    }
+                ) {
+                    Text(stringResource(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteDcp = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RawDcpSelector(
+    selectedDcpId: String?,
+    availableDcps: List<DcpInfo>,
+    onSelectDcp: (String?) -> Unit,
+    onImportDcp: (() -> Unit)? = null,
+    onDeleteDcp: ((DcpInfo) -> Unit)? = null,
+    embeddedDngProfiles: List<RawEmbeddedDngProfileOption> = emptyList(),
+    selectedEmbeddedDngProfileId: String? = null,
+    onSelectEmbeddedDngProfile: ((RawEmbeddedDngProfileOption) -> Unit)? = null,
+    toneMappingParameters: RawToneMappingParameters = RawToneMappingParameters.DEFAULT,
+    onToneMappingParametersChange: ((RawToneMappingParameters) -> Unit)? = null,
+    onAdjustmentEnd: (() -> Unit)? = null,
+) {
+    var showSheet by remember { mutableStateOf(false) }
+    var pendingDeleteDcp by remember { mutableStateOf<DcpInfo?>(null) }
+    val profileDcps = remember(availableDcps) {
+        availableDcps.filter { !it.isCameraCalibration }
+    }
+    val activeEmbeddedProfile = if (selectedDcpId == null &&
+        toneMappingParameters.profileToneMapMode == RawProfileToneMapMode.Profile
+    ) {
+        embeddedDngProfiles.firstOrNull { it.id == selectedEmbeddedDngProfileId }
+    } else {
+        null
+    }
+    val effectiveSelectedProfileId = if (activeEmbeddedProfile != null) {
+        null
+    } else {
+        DcpManager.resolveEffectiveProfileId(selectedDcpId, toneMappingParameters)
+            ?: DcpManager.DEFAULT_PROFILE_ID
+    }
+    val selectedProfileInfo = remember(effectiveSelectedProfileId, availableDcps) {
+        effectiveSelectedProfileId?.let { id -> availableDcps.firstOrNull { it.id == id } }
+    }
+    val selectedName = activeEmbeddedProfile?.name
+        ?: dcpDisplayName(effectiveSelectedProfileId, availableDcps)
+    val takesOverCalibration = selectedProfileInfo?.takesOverCameraCalibration == true
+
+    val builtInStandardProfiles = remember(profileDcps) {
+        profileDcps.filter { it.group == DcpProfileGroup.BUILT_IN_STANDARD }
+    }
+    val customProfiles = remember(profileDcps) {
+        profileDcps.filter { it.group == DcpProfileGroup.CUSTOM }
+    }
+    val builtInLegacyProfiles = remember(profileDcps) {
+        profileDcps.filter { it.group == DcpProfileGroup.BUILT_IN_LEGACY }
+    }
+
+    fun selectDcp(dcpId: String?) {
+        if (toneMappingParameters.profileToneMapMode != RawProfileToneMapMode.Profile) {
+            onToneMappingParametersChange?.invoke(
+                toneMappingParameters.withProfileToneMapMode(RawProfileToneMapMode.Profile)
+            )
+        }
+        onSelectDcp(dcpId)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { showSheet = true }
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.raw_dcp_title),
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = selectedName,
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (takesOverCalibration) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.raw_profile_takes_over_calibration_hint),
+                    color = AccentColor.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(16.dp))
+
+        Icon(
+            imageVector = AppIcons.ChevronRight,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.6f)
+        )
+    }
+
+    if (showSheet) {
+        AppModalBottomSheet(
+            onDismissRequest = { showSheet = false },
+            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.2f)) }
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.raw_dcp_title),
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onImportDcp != null) {
+                        TextButton(onClick = {
+                            showSheet = false
+                            onImportDcp()
+                        }) {
+                            Text(
+                                text = stringResource(R.string.raw_dcp_import),
+                                color = AccentColor,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    fun isProfileItemSelected(profileId: String): Boolean {
+                        return activeEmbeddedProfile == null && effectiveSelectedProfileId == profileId
+                    }
+
+                    fun onProfileItemClick(profileId: String) {
+                        selectDcp(profileId)
+                        showSheet = false
+                    }
+
+                    if (embeddedDngProfiles.isNotEmpty()) {
+                        item(key = "header_embedded") {
+                            ProfileGroupHeader(stringResource(R.string.raw_profile_group_embedded))
+                        }
+                        items(embeddedDngProfiles.size, key = { "embedded_${embeddedDngProfiles[it].id}" }) { index ->
+                            val embedded = embeddedDngProfiles[index]
+                            DcpItem(
+                                name = embedded.name,
+                                isSelected = activeEmbeddedProfile?.id == embedded.id,
                                 onClick = {
-                                    if (targetLens != null) {
-                                        setLensDcp(targetLens.id, null)
-                                        closeDcpPicker()
+                                    if (onSelectEmbeddedDngProfile != null) {
+                                        onSelectEmbeddedDngProfile(embedded)
+                                        onAdjustmentEnd?.invoke()
                                     } else {
                                         selectDcp(null)
-                                        if (supportsLensConfiguration) closeDcpPicker() else showSheet = false
                                     }
+                                    showSheet = false
                                 }
                             )
                         }
-                        items(availableDcps.size, key = { availableDcps[it].id }) { index ->
-                            val dcp = availableDcps[index]
+                    }
+
+                    if (builtInStandardProfiles.isNotEmpty()) {
+                        item(key = "header_built_in") {
+                            ProfileGroupHeader(stringResource(R.string.raw_profile_group_built_in))
+                        }
+                        items(builtInStandardProfiles.size, key = { builtInStandardProfiles[it].id }) { index ->
+                            val profile = builtInStandardProfiles[index]
                             DcpItem(
-                                name = dcp.getName(),
-                                isSelected = if (targetLens != null) {
-                                    hasLensOverride && currentDcpId == dcp.id
+                                name = profile.getName(),
+                                isSelected = isProfileItemSelected(profile.id),
+                                onClick = { onProfileItemClick(profile.id) },
+                            )
+                        }
+                    }
+
+                    if (customProfiles.isNotEmpty()) {
+                        item(key = "header_custom") {
+                            ProfileGroupHeader(stringResource(R.string.raw_profile_group_custom))
+                        }
+                        items(customProfiles.size, key = { customProfiles[it].id }) { index ->
+                            val profile = customProfiles[index]
+                            DcpItem(
+                                name = profile.getName(),
+                                subtitle = if (profile.takesOverCameraCalibration) {
+                                    stringResource(R.string.raw_profile_takes_over_calibration_badge)
                                 } else {
-                                    currentDcpId == dcp.id
+                                    null
                                 },
-                                onClick = {
-                                    if (targetLens != null) {
-                                        setLensDcp(targetLens.id, dcp.id)
-                                        closeDcpPicker()
-                                    } else {
-                                        selectDcp(dcp.id)
-                                        if (supportsLensConfiguration) closeDcpPicker() else showSheet = false
-                                    }
-                                },
-                                isCustom = !dcp.isBuiltIn && onDeleteDcp != null,
+                                isSelected = isProfileItemSelected(profile.id),
+                                onClick = { onProfileItemClick(profile.id) },
+                                isCustom = onDeleteDcp != null,
                                 onDelete = if (onDeleteDcp != null) {
-                                    { pendingDeleteDcp = dcp }
+                                    { pendingDeleteDcp = profile }
                                 } else {
                                     null
                                 }
+                            )
+                        }
+                    }
+
+                    if (builtInLegacyProfiles.isNotEmpty()) {
+                        item(key = "header_camera") {
+                            ProfileGroupHeader(stringResource(R.string.raw_profile_group_camera))
+                        }
+                        items(builtInLegacyProfiles.size, key = { builtInLegacyProfiles[it].id }) { index ->
+                            val profile = builtInLegacyProfiles[index]
+                            DcpItem(
+                                name = profile.getName(),
+                                subtitle = if (profile.takesOverCameraCalibration) {
+                                    stringResource(R.string.raw_profile_takes_over_calibration_badge)
+                                } else {
+                                    null
+                                },
+                                isSelected = isProfileItemSelected(profile.id),
+                                onClick = { onProfileItemClick(profile.id) },
                             )
                         }
                     }
@@ -2083,9 +2328,28 @@ private fun rawNoiseProfileDisplayName(
 }
 
 @Composable
+private fun ProfileGroupHeader(title: String) {
+    Text(
+        text = title,
+        color = Color.White.copy(alpha = 0.5f),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
 private fun dcpDisplayName(dcpId: String?, availableDcps: List<DcpInfo>): String {
-    return availableDcps.firstOrNull { it.id == dcpId }?.getName()
-        ?: stringResource(R.string.none)
+    val resolvedId = dcpId ?: DcpManager.DEFAULT_PROFILE_ID
+    return availableDcps.firstOrNull { it.id == resolvedId }?.getName()
+        ?: stringResource(R.string.settings_raw_profile_color)
+}
+
+@Composable
+private fun calibrationDisplayName(calibrationDcpId: String?, calibrationDcps: List<DcpInfo>): String {
+    if (calibrationDcpId == null) return stringResource(R.string.raw_camera_calibration_default)
+    return calibrationDcps.firstOrNull { it.id == calibrationDcpId }?.getName()
+        ?: stringResource(R.string.raw_camera_calibration_default)
 }
 
 @Composable
@@ -2138,6 +2402,7 @@ private fun DcpItem(
     name: String,
     isSelected: Boolean,
     onClick: () -> Unit,
+    subtitle: String? = null,
     isCustom: Boolean = false,
     onDelete: (() -> Unit)? = null
 ) {
@@ -2151,14 +2416,26 @@ private fun DcpItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = name,
-            color = if (isSelected) AccentColor else Color.White,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = name,
+                color = if (isSelected) AccentColor else Color.White,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = Color.White.copy(alpha = 0.5f),
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (isSelected) {
             Icon(
                 imageVector = Icons.Default.Check,

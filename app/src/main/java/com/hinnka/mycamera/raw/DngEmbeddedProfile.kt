@@ -97,6 +97,10 @@ internal object DngEmbeddedProfile {
     ): DcpRenderPlan? {
         val profile = entry.profile ?: return null
         return DcpProfileParser.resolveRenderPlan(profile, metadata, workingColorSpace)
+            ?.copy(
+                profileGainTableMap = entry.profileGainTableMap?.takeIf { it.isValid }
+                    ?: profile.profileGainTableMap?.takeIf { it.isValid },
+            )
             ?.also { plan ->
                 PLog.d(
                     TAG,
@@ -104,6 +108,7 @@ internal object DngEmbeddedProfile {
                         "toneCurve=${plan.toneCurveLut != null} " +
                         "hueSat=${plan.hueSatMap?.isValid == true} " +
                         "look=${plan.lookTable?.isValid == true} " +
+                        "pgtm=${plan.profileGainTableMap?.isValid == true} " +
                         "baselineExposureOffset=${plan.baselineExposureOffset} " +
                         "defaultBlackRender=${plan.defaultBlackRender} " +
                         "supportsOverrange=${plan.supportsOverrange}"

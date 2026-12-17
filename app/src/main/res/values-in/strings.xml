@@ -584,4 +584,27 @@
     <string name="quick_settings_presets">Preset</string>
     <string name="settings_classic_viewfinder_rounded_corners">Sudut Jendela Bidik Membulat</string>
     <string name="settings_classic_viewfinder_rounded_corners_description">Terapkan sudut membulat pada jendela bidik di UI Klasik</string>
+    <string name="raw_dcp_title">Profil</string>
+    <string name="raw_profile_group_embedded">Tertanam</string>
+    <string name="raw_profile_group_built_in">Bawaan</string>
+    <string name="raw_profile_group_custom">Kustom</string>
+    <string name="raw_profile_group_camera">Profil Kamera</string>
+    <string name="settings_raw_profile_standard">Standar</string>
+    <string name="settings_raw_profile_color">Warna</string>
+    <string name="settings_raw_profile_monochrome">Monokrom</string>
+    <string name="settings_raw_profile_landscape">Lanskap</string>
+    <string name="settings_raw_profile_film">Film</string>
+    <string name="settings_raw_color_engine_adobe_curve">Standar</string>
+    <string name="settings_raw_color_engine_adobe_curve_description">Rendering standar DNG dengan dukungan profil DCP dan XMP.</string>
+    <string name="raw_camera_calibration_title">Kalibrasi Warna Kamera</string>
+    <string name="raw_camera_calibration_default">Default (Metadata RAW)</string>
+    <string name="raw_camera_calibration_group_built_in">Kalibrasi Bawaan</string>
+    <string name="raw_camera_calibration_taken_over_hint">Diambil alih oleh profil kamera yang dipilih</string>
+    <string name="raw_calibration_unified_title">Kalibrasi Terpadu</string>
+    <string name="raw_calibration_summary_with_overrides">Terpadu + %1$d pengaturan khusus lensa</string>
+    <string name="raw_calibration_lens_uses_unified">Menggunakan terpadu: %1$s</string>
+    <string name="raw_calibration_lens_override_value">Khusus: %1$s</string>
+    <string name="raw_calibration_use_unified">Gunakan kalibrasi terpadu (%1$s)</string>
+    <string name="raw_profile_takes_over_calibration_badge">Mencakup kalibrasi warna kamera</string>
+    <string name="raw_profile_takes_over_calibration_hint">Profil ini mencakup kalibrasi warna kamera dan mengambil alih kalibrasi</string>
 </resources>

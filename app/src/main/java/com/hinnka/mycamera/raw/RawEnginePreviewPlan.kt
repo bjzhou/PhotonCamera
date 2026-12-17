@@ -24,6 +24,7 @@ enum class RawPreviewRestoration {
 data class RawEnginePreviewSettings(
     val engine: RawRenderingEngine,
     val dcp: DcpInfo?,
+    val calibrationDcp: DcpInfo? = null,
     val exposureEv: Float,
     val tone: RawToneMappingParameters,
     val hncsFilmCurve: HncsFilmCurveMode,
@@ -63,8 +64,22 @@ class RawEnginePreviewPlan internal constructor(
 internal class RawEnginePreviewAssets(private val context: Context, val settings: RawEnginePreviewSettings) {
     val engine = settings.engine
     val tone = settings.tone.normalized()
-    val dcp = settings.dcp?.takeIf { engine == RawRenderingEngine.AdobeCurve }?.let {
-        requireNotNull(DcpProfileParser.resolveProfile(context, it)) { "Unable to load DCP ${it.id}" }
+    val dcp: DcpProfile? = if (engine == RawRenderingEngine.Standard) {
+        val selectedInfo = settings.dcp
+        val selectedProfile = if (selectedInfo != null) {
+            requireNotNull(DcpProfileParser.resolveProfile(context, selectedInfo)) {
+                "Unable to load profile ${selectedInfo.id}"
+            }
+        } else {
+            val fallbackId = DcpManager.resolveEffectiveProfileId(null, tone)
+            DcpProfileParser.resolveBuiltInProfile(context, fallbackId)
+        }
+        val calibrationProfile = settings.calibrationDcp?.let { calibrationInfo ->
+            DcpProfileParser.resolveProfile(context, calibrationInfo)
+        }
+        DcpProfileParser.composeCalibrationAndProfile(calibrationProfile, selectedProfile)
+    } else {
+        null
     }
     private val spectral = if (engine == RawRenderingEngine.Spektrafilm) requireNotNull(
         SpectralFilmProfile.loadCombinedLut(context, settings.filmStock, settings.filmPrint, settings.filmTuning),
@@ -123,7 +138,7 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
     private val tone = assets.tone
     private val dcp = assets.dcp
     private val target = assets.target
-    val needsCameraMetadata: Boolean = dcp != null || target != null
+    val needsCameraMetadata: Boolean = (dcp?.hasCameraCalibration == true) || target != null
 
     fun resolve(source: RawEnginePreviewSource?): RawEnginePreviewPlan? {
         if (needsCameraMetadata && source == null) return null
@@ -135,13 +150,29 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
         var profile: DcpRenderPlan? = null
         var engineWhite = camera?.metadata?.whitePointXy
 
-        if (dcp != null) {
+        if (dcp != null && dcp.hasCameraCalibration) {
             val resolvedCamera = requireNotNull(camera)
             restoration = RawPreviewRestoration.SourceCameraRgb
             restore = resolvedCamera.srgbToCamera
             profile = requireNotNull(DcpProfileParser.resolveRenderPlan(dcp, resolvedCamera.metadata, ColorSpace.ProPhoto))
             input = profile.colorCorrectionMatrix
             clip = profile.cameraWhite
+        } else if (dcp != null) {
+            profile = DcpRenderPlan(
+                profileName = dcp.profileName,
+                workingColorSpace = ColorSpace.ProPhoto,
+                baselineExposureOffset = dcp.baselineExposureOffset,
+                defaultBlackRender = dcp.defaultBlackRender,
+                supportsOverrange = dcp.supportsOverrange,
+                colorCorrectionMatrix = input,
+                hueSatMap = dcp.hueSatDeltas1?.takeIf { it.isValid },
+                lookTable = dcp.lookTable?.takeIf { it.isValid },
+                toneCurveLut = dcp.toneCurveLut,
+                rgbTable = dcp.rgbTable?.takeIf { it.isValid },
+                rgbToneCurves = dcp.rgbToneCurvesLut?.takeIf { it.isValid },
+                convertToGrayscale = dcp.convertToGrayscale,
+                profileGainTableMap = dcp.profileGainTableMap?.takeIf { it.isValid },
+            )
         } else if (target != null) {
             val resolvedCamera = requireNotNull(camera)
             val metadata = resolvedCamera.metadata
@@ -164,18 +195,12 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
             }
         }
 
-        if (engine == RawRenderingEngine.AdobeCurve) {
-            val base = profile ?: DcpRenderPlan(
-                profileName = "Adobe preview", workingColorSpace = ColorSpace.ProPhoto,
+        if (engine == RawRenderingEngine.Standard && profile == null) {
+            profile = DcpRenderPlan(
+                profileName = "Standard preview", workingColorSpace = ColorSpace.ProPhoto,
                 baselineExposureOffset = 0f, defaultBlackRender = DcpDefaultBlackRender.Auto,
                 colorCorrectionMatrix = input, hueSatMap = null, lookTable = null, toneCurveLut = null,
             )
-            profile = when (tone.profileToneMapMode) {
-                RawProfileToneMapMode.Profile -> base
-                RawProfileToneMapMode.Default -> base.copy(toneCurveLut = null)
-                RawProfileToneMapMode.OppoMaster -> base.copy(toneCurveLut = DngProfileToneCurve.oppoEmbeddedToneCurveLut())
-                RawProfileToneMapMode.Film -> base.copy(toneCurveLut = FilmCurve.samples())
-            }
         }
         val exposure = RawProfileExposureGl.compute(
             profileExposureCompensation = settings.exposureEv + engine.defaultExposureCompensationEv +
@@ -184,7 +209,7 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
             dcpBaselineExposureOffset = profile?.baselineExposureOffset?.takeIf(Float::isFinite) ?: 0f,
             defaultBlackRender = profile?.defaultBlackRender ?: DcpDefaultBlackRender.None,
             supportOverrange = profile?.supportsOverrange == true,
-            useRamp = engine == RawRenderingEngine.AdobeCurve,
+            useRamp = engine == RawRenderingEngine.Standard,
         )
         return RawEnginePreviewPlan(
             engine, restoration, restore, input, clip,

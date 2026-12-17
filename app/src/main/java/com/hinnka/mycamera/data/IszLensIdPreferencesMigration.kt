@@ -35,6 +35,9 @@ internal class IszLensIdPreferencesMigration : DataMigration<Preferences> {
         val remappedTuning = tuning.remapLensIds(aliases)
         if (remappedTuning !== tuning) rawTuningConfiguration = remappedTuning
         rawDcpIdsByLens.remapIszLensKeys(aliases).let { if (it != rawDcpIdsByLens) rawDcpIdsByLens = it }
+        rawCalibrationDcpIdsByLens.remapIszLensKeys(aliases).let {
+            if (it != rawCalibrationDcpIdsByLens) rawCalibrationDcpIdsByLens = it
+        }
         rawBlackLevelModes.remapIszLensKeys(aliases).let { if (it != rawBlackLevelModes) rawBlackLevelModes = it }
         rawCustomBlackLevels.remapIszLensKeys(aliases).let { if (it != rawCustomBlackLevels) rawCustomBlackLevels = it }
         rawWhiteLevelModes.remapIszLensKeys(aliases).let { if (it != rawWhiteLevelModes) rawWhiteLevelModes = it }
@@ -92,5 +95,10 @@ internal fun <T> Map<String, T>.remapIszLensKeys(aliases: Map<String, String>): 
 
 internal fun CameraPreset.remapIszPresetLensKeys(aliases: Map<String, String>): CameraPreset {
     val ids = rawDcpIdsByLens.remapIszLensKeys(aliases)
-    return if (ids == rawDcpIdsByLens) this else copy(rawDcpIdsByLens = ids)
+    val calibrationIds = rawCalibrationDcpIdsByLens.remapIszLensKeys(aliases)
+    return if (ids == rawDcpIdsByLens && calibrationIds == rawCalibrationDcpIdsByLens) {
+        this
+    } else {
+        copy(rawDcpIdsByLens = ids, rawCalibrationDcpIdsByLens = calibrationIds)
+    }
 }

@@ -13,7 +13,7 @@ enum class RawRenderingEngine(
     val defaultExposureCompensationEv: Float,
     val exposureCompensationDomain: RawExposureCompensationDomain
 ) {
-    AdobeCurve(
+    Standard(
         shaderId = 0,
         workingColorSpace = ColorSpace.ProPhoto,
         defaultExposureCompensationEv = 0f,
@@ -104,8 +104,9 @@ enum class RawRenderingEngine(
     companion object {
         fun fromPersistedName(
             value: String?,
-            fallback: RawRenderingEngine = AdobeCurve
+            fallback: RawRenderingEngine = Standard
         ): RawRenderingEngine {
+            if (value.equals("AdobeCurve", ignoreCase = true)) return Standard
             if (value.equals("HncsCcm", ignoreCase = true) ||
                 value.equals("HncsLut", ignoreCase = true)) return Hncs
             return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: fallback

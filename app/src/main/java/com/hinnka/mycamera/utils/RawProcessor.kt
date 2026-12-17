@@ -242,7 +242,7 @@ object RawProcessor {
             captureResult = captureResult,
             userExposureBias = userExposureBias,
             captureExposureCompensationEv = captureExposureCompensationEv,
-            colorSpace = RawRenderingEngine.AdobeCurve.workingColorSpace,
+            colorSpace = RawRenderingEngine.Standard.workingColorSpace,
         ).copy(
             whiteBalanceGains = dngWhiteBalance,
             preMul = dngWhiteBalance.copyOf(),
@@ -257,7 +257,7 @@ object RawProcessor {
         )
         return requireNotNull(
             DngSdkColorSpec.resolveSourceMetadata(
-                sourceProfile, metadata, RawRenderingEngine.AdobeCurve.workingColorSpace,
+                sourceProfile, metadata, RawRenderingEngine.Standard.workingColorSpace,
             ),
         ) { "Unable to resolve the serialized DNG source color calibration" }
     }

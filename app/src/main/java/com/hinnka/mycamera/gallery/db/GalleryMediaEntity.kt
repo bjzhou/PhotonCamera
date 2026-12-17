@@ -58,6 +58,7 @@ data class GalleryMediaEntity(
     val rawWhitePointCorrection: Float?,
     val rawLensShadingCorrectionEnabled: Boolean?,
     val rawDcpId: String?,
+    val rawCalibrationDcpId: String? = null,
     val rawEmbeddedDngProfileId: String? = null,
     val rawHncsProfileId: String? = null,
     val rawHncsRenderIntent: String = "standard",

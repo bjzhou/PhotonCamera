@@ -10,16 +10,110 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 
+enum class DcpProfileGroup {
+    BUILT_IN_STANDARD,
+    CUSTOM,
+    BUILT_IN_LEGACY,
+}
+
 data class DcpInfo(
     val id: String,
     val nameMap: Map<String, String>,
     val filePath: String,
-    val isBuiltIn: Boolean = false
+    val isBuiltIn: Boolean = false,
+    val group: DcpProfileGroup = if (isBuiltIn) DcpProfileGroup.BUILT_IN_LEGACY else DcpProfileGroup.CUSTOM,
+    val role: DcpRole = DcpRole.PROFILE,
+    val takesOverCameraCalibration: Boolean = false,
 ) {
+    val isCameraCalibration: Boolean
+        get() = role == DcpRole.CAMERA_CALIBRATION
+
     fun getName(locale: Locale = Locale.getDefault()): String {
         val language = if (locale.language == "zh") "zh" else "en"
         return nameMap[language] ?: nameMap["en"] ?: id
     }
+}
+
+data class DcpRgbTable(
+    val dimensions: Int,
+    val divisions: Int,
+    val primaries: Int = PRIMARIES_SRGB,
+    val gamma: Int = GAMMA_SRGB,
+    val gamut: Int = GAMUT_CLIP,
+    val samples: FloatArray,
+    val monochrome: Boolean = false,
+) {
+    val isValid: Boolean
+        get() {
+            if (divisions < 2) return false
+            val expectedEntries = when (dimensions) {
+                1 -> divisions.toLong()
+                3 -> divisions.toLong() * divisions.toLong() * divisions.toLong()
+                else -> return false
+            }
+            return samples.size.toLong() == expectedEntries * 3L
+        }
+
+    /** Row-major 3x3 matrix mapping linear ProPhoto RGB (D50) to this table's linear primaries. */
+    fun proPhotoToTableMatrix(): FloatArray = when (primaries) {
+        PRIMARIES_PROPHOTO -> RawToneMappingGl.identityMatrix3x3()
+        PRIMARIES_SRGB -> RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.ProPhoto, ColorSpace.SRGB)
+        PRIMARIES_P3 -> RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.ProPhoto, ColorSpace.DisplayP3)
+        PRIMARIES_REC2020 -> RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.ProPhoto, ColorSpace.BT2020)
+        PRIMARIES_ADOBE -> PROPHOTO_TO_ADOBE_RGB.copyOf()
+        else -> RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.ProPhoto, ColorSpace.SRGB)
+    }
+
+    /** Row-major 3x3 matrix mapping this table's linear primaries back to linear ProPhoto RGB (D50). */
+    fun tableToProPhotoMatrix(): FloatArray = when (primaries) {
+        PRIMARIES_PROPHOTO -> RawToneMappingGl.identityMatrix3x3()
+        PRIMARIES_SRGB -> RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.SRGB, ColorSpace.ProPhoto)
+        PRIMARIES_P3 -> RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.DisplayP3, ColorSpace.ProPhoto)
+        PRIMARIES_REC2020 -> RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.BT2020, ColorSpace.ProPhoto)
+        PRIMARIES_ADOBE -> ADOBE_RGB_TO_PROPHOTO.copyOf()
+        else -> RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.SRGB, ColorSpace.ProPhoto)
+    }
+
+    companion object {
+        const val PRIMARIES_SRGB = 0
+        const val PRIMARIES_ADOBE = 1
+        const val PRIMARIES_PROPHOTO = 2
+        const val PRIMARIES_P3 = 3
+        const val PRIMARIES_REC2020 = 4
+
+        const val GAMMA_LINEAR = 0
+        const val GAMMA_SRGB = 1
+        const val GAMMA_1_8 = 2
+        const val GAMMA_2_2 = 3
+        const val GAMMA_REC2020 = 4
+
+        const val GAMUT_CLIP = 0
+        const val GAMUT_EXTEND = 1
+
+        // Exact D50 Bradford-adapted ProPhoto <-> Adobe RGB (1998) linear matrices.
+        private val PROPHOTO_TO_ADOBE_RGB = floatArrayOf(
+            1.3265656f, -0.2768808f, -0.0496848f,
+            -0.0259110f, 1.0793884f, -0.0534774f,
+            0.0000000f, -0.0000001f, 1.0000001f,
+        )
+        private val ADOBE_RGB_TO_PROPHOTO = floatArrayOf(
+            0.7576531f, 0.1943862f, 0.0479607f,
+            0.0181845f, 0.9310903f, 0.0507252f,
+            0.0000000f, 0.0000001f, 0.9999999f,
+        )
+    }
+}
+
+data class DcpRgbToneCurves(
+    val red: FloatArray,
+    val green: FloatArray,
+    val blue: FloatArray,
+) {
+    val sampleCount: Int
+        get() = red.size
+
+    val isValid: Boolean
+        get() = red.size >= 2 && red.size == green.size && red.size == blue.size
 }
 
 data class DcpHueSatMap(
@@ -73,12 +167,66 @@ data class DcpProfile(
     val toneCurve: DcpToneCurve?,
     val analogBalance: FloatArray? = null,
     val cameraCalibration1: FloatArray? = null,
-    val cameraCalibration2: FloatArray? = null
+    val cameraCalibration2: FloatArray? = null,
+    val rgbTable: DcpRgbTable? = null,
+    val toneCurvePv2012: DcpToneCurve? = null,
+    val toneCurvePv2012Red: DcpToneCurve? = null,
+    val toneCurvePv2012Green: DcpToneCurve? = null,
+    val toneCurvePv2012Blue: DcpToneCurve? = null,
+    val convertToGrayscale: Boolean = false,
+    val profileGainTableMap: DngProfileGainTableMap? = null,
+    val prebuiltToneCurveLut: FloatArray? = null,
 ) {
+    val hasCameraCalibration: Boolean
+        get() = colorMatrix1 != null ||
+            colorMatrix2 != null ||
+            forwardMatrix1 != null ||
+            forwardMatrix2 != null
+
+    val classification: DcpClassification by lazy {
+        DcpRoleClassifier.classify(this)
+    }
+
+    val role: DcpRole
+        get() = classification.role
+
+    val isCameraCalibrationOnly: Boolean
+        get() = classification.role == DcpRole.CAMERA_CALIBRATION
+
+    val takesOverCameraCalibration: Boolean
+        get() = classification.takesOverCameraCalibration
+
     // Parsed profile assets are immutable. Share this curve across AWB-dependent
     // render plans; a reloaded or copied profile owns a fresh lazy cache.
     internal val toneCurveLut: FloatArray? by lazy {
-        toneCurve?.takeIf { it.isValid }?.toLut()
+        val baseCurve = prebuiltToneCurveLut
+            ?: toneCurve?.takeIf { it.isValid }?.toLut()
+        val pv2012 = toneCurvePv2012?.takeIf { it.isValid && !it.isIdentity }
+        if (pv2012 != null) {
+            DcpToneCurve.composeSrgbCurveOverLinearLut(
+                baseLinearLut = baseCurve ?: ACR3Curve.samples(),
+                srgbOverlayCurve = pv2012,
+            )
+        } else {
+            baseCurve
+        }
+    }
+
+    internal val rgbToneCurvesLut: DcpRgbToneCurves? by lazy {
+        val red = toneCurvePv2012Red?.takeIf { it.isValid && !it.isIdentity }
+        val green = toneCurvePv2012Green?.takeIf { it.isValid && !it.isIdentity }
+        val blue = toneCurvePv2012Blue?.takeIf { it.isValid && !it.isIdentity }
+        if (red == null && green == null && blue == null) {
+            null
+        } else {
+            val count = DcpToneCurve.RGB_CURVE_SAMPLE_COUNT
+            val identity = FloatArray(count) { index -> index / (count - 1f) }
+            DcpRgbToneCurves(
+                red = red?.toLut(count) ?: identity,
+                green = green?.toLut(count) ?: identity,
+                blue = blue?.toLut(count) ?: identity,
+            )
+        }
     }
 }
 
@@ -92,7 +240,11 @@ data class DcpRenderPlan(
     val cameraWhite: FloatArray = floatArrayOf(1f, 1f, 1f),
     val hueSatMap: DcpHueSatMap?,
     val lookTable: DcpHueSatMap?,
-    val toneCurveLut: FloatArray?
+    val toneCurveLut: FloatArray?,
+    val rgbTable: DcpRgbTable? = null,
+    val rgbToneCurves: DcpRgbToneCurves? = null,
+    val convertToGrayscale: Boolean = false,
+    val profileGainTableMap: DngProfileGainTableMap? = null,
 )
 
 object DcpProfileParser {
@@ -127,22 +279,100 @@ object DcpProfileParser {
         }
 
         return runCatching {
-            val json = DcpNativeBridge.parseDcpToJson(filePath)
-            parseJson(json)
+            if (XmpProfileParser.isXmpFileName(filePath)) {
+                XmpProfileParser.parse(filePath)
+                    ?: error("Invalid XMP profile: $filePath")
+            } else {
+                val json = DcpNativeBridge.parseDcpToJson(filePath)
+                parseJson(json)
+            }
         }.onSuccess { profile ->
             synchronized(cache) {
                 cache[filePath] = CacheEntry(contentSha256, profile)
             }
-            PLog.d(TAG, "Parsed DCP: $filePath, profile=${profile.profileName}")
+            PLog.d(TAG, "Parsed profile: $filePath, profile=${profile.profileName}")
         }.onFailure { error ->
-            PLog.e(TAG, "Failed to parse DCP: $filePath", error)
+            PLog.e(TAG, "Failed to parse profile: $filePath", error)
         }.getOrNull()
     }
 
-    /** Resolves a DCP, materializing built-in assets and parsing its current content. */
+    /** Resolves a DCP/XMP/built-in profile, materializing assets and parsing its current content. */
     fun resolveProfile(context: Context, dcpInfo: DcpInfo?): DcpProfile? {
         if (dcpInfo == null) return null
+        resolveProgrammaticBuiltInProfile(dcpInfo.id)?.let { return it }
         return resolveFilePath(context, dcpInfo)?.let(::parse)
+    }
+
+    /** Resolves a built-in profile ID (programmatic or asset-backed) without requiring a [DcpInfo] lookup. */
+    internal fun resolveBuiltInProfile(context: Context, profileId: String?): DcpProfile? {
+        resolveProgrammaticBuiltInProfile(profileId)?.let { return it }
+        val assetPath = when (profileId) {
+            DcpManager.BUILTIN_PROFILE_COLOR -> DcpManager.BUILTIN_COLOR_PROFILE_ASSET_PATH
+            DcpManager.BUILTIN_PROFILE_MONOCHROME -> DcpManager.BUILTIN_MONOCHROME_PROFILE_ASSET_PATH
+            DcpManager.BUILTIN_PROFILE_LANDSCAPE -> DcpManager.BUILTIN_LANDSCAPE_PROFILE_ASSET_PATH
+            DcpManager.BUILTIN_PROFILE_FILM -> DcpManager.BUILTIN_FILM_PROFILE_ASSET_PATH
+            else -> return null
+        }
+        return resolveProfile(
+            context,
+            DcpInfo(
+                id = profileId,
+                nameMap = mapOf("en" to profileId, "zh" to profileId),
+                filePath = assetPath,
+                isBuiltIn = true,
+                group = DcpProfileGroup.BUILT_IN_STANDARD,
+            ),
+        )
+    }
+
+    /**
+     * Composes a base camera calibration profile (CM/FM/HueSatDeltas) with a look/rendering
+     * profile (LookTable/ToneCurve/RGBTable/Grayscale) following DNG SDK / ACR semantics:
+     * - If [profile] carries its own camera calibration (stylized camera DCP), it takes over completely.
+     * - If [profile] is look-only (built-in standard profiles or XMP), [baseCalibration] provides the
+     *   sensor calibration layer and [profile] provides the creative rendering layer.
+     * - A neutral hue-twist protection LookTable on [baseCalibration] (such as Adobe Standard's
+     *   constant-value table) is preserved only when [profile] does not supply its own LookTable.
+     */
+    fun composeCalibrationAndProfile(
+        baseCalibration: DcpProfile?,
+        profile: DcpProfile?,
+    ): DcpProfile? {
+        if (profile == null) return baseCalibration
+        if (baseCalibration == null) return profile
+        if (profile.hasCameraCalibration) return profile
+
+        val baseProtectionLookTable = baseCalibration.lookTable
+            ?.takeIf { it.isValid && !DcpRoleClassifier.isStylizedLookTable(it) }
+        val effectiveLookTable = profile.lookTable?.takeIf { it.isValid } ?: baseProtectionLookTable
+
+        return DcpProfile(
+            profileName = "${baseCalibration.profileName} + ${profile.profileName}",
+            calibrationIlluminant1 = baseCalibration.calibrationIlluminant1,
+            calibrationIlluminant2 = baseCalibration.calibrationIlluminant2,
+            baselineExposureOffset = baseCalibration.baselineExposureOffset,
+            defaultBlackRender = baseCalibration.defaultBlackRender,
+            supportsOverrange = baseCalibration.supportsOverrange,
+            colorMatrix1 = baseCalibration.colorMatrix1,
+            colorMatrix2 = baseCalibration.colorMatrix2,
+            forwardMatrix1 = baseCalibration.forwardMatrix1,
+            forwardMatrix2 = baseCalibration.forwardMatrix2,
+            hueSatDeltas1 = baseCalibration.hueSatDeltas1,
+            hueSatDeltas2 = baseCalibration.hueSatDeltas2,
+            lookTable = effectiveLookTable,
+            toneCurve = profile.toneCurve,
+            analogBalance = baseCalibration.analogBalance,
+            cameraCalibration1 = baseCalibration.cameraCalibration1,
+            cameraCalibration2 = baseCalibration.cameraCalibration2,
+            rgbTable = profile.rgbTable,
+            toneCurvePv2012 = profile.toneCurvePv2012,
+            toneCurvePv2012Red = profile.toneCurvePv2012Red,
+            toneCurvePv2012Green = profile.toneCurvePv2012Green,
+            toneCurvePv2012Blue = profile.toneCurvePv2012Blue,
+            convertToGrayscale = profile.convertToGrayscale,
+            profileGainTableMap = profile.profileGainTableMap,
+            prebuiltToneCurveLut = profile.prebuiltToneCurveLut,
+        )
     }
 
     fun resolveRenderPlan(
@@ -151,20 +381,55 @@ object DcpProfileParser {
         metadata: RawMetadata,
         workingColorSpace: ColorSpace = ColorSpace.ProPhoto
     ): DcpRenderPlan? {
-        if (dcpInfo == null) return null
-        val filePath = resolveFilePath(context, dcpInfo) ?: return null
-        val file = File(filePath)
-        val contentSha256 = runCatching { sha256(file) }.getOrElse {
-            PLog.e(TAG, "Failed to hash DCP: $filePath", it)
-            return null
+        return resolveRenderPlan(
+            context = context,
+            profileInfo = dcpInfo,
+            calibrationInfo = null,
+            metadata = metadata,
+            workingColorSpace = workingColorSpace,
+        )
+    }
+
+    fun resolveRenderPlan(
+        context: Context,
+        profileInfo: DcpInfo?,
+        calibrationInfo: DcpInfo?,
+        metadata: RawMetadata,
+        workingColorSpace: ColorSpace = ColorSpace.ProPhoto,
+    ): DcpRenderPlan? {
+        if (profileInfo == null && calibrationInfo == null) return null
+        if (calibrationInfo == null && profileInfo != null) {
+            resolveProgrammaticBuiltInProfile(profileInfo.id)?.let { programmatic ->
+                return resolveRenderPlan(programmatic, metadata, workingColorSpace)
+            }
         }
-        val renderPlanKey = "${buildRenderPlanKey(filePath, contentSha256, metadata)}|working=${workingColorSpace.name}"
+        val profileFilePath = profileInfo?.takeIf { resolveProgrammaticBuiltInProfile(it.id) == null }
+            ?.let { resolveFilePath(context, it) }
+        val calibrationFilePath = calibrationInfo?.takeIf { resolveProgrammaticBuiltInProfile(it.id) == null }
+            ?.let { resolveFilePath(context, it) }
+        val profileSha = profileFilePath?.let { path ->
+            runCatching { sha256(File(path)) }.getOrElse {
+                PLog.e(TAG, "Failed to hash profile: $path", it)
+                return null
+            }
+        } ?: ""
+        val calibrationSha = calibrationFilePath?.let { path ->
+            runCatching { sha256(File(path)) }.getOrElse {
+                PLog.e(TAG, "Failed to hash calibration DCP: $path", it)
+                return null
+            }
+        } ?: ""
+        val renderPlanKey =
+            "${profileInfo?.id.orEmpty()}|$profileSha|${calibrationInfo?.id.orEmpty()}|$calibrationSha|" +
+                "${buildRenderPlanKey(profileFilePath ?: calibrationFilePath.orEmpty(), "", metadata)}|working=${workingColorSpace.name}"
         synchronized(renderPlanCache) {
             renderPlanCache[renderPlanKey]?.let { return it }
         }
 
-        val profile = parse(filePath) ?: return null
-        return resolveRenderPlan(profile, metadata, workingColorSpace)?.also { plan ->
+        val resolvedProfile = profileInfo?.let { resolveProfile(context, it) }
+        val resolvedCalibration = calibrationInfo?.let { resolveProfile(context, it) }
+        val composed = composeCalibrationAndProfile(resolvedCalibration, resolvedProfile) ?: return null
+        return resolveRenderPlan(composed, metadata, workingColorSpace)?.also { plan ->
             synchronized(renderPlanCache) {
                 renderPlanCache[renderPlanKey] = plan
             }
@@ -196,16 +461,66 @@ object DcpProfileParser {
             cameraWhite = selectedCameraWhite,
             hueSatMap = selectedHueSat,
             lookTable = profile.lookTable?.takeIf { it.isValid },
-            toneCurveLut = profile.toneCurveLut
+            toneCurveLut = profile.toneCurveLut,
+            rgbTable = profile.rgbTable?.takeIf { it.isValid },
+            rgbToneCurves = profile.rgbToneCurvesLut?.takeIf { it.isValid },
+            convertToGrayscale = profile.convertToGrayscale,
+            profileGainTableMap = profile.profileGainTableMap?.takeIf { it.isValid },
         )
     }
 
     fun prewarm(context: Context, dcpInfo: DcpInfo?) {
         if (dcpInfo == null) return
+        if (resolveProgrammaticBuiltInProfile(dcpInfo.id) != null) return
         val start = System.currentTimeMillis()
         val filePath = resolveFilePath(context, dcpInfo) ?: return
         parse(filePath)
-        PLog.d(TAG, "Prewarmed DCP: ${dcpInfo.id}, took=${System.currentTimeMillis() - start}ms")
+        PLog.d(TAG, "Prewarmed profile: ${dcpInfo.id}, took=${System.currentTimeMillis() - start}ms")
+    }
+
+    private val builtInStandardProfile by lazy {
+        DcpProfile(
+            profileName = "Standard",
+            calibrationIlluminant1 = 0,
+            calibrationIlluminant2 = 0,
+            baselineExposureOffset = 0f,
+            defaultBlackRender = DcpDefaultBlackRender.Auto,
+            supportsOverrange = false,
+            colorMatrix1 = null,
+            colorMatrix2 = null,
+            forwardMatrix1 = null,
+            forwardMatrix2 = null,
+            hueSatDeltas1 = null,
+            hueSatDeltas2 = null,
+            lookTable = null,
+            toneCurve = null,
+        )
+    }
+
+    private val builtInOppoMasterProfile by lazy {
+        DcpProfile(
+            profileName = "OPPO Master",
+            calibrationIlluminant1 = 0,
+            calibrationIlluminant2 = 0,
+            baselineExposureOffset = 0f,
+            defaultBlackRender = DcpDefaultBlackRender.Auto,
+            supportsOverrange = false,
+            colorMatrix1 = null,
+            colorMatrix2 = null,
+            forwardMatrix1 = null,
+            forwardMatrix2 = null,
+            hueSatDeltas1 = null,
+            hueSatDeltas2 = null,
+            lookTable = null,
+            toneCurve = null,
+            prebuiltToneCurveLut = DngProfileToneCurve.oppoEmbeddedToneCurveLut(),
+        )
+    }
+
+    internal fun resolveProgrammaticBuiltInProfile(profileId: String?): DcpProfile? = when (profileId) {
+        DcpManager.BUILTIN_PROFILE_STANDARD -> builtInStandardProfile
+        DcpManager.BUILTIN_PROFILE_OPPO_MASTER -> builtInOppoMasterProfile
+        else -> null
     }
 
     fun clearCache() {
@@ -225,11 +540,13 @@ object DcpProfileParser {
     }
 
     private fun resolveFilePath(context: Context, dcpInfo: DcpInfo): String? {
+        if (dcpInfo.filePath.isBlank()) return null
         val file = File(dcpInfo.filePath)
         if (file.exists()) return file.absolutePath
         if (!dcpInfo.isBuiltIn) return null
 
-        val outFile = File(context.cacheDir, "built_in_dcp/${dcpInfo.id}.dcp")
+        val extension = if (XmpProfileParser.isXmpFileName(dcpInfo.filePath)) "xmp" else "dcp"
+        val outFile = File(context.cacheDir, "built_in_dcp/${dcpInfo.id}.$extension")
         val assetKey = "${outFile.absolutePath}|${dcpInfo.filePath}"
         // APK assets cannot change during a process lifetime. Recheck after an APK
         // restart or a changed/deleted materialized file, without slider-time asset I/O.
@@ -309,8 +626,26 @@ object DcpProfileParser {
             hueSatDeltas1 = root.optJSONObject("hueSatDeltas1")?.toHueSatMap(root.optInt("hueSatMapEncoding", 0)),
             hueSatDeltas2 = root.optJSONObject("hueSatDeltas2")?.toHueSatMap(root.optInt("hueSatMapEncoding", 0)),
             lookTable = root.optJSONObject("lookTable")?.toHueSatMap(root.optInt("lookTableEncoding", 0)),
-            toneCurve = root.optJSONArray("toneCurve")?.let { DcpToneCurve(it.toFloatArray()) }
+            toneCurve = root.optJSONArray("toneCurve")?.let { DcpToneCurve(it.toFloatArray()) },
+            profileGainTableMap = root.optJSONObject("profileGainTableMap")?.toProfileGainTableMap(),
         )
+    }
+
+    private fun JSONObject.toProfileGainTableMap(): DngProfileGainTableMap? {
+        val weights = optJSONArray("mapInputWeights")?.toFloatArray() ?: return null
+        val gains = optJSONArray("gains")?.toFloatArray() ?: return null
+        return DngProfileGainTableMap(
+            mapPointsV = optInt("mapPointsV"),
+            mapPointsH = optInt("mapPointsH"),
+            mapSpacingV = optDouble("mapSpacingV"),
+            mapSpacingH = optDouble("mapSpacingH"),
+            mapOriginV = optDouble("mapOriginV"),
+            mapOriginH = optDouble("mapOriginH"),
+            mapPointsN = optInt("mapPointsN"),
+            mapInputWeights = weights,
+            gamma = optDouble("gamma", 1.0).toFloat(),
+            gains = gains,
+        ).takeIf { it.isValid }
     }
 
     private fun JSONObject.toHueSatMap(encoding: Int): DcpHueSatMap {

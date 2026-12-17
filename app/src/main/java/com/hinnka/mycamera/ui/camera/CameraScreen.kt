@@ -117,6 +117,7 @@ import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.LutSelectorMode
 import com.hinnka.mycamera.raw.DcpInfo
+import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.SpectralFilmSelection
 import com.hinnka.mycamera.ui.components.*
 import com.hinnka.mycamera.utils.OrientationObserver
@@ -301,7 +302,8 @@ fun CameraScreen(
     val videoAudioInputOptions by viewModel.videoAudioInputOptions.collectAsState()
     val phantomPipPreview by preferenceValue { it.phantomPipPreview }
     val rawDcpId by preferenceValue { it.rawDcpId }
-    val rawDcpIdsByLens by preferenceValue { it.rawDcpIdsByLens }
+    val rawCalibrationDcpId by preferenceValue { it.rawCalibrationDcpId }
+    val rawCalibrationDcpIdsByLens by preferenceValue { it.rawCalibrationDcpIdsByLens }
     val rawHncsFilmCurveMode by preferenceValue { it.rawHncsFilmCurveMode }
     val rawColorEngine by preferenceValue { it.rawRenderingEngine }
     val rawExposureCompensation by preferenceValue { it.rawExposureCompensation }
@@ -497,17 +499,21 @@ fun CameraScreen(
         }
     )
 
+    var pendingImportDcpRole by remember { mutableStateOf(DcpRole.PROFILE) }
     val dcpImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
         onResult = { uris ->
             if (!isSecureCamera && uris.isNotEmpty()) {
-                viewModel.importRawDcps(uris) { _, _ -> }
+                viewModel.importRawDcps(uris, targetRole = pendingImportDcpRole) { _, _ -> }
             }
         }
     )
 
-    val importRawDcp: (() -> Unit)? = if (isSecureCamera) null else {
-        { dcpImportLauncher.launch(arrayOf("*/*")) }
+    val importRawDcp: ((DcpRole) -> Unit)? = if (isSecureCamera) null else {
+        { targetRole ->
+            pendingImportDcpRole = targetRole
+            dcpImportLauncher.launch(arrayOf("*/*"))
+        }
     }
     val deleteRawDcp: ((DcpInfo) -> Unit)? = if (isSecureCamera) null else {
         { dcp ->
@@ -2131,7 +2137,8 @@ fun CameraScreen(
                 onVideoAudioInputChange = { videoAudioInputId = it },
                 onVideoTorchToggle = { videoTorchEnabled = !state.videoConfig.torchEnabled },
                 rawDcpId = rawDcpId,
-                rawDcpIdsByLens = rawDcpIdsByLens,
+                rawCalibrationDcpId = rawCalibrationDcpId,
+                rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens,
                 rawDcpLensOptions = rawDcpLensOptions(state.availableCameras),
                 rawHncsFilmCurveMode = rawHncsFilmCurveMode,
                 rawRenderingEngine = rawColorEngine,
@@ -2314,7 +2321,8 @@ fun CameraScreen(
             useRaw = state.isRawCaptureEnabled,
             isRawSupported = state.isRawSupported || state.ultraHighResolutionEnabled,
             rawDcpId = rawDcpId,
-            rawDcpIdsByLens = rawDcpIdsByLens,
+            rawCalibrationDcpId = rawCalibrationDcpId,
+            rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens,
             rawDcpLensOptions = rawDcpLensOptions(state.availableCameras),
             availableDcps = viewModel.availableDcps,
             rawHncsFilmCurveMode = rawHncsFilmCurveMode,
@@ -2332,7 +2340,8 @@ fun CameraScreen(
             onPhotoPreviewStabilizationChange =
                 viewModel::setPhotoPreviewStabilizationEnabled,
             onRawDcpChange = { viewModel.setRawDcpId(it) },
-            onRawDcpIdsByLensChange = { viewModel.setRawDcpIdsByLens(it) },
+            onRawCalibrationDcpChange = { viewModel.setRawCalibrationDcpId(it) },
+            onRawCalibrationDcpIdsByLensChange = { viewModel.setRawCalibrationDcpIdsByLens(it) },
             onRawHncsFilmCurveModeChange = { viewModel.setRawHncsFilmCurveMode(it) },
             onImportRawDcp = importRawDcp,
             onDeleteRawDcp = deleteRawDcp,

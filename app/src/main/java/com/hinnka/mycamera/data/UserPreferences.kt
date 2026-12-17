@@ -142,6 +142,7 @@ class UserPreferences internal constructor(
     }
     var rawBaselineLutId by nullableString("raw_baseline_lut_id")
     var rawDcpId by nullableString("raw_dcp_id")
+    var rawCalibrationDcpId by nullableString("raw_calibration_dcp_id")
     var rawExposureCompensation by float("raw_exposure_compensation", 0f, normalize = { it.coerceIn(-4f, 4f) })
     var rawHighlightsAdjustment by float("raw_highlights_adjustment", 0f, normalize = { it.coerceIn(-1f, 1f) })
     var rawShadowsAdjustment by float("raw_shadows_adjustment", 0f, normalize = { it.coerceIn(-1f, 1f) })
@@ -263,6 +264,11 @@ class UserPreferences internal constructor(
     var rawDcpIdsByLens: Map<String, String?> by stored({ p -> parseNullableStringMap(p[K.RAW_DCP_IDS_BY_LENS_KEY]) }) { p, v ->
         val remapped = v.remapIszLensKeys(iszLensIdAliases.legacyIszIdRemaps())
         p.put(K.RAW_DCP_IDS_BY_LENS_KEY, CameraPreset.normalizeRawDcpIdsByLens(remapped).takeIf { it.isNotEmpty() }
+            ?.let(::serializeNullableStringMap))
+    }
+    var rawCalibrationDcpIdsByLens: Map<String, String?> by stored({ p -> parseNullableStringMap(p[K.RAW_CALIBRATION_DCP_IDS_BY_LENS_KEY]) }) { p, v ->
+        val remapped = v.remapIszLensKeys(iszLensIdAliases.legacyIszIdRemaps())
+        p.put(K.RAW_CALIBRATION_DCP_IDS_BY_LENS_KEY, CameraPreset.normalizeRawDcpIdsByLens(remapped).takeIf { it.isNotEmpty() }
             ?.let(::serializeNullableStringMap))
     }
     var rawTuningProfileId: String by string(
@@ -764,9 +770,17 @@ class UserPreferences internal constructor(
     fun rawDcpIdForLens(lensId: String?): String? =
         resolveRawDcpIdForLens(rawDcpId, rawDcpIdsByLens, resolveIszCameraId(lensId))
 
+    fun rawCalibrationDcpIdForLens(lensId: String?): String? =
+        resolveRawDcpIdForLens(rawCalibrationDcpId, rawCalibrationDcpIdsByLens, resolveIszCameraId(lensId))
+
     fun hasRawDcpLensOverride(lensId: String?): Boolean {
         val normalizedLensId = resolveIszCameraId(lensId)?.takeIf { it.isNotBlank() } ?: return false
         return rawDcpIdsByLens.containsKey(normalizedLensId)
+    }
+
+    fun hasRawCalibrationDcpLensOverride(lensId: String?): Boolean {
+        val normalizedLensId = resolveIszCameraId(lensId)?.takeIf { it.isNotBlank() } ?: return false
+        return rawCalibrationDcpIdsByLens.containsKey(normalizedLensId)
     }
 
     fun rawNoiseProfileIdForLens(
@@ -980,6 +994,7 @@ internal object PreferenceKeys {
     val RAW_BASELINE_LUT_ID_KEY = stringPreferencesKey("raw_baseline_lut_id")
     val RAW_BASELINE_LUT_CONFIGURED_KEY = booleanPreferencesKey("raw_baseline_lut_configured")
     val RAW_DCP_IDS_BY_LENS_KEY = stringPreferencesKey("raw_dcp_ids_by_lens")
+    val RAW_CALIBRATION_DCP_IDS_BY_LENS_KEY = stringPreferencesKey("raw_calibration_dcp_ids_by_lens")
     val RAW_NOISE_PROFILE_ID_KEY = stringPreferencesKey("raw_noise_profile_id")
     val RAW_NOISE_PROFILE_IDS_BY_LENS_KEY = stringPreferencesKey("raw_noise_profile_ids_by_lens")
     val RAW_TUNING_PROFILE_ID = stringPreferencesKey("raw_tuning_profile_id")

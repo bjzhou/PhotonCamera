@@ -585,4 +585,27 @@
     <string name="quick_settings_presets">프리셋</string>
     <string name="settings_classic_viewfinder_rounded_corners">뷰파인더 둥근 모서리</string>
     <string name="settings_classic_viewfinder_rounded_corners_description">클래식 UI에서 뷰파인더에 둥근 모서리를 적용합니다</string>
+    <string name="raw_dcp_title">프로필</string>
+    <string name="raw_profile_group_embedded">임베디드</string>
+    <string name="raw_profile_group_built_in">내장</string>
+    <string name="raw_profile_group_custom">사용자 정의</string>
+    <string name="raw_profile_group_camera">카메라 프로필</string>
+    <string name="settings_raw_profile_standard">표준</string>
+    <string name="settings_raw_profile_color">컬러</string>
+    <string name="settings_raw_profile_monochrome">흑백</string>
+    <string name="settings_raw_profile_landscape">풍경</string>
+    <string name="settings_raw_profile_film">필름</string>
+    <string name="settings_raw_color_engine_adobe_curve">표준</string>
+    <string name="settings_raw_color_engine_adobe_curve_description">DCP 및 XMP 프로필을 지원하는 DNG 표준 렌더링입니다.</string>
+    <string name="raw_camera_calibration_title">카메라 색상 보정</string>
+    <string name="raw_camera_calibration_default">기본값(RAW 메타데이터)</string>
+    <string name="raw_camera_calibration_group_built_in">기본 제공 보정</string>
+    <string name="raw_camera_calibration_taken_over_hint">선택한 카메라 프로필이 색상 보정을 대체합니다</string>
+    <string name="raw_calibration_unified_title">공통 보정</string>
+    <string name="raw_calibration_summary_with_overrides">공통 + 렌즈별 설정 %1$d개</string>
+    <string name="raw_calibration_lens_uses_unified">공통 보정 사용: %1$s</string>
+    <string name="raw_calibration_lens_override_value">개별 설정: %1$s</string>
+    <string name="raw_calibration_use_unified">공통 보정 사용(%1$s)</string>
+    <string name="raw_profile_takes_over_calibration_badge">카메라 색상 보정 포함</string>
+    <string name="raw_profile_takes_over_calibration_hint">이 프로필은 카메라 색상 보정을 포함하며 현재 보정 설정을 대체합니다</string>
 </resources>

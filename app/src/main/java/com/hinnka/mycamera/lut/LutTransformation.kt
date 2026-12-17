@@ -51,7 +51,7 @@ private fun MediaMetadata.thumbnailTransformCacheKey(): Int {
         rawHncsProfileId = null,
         rawHncsRenderIntent = HncsRenderIntent.Standard,
         rawHncsFilmCurveMode = HncsFilmCurveMode.Standard,
-        rawRenderingEngine = RawRenderingEngine.AdobeCurve,
+        rawRenderingEngine = RawRenderingEngine.Standard,
         rawToneMappingParameters = RawToneMappingParameters.DEFAULT,
         rawBlackLevelMode = null,
         rawCustomBlackLevel = null,

@@ -93,6 +93,10 @@ internal class BuiltInDeviceConfigurationMigration(
                         DcpManager(appContext).getAvailableDcps()
                             .filter { it.isBuiltIn }.map { it.id }.toSet()
                     }
+                    requireProfiles("raw_calibration_dcp_id", "raw_calibration_dcp_ids_by_lens") {
+                        DcpManager(appContext).getAvailableDcps()
+                            .filter { it.isBuiltIn }.map { it.id }.toSet()
+                    }
                     requireProfiles("raw_noise_profile_id", "raw_noise_profile_ids_by_lens") {
                         RawNoiseProfileManager(appContext).getAvailableProfiles()
                             .filter { it.isBuiltIn }

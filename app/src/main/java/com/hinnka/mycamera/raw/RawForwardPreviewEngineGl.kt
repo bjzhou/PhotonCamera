@@ -145,7 +145,7 @@ internal class RawForwardPreviewEngineGl(
                 hncsInputEv = hncs?.inputEv ?: 1f,
                 hncsHighlightTruncation = hncs?.hrTrunc ?: 1f,
                 hncsHighlightMaximum = hncs?.hrMax ?: 1f,
-                clampProfileRgb = resources.colorEngine == RawRenderingEngine.AdobeCurve,
+                clampProfileRgb = resources.colorEngine == RawRenderingEngine.Standard,
                 hueSatMapSupportsOverrange = dcp?.supportsOverrange == true,
                 preserveRawExposureCoverage = true,
                 bindHueSatMap = { program ->
@@ -287,34 +287,7 @@ internal class RawForwardPreviewEngineGl(
             isLinearRaw = assets.settings.isLinearRawCapture,
             hasGainMap = false,
         )
-        val profile = if (engine == RawRenderingEngine.AdobeCurve) {
-            when (tone.profileToneMapMode) {
-                RawProfileToneMapMode.Profile -> dcp
-                RawProfileToneMapMode.Default -> dcp?.copy(toneCurveLut = null)
-                RawProfileToneMapMode.OppoMaster -> (dcp ?: DcpRenderPlan(
-                    profileName = "OPPO Master Tone Map",
-                    workingColorSpace = ColorSpace.ProPhoto,
-                    baselineExposureOffset = 0f,
-                    defaultBlackRender = generatedBlackRender,
-                    colorCorrectionMatrix = metadata.colorCorrectionMatrix,
-                    cameraWhite = metadata.cameraWhite,
-                    hueSatMap = null,
-                    lookTable = null,
-                    toneCurveLut = null,
-                )).copy(toneCurveLut = DngProfileToneCurve.oppoEmbeddedToneCurveLut())
-                RawProfileToneMapMode.Film -> (dcp ?: DcpRenderPlan(
-                    profileName = "Film Tone Map",
-                    workingColorSpace = ColorSpace.ProPhoto,
-                    baselineExposureOffset = 0f,
-                    defaultBlackRender = generatedBlackRender,
-                    colorCorrectionMatrix = metadata.colorCorrectionMatrix,
-                    cameraWhite = metadata.cameraWhite,
-                    hueSatMap = null,
-                    lookTable = null,
-                    toneCurveLut = null,
-                )).copy(toneCurveLut = FilmCurve.samples())
-            }
-        } else null
+        val profile = if (engine == RawRenderingEngine.Standard) dcp else null
         val target = assets.target?.calibration
         val direct = target != null && (!tone.colorMatchingEnabled(engine) || metadata.cameraCalibration == null)
         val engineWhite = if (direct) requireNotNull(target).directCameraWhiteXy(context, metadata) else metadata.whitePointXy
@@ -342,7 +315,7 @@ internal class RawForwardPreviewEngineGl(
             defaultBlackRender = blackRender,
             shadowScale = metadata.shadowScale,
             supportOverrange = profile?.supportsOverrange == true,
-            useRamp = engine == RawRenderingEngine.AdobeCurve,
+            useRamp = engine == RawRenderingEngine.Standard,
         )
         val blackRender = profile?.defaultBlackRender ?: generatedBlackRender
         val profileExposure = computeProfileExposure(blackRender)
@@ -350,7 +323,8 @@ internal class RawForwardPreviewEngineGl(
             isLinearRaw = assets.settings.isLinearRawCapture,
             hasGainMap = true,
         )
-        val adaptiveProfileExposure = if (engine == RawRenderingEngine.AdobeCurve && dcp == null &&
+        val adaptiveProfileExposure = if (engine == RawRenderingEngine.Standard &&
+            assets.dcp?.hasCameraCalibration != true &&
             adaptiveBlackRender != blackRender
         ) {
             computeProfileExposure(adaptiveBlackRender)
@@ -362,7 +336,7 @@ internal class RawForwardPreviewEngineGl(
         ) else null
         val resources = assets.colorResources(
             profile, profileExposure, engineWhite, metadata.iso,
-            applyDcpHueSatMap = tone.usePhotonHdr || tone.useGoogleLtm,
+            applyDcpHueSatMap = tone.adaptiveExposureMode != RawAdaptiveExposureMode.OFF,
         )
         return FrameColor(
             cameraToProfile, cameraWhite, profileToEngine, hncsDomain,

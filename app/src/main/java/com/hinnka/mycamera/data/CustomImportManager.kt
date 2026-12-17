@@ -15,8 +15,14 @@ import com.hinnka.mycamera.lut.LutConfig
 import com.hinnka.mycamera.lut.LutInfo
 import com.hinnka.mycamera.lut.XmpLutParser
 import com.hinnka.mycamera.raw.ColorSpace
+import com.hinnka.mycamera.raw.DcpClassification
 import com.hinnka.mycamera.raw.DcpInfo
+import com.hinnka.mycamera.raw.DcpProfileGroup
+import com.hinnka.mycamera.raw.DcpProfileParser
+import com.hinnka.mycamera.raw.DcpRole
+import com.hinnka.mycamera.raw.DcpRoleClassifier
 import com.hinnka.mycamera.raw.RawNoiseProfileInfo
+import com.hinnka.mycamera.raw.XmpProfileParser
 import com.hinnka.mycamera.processor.CalibratedRawNoiseProfile
 import com.hinnka.mycamera.utils.PLog
 import org.json.JSONArray
@@ -503,48 +509,90 @@ class CustomImportManager(private val context: Context) {
         return copiedFile.absolutePath
     }
 
-    fun importDcp(uri: Uri, displayName: String? = null): String? {
+    fun importDcp(
+        uri: Uri,
+        targetRole: DcpRole = DcpRole.PROFILE,
+        displayName: String? = null,
+    ): String? {
+        var profileFile: File? = null
         return try {
             val fileName = getFileName(uri) ?: "profile_${System.currentTimeMillis()}.dcp"
+            val bytes = openInputStream(uri)?.use { it.readBytes() } ?: return null
+            if (bytes.isEmpty()) return null
+
+            val isXmp = XmpProfileParser.isXmpFileName(fileName) || XmpProfileParser.isXmpBytes(bytes)
+            if (targetRole == DcpRole.CAMERA_CALIBRATION && isXmp) {
+                PLog.w(TAG, "Rejected XMP file for camera color calibration import: $fileName")
+                return null
+            }
+            val extension = if (isXmp) "xmp" else "dcp"
             val dcpId = "custom_dcp_${UUID.randomUUID()}"
-            val normalizedFileName = "$dcpId.dcp"
-            val dcpFile = File(customDcpDir, normalizedFileName)
+            val normalizedFileName = "$dcpId.$extension"
+            val targetFile = File(customDcpDir, normalizedFileName)
+            profileFile = targetFile
 
-            openInputStream(uri)?.use { inputStream ->
-                FileOutputStream(dcpFile).use { outputStream ->
-                    inputStream.copyTo(outputStream)
-                }
-            } ?: return null
+            FileOutputStream(targetFile).use { outputStream ->
+                outputStream.write(bytes)
+            }
 
-            val name = displayName ?: fileName.substringBeforeLast('.')
-            saveDcpToConfig(dcpId, name, normalizedFileName)
-            PLog.d(TAG, "DCP imported successfully: $dcpId ($name)")
+            val parsedProfile = DcpProfileParser.parse(targetFile.absolutePath)
+            if (parsedProfile == null) {
+                targetFile.delete()
+                PLog.w(TAG, "Rejected invalid camera profile: $fileName")
+                return null
+            }
+            if (targetRole == DcpRole.CAMERA_CALIBRATION && !parsedProfile.hasCameraCalibration) {
+                targetFile.delete()
+                PLog.w(TAG, "Rejected DCP without camera calibration matrices: $fileName")
+                return null
+            }
+
+            val resolvedName = displayName?.takeIf { it.isNotBlank() }
+                ?: parsedProfile.profileName.takeIf { it.isNotBlank() }
+                ?: fileName.substringBeforeLast('.')
+            val classification = DcpClassification(
+                role = targetRole,
+                takesOverCameraCalibration = targetRole == DcpRole.PROFILE && parsedProfile.hasCameraCalibration,
+            )
+            saveDcpToConfig(dcpId, resolvedName, normalizedFileName, classification)
+            PLog.d(
+                TAG,
+                "Profile imported successfully: $dcpId ($resolvedName, ext=$extension, role=${classification.role}, takesOver=${classification.takesOverCameraCalibration})"
+            )
             dcpId
         } catch (e: Exception) {
-            PLog.e(TAG, "Failed to import DCP", e)
+            profileFile?.delete()
+            PLog.e(TAG, "Failed to import profile", e)
             null
         }
     }
 
-    /** 从预设包导入原始 DCP 文件，并保留预设包中的显示名称。 */
+    /** 从预设包导入原始 DCP/XMP 配置文件，并保留预设包中的显示名称。 */
     internal fun importPresetDcp(
         bytes: ByteArray,
         nameMap: Map<String, String>,
     ): String? {
+        val isXmp = XmpProfileParser.isXmpBytes(bytes)
+        val extension = if (isXmp) "xmp" else "dcp"
         val dcpId = "custom_dcp_${UUID.randomUUID()}"
-        val normalizedFileName = "$dcpId.dcp"
+        val normalizedFileName = "$dcpId.$extension"
         val dcpFile = File(customDcpDir, normalizedFileName)
         return try {
-            require(bytes.isNotEmpty()) { "DCP data is empty" }
+            require(bytes.isNotEmpty()) { "Profile data is empty" }
             FileOutputStream(dcpFile).use { it.write(bytes) }
             val resolvedNameMap = nameMap
                 .filter { (language, name) -> language.isNotBlank() && name.isNotBlank() }
                 .ifEmpty { mapOf("en" to dcpId, "zh" to dcpId) }
-            saveDcpToConfig(dcpId, resolvedNameMap, normalizedFileName)
+            val classification = if (isXmp) {
+                DcpClassification(role = DcpRole.PROFILE, takesOverCameraCalibration = false)
+            } else {
+                DcpRoleClassifier.classifyDcpBytes(bytes)
+            }
+            saveDcpToConfig(dcpId, resolvedNameMap, normalizedFileName, classification)
             dcpId
         } catch (e: Exception) {
             dcpFile.delete()
-            PLog.e(TAG, "Failed to import DCP from preset package", e)
+            PLog.e(TAG, "Failed to import profile from preset package", e)
             null
         }
     }
@@ -985,7 +1033,8 @@ class CustomImportManager(private val context: Context) {
             if (!configFile.exists()) return emptyList()
 
             val jsonArray = JSONArray(configFile.readText())
-            buildList {
+            var migratedLegacyRoles = false
+            val result = buildList {
                 for (index in 0 until jsonArray.length()) {
                     val dcpObject = jsonArray.getJSONObject(index)
                     val id = dcpObject.getString("id")
@@ -999,16 +1048,39 @@ class CustomImportManager(private val context: Context) {
                         nameMap[lang] = nameObject.getString(lang)
                     }
 
+                    val persistedRole = DcpRole.fromPersistedValue(dcpObject.optString("role").takeIf { it.isNotBlank() })
+                    val classification = if (persistedRole != null && dcpObject.has("takesOverCameraCalibration")) {
+                        DcpClassification(
+                            role = persistedRole,
+                            takesOverCameraCalibration = dcpObject.optBoolean("takesOverCameraCalibration", false),
+                        )
+                    } else {
+                        // One-time classification migration for legacy custom DCPs imported before role separation.
+                        classifyCustomFile(file).also { resolved ->
+                            dcpObject.put("role", resolved.role.persistedValue)
+                            dcpObject.put("takesOverCameraCalibration", resolved.takesOverCameraCalibration)
+                            migratedLegacyRoles = true
+                        }
+                    }
+
                     add(
                         DcpInfo(
                             id = id,
                             nameMap = nameMap,
                             filePath = file.absolutePath,
-                            isBuiltIn = false
+                            isBuiltIn = false,
+                            group = DcpProfileGroup.CUSTOM,
+                            role = classification.role,
+                            takesOverCameraCalibration = classification.takesOverCameraCalibration,
                         )
                     )
                 }
             }
+            if (migratedLegacyRoles) {
+                runCatching { configFile.writeText(jsonArray.toString()) }
+                    .onFailure { PLog.w(TAG, "Failed to persist migrated custom DCP roles", it) }
+            }
+            result
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to load custom DCPs", e)
             emptyList()
@@ -1432,11 +1504,26 @@ class CustomImportManager(private val context: Context) {
         }
     }
 
-    private fun saveDcpToConfig(dcpId: String, name: String, fileName: String) {
+    private fun classifyCustomFile(file: File): DcpClassification {
+        if (XmpProfileParser.isXmpFileName(file.name)) {
+            return DcpClassification(role = DcpRole.PROFILE, takesOverCameraCalibration = false)
+        }
+        return runCatching {
+            DcpRoleClassifier.classifyDcpBytes(file.readBytes())
+        }.getOrDefault(DcpClassification(role = DcpRole.PROFILE, takesOverCameraCalibration = false))
+    }
+
+    private fun saveDcpToConfig(
+        dcpId: String,
+        name: String,
+        fileName: String,
+        classification: DcpClassification,
+    ) {
         saveDcpToConfig(
             dcpId = dcpId,
             nameMap = mapOf("en" to name, "zh" to name),
             fileName = fileName,
+            classification = classification,
         )
     }
 
@@ -1444,6 +1531,7 @@ class CustomImportManager(private val context: Context) {
         dcpId: String,
         nameMap: Map<String, String>,
         fileName: String,
+        classification: DcpClassification,
     ) {
         val configFile = File(context.filesDir, CUSTOM_DCP_CONFIG)
         val jsonArray = if (configFile.exists()) JSONArray(configFile.readText()) else JSONArray()
@@ -1456,6 +1544,8 @@ class CustomImportManager(private val context: Context) {
                     }
                 })
                 put("fileName", fileName)
+                put("role", classification.role.persistedValue)
+                put("takesOverCameraCalibration", classification.takesOverCameraCalibration)
             }
         )
         configFile.writeText(jsonArray.toString())

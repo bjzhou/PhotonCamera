@@ -58,10 +58,10 @@ class RawHncsShadersTest {
         assumeTrue("Android NDK glslc is unavailable", validator != null)
 
         val shaders = listOf(
-            RawEngineTonePass.fragmentShaderFor(RawRenderingEngine.AdobeCurve),
-            RawEngineTonePass.combinedFragmentShaderFor(RawRenderingEngine.AdobeCurve),
-            RawEngineTonePass.hdrReferenceFragmentShaderFor(RawRenderingEngine.AdobeCurve),
-            RawEngineTonePass.hdrBaseCurveFragmentShaderFor(RawRenderingEngine.AdobeCurve),
+            RawEngineTonePass.fragmentShaderFor(RawRenderingEngine.Standard),
+            RawEngineTonePass.combinedFragmentShaderFor(RawRenderingEngine.Standard),
+            RawEngineTonePass.hdrReferenceFragmentShaderFor(RawRenderingEngine.Standard),
+            RawEngineTonePass.hdrBaseCurveFragmentShaderFor(RawRenderingEngine.Standard),
             RawEngineTonePass.combinedFragmentShaderFor(RawRenderingEngine.Hncs),
             RawEngineTonePass.combinedFragmentShaderFor(RawRenderingEngine.Lumix),
             RawEngineTonePass.fragmentShaderFor(RawRenderingEngine.Canon),

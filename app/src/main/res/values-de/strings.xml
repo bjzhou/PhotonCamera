@@ -584,4 +584,27 @@
     <string name="quick_settings_presets">Presets</string>
     <string name="settings_classic_viewfinder_rounded_corners">Abgerundeter Sucher</string>
     <string name="settings_classic_viewfinder_rounded_corners_description">Rundet die Ecken des Suchers in der klassischen Oberfläche ab</string>
+    <string name="raw_dcp_title">Profil</string>
+    <string name="raw_profile_group_embedded">Eingebettet</string>
+    <string name="raw_profile_group_built_in">Integriert</string>
+    <string name="raw_profile_group_custom">Eigene</string>
+    <string name="raw_profile_group_camera">Kameraprofile</string>
+    <string name="settings_raw_profile_standard">Standard</string>
+    <string name="settings_raw_profile_color">Farbe</string>
+    <string name="settings_raw_profile_monochrome">Monochrom</string>
+    <string name="settings_raw_profile_landscape">Landschaft</string>
+    <string name="settings_raw_profile_film">Film</string>
+    <string name="settings_raw_color_engine_adobe_curve">Standard</string>
+    <string name="settings_raw_color_engine_adobe_curve_description">DNG-Standardrendering mit Unterstützung für DCP- und XMP-Profile.</string>
+    <string name="raw_camera_calibration_title">Kamera-Farbkalibrierung</string>
+    <string name="raw_camera_calibration_default">Standard (RAW-Metadaten)</string>
+    <string name="raw_camera_calibration_group_built_in">Integrierte Kalibrierungen</string>
+    <string name="raw_camera_calibration_taken_over_hint">Wird vom ausgewählten Kameraprofil übernommen</string>
+    <string name="raw_calibration_unified_title">Gemeinsame Kalibrierung</string>
+    <string name="raw_calibration_summary_with_overrides">Gemeinsam + %1$d Objektiv-Überschreibungen</string>
+    <string name="raw_calibration_lens_uses_unified">Gemeinsam: %1$s</string>
+    <string name="raw_calibration_lens_override_value">Überschrieben: %1$s</string>
+    <string name="raw_calibration_use_unified">Gemeinsame Kalibrierung verwenden (%1$s)</string>
+    <string name="raw_profile_takes_over_calibration_badge">Enthält Kamera-Farbkalibrierung</string>
+    <string name="raw_profile_takes_over_calibration_hint">Dieses Profil enthält eine Kamera-Farbkalibrierung und übernimmt die Kalibrierung</string>
 </resources>

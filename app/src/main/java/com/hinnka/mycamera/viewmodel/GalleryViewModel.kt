@@ -68,6 +68,8 @@ import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.HncsProfileManager
 import com.hinnka.mycamera.raw.RawCfaCorrection
+import com.hinnka.mycamera.raw.DcpManager
+import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawMgcTuningSnr
 import com.hinnka.mycamera.raw.RawRenderingEngine
@@ -454,6 +456,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private set
     var editRawDcpId = MutableStateFlow<String?>(null)
         private set
+    var editRawCalibrationDcpId = MutableStateFlow<String?>(null)
+        private set
     var editRawEmbeddedDngProfileId = MutableStateFlow<String?>(null)
         private set
     var editRawHncsProfileId = MutableStateFlow<String?>(HncsProfileManager.DEFAULT_PROFILE_ID)
@@ -464,7 +468,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private set
     var editRawBaselineLutId = MutableStateFlow<String?>(null)
         private set
-    var editRawRenderingEngine = MutableStateFlow(RawRenderingEngine.AdobeCurve)
+    var editRawRenderingEngine = MutableStateFlow(RawRenderingEngine.Standard)
         private set
     var editRawToneMappingParameters = MutableStateFlow(RawToneMappingParameters.DEFAULT)
         private set
@@ -1595,6 +1599,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             editRawCustomWhiteLevel.value = m.rawCustomWhiteLevel ?: 0f
             editRawCfaCorrectionMode.value = m.rawCfaCorrectionMode ?: RawCfaCorrection.MODE_DEFAULT
             editRawDcpId.value = m.rawDcpId
+            editRawCalibrationDcpId.value = m.rawCalibrationDcpId
             editRawEmbeddedDngProfileId.value = m.rawEmbeddedDngProfileId
             editRawHncsProfileId.value = HncsProfileManager.DEFAULT_PROFILE_ID
             editRawHncsRenderIntent.value = HncsRenderIntent.Standard
@@ -2285,6 +2290,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             
             if (!targetPhoto.isVideo) {
                 editRawDcpId.value = metadata.rawDcpId
+                editRawCalibrationDcpId.value = metadata.rawCalibrationDcpId
                 editRawEmbeddedDngProfileId.value = metadata.rawEmbeddedDngProfileId
                 editRawHncsProfileId.value = HncsProfileManager.DEFAULT_PROFILE_ID
                 editRawHncsRenderIntent.value = HncsRenderIntent.Standard
@@ -2352,12 +2358,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 editRawCfaCorrectionMode.value = RawCfaCorrection.MODE_DEFAULT
                 editRawDROMode.value = "OFF"
                 editRawDcpId.value = null
+                editRawCalibrationDcpId.value = null
                 editRawEmbeddedDngProfileId.value = null
                 editRawHncsProfileId.value = HncsProfileManager.DEFAULT_PROFILE_ID
                 editRawHncsRenderIntent.value = HncsRenderIntent.Standard
                 editRawHncsFilmCurveMode.value = HncsFilmCurveMode.Standard
                 editRawBaselineLutId.value = null
-                editRawRenderingEngine.value = RawRenderingEngine.AdobeCurve
+                editRawRenderingEngine.value = RawRenderingEngine.Standard
                 editRawToneMappingParameters.value = RawToneMappingParameters.DEFAULT
                 editRawSpectralFilmStock.value = "kodak_portra_400"
                 editRawSpectralFilmPrint.value = "kodak_portra_endura"
@@ -2514,12 +2521,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         editRawCfaCorrectionMode.value = RawCfaCorrection.MODE_DEFAULT
         editRawDROMode.value = "OFF"
         editRawDcpId.value = null
+        editRawCalibrationDcpId.value = null
         editRawEmbeddedDngProfileId.value = null
         editRawHncsProfileId.value = HncsProfileManager.DEFAULT_PROFILE_ID
         editRawHncsRenderIntent.value = HncsRenderIntent.Standard
         editRawHncsFilmCurveMode.value = HncsFilmCurveMode.Standard
         editRawBaselineLutId.value = null
-        editRawRenderingEngine.value = RawRenderingEngine.AdobeCurve
+        editRawRenderingEngine.value = RawRenderingEngine.Standard
         editRawToneMappingParameters.value = RawToneMappingParameters.DEFAULT
         editRawSpectralFilmStock.value = null
         editRawSpectralFilmPrint.value = null
@@ -2832,6 +2840,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         return lookPreset.copy(
             rawDcpId = editRawDcpId.value,
             rawDcpIdsByLens = emptyMap(),
+            rawCalibrationDcpId = editRawCalibrationDcpId.value,
+            rawCalibrationDcpIdsByLens = emptyMap(),
             rawHncsProfileId = editRawHncsProfileId.value,
             rawHncsRenderIntent = editRawHncsRenderIntent.value.assetValue,
             rawHncsFilmCurveMode = editRawHncsFilmCurveMode.value.persistedValue,
@@ -3089,6 +3099,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val customWhiteLevel = editRawCustomWhiteLevel.value
         val cfaCorrectionMode = editRawCfaCorrectionMode.value
         val dcpId = editRawDcpId.value
+        val calibrationDcpId = editRawCalibrationDcpId.value
         val embeddedDngProfileId = editRawEmbeddedDngProfileId.value
         val hncsProfileId = editRawHncsProfileId.value
         val hncsRenderIntent = editRawHncsRenderIntent.value
@@ -3129,6 +3140,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     rawCfaCorrectionMode = cfaCorrectionMode,
                     droMode = droMode,
                     rawDcpId = dcpId,
+                    rawCalibrationDcpId = calibrationDcpId,
                     rawEmbeddedDngProfileId = embeddedDngProfileId,
                     rawHncsProfileId = hncsProfileId,
                     rawHncsRenderIntent = hncsRenderIntent,
@@ -3185,7 +3197,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    fun selectRawAdaptiveExposureModeForEdit(mode: RawAdaptiveExposureMode) {
+    fun selectRawAdaptiveExposureModeForEdit(
+        mode: RawAdaptiveExposureMode,
+        activeEmbeddedHasPgtm: Boolean = false,
+    ) {
+        if (mode != RawAdaptiveExposureMode.OFF &&
+            editRawRenderingEngine.value == RawRenderingEngine.Standard &&
+            editRawDcpId.value == null &&
+            activeEmbeddedHasPgtm
+        ) {
+            // Profile PGTM and DRO are distinct local tone stages; enabling DRO switches away
+            // from an embedded PGTM profile to Standard so DRO can run cleanly without double LTM.
+            editRawDcpId.value = DcpManager.DEFAULT_PROFILE_ID
+            editRawEmbeddedDngProfileId.value = null
+        }
         editRawToneMappingParameters.value = editRawToneMappingParameters.value
             .withAdaptiveExposureMode(mode)
     }
@@ -3193,6 +3218,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Selects one embedded DNG profile; the caller commits the combined edit state. */
     fun selectRawEmbeddedDngProfileForEdit(profileId: String, hasProfileGainTableMap: Boolean) {
         editRawDcpId.value = null
+        editRawCalibrationDcpId.value = null
         editRawEmbeddedDngProfileId.value = profileId
         var updatedToneMapping = editRawToneMappingParameters.value
             .withProfileToneMapMode(RawProfileToneMapMode.Profile)
@@ -3282,6 +3308,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         persistRawEditMetadata(mediaData, onComplete)
     }
 
+    fun saveRawCalibrationDcpSelection(
+        mediaData: MediaData,
+        calibrationDcpId: String?,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        editRawCalibrationDcpId.value = calibrationDcpId
+        persistRawEditMetadata(mediaData, onComplete)
+    }
+
     fun saveRawHncsFilmCurveMode(
         mediaData: MediaData,
         mode: HncsFilmCurveMode,
@@ -3349,22 +3384,26 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         persistRawEditMetadata(mediaData, onComplete)
     }
 
-    suspend fun importRawDcp(uri: Uri): DcpInfo? {
+    suspend fun importRawDcp(uri: Uri, targetRole: DcpRole = DcpRole.PROFILE): DcpInfo? {
         val importedId = withContext(Dispatchers.IO) {
-            contentRepository.getCustomImportManager().importDcp(uri)
+            contentRepository.getCustomImportManager().importDcp(uri, targetRole = targetRole)
         } ?: return null
         contentRepository.refreshCustomContent()
         return contentRepository.getAvailableDcps().firstOrNull { it.id == importedId }?.also {
-            editRawDcpId.value = it.id
-            editRawEmbeddedDngProfileId.value = null
+            if (targetRole == DcpRole.CAMERA_CALIBRATION) {
+                editRawCalibrationDcpId.value = it.id
+            } else {
+                editRawDcpId.value = it.id
+                editRawEmbeddedDngProfileId.value = null
+            }
         }
     }
 
-    suspend fun importRawDcps(uris: List<Uri>): List<DcpInfo> {
+    suspend fun importRawDcps(uris: List<Uri>, targetRole: DcpRole = DcpRole.PROFILE): List<DcpInfo> {
         if (uris.isEmpty()) return emptyList()
         val importedIds = withContext(Dispatchers.IO) {
             uris.mapNotNull { uri ->
-                contentRepository.getCustomImportManager().importDcp(uri)
+                contentRepository.getCustomImportManager().importDcp(uri, targetRole = targetRole)
             }
         }
         if (importedIds.isEmpty()) return emptyList()
@@ -3373,8 +3412,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val dcpById = contentRepository.getAvailableDcps().associateBy { it.id }
         val importedDcps = importedIds.mapNotNull { dcpById[it] }
         importedDcps.lastOrNull()?.let {
-            editRawDcpId.value = it.id
-            editRawEmbeddedDngProfileId.value = null
+            if (targetRole == DcpRole.CAMERA_CALIBRATION) {
+                editRawCalibrationDcpId.value = it.id
+            } else {
+                editRawDcpId.value = it.id
+                editRawEmbeddedDngProfileId.value = null
+            }
         }
         return importedDcps
     }
@@ -3385,8 +3428,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 contentRepository.getCustomImportManager().deleteCustomDcp(dcpId)
             }
             if (success) {
+                var needsPersist = false
                 if (editRawDcpId.value == dcpId) {
                     editRawDcpId.value = null
+                    needsPersist = true
+                }
+                if (editRawCalibrationDcpId.value == dcpId) {
+                    editRawCalibrationDcpId.value = null
+                    needsPersist = true
+                }
+                if (needsPersist) {
                     persistRawEditMetadata(mediaData)
                 }
                 contentRepository.refreshCustomContent()
@@ -3891,6 +3942,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         rawCustomWhiteLevel = editRawCustomWhiteLevel.value,
                         rawCfaCorrectionMode = editRawCfaCorrectionMode.value,
                         rawDcpId = editRawDcpId.value,
+                        rawCalibrationDcpId = editRawCalibrationDcpId.value,
                         rawEmbeddedDngProfileId = editRawEmbeddedDngProfileId.value,
                         rawHncsProfileId = editRawHncsProfileId.value,
                         rawHncsRenderIntent = editRawHncsRenderIntent.value,
@@ -4619,6 +4671,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         rawCustomWhiteLevel = editRawCustomWhiteLevel.value,
                         rawCfaCorrectionMode = editRawCfaCorrectionMode.value,
                         rawDcpId = editRawDcpId.value,
+                        rawCalibrationDcpId = editRawCalibrationDcpId.value,
                         rawEmbeddedDngProfileId = editRawEmbeddedDngProfileId.value,
                         rawHncsProfileId = editRawHncsProfileId.value,
                         rawHncsRenderIntent = editRawHncsRenderIntent.value,

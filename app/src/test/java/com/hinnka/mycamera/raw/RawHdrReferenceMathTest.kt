@@ -127,7 +127,7 @@ class RawHdrReferenceMathTest {
 
     @Test
     fun hdrShaderSeparatesMeasuredSdrFromTheOpenLongResponse() {
-        val shader = RawEngineTonePass.hdrReferenceFragmentShaderFor(RawRenderingEngine.AdobeCurve)
+        val shader = RawEngineTonePass.hdrReferenceFragmentShaderFor(RawRenderingEngine.Standard)
 
         assertTrue(shader.contains("applyProfileGainTableMap(profileColor)"))
         assertTrue(shader.contains("uHdrSceneExposureGain > 0.0"))

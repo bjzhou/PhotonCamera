@@ -232,6 +232,7 @@ object GalleryMediaStore {
             rawWhitePointCorrection = metadata.rawWhitePointCorrection,
             rawLensShadingCorrectionEnabled = metadata.rawLensShadingCorrectionEnabled,
             rawDcpId = metadata.rawDcpId,
+            rawCalibrationDcpId = metadata.rawCalibrationDcpId,
             rawEmbeddedDngProfileId = metadata.rawEmbeddedDngProfileId,
             rawHncsProfileId = metadata.rawHncsProfileId,
             rawHncsRenderIntent = metadata.rawHncsRenderIntent.assetValue,
@@ -436,6 +437,7 @@ object GalleryMediaStore {
             rawWhitePointCorrection = rawWhitePointCorrection,
             rawLensShadingCorrectionEnabled = rawLensShadingCorrectionEnabled,
             rawDcpId = rawDcpId,
+            rawCalibrationDcpId = rawCalibrationDcpId,
             rawEmbeddedDngProfileId = rawEmbeddedDngProfileId,
             rawHncsProfileId = HncsProfileManager.DEFAULT_PROFILE_ID,
             rawHncsRenderIntent = HncsRenderIntent.Standard,
@@ -444,7 +446,7 @@ object GalleryMediaStore {
             ),
             rawRenderingEngine = RawRenderingEngine.fromPersistedName(
                 rawColorEngine,
-                fallback = RawRenderingEngine.AdobeCurve
+                fallback = RawRenderingEngine.Standard
             ),
             rawOutputUpscaleMode = RawOutputUpscaleMode.fromName(rawOutputUpscaleMode),
             rawToneMappingParameters = RawToneMappingParameters(

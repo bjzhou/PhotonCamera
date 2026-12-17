@@ -585,4 +585,27 @@
     <string name="quick_settings_presets">Predef.</string>
     <string name="settings_classic_viewfinder_rounded_corners">Cantos arredondados do visor</string>
     <string name="settings_classic_viewfinder_rounded_corners_description">Aplica cantos arredondados ao visor na interface clássica</string>
+    <string name="raw_dcp_title">Perfil</string>
+    <string name="raw_profile_group_embedded">Incorporado</string>
+    <string name="raw_profile_group_built_in">Integrado</string>
+    <string name="raw_profile_group_custom">Personalizado</string>
+    <string name="raw_profile_group_camera">Perfis de câmera</string>
+    <string name="settings_raw_profile_standard">Padrão</string>
+    <string name="settings_raw_profile_color">Cor</string>
+    <string name="settings_raw_profile_monochrome">Monocromático</string>
+    <string name="settings_raw_profile_landscape">Paisagem</string>
+    <string name="settings_raw_profile_film">Filme</string>
+    <string name="settings_raw_color_engine_adobe_curve">Padrão</string>
+    <string name="settings_raw_color_engine_adobe_curve_description">Renderização padrão DNG com suporte para perfis DCP e XMP.</string>
+    <string name="raw_camera_calibration_title">Calibração de cor da câmera</string>
+    <string name="raw_camera_calibration_default">Padrão (metadados RAW)</string>
+    <string name="raw_camera_calibration_group_built_in">Calibrações integradas</string>
+    <string name="raw_camera_calibration_taken_over_hint">Substituído pelo perfil de câmera selecionado</string>
+    <string name="raw_calibration_unified_title">Calibração unificada</string>
+    <string name="raw_calibration_summary_with_overrides">Unificada + %1$d substituições por lente</string>
+    <string name="raw_calibration_lens_uses_unified">Usando unificada: %1$s</string>
+    <string name="raw_calibration_lens_override_value">Personalizada: %1$s</string>
+    <string name="raw_calibration_use_unified">Usar calibração unificada (%1$s)</string>
+    <string name="raw_profile_takes_over_calibration_badge">Inclui calibração de cor da câmera</string>
+    <string name="raw_profile_takes_over_calibration_hint">Este perfil inclui calibração de cor da câmera e assume o controle da calibração</string>
 </resources>

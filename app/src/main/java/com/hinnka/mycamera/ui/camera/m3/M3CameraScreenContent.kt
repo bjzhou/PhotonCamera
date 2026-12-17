@@ -77,6 +77,7 @@ import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.LutSelectorMode
 import com.hinnka.mycamera.raw.DcpInfo
+import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawToneMappingParameters
@@ -193,7 +194,8 @@ internal fun M3CameraLayout(
     onVideoAudioInputChange: (String) -> Unit,
     onVideoTorchToggle: () -> Unit,
     rawDcpId: String?,
-    rawDcpIdsByLens: Map<String, String?>,
+    rawCalibrationDcpId: String? = null,
+    rawCalibrationDcpIdsByLens: Map<String, String?> = emptyMap(),
     rawDcpLensOptions: List<RawDcpLensOption>,
     rawHncsFilmCurveMode: HncsFilmCurveMode,
     rawRenderingEngine: RawRenderingEngine,
@@ -204,7 +206,7 @@ internal fun M3CameraLayout(
     rawFotufilmDocument: FotufilmDocument?,
     ultraHdrEnabled: Boolean,
     onUltraHdrToggle: (Boolean) -> Unit,
-    onImportRawDcp: (() -> Unit)?,
+    onImportRawDcp: ((DcpRole) -> Unit)?,
     onDeleteRawDcp: ((DcpInfo) -> Unit)?,
     onRawToneMappingParametersChange: (RawToneMappingParameters) -> Unit,
     showHistogram: Boolean,
@@ -862,7 +864,8 @@ internal fun M3CameraLayout(
     )
     val quickSettingsRawState = M3QuickSettingsRawState(
         rawDcpId = rawDcpId,
-        rawDcpIdsByLens = rawDcpIdsByLens,
+        rawCalibrationDcpId = rawCalibrationDcpId,
+        rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens,
         rawDcpLensOptions = rawDcpLensOptions,
         availableDcps = viewModel.availableDcps,
         rawHncsFilmCurveMode = rawHncsFilmCurveMode,
@@ -885,7 +888,8 @@ internal fun M3CameraLayout(
             onUltraHdrToggle = onUltraHdrToggle,
             onPhotoPreviewStabilizationChange = viewModel::setPhotoPreviewStabilizationEnabled,
             onRawDcpChange = { viewModel.setRawDcpId(it) },
-            onRawDcpIdsByLensChange = { viewModel.setRawDcpIdsByLens(it) },
+            onRawCalibrationDcpChange = { viewModel.setRawCalibrationDcpId(it) },
+            onRawCalibrationDcpIdsByLensChange = { viewModel.setRawCalibrationDcpIdsByLens(it) },
             onRawHncsFilmCurveModeChange = { viewModel.setRawHncsFilmCurveMode(it) },
             onImportRawDcp = onImportRawDcp,
             onDeleteRawDcp = onDeleteRawDcp,

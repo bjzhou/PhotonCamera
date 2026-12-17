@@ -92,6 +92,7 @@ import com.hinnka.mycamera.ml.DepthModelManager
 import com.hinnka.mycamera.ml.HfModelSource
 import com.hinnka.mycamera.ml.AiDenoiseModelManager
 import com.hinnka.mycamera.ml.HfModelState
+import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.SpectralFilmSelection
 import com.hinnka.mycamera.raw.DngEmbeddedProfile
 import com.hinnka.mycamera.processor.DenoiseStrength
@@ -212,6 +213,7 @@ private data class PreviewRenderSignature(
     val editRawCustomWhiteLevel: Float,
     val editRawCfaCorrectionMode: String,
     val editRawDcpId: String?,
+    val editRawCalibrationDcpId: String?,
     val editRawEmbeddedDngProfileId: String?,
     val editRawHncsProfileId: String?,
     val editRawHncsRenderIntent: String,
@@ -405,6 +407,7 @@ fun GalleryEditScreen(
     val editRawCustomWhiteLevel by viewModel.editRawCustomWhiteLevel.collectAsState()
     val editRawCfaCorrectionMode by viewModel.editRawCfaCorrectionMode.collectAsState()
     val editRawDcpId by viewModel.editRawDcpId.collectAsState()
+    val editRawCalibrationDcpId by viewModel.editRawCalibrationDcpId.collectAsState()
     val editRawEmbeddedDngProfileId by
         viewModel.editRawEmbeddedDngProfileId.collectAsState()
     val editRawHncsProfileId by viewModel.editRawHncsProfileId.collectAsState()
@@ -557,6 +560,7 @@ fun GalleryEditScreen(
             editRawCustomWhiteLevel = if (fast || rawDevelopIsBaked) 0f else editRawCustomWhiteLevel,
             editRawCfaCorrectionMode = if (fast || rawDevelopIsBaked) "" else editRawCfaCorrectionMode,
             editRawDcpId = if (fast || rawDevelopIsBaked) null else editRawDcpId,
+            editRawCalibrationDcpId = if (fast || rawDevelopIsBaked) null else editRawCalibrationDcpId,
             editRawEmbeddedDngProfileId =
                 if (fast || rawDevelopIsBaked) null else editRawEmbeddedDngProfileId,
             editRawHncsProfileId =
@@ -634,19 +638,25 @@ fun GalleryEditScreen(
             ?: viewModel.getEditCustomProperties(photo.id)
     }
 
+    var pendingImportDcpRole by remember { mutableStateOf(DcpRole.PROFILE) }
     val rawDcpLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val photo = editSourcePhoto ?: return@rememberLauncherForActivityResult
+        val importRole = pendingImportDcpRole
         scope.launch {
-            val importedDcps = viewModel.importRawDcps(uris)
+            val importedDcps = viewModel.importRawDcps(uris, targetRole = importRole)
             val failedCount = uris.size - importedDcps.size
             importedDcps.lastOrNull()?.let {
-                viewModel.saveRawDcpSelection(photo, it.id) {
-                    viewModel.refreshRawPreview(
-                        photo = photo,
-                    )
+                if (importRole == DcpRole.CAMERA_CALIBRATION) {
+                    viewModel.saveRawCalibrationDcpSelection(photo, it.id) {
+                        viewModel.refreshRawPreview(photo = photo)
+                    }
+                } else {
+                    viewModel.saveRawDcpSelection(photo, it.id) {
+                        viewModel.refreshRawPreview(photo = photo)
+                    }
                 }
             }
             when {
@@ -2275,6 +2285,7 @@ fun GalleryEditScreen(
                                     EDIT_TAB_RAW -> {
                                         RawEditPanel(
                                             selectedDcpId = editRawDcpId,
+                                            selectedCalibrationDcpId = editRawCalibrationDcpId,
                                             availableDcps = availableDcps,
                                             selectedBaselineLutId = editRawBaselineLutId,
                                             onSelectBaselineLut = { lutId ->
@@ -2313,11 +2324,21 @@ fun GalleryEditScreen(
                                                     requestRawPreviewRefresh()
                                                 }
                                             },
-                                            onImportDcp = {
+                                            onSelectCalibrationDcp = { calibrationDcpId ->
+                                                viewModel.saveRawCalibrationDcpSelection(
+                                                    currentEditSourcePhoto,
+                                                    calibrationDcpId,
+                                                ) {
+                                                    requestRawPreviewRefresh()
+                                                }
+                                            },
+                                            onImportDcp = { targetRole ->
+                                                pendingImportDcpRole = targetRole
                                                 rawDcpLauncher.launch(arrayOf("*/*"))
                                             },
                                             onDeleteDcp = { dcp ->
-                                                val isDeletingSelectedDcp = editRawDcpId == dcp.id
+                                                val isDeletingSelectedDcp =
+                                                    editRawDcpId == dcp.id || editRawCalibrationDcpId == dcp.id
                                                 viewModel.deleteRawDcp(currentEditSourcePhoto, dcp.id) { success ->
                                                     Toast.makeText(
                                                         context,
@@ -2347,7 +2368,13 @@ fun GalleryEditScreen(
                                                 }
                                             },
                                             onRawAdaptiveExposureModeChange = { mode ->
-                                                viewModel.selectRawAdaptiveExposureModeForEdit(mode)
+                                                val activeEmbeddedHasPgtm = embeddedDngProfileUiState.options
+                                                    .firstOrNull { it.id == activeEmbeddedDngProfileId }
+                                                    ?.hasProfileGainTableMap == true
+                                                viewModel.selectRawAdaptiveExposureModeForEdit(
+                                                    mode = mode,
+                                                    activeEmbeddedHasPgtm = activeEmbeddedHasPgtm,
+                                                )
                                                 viewModel.persistCurrentRawEditMetadata(
                                                     currentEditSourcePhoto
                                                 ) { success ->

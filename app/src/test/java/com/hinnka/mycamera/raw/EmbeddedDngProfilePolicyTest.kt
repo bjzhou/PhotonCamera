@@ -31,7 +31,7 @@ class EmbeddedDngProfilePolicyTest {
 
     private fun resolve(
         hasEmbeddedProfile: Boolean = true,
-        colorEngine: RawRenderingEngine = RawRenderingEngine.AdobeCurve,
+        colorEngine: RawRenderingEngine = RawRenderingEngine.Standard,
         hasDcpSelection: Boolean = false,
     ): EmbeddedDngProfileDecision {
         return EmbeddedDngProfilePolicy.resolve(

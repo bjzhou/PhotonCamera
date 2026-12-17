@@ -50,6 +50,8 @@ internal object BackupPreferenceSanitizer {
     private val deviceSpecificPreferenceKeys = setOf(
         "raw_dcp_id",
         "raw_dcp_ids_by_lens",
+        "raw_calibration_dcp_id",
+        "raw_calibration_dcp_ids_by_lens",
         "raw_noise_profile_id",
         "raw_noise_profile_ids_by_lens",
         K.RAW_TUNING_PROFILE_ID.name,
@@ -86,6 +88,8 @@ internal object BackupPreferenceSanitizer {
     private val deviceSpecificPresetFields = setOf(
         "rawDcpId",
         "rawDcpIdsByLens",
+        "rawCalibrationDcpId",
+        "rawCalibrationDcpIdsByLens",
         "rawHncsProfileId",
         "rawRenderingEngine",
     )

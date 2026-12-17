@@ -59,6 +59,8 @@ internal object CameraPresetJsonCodec {
             frameId = obj.stringOrNull("frameId"),
             rawDcpId = obj.stringOrNull("rawDcpId"),
             rawDcpIdsByLens = parseRawDcpIdsByLens(obj.get("rawDcpIdsByLens")),
+            rawCalibrationDcpId = obj.stringOrNull("rawCalibrationDcpId"),
+            rawCalibrationDcpIdsByLens = parseRawDcpIdsByLens(obj.get("rawCalibrationDcpIdsByLens")),
             rawHncsProfileId = HncsProfileManager.DEFAULT_PROFILE_ID,
             rawHncsRenderIntent = HncsRenderIntent.Standard.assetValue,
             rawHncsFilmCurveMode = HncsFilmCurveMode.fromPersistedValue(

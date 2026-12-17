@@ -96,6 +96,8 @@ import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawCaptureExposureCompensationMetadata
 import com.hinnka.mycamera.raw.RawDemosaicProcessor
 import com.hinnka.mycamera.raw.RawDigitalZoomResampling
+import com.hinnka.mycamera.raw.DcpManager
+import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.RawProfileToneMapMode
 import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.CanonPictureStyle
@@ -318,6 +320,8 @@ private data class PresetMatchSnapshot(
     val frameId: String?,
     val rawDcpId: String?,
     val rawDcpIdsByLens: Map<String, String?>,
+    val rawCalibrationDcpId: String?,
+    val rawCalibrationDcpIdsByLens: Map<String, String?>,
     val rawHncsProfileId: String?,
     val rawHncsRenderIntent: HncsRenderIntent,
     val rawHncsFilmCurveMode: HncsFilmCurveMode,
@@ -366,6 +370,8 @@ private data class PresetMatchSnapshot(
         return ultraHdrGainMapEnabled == preset.ultraHdrGainMapEnabled &&
             rawDcpId == preset.rawDcpId &&
             rawDcpIdsByLens == preset.rawDcpIdsByLens &&
+            rawCalibrationDcpId == preset.rawCalibrationDcpId &&
+            rawCalibrationDcpIdsByLens == preset.rawCalibrationDcpIdsByLens &&
             rawHncsFilmCurveMode == HncsFilmCurveMode.fromPersistedValue(
                 preset.rawHncsFilmCurveMode
             ) &&
@@ -421,6 +427,12 @@ private data class PresetMatchSnapshot(
                 if (rawDcpId != preset.rawDcpId) add("rawDcpId current=$rawDcpId preset=${preset.rawDcpId}")
                 if (rawDcpIdsByLens != preset.rawDcpIdsByLens) {
                     add("rawDcpIdsByLens current=$rawDcpIdsByLens preset=${preset.rawDcpIdsByLens}")
+                }
+                if (rawCalibrationDcpId != preset.rawCalibrationDcpId) {
+                    add("rawCalibrationDcpId current=$rawCalibrationDcpId preset=${preset.rawCalibrationDcpId}")
+                }
+                if (rawCalibrationDcpIdsByLens != preset.rawCalibrationDcpIdsByLens) {
+                    add("rawCalibrationDcpIdsByLens current=$rawCalibrationDcpIdsByLens preset=${preset.rawCalibrationDcpIdsByLens}")
                 }
                 val presetHncsFilmCurveMode = HncsFilmCurveMode.fromPersistedValue(
                     preset.rawHncsFilmCurveMode
@@ -599,6 +611,8 @@ private data class CameraFeatureUpdate(
     val frameId: SettingValue<String?>? = null,
     val rawDcpId: SettingValue<String?>? = null,
     val rawDcpIdsByLens: SettingValue<Map<String, String?>>? = null,
+    val rawCalibrationDcpId: SettingValue<String?>? = null,
+    val rawCalibrationDcpIdsByLens: SettingValue<Map<String, String?>>? = null,
     val rawHncsProfileId: SettingValue<String?>? = null,
     val rawHncsRenderIntent: SettingValue<HncsRenderIntent>? = null,
     val rawHncsFilmCurveMode: SettingValue<HncsFilmCurveMode>? = null,
@@ -847,6 +861,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             frameId = currentFrameId,
             rawDcpId = userPreferencesRepository.current.rawDcpId,
             rawDcpIdsByLens = userPreferences.value.rawDcpIdsByLens,
+            rawCalibrationDcpId = userPreferencesRepository.current.rawCalibrationDcpId,
+            rawCalibrationDcpIdsByLens = userPreferences.value.rawCalibrationDcpIdsByLens,
             rawHncsProfileId = userPreferencesRepository.current.rawHncsProfileId,
             rawHncsRenderIntent = userPreferencesRepository.current.rawHncsRenderIntent.assetValue,
             rawHncsFilmCurveMode = userPreferencesRepository.current.rawHncsFilmCurveMode.persistedValue,
@@ -941,6 +957,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             ultraHdrGainMapEnabled = SettingValue(this?.ultraHdrGainMapEnabled ?: false),
             rawDcpId = SettingValue(this?.rawDcpId),
             rawDcpIdsByLens = SettingValue(this?.rawDcpIdsByLens ?: emptyMap()),
+            rawCalibrationDcpId = SettingValue(this?.rawCalibrationDcpId),
+            rawCalibrationDcpIdsByLens = SettingValue(this?.rawCalibrationDcpIdsByLens ?: emptyMap()),
             rawHncsProfileId = SettingValue(HncsProfileManager.DEFAULT_PROFILE_ID),
             rawHncsRenderIntent = SettingValue(HncsRenderIntent.Standard),
             rawHncsFilmCurveMode = SettingValue(
@@ -1124,10 +1142,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (update.rawDcpId != null || update.rawDcpIdsByLens != null) {
+            prewarmRawDcp(update.rawDcpId?.value ?: prefs.rawDcpId)
+        }
+        if (update.rawCalibrationDcpId != null || update.rawCalibrationDcpIdsByLens != null) {
             prewarmRawDcp(
                 UserPreferences.resolveRawDcpIdForLens(
-                    rawDcpId = update.rawDcpId?.value ?: prefs.rawDcpId,
-                    rawDcpIdsByLens = update.rawDcpIdsByLens?.value ?: prefs.rawDcpIdsByLens,
+                    rawDcpId = update.rawCalibrationDcpId?.value ?: prefs.rawCalibrationDcpId,
+                    rawDcpIdsByLens = update.rawCalibrationDcpIdsByLens?.value ?: prefs.rawCalibrationDcpIdsByLens,
                     lensId = currentState.currentCameraId,
                 )
             )
@@ -1206,6 +1227,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             update.frameId?.let { frameId = it.value }
             update.rawDcpId?.let { rawDcpId = it.value }
             update.rawDcpIdsByLens?.let { rawDcpIdsByLens = it.value }
+            update.rawCalibrationDcpId?.let { rawCalibrationDcpId = it.value }
+            update.rawCalibrationDcpIdsByLens?.let { rawCalibrationDcpIdsByLens = it.value }
             update.rawHncsFilmCurveMode?.let { rawHncsFilmCurveMode = it.value }
             if (update.rawRenderingEngine != null || desiredRawRenderingEngine != prefs.rawRenderingEngine) {
                 rawRenderingEngine = desiredRawRenderingEngine
@@ -1261,7 +1284,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun resolveCaptureRawRenderingEngine(userPrefs: UserPreferences?): RawRenderingEngine {
-        return userPrefs?.rawRenderingEngine ?: RawRenderingEngine.AdobeCurve
+        return userPrefs?.rawRenderingEngine ?: RawRenderingEngine.Standard
     }
 
     private fun resolveCaptureRawToneMappingParameters(
@@ -1420,6 +1443,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             frameId = prefs.frameId,
             rawDcpId = prefs.rawDcpId,
             rawDcpIdsByLens = prefs.rawDcpIdsByLens,
+            rawCalibrationDcpId = prefs.rawCalibrationDcpId,
+            rawCalibrationDcpIdsByLens = prefs.rawCalibrationDcpIdsByLens,
             rawHncsProfileId = prefs.rawHncsProfileId,
             rawHncsRenderIntent = prefs.rawHncsRenderIntent,
             rawHncsFilmCurveMode = prefs.rawHncsFilmCurveMode,
@@ -2188,13 +2213,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val settings = if (resolvePreviewBaselineTarget(prefs, rawCaptureEnabled) == null) null else {
                     val film = resolveRawSpectralFilmSettings(prefs)
                     val engine = resolveCaptureRawRenderingEngine(prefs)
-                    val dcpId = prefs.rawDcpIdForLens(lensId)
+                    val tone = resolveCaptureRawToneMappingParameters(prefs, lensId, sensorSizeGroup)
+                    val effectiveProfileId = DcpManager.resolveEffectiveProfileId(
+                        selectedProfileId = prefs.rawDcpId,
+                        toneMappingParameters = tone,
+                    )
+                    val effectiveCalibrationId = prefs.rawCalibrationDcpIdForLens(lensId)
                     RawEnginePreviewSettings(
                         engine = engine,
-                        dcp = dcps.firstOrNull { it.id == dcpId }
-                            ?.takeIf { engine == RawRenderingEngine.AdobeCurve },
+                        dcp = dcps.firstOrNull { it.id == effectiveProfileId }
+                            ?.takeIf { engine == RawRenderingEngine.Standard },
+                        calibrationDcp = dcps.firstOrNull { it.id == effectiveCalibrationId }
+                            ?.takeIf { engine == RawRenderingEngine.Standard },
                         exposureEv = prefs.rawExposureCompensation,
-                        tone = resolveCaptureRawToneMappingParameters(prefs, lensId, sensorSizeGroup),
+                        tone = tone,
                         hncsFilmCurve = prefs.rawHncsFilmCurveMode,
                         filmStock = requireNotNull(film.stock), filmPrint = requireNotNull(film.print), filmTuning = film.tuning,
                         fotufilmDocument = resolveRawFotufilmDocument(prefs)
@@ -2369,6 +2401,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setRawCalibrationDcpId(dcpId: String?) {
+        viewModelScope.launch {
+            applyCameraFeatureUpdate(
+                CameraFeatureUpdate(
+                    rawCalibrationDcpId = SettingValue(dcpId),
+                )
+            )
+        }
+    }
+
+    fun setRawCalibrationDcpIdsByLens(rawCalibrationDcpIdsByLens: Map<String, String?>) {
+        viewModelScope.launch {
+            applyCameraFeatureUpdate(
+                CameraFeatureUpdate(
+                    rawCalibrationDcpIdsByLens = SettingValue(rawCalibrationDcpIdsByLens),
+                )
+            )
+        }
+    }
+
     fun setRawHncsFilmCurveMode(mode: HncsFilmCurveMode) {
         viewModelScope.launch {
             applyCameraFeatureUpdate(
@@ -2482,9 +2534,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             userPreferencesRepository.update { rawCfaCorrectionModes = rawCfaCorrectionModes + (cameraId to mode) }
         }
     }
-    fun importRawDcp(uri: Uri, onComplete: (Boolean) -> Unit) {
+    fun importRawDcp(uri: Uri, targetRole: DcpRole = DcpRole.PROFILE, onComplete: (Boolean) -> Unit) {
         viewModelScope.launch {
-            val success = contentRepository.getCustomImportManager().importDcp(uri) != null
+            val success = contentRepository.getCustomImportManager().importDcp(uri, targetRole = targetRole) != null
             if (success) {
                 contentRepository.refreshCustomContent()
             }
@@ -2492,11 +2544,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importRawDcps(uris: List<Uri>, onComplete: (importedDcps: List<DcpInfo>, failedCount: Int) -> Unit) {
+    fun importRawDcps(
+        uris: List<Uri>,
+        targetRole: DcpRole = DcpRole.PROFILE,
+        onComplete: (importedDcps: List<DcpInfo>, failedCount: Int) -> Unit,
+    ) {
         viewModelScope.launch {
             val importedIds = withContext(Dispatchers.IO) {
                 uris.mapNotNull { uri ->
-                    contentRepository.getCustomImportManager().importDcp(uri)
+                    contentRepository.getCustomImportManager().importDcp(uri, targetRole = targetRole)
                 }
             }
             val importedDcps = if (importedIds.isNotEmpty()) {
@@ -2519,6 +2575,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 userPreferencesRepository.update {
                     if (rawDcpId == dcpId) rawDcpId = null
                     rawDcpIdsByLens = rawDcpIdsByLens.filterValues { it != dcpId }
+                    if (rawCalibrationDcpId == dcpId) rawCalibrationDcpId = null
+                    rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens.filterValues { it != dcpId }
                 }
                 contentRepository.refreshCustomContent()
             }
@@ -2777,7 +2835,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val dcpPrewarmJob = if (rawCaptureEnabled) {
                 async {
                     runCatching {
-                        prewarmRawDcp(prefs.rawDcpIdForLens(currentState.currentCameraId))
+                        prewarmRawDcp(prefs.rawDcpId)
+                        prewarmRawDcp(prefs.rawCalibrationDcpIdForLens(currentState.currentCameraId))
                     }.onFailure { error ->
                         if (error is CancellationException) throw error
                         PLog.w(TAG, "RAW DCP prewarm failed", error)
@@ -3022,7 +3081,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             noiseReduction = noiseReductionValue,
             chromaNoiseReduction = chromaNoiseReductionValue,
             captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
-            rawDcpId = userPrefs?.rawDcpIdForLens(currentCameraId),
+            rawDcpId = userPrefs?.rawDcpId,
+            rawCalibrationDcpId = userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
             rawHncsProfileId = userPrefs?.rawHncsProfileId,
             rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
                 ?: HncsRenderIntent.Standard,
@@ -5583,7 +5643,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawDenoiseValue = denoiseStrengths.bakedLuma,
                 rawChromaDenoiseValue = denoiseStrengths.bakedChroma,
                 captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
-                rawDcpId = userPrefs?.rawDcpIdForLens(currentCameraId),
+                rawDcpId = userPrefs?.rawDcpId,
+            rawCalibrationDcpId = userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
                 rawHncsProfileId = userPrefs?.rawHncsProfileId,
                 rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
                     ?: HncsRenderIntent.Standard,
@@ -5736,7 +5797,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 noiseReduction = noiseReductionValue,
                 chromaNoiseReduction = chromaNoiseReductionValue,
                 captureNoiseReductionLevel = captureState.nrLevel,
-                rawDcpId = userPrefs?.rawDcpIdForLens(currentCameraId),
+                rawDcpId = userPrefs?.rawDcpId,
+            rawCalibrationDcpId = userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
                 rawHncsProfileId = userPrefs?.rawHncsProfileId,
                 rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
                     ?: HncsRenderIntent.Standard,
@@ -5998,7 +6060,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawDenoiseValue = denoiseStrengths.bakedLuma,
                 rawChromaDenoiseValue = denoiseStrengths.bakedChroma,
                 captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
-                rawDcpId = userPrefs?.rawDcpIdForLens(currentCameraId),
+                rawDcpId = userPrefs?.rawDcpId,
+            rawCalibrationDcpId = userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
                 rawHncsProfileId = userPrefs?.rawHncsProfileId,
                 rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
                     ?: HncsRenderIntent.Standard,
@@ -6332,7 +6395,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawDenoiseValue = denoiseStrengths.bakedLuma,
             rawChromaDenoiseValue = denoiseStrengths.bakedChroma,
             captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
-            rawDcpId = userPrefs?.rawDcpIdForLens(currentCameraId),
+            rawDcpId = userPrefs?.rawDcpId,
+            rawCalibrationDcpId = userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
             rawHncsProfileId = userPrefs?.rawHncsProfileId,
             rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
                 ?: HncsRenderIntent.Standard,

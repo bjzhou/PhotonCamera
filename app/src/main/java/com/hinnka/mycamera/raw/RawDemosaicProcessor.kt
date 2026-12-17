@@ -1457,7 +1457,7 @@ class RawDemosaicProcessor {
     private var isInitialized = false
     private var maxTextureSize = 8192 // default, queried at init
 
-    fun getRawColorSpace(rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.AdobeCurve): ColorSpace {
+    fun getRawColorSpace(rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.Standard): ColorSpace {
         return rawRenderingEngine.workingColorSpace
     }
 
@@ -1585,6 +1585,7 @@ class RawDemosaicProcessor {
         denoiseValue: Float? = null,
         chromaDenoiseValue: Float? = null,
         rawDcpId: String? = null,
+        rawCalibrationDcpId: String? = null,
         rawEmbeddedDngProfileId: String? = null,
         rawNoiseProfileId: String = RawNoiseProfileManager.DEFAULT_PROFILE_ID,
         rawHncsProfileId: String? = null,
@@ -1595,7 +1596,7 @@ class RawDemosaicProcessor {
         spectralFilmPrint: String? = null,
         spectralFilmTuning: SpectralFilmTuning = SpectralFilmTuning.DEFAULT,
         fotufilmDocument: FotufilmDocument? = null,
-        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.AdobeCurve,
+        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.Standard,
         rawToneMappingParameters: RawToneMappingParameters = RawToneMappingParameters.DEFAULT,
         forceRegeneratePhotonPgtm: Boolean = false,
         photonHdrRatio: Float? = null,
@@ -1636,6 +1637,7 @@ class RawDemosaicProcessor {
                 denoiseValue = denoiseValue,
                 chromaDenoiseValue = chromaDenoiseValue,
                 rawDcpId = rawDcpId,
+                rawCalibrationDcpId = rawCalibrationDcpId,
                 rawEmbeddedDngProfileId = rawEmbeddedDngProfileId,
                 rawNoiseProfileId = rawNoiseProfileId,
                 rawHncsProfileId = rawHncsProfileId,
@@ -1690,6 +1692,7 @@ class RawDemosaicProcessor {
         denoiseValue: Float? = null,
         chromaDenoiseValue: Float? = null,
         rawDcpId: String? = null,
+        rawCalibrationDcpId: String? = null,
         rawEmbeddedDngProfileId: String? = null,
         rawNoiseProfileId: String = RawNoiseProfileManager.DEFAULT_PROFILE_ID,
         rawHncsProfileId: String? = null,
@@ -1700,7 +1703,7 @@ class RawDemosaicProcessor {
         spectralFilmPrint: String? = null,
         spectralFilmTuning: SpectralFilmTuning = SpectralFilmTuning.DEFAULT,
         fotufilmDocument: FotufilmDocument? = null,
-        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.AdobeCurve,
+        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.Standard,
         rawToneMappingParameters: RawToneMappingParameters = RawToneMappingParameters.DEFAULT,
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
         rawOutputScale: Float = 1f,
@@ -1735,6 +1738,7 @@ class RawDemosaicProcessor {
                 denoiseValue = denoiseValue,
                 chromaDenoiseValue = chromaDenoiseValue,
                 rawDcpId = rawDcpId,
+                rawCalibrationDcpId = rawCalibrationDcpId,
                 rawEmbeddedDngProfileId = rawEmbeddedDngProfileId,
                 rawNoiseProfileId = rawNoiseProfileId,
                 rawHncsProfileId = rawHncsProfileId,
@@ -1834,7 +1838,7 @@ class RawDemosaicProcessor {
                 dcpRenderPlan = input.meteringRenderPlan,
                 spectralFilmStock = null,
                 spectralFilmPrint = null,
-                rawRenderingEngine = RawRenderingEngine.AdobeCurve,
+                rawRenderingEngine = RawRenderingEngine.Standard,
                 rawToneMappingParameters = RawToneMappingParameters.DEFAULT.withProfileToneMapMode(
                     RawProfileToneMapMode.Default
                 ).withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF),
@@ -1875,6 +1879,7 @@ class RawDemosaicProcessor {
         denoiseValue: Float? = null,
         chromaDenoiseValue: Float? = null,
         rawDcpId: String? = null,
+        rawCalibrationDcpId: String? = null,
         rawEmbeddedDngProfileId: String? = null,
         rawNoiseProfileId: String = RawNoiseProfileManager.DEFAULT_PROFILE_ID,
         rawHncsProfileId: String? = null,
@@ -1885,7 +1890,7 @@ class RawDemosaicProcessor {
         spectralFilmPrint: String? = null,
         spectralFilmTuning: SpectralFilmTuning = SpectralFilmTuning.DEFAULT,
         fotufilmDocument: FotufilmDocument? = null,
-        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.AdobeCurve,
+        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.Standard,
         rawToneMappingParameters: RawToneMappingParameters = RawToneMappingParameters.DEFAULT,
         rawCfaCorrectionMode: String? = null,
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
@@ -1931,6 +1936,7 @@ class RawDemosaicProcessor {
                 denoiseValue = denoiseValue,
                 chromaDenoiseValue = chromaDenoiseValue,
                 rawDcpId = rawDcpId,
+                rawCalibrationDcpId = rawCalibrationDcpId,
                 rawEmbeddedDngProfileId = rawEmbeddedDngProfileId,
                 rawNoiseProfileId = rawNoiseProfileId,
                 rawHncsProfileId = rawHncsProfileId,
@@ -1999,6 +2005,7 @@ class RawDemosaicProcessor {
         denoiseValue: Float? = null,
         chromaDenoiseValue: Float? = null,
         rawDcpId: String? = null,
+        rawCalibrationDcpId: String? = null,
         rawEmbeddedDngProfileId: String? = null,
         rawNoiseProfileId: String = RawNoiseProfileManager.DEFAULT_PROFILE_ID,
         rawHncsProfileId: String? = null,
@@ -2010,7 +2017,7 @@ class RawDemosaicProcessor {
         spectralFilmPrint: String? = null,
         spectralFilmTuning: SpectralFilmTuning = SpectralFilmTuning.DEFAULT,
         fotufilmDocument: FotufilmDocument? = null,
-        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.AdobeCurve,
+        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.Standard,
         rawToneMappingParameters: RawToneMappingParameters = RawToneMappingParameters.DEFAULT,
         rawCfaCorrectionMode: String? = null,
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
@@ -2101,6 +2108,7 @@ class RawDemosaicProcessor {
                 denoiseValue = denoiseValue,
                 chromaDenoiseValue = chromaDenoiseValue,
                 rawDcpId = rawDcpId,
+                rawCalibrationDcpId = rawCalibrationDcpId,
                 rawNoiseProfileId = rawNoiseProfileId,
                 rawHncsProfileId = rawHncsProfileId,
                 rawHncsRenderIntent = rawHncsRenderIntent,
@@ -2177,6 +2185,7 @@ class RawDemosaicProcessor {
         denoiseValue: Float? = null,
         chromaDenoiseValue: Float? = null,
         rawDcpId: String? = null,
+        rawCalibrationDcpId: String? = null,
         rawEmbeddedDngProfileId: String? = null,
         rawNoiseProfileId: String = RawNoiseProfileManager.DEFAULT_PROFILE_ID,
         rawHncsProfileId: String? = null,
@@ -2187,7 +2196,7 @@ class RawDemosaicProcessor {
         spectralFilmPrint: String? = null,
         spectralFilmTuning: SpectralFilmTuning = SpectralFilmTuning.DEFAULT,
         fotufilmDocument: FotufilmDocument? = null,
-        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.AdobeCurve,
+        rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.Standard,
         rawToneMappingParameters: RawToneMappingParameters = RawToneMappingParameters.DEFAULT,
         forceRegeneratePhotonPgtm: Boolean = false,
         refreshLegacyExposure: Boolean = false,
@@ -2260,7 +2269,14 @@ class RawDemosaicProcessor {
         var dngWarpRectilinearFlags: IntArray? = null
         var lumixColorCorrectionCoordinate: Int? = null
         val requestedColorEngine = rawRenderingEngine
-        val hasDcpSelection = dcpRenderPlan != null || rawDcpId != null
+        val normalizedRequestedToneParams = rawToneMappingParameters.normalized()
+        val effectiveProfileId = DcpManager.resolveEffectiveProfileId(
+            selectedProfileId = rawDcpId,
+            toneMappingParameters = normalizedRequestedToneParams,
+        )
+        val hasDcpSelection = dcpRenderPlan != null ||
+            effectiveProfileId != null ||
+            rawCalibrationDcpId != null
         val profileWorkingColorSpace = ColorSpace.ProPhoto
         val cameraColorMatchingEnabled = rawToneMappingParameters.colorMatchingEnabled(requestedColorEngine)
         val targetCamera = when {
@@ -2521,7 +2537,7 @@ class RawDemosaicProcessor {
 
         val requestedProfilePlanSource = when {
             dcpRenderPlan != null -> "provided"
-            rawDcpId != null -> rawDcpId
+            effectiveProfileId != null -> effectiveProfileId
             !hasDcpSelection && embeddedDngRenderPlan != null -> "embedded-dng"
             else -> null
         }
@@ -2573,13 +2589,13 @@ class RawDemosaicProcessor {
         }
         val colorEngine = when {
             requestedColorEngine == RawRenderingEngine.Spektrafilm && spektrafilmLut == null -> {
-                PLog.w(TAG, "SpectralFilm LUT unavailable, falling back to AdobeCurve")
-                RawRenderingEngine.AdobeCurve
+                PLog.w(TAG, "SpectralFilm LUT unavailable, falling back to Standard")
+                RawRenderingEngine.Standard
             }
 
             requestedColorEngine == RawRenderingEngine.Fotufilm && fotufilmRequest == null -> {
-                PLog.w(TAG, "Fotufilm document unavailable, falling back to AdobeCurve")
-                RawRenderingEngine.AdobeCurve
+                PLog.w(TAG, "Fotufilm document unavailable, falling back to Standard")
+                RawRenderingEngine.Standard
             }
 
             else -> requestedColorEngine
@@ -2589,7 +2605,7 @@ class RawDemosaicProcessor {
         // reference fits an increasing highlight response and cannot extend a negative scan.
         val scansNegative = spektrafilmLut?.let { it.type == "negative" && it.tuning.scanFilm } == true
         val hdrReferenceSupported = !colorEngine.isFotufilm && !scansNegative
-        val normalizedToneMappingParameters = rawToneMappingParameters.normalized()
+        val normalizedToneMappingParameters = normalizedRequestedToneParams
         val photonHdrRequested = normalizedToneMappingParameters.usePhotonHdr
         val qualcommAdrcRequested = normalizedToneMappingParameters.useQualcommAdrc
         val googleLtmRequested = normalizedToneMappingParameters.useGoogleLtm
@@ -2608,24 +2624,11 @@ class RawDemosaicProcessor {
         }?.profileGainTableMap ?: legacyPhotonProfileMap?.takeIf { photonHdrRatio == null } ?: inMemoryToneMap
         val hasReusablePhotonPgtm = photonProfileGainTableMap != null
         val hasReusableQualcommAdrcPgtm = qualcommAdrcProfileMap != null
-        // Enabling HDRNet is a rendering contract, not merely a preference hint. Imported DNGs
-        // normally have no Photon profile to reuse, so every render entry point (including SDR
-        // and Ultra HDR export) must generate one instead of silently continuing without PGTM.
-        val regeneratePhotonPgtm = photonHdrRequested &&
-            (forceRegeneratePhotonPgtm || !hasReusablePhotonPgtm)
-        val regenerateQualcommAdrcPgtm = qualcommAdrcRequested &&
-            (forceRegeneratePhotonPgtm || !hasReusableQualcommAdrcPgtm)
-        val regenerateGoogleLtmPgtm = googleLtmRequested &&
-            (forceRegeneratePhotonPgtm || googleLtmProfileMap == null)
-        val photonPgtmRegenerationTrigger = when {
-            !photonHdrRequested -> "disabled"
-            !regeneratePhotonPgtm -> "reuse-embedded"
-            forceRegeneratePhotonPgtm -> "explicit-force"
-            else -> "missing-photon-pgtm"
-        }
-        val useAdobeProfilePipeline = colorEngine == RawRenderingEngine.AdobeCurve
+        val useAdobeProfilePipeline = colorEngine == RawRenderingEngine.Standard
+        val isEmbeddedPhotonProfileOnly = selectedEmbeddedDngProfile?.isPhotonHdr == true &&
+            rawEmbeddedDngProfileId != selectedEmbeddedDngProfile.id
         val embeddedProfileDecision = EmbeddedDngProfilePolicy.resolve(
-            hasEmbeddedProfile = embeddedDngRenderPlan != null,
+            hasEmbeddedProfile = embeddedDngRenderPlan != null && !isEmbeddedPhotonProfileOnly,
             colorEngine = colorEngine,
             hasDcpSelection = hasDcpSelection,
         )
@@ -2633,13 +2636,37 @@ class RawDemosaicProcessor {
             resolveRawDcpRenderPlan(
                 context = context,
                 providedDcpRenderPlan = dcpRenderPlan,
-                rawDcpId = rawDcpId,
+                rawDcpId = effectiveProfileId,
+                rawCalibrationDcpId = rawCalibrationDcpId,
                 metadata = actualMetadata,
                 embeddedDngRenderPlan = embeddedDngRenderPlan
-                    ?.takeIf { embeddedProfileDecision.applyEmbeddedProfile }
+                    ?.takeIf { embeddedProfileDecision.applyEmbeddedProfile },
+                embeddedCalibrationProfile = selectedEmbeddedDngProfile?.profile
+                    ?.takeIf { !isEmbeddedPhotonProfileOnly && it.hasCameraCalibration },
             )
         } else {
             null
+        }
+        val activeProfilePgtm = if (useAdobeProfilePipeline) {
+            resolvedDcpRenderPlan?.profileGainTableMap?.takeIf { it.isValid }
+        } else {
+            null
+        }
+        val droAllowed = activeProfilePgtm == null
+        // Dynamic Range Optimization (DRO) runs as an independent engine-agnostic local gain
+        // stage whenever no Standard Profile PGTM owns the local tone mapping slot.
+        val regeneratePhotonPgtm = droAllowed && photonHdrRequested &&
+            (forceRegeneratePhotonPgtm || !hasReusablePhotonPgtm)
+        val regenerateQualcommAdrcPgtm = droAllowed && qualcommAdrcRequested &&
+            (forceRegeneratePhotonPgtm || !hasReusableQualcommAdrcPgtm)
+        val regenerateGoogleLtmPgtm = droAllowed && googleLtmRequested &&
+            (forceRegeneratePhotonPgtm || googleLtmProfileMap == null)
+        val photonPgtmRegenerationTrigger = when {
+            !droAllowed -> "profile-pgtm-active"
+            !photonHdrRequested -> "disabled"
+            !regeneratePhotonPgtm -> "reuse-captured-dro"
+            forceRegeneratePhotonPgtm -> "explicit-force"
+            else -> "missing-dro-gain"
         }
         val rawBlackBorderDefaultCrop = RawDefaultCropOverride.resolveRawBlackBorderDefaultCrop(
             width = actualWidth,
@@ -2900,117 +2927,65 @@ class RawDemosaicProcessor {
                 actualRawData = null
             }
 
-        val oppoMasterToneMapActive = useAdobeProfilePipeline &&
-            normalizedToneMappingParameters.profileToneMapMode == RawProfileToneMapMode.OppoMaster
-        val filmToneMapActive = useAdobeProfilePipeline &&
-            normalizedToneMappingParameters.profileToneMapMode == RawProfileToneMapMode.Film
-        val selectedEmbeddedProfileIsActive = useAdobeProfilePipeline &&
-            !hasDcpSelection &&
-            normalizedToneMappingParameters.profileToneMapMode == RawProfileToneMapMode.Profile
-        val selectedEmbeddedPgtm = selectedEmbeddedDngProfile
-            ?.takeIf {
-                selectedEmbeddedProfileIsActive &&
-                    // Photon maps from a capture can also be replayed as a selected profile.
-                    (!it.isPhotonHdr || rawEmbeddedDngProfileId == it.id)
-            }
-            ?.profileGainTableMap
-            ?.takeIf { it.isValid }
-        val embeddedProfileGainTableMap = when {
-            regeneratePhotonPgtm || regenerateQualcommAdrcPgtm || regenerateGoogleLtmPgtm -> null
-            googleLtmRequested -> googleLtmProfileMap
-            qualcommAdrcRequested -> qualcommAdrcProfileMap
-            photonHdrRequested -> photonProfileGainTableMap
-            else -> selectedEmbeddedPgtm
+        val activeDcpRenderPlan = resolvedDcpRenderPlan
+        var activeGainMap = when {
+            activeProfilePgtm != null -> RawActiveGainMap(
+                owner = RawGainStageOwner.PROFILE_PGTM,
+                map = activeProfilePgtm,
+                replayedPhotonProfile = embeddedProfileDecision.applyEmbeddedProfile &&
+                    selectedEmbeddedDngProfile?.isPhotonHdr == true,
+            )
+            regeneratePhotonPgtm || regenerateQualcommAdrcPgtm || regenerateGoogleLtmPgtm ->
+                RawActiveGainMap.NONE
+            googleLtmRequested && googleLtmProfileMap != null -> RawActiveGainMap(
+                owner = RawGainStageOwner.DRO_LOCAL_TONE,
+                map = googleLtmProfileMap,
+            )
+            qualcommAdrcRequested && qualcommAdrcProfileMap != null -> RawActiveGainMap(
+                owner = RawGainStageOwner.DRO_LOCAL_TONE,
+                map = qualcommAdrcProfileMap,
+            )
+            photonHdrRequested && photonProfileGainTableMap != null -> RawActiveGainMap(
+                owner = RawGainStageOwner.DRO_LOCAL_TONE,
+                map = photonProfileGainTableMap,
+            )
+            else -> RawActiveGainMap.NONE
         }
-        val usesSelectedPhotonPgtm = embeddedProfileGainTableMap != null &&
-            adaptiveExposureMode == RawAdaptiveExposureMode.OFF &&
-            selectedEmbeddedDngProfile?.isPhotonHdr == true
-        PLog.i(TAG, "RAW_HDRNET requested=$photonHdrRequested " +
-            "qualcommAdrc=$qualcommAdrcRequested " +
-            "googleLtm=$googleLtmRequested regenerateGoogleLtm=$regenerateGoogleLtmPgtm " +
-            "regenerate=$regeneratePhotonPgtm regenerateQualcomm=$regenerateQualcommAdrcPgtm " +
-            "trigger=$photonPgtmRegenerationTrigger " +
-            "reusablePhotonPgtm=$hasReusablePhotonPgtm " +
-            "activeMap=${when {
-                regeneratePhotonPgtm -> "generate-hdrnet"
-                regenerateQualcommAdrcPgtm -> "generate-qualcomm-adrc"
-                regenerateGoogleLtmPgtm -> "generate-google-ltm"
-                embeddedProfileGainTableMap == null -> "none"
-                googleLtmRequested -> "google-ltm"
-                qualcommAdrcRequested -> "qualcomm-adrc"
-                photonHdrRequested -> "hdrnet"
-                else -> "selected-native-profile"
-            }}")
+        val usesSelectedPhotonPgtm = activeGainMap.isProfilePgtm && activeGainMap.replayedPhotonProfile
+        PLog.i(TAG, "RAW_DRO owner=${activeGainMap.owner} " +
+            "requested=$adaptiveExposureMode " +
+            "profilePgtm=${activeProfilePgtm != null} " +
+            "regenerateGoogleLtm=$regenerateGoogleLtmPgtm " +
+            "regenerateHdrNet=$regeneratePhotonPgtm regenerateQualcomm=$regenerateQualcommAdrcPgtm " +
+            "trigger=$photonPgtmRegenerationTrigger")
         if (embeddedDngProfiles.isNotEmpty() || sourceProfileGainTableMap != null) {
             PLog.i(
                 TAG,
                 "DNG embedded profile: " +
                     "action=${if (embeddedProfileDecision.applyEmbeddedProfile) "apply" else "disable"} " +
                     "selected=${selectedEmbeddedDngProfile?.profileName ?: "none"} " +
-                    "engine=$colorEngine customDcp=$hasDcpSelection photonHdr=$photonHdrRequested " +
-                    "pgtmSource=${when {
-                        regeneratePhotonPgtm ->
-                            "regenerate-hdrnet:$photonPgtmRegenerationTrigger"
-                        embeddedProfileGainTableMap == null -> "none"
-                        photonHdrRequested -> "hdrnet"
-                        else -> "selected-profile"
-                    }}"
+                    "engine=$colorEngine explicitProfile=$hasDcpSelection dro=$adaptiveExposureMode " +
+                    "gainOwner=${activeGainMap.owner}"
             )
         }
         actualMetadata = actualMetadata.copy(
-            profileGainTableMap = embeddedProfileGainTableMap
+            profileGainTableMap = activeGainMap.map
         )
-        val profileBaseDcpRenderPlan = resolvedDcpRenderPlan
-        val activeDcpRenderPlan = when {
-            filmToneMapActive -> {
-                customToneCurveRenderPlan(
-                    basePlan = profileBaseDcpRenderPlan,
-                    metadata = actualMetadata,
-                    workingColorSpace = profileWorkingColorSpace,
-                    curveName = "Film Tone Map",
-                    toneCurveLut = FilmCurve.samples(),
-                )
-            }
-            oppoMasterToneMapActive -> {
-                customToneCurveRenderPlan(
-                    basePlan = profileBaseDcpRenderPlan,
-                    metadata = actualMetadata,
-                    workingColorSpace = profileWorkingColorSpace,
-                    curveName = "OPPO Master Tone Map",
-                    toneCurveLut = DngProfileToneCurve.oppoEmbeddedToneCurveLut(),
-                )
-            }
-            normalizedToneMappingParameters.profileToneMapMode ==
-                RawProfileToneMapMode.Default -> profileBaseDcpRenderPlan?.copy(
-                    toneCurveLut = null
-                )
-            else -> profileBaseDcpRenderPlan
-        }
         val profilePlanSource = when {
-            filmToneMapActive -> when {
-                dcpRenderPlan != null -> "provided+film-tone-map"
-                rawDcpId != null -> "$rawDcpId+film-tone-map"
-                else -> "film-tone-map"
-            }
-            oppoMasterToneMapActive -> when {
-                dcpRenderPlan != null -> "provided+oppo-master-tone-map"
-                rawDcpId != null -> "$rawDcpId+oppo-master-tone-map"
-                else -> "oppo-master-tone-map"
-            }
             activeDcpRenderPlan == null -> null
             dcpRenderPlan != null -> "provided"
-            rawDcpId != null -> rawDcpId
+            effectiveProfileId != null -> effectiveProfileId
             !hasDcpSelection && embeddedProfileDecision.applyEmbeddedProfile -> "embedded-dng"
             else -> null
         }
         if (!useAdobeProfilePipeline && requestedProfilePlanSource != null) {
             PLog.d(
                 TAG,
-                "RAW DCP not resolved for non-Adobe colorEngine=$colorEngine: " +
+                "RAW profile not resolved for non-Standard colorEngine=$colorEngine: " +
                     "source=$requestedProfilePlanSource"
             )
         }
-        var hasProfileGainTableMap = actualMetadata.profileGainTableMap?.isValid == true
+        var hasProfileGainTableMap = activeGainMap.isActive
         val hasDngBaselineExposure = shouldApplyLinearDngBaselineExposure(actualMetadata)
         // Match dng_render: PGTM is evaluated first with TotalBaselineExposure folded into its
         // MapInputWeights coordinate, then every engine consumes BaselineExposure in its own
@@ -3355,7 +3330,13 @@ class RawDemosaicProcessor {
             }
 
             var hdrSceneLongGain = if (
-                renderHdrReference && (adaptiveExposureMode.generatesProfileGainTableMap || usesSelectedPhotonPgtm)
+                renderHdrReference && (
+                    activeGainMap.isDro ||
+                        regeneratePhotonPgtm ||
+                        regenerateGoogleLtmPgtm ||
+                        regenerateQualcommAdrcPgtm ||
+                        usesSelectedPhotonPgtm
+                    )
             ) {
                 RawHdrReferenceMath.hdrNetSceneExposureGain(photonHdrRatio, photonSourceToShortGain)
             } else null
@@ -3412,10 +3393,14 @@ class RawDemosaicProcessor {
                     PLog.e(TAG, "$mode PGTM regeneration failed for RAW refresh")
                     return@withContext null
                 }
-                actualMetadata = actualMetadata.copy(
-                    profileGainTableMap = regeneratedPhotonPgtm.map,
+                activeGainMap = RawActiveGainMap(
+                    owner = RawGainStageOwner.DRO_LOCAL_TONE,
+                    map = regeneratedPhotonPgtm.map,
                 )
-                hasProfileGainTableMap = true
+                actualMetadata = actualMetadata.copy(
+                    profileGainTableMap = activeGainMap.map,
+                )
+                hasProfileGainTableMap = activeGainMap.isActive
                 // A ratio-only legacy recipe can replay its SDR table with a default short gain,
                 // but that default cannot put the HDR reference on the original exposure scale.
                 val hasAbsoluteExposure = exposureOverride == null || persistedSourceToShortGain != null
@@ -3427,7 +3412,7 @@ class RawDemosaicProcessor {
                 } else null
                 PLog.i(
                     TAG,
-                    "$mode PGTM regenerated for RAW refresh: " +
+                    "$mode DRO local gain regenerated for RAW refresh: " +
                         "${regeneratedPhotonPgtm.map.mapPointsH}x" +
                         "${regeneratedPhotonPgtm.map.mapPointsV}x" +
                         regeneratedPhotonPgtm.map.mapPointsN +
@@ -3437,15 +3422,9 @@ class RawDemosaicProcessor {
                 )
             }
 
-            // The DCP color map follows the HDRNet or Google LTM tone response.
-            val usesGoogleLtmPgtm = googleLtmRequested ||
-                (usesSelectedPhotonPgtm && selectedEmbeddedDngProfile.hasSceneLinearGoogleLtm)
-            val usesHdrNetPgtm = photonHdrRequested || (usesSelectedPhotonPgtm &&
-                !selectedEmbeddedDngProfile.isGoogleLtm && !selectedEmbeddedDngProfile.isQualcommAdrc)
-            val deferDcpHueSatUntilAfterPgtm =
-                hasProfileGainTableMap && (usesGoogleLtmPgtm ||
-                    (usesHdrNetPgtm && (regeneratePhotonPgtm ||
-                        photonHdrRatio?.let { it.isFinite() && it >= 1f } == true)))
+            // Per dng_render.cpp, a Profile's PGTM runs AFTER Profile HueSatMap, whereas
+            // engine-agnostic DRO runs in scene-linear ProPhoto BEFORE Profile HueSatMap.
+            val deferDcpHueSatUntilAfterPgtm = activeGainMap.isDro
 
             // BaselineExposure is source metadata plus an optional classic auto-exposure offset.
             // Photon HDR never changes it. Rendering only applies explicit edit controls.
@@ -6583,7 +6562,7 @@ class RawDemosaicProcessor {
         lumixRenderPlan: LumixRenderPlan? = null,
         canonRenderPlan: CanonRenderPlan? = null,
         leicaRenderPlan: LeicaRenderPlan? = null,
-        colorEngine: RawRenderingEngine = RawRenderingEngine.AdobeCurve,
+        colorEngine: RawRenderingEngine = RawRenderingEngine.Standard,
         outputWorkingColorSpace: ColorSpace = ColorSpace.ProPhoto,
         profileToEngineTransform: FloatArray = identityMatrix3x3(),
         profileExposureUniforms: ProfileExposureUniforms = ProfileExposureUniforms.NEUTRAL,
@@ -7478,58 +7457,67 @@ class RawDemosaicProcessor {
         context: Context,
         providedDcpRenderPlan: DcpRenderPlan?,
         rawDcpId: String?,
+        rawCalibrationDcpId: String? = null,
         metadata: RawMetadata,
-        embeddedDngRenderPlan: DcpRenderPlan? = null
+        embeddedDngRenderPlan: DcpRenderPlan? = null,
+        embeddedCalibrationProfile: DcpProfile? = null,
     ): DcpRenderPlan? {
         providedDcpRenderPlan?.let { plan ->
             PLog.d(TAG, "Using provided RAW DCP plan: ${plan.profileName}")
             return plan
         }
 
-        val dcpId = rawDcpId ?: return embeddedDngRenderPlan?.also { plan ->
-            PLog.d(TAG, "Using embedded DNG profile plan: ${plan.profileName}")
+        if (rawDcpId == null && rawCalibrationDcpId == null) {
+            return embeddedDngRenderPlan?.also { plan ->
+                PLog.d(TAG, "Using embedded DNG profile plan: ${plan.profileName}")
+            }
         }
-        val dcpInfo = ContentRepository.getInstance(context).getAvailableDcps()
-            .firstOrNull { it.id == dcpId }
-        if (dcpInfo == null) {
-            PLog.w(TAG, "RAW DCP not found: $dcpId")
-            return null
+
+        val availableDcps = ContentRepository.getInstance(context).getAvailableDcps()
+        val profileInfo = rawDcpId?.let { id -> availableDcps.firstOrNull { it.id == id } }
+        val calibrationInfo = rawCalibrationDcpId?.let { id -> availableDcps.firstOrNull { it.id == id } }
+
+        if (rawDcpId != null && profileInfo == null) {
+            PLog.w(TAG, "RAW profile not found: $rawDcpId")
+        }
+        if (rawCalibrationDcpId != null && calibrationInfo == null) {
+            PLog.w(TAG, "RAW camera calibration DCP not found: $rawCalibrationDcpId")
+        }
+
+        if (profileInfo == null && calibrationInfo == null) {
+            return embeddedDngRenderPlan
+        }
+
+        if (calibrationInfo == null && embeddedCalibrationProfile != null && profileInfo != null) {
+            val resolvedProfile = DcpProfileParser.resolveProfile(context, profileInfo)
+            val composed = DcpProfileParser.composeCalibrationAndProfile(
+                baseCalibration = embeddedCalibrationProfile,
+                profile = resolvedProfile,
+            )
+            if (composed != null) {
+                return DcpProfileParser.resolveRenderPlan(
+                    composed,
+                    metadata,
+                    ColorSpace.ProPhoto,
+                )?.also { plan ->
+                    PLog.d(TAG, "Resolved RAW profile with embedded calibration in ProPhoto: ${plan.profileName}")
+                }
+            }
         }
 
         return DcpProfileParser.resolveRenderPlan(
-            context,
-            dcpInfo,
-            metadata,
-            ColorSpace.ProPhoto
+            context = context,
+            profileInfo = profileInfo,
+            calibrationInfo = calibrationInfo,
+            metadata = metadata,
+            workingColorSpace = ColorSpace.ProPhoto,
         ).also { plan ->
             if (plan == null) {
-                PLog.w(TAG, "Failed to resolve RAW DCP render plan: $dcpId")
+                PLog.w(TAG, "Failed to resolve RAW DCP render plan: profile=$rawDcpId calibration=$rawCalibrationDcpId")
             } else {
                 PLog.d(TAG, "Resolved RAW DCP plan in ProPhoto: ${plan.profileName}")
             }
         }
-    }
-
-    private fun customToneCurveRenderPlan(
-        basePlan: DcpRenderPlan?,
-        metadata: RawMetadata,
-        workingColorSpace: ColorSpace,
-        curveName: String,
-        toneCurveLut: FloatArray,
-    ): DcpRenderPlan {
-        return DcpRenderPlan(
-            profileName = basePlan?.profileName?.let { "$it + $curveName" }
-                ?: curveName,
-            workingColorSpace = basePlan?.workingColorSpace ?: workingColorSpace,
-            baselineExposureOffset = basePlan?.baselineExposureOffset ?: 0f,
-            defaultBlackRender = basePlan?.defaultBlackRender ?: DcpDefaultBlackRender.Auto,
-            supportsOverrange = basePlan?.supportsOverrange ?: false,
-            colorCorrectionMatrix = basePlan?.colorCorrectionMatrix ?: metadata.colorCorrectionMatrix,
-            cameraWhite = basePlan?.cameraWhite ?: metadata.cameraWhite,
-            hueSatMap = basePlan?.hueSatMap,
-            lookTable = basePlan?.lookTable,
-            toneCurveLut = toneCurveLut
-        )
     }
 
     private fun resolveLinearColorCorrectionMatrix(

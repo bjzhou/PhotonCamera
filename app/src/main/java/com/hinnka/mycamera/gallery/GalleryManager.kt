@@ -320,7 +320,7 @@ object GalleryManager {
                 preferences?.rawSpectralFilmTuningsByStock?.get(spectralFilmStock)
                     ?: SpectralFilmTuning.DEFAULT
                 ).normalized()
-            val rawRenderingEngine = preferences?.rawRenderingEngine ?: RawRenderingEngine.AdobeCurve
+            val rawRenderingEngine = preferences?.rawRenderingEngine ?: RawRenderingEngine.Standard
             val fotufilmDocument = FotufilmDocumentStorage.decode(preferences?.rawFotufilmDocument, "preferences")
                 ?: if (rawRenderingEngine == RawRenderingEngine.Fotufilm) FotufilmDocumentStorage.defaultDocument() else null
             val resolvedDateTaken = dateTaken
@@ -343,7 +343,8 @@ object GalleryManager {
                 sharpening = rawSharpening,
                 noiseReduction = rawNoiseReduction,
                 chromaNoiseReduction = rawChromaNoiseReduction,
-                rawDcpId = preferences?.rawDcpIdForLens(null),
+                rawDcpId = preferences?.rawDcpId,
+                rawCalibrationDcpId = preferences?.rawCalibrationDcpIdForLens(null),
                 rawExposureCompensation = preferences?.rawExposureCompensation ?: 0f,
                 rawAutoExposure = false,
                 rawHighlightsAdjustment = preferences?.rawHighlightsAdjustment ?: 0f,
@@ -3369,6 +3370,7 @@ object GalleryManager {
                 denoiseValue = rawNoiseReduction,
                 chromaDenoiseValue = rawChromaNoiseReduction,
                 rawDcpId = updatedMetadata.rawDcpId,
+                rawCalibrationDcpId = updatedMetadata.rawCalibrationDcpId,
                 rawEmbeddedDngProfileId = updatedMetadata.rawEmbeddedDngProfileId,
                 rawNoiseProfileId = jpegRenderSettings.rawNoiseProfileId,
                 rawHncsProfileId = updatedMetadata.rawHncsProfileId,
@@ -3459,6 +3461,7 @@ object GalleryManager {
                     denoiseValue = rawNoiseReduction,
                     chromaDenoiseValue = rawChromaNoiseReduction,
                     rawDcpId = updatedMetadata.rawDcpId,
+                rawCalibrationDcpId = updatedMetadata.rawCalibrationDcpId,
                     rawEmbeddedDngProfileId = updatedMetadata.rawEmbeddedDngProfileId,
                     rawNoiseProfileId = jpegRenderSettings.rawNoiseProfileId,
                     rawHncsProfileId = updatedMetadata.rawHncsProfileId,
@@ -4881,6 +4884,7 @@ object GalleryManager {
                     denoiseValue = rawNoiseReduction,
                     chromaDenoiseValue = rawChromaNoiseReduction,
                     rawDcpId = updatedMetadata.rawDcpId,
+                rawCalibrationDcpId = updatedMetadata.rawCalibrationDcpId,
                     rawEmbeddedDngProfileId = updatedMetadata.rawEmbeddedDngProfileId,
                     rawNoiseProfileId = jpegRenderSettings.rawNoiseProfileId,
                     rawHncsProfileId = updatedMetadata.rawHncsProfileId,
@@ -4973,6 +4977,7 @@ object GalleryManager {
                         denoiseValue = rawNoiseReduction,
                         chromaDenoiseValue = rawChromaNoiseReduction,
                         rawDcpId = updatedMetadata.rawDcpId,
+                rawCalibrationDcpId = updatedMetadata.rawCalibrationDcpId,
                         rawEmbeddedDngProfileId = updatedMetadata.rawEmbeddedDngProfileId,
                         rawNoiseProfileId = jpegRenderSettings.rawNoiseProfileId,
                         rawHncsProfileId = updatedMetadata.rawHncsProfileId,
@@ -6696,6 +6701,7 @@ object GalleryManager {
                             denoiseValue = rawNoiseReduction,
                             chromaDenoiseValue = rawChromaNoiseReduction,
                             rawDcpId = updatedMetadata.rawDcpId,
+                rawCalibrationDcpId = updatedMetadata.rawCalibrationDcpId,
                             rawEmbeddedDngProfileId = updatedMetadata.rawEmbeddedDngProfileId,
                             rawNoiseProfileId = resolveRawNoiseProfileId(context, updatedMetadata),
                             rawHncsProfileId = updatedMetadata.rawHncsProfileId,
@@ -6877,6 +6883,7 @@ object GalleryManager {
                     denoiseValue = rawNoiseReduction,
                     chromaDenoiseValue = rawChromaNoiseReduction,
                     rawDcpId = updatedMetadata?.rawDcpId,
+                    rawCalibrationDcpId = updatedMetadata?.rawCalibrationDcpId,
                     rawEmbeddedDngProfileId = updatedMetadata?.rawEmbeddedDngProfileId,
                     rawNoiseProfileId = jpegRenderSettings.rawNoiseProfileId,
                     rawHncsProfileId = updatedMetadata?.rawHncsProfileId,

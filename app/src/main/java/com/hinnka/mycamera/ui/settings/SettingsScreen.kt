@@ -105,6 +105,7 @@ import com.hinnka.mycamera.ui.theme.PremiumGold
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.OnAccentColor
 import com.hinnka.mycamera.processor.DenoiseStrength
+import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
@@ -414,7 +415,8 @@ fun SettingsScreen(
     val defaultVirtualAperture by preferenceValue { it.defaultVirtualAperture }
     val rawBaselineLutId by preferenceValue { it.rawBaselineLutId }
     val rawDcpId by preferenceValue { it.rawDcpId }
-    val rawDcpIdsByLens by preferenceValue { it.rawDcpIdsByLens }
+    val rawCalibrationDcpId by preferenceValue { it.rawCalibrationDcpId }
+    val rawCalibrationDcpIdsByLens by preferenceValue { it.rawCalibrationDcpIdsByLens }
     val rawTuningConfiguration by preferenceValue { it.rawTuningConfiguration }
     val rawTuningProfileId by preferenceValue { it.rawTuningProfileId }
     val rawHncsFilmCurveMode by preferenceValue { it.rawHncsFilmCurveMode }
@@ -682,11 +684,12 @@ fun SettingsScreen(
         }
     }
 
+    var pendingImportDcpRole by remember { mutableStateOf(DcpRole.PROFILE) }
     val importDcpLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.importRawDcps(uris) { importedDcps, failedCount ->
+            viewModel.importRawDcps(uris, targetRole = pendingImportDcpRole) { importedDcps, failedCount ->
                 when {
                     importedDcps.size == 1 && failedCount == 0 -> {
                         android.widget.Toast.makeText(
@@ -2615,7 +2618,8 @@ fun SettingsScreen(
                     ) {
                         RawRenderingEngineSettingsPanel(
                             selectedDcpId = rawDcpId,
-                            rawDcpIdsByLens = rawDcpIdsByLens,
+                            selectedCalibrationDcpId = rawCalibrationDcpId,
+                            rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens,
                             dcpLensOptions = rawDcpLensOptions(state.availableCameras),
                             availableDcps = availableDcps,
                             rawRenderingEngine = rawColorEngine,
@@ -2625,8 +2629,12 @@ fun SettingsScreen(
                                 ?: SpectralFilmSelection(rawSpectralFilmStock ?: "kodak_portra_400"),
                             spectralFilmPrint = rawSpectralFilmPrint ?: "kodak_portra_endura",
                             onSelectDcp = { viewModel.setRawDcpId(it) },
-                            onRawDcpIdsByLensChange = { viewModel.setRawDcpIdsByLens(it) },
-                            onImportDcp = { importDcpLauncher.launch(arrayOf("*/*")) },
+                            onSelectCalibrationDcp = { viewModel.setRawCalibrationDcpId(it) },
+                            onRawCalibrationDcpIdsByLensChange = { viewModel.setRawCalibrationDcpIdsByLens(it) },
+                            onImportDcp = { targetRole ->
+                                pendingImportDcpRole = targetRole
+                                importDcpLauncher.launch(arrayOf("*/*"))
+                            },
                             onDeleteDcp = { dcp ->
                                 viewModel.deleteRawDcp(dcp.id) { success ->
                                     android.widget.Toast.makeText(

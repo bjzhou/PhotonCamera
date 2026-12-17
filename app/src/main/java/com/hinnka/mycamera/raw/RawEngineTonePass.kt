@@ -138,7 +138,7 @@ internal class RawEngineTonePass(
 
     private fun algorithmFor(colorEngine: RawRenderingEngine): RawRenderingEngineToneAlgorithm {
         return when (colorEngine) {
-            RawRenderingEngine.AdobeCurve -> adobeCurveAlgorithm
+            RawRenderingEngine.Standard -> adobeCurveAlgorithm
             RawRenderingEngine.AgX -> agxAlgorithm
             RawRenderingEngine.Spektrafilm -> spektrafilmAlgorithm
             RawRenderingEngine.DarktableSigmoid -> darktableSigmoidAlgorithm
@@ -357,7 +357,7 @@ internal class RawEngineTonePass(
             colorEngine: RawRenderingEngine,
         ): RawEngineToneShaderDefinition {
             return when (colorEngine) {
-                RawRenderingEngine.AdobeCurve -> AdobeCurveToneShader.DEFINITION
+                RawRenderingEngine.Standard -> AdobeCurveToneShader.DEFINITION
                 RawRenderingEngine.AgX -> AgXToneShader.DEFINITION
                 RawRenderingEngine.Spektrafilm -> SpektrafilmToneShader.DEFINITION
                 RawRenderingEngine.DarktableSigmoid -> DarktableSigmoidToneShader.DEFINITION

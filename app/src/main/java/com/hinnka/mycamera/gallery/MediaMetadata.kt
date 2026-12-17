@@ -70,11 +70,12 @@ data class MediaMetadata(
     val rawWhitePointCorrection: Float? = null,
     val rawLensShadingCorrectionEnabled: Boolean? = null,
     val rawDcpId: String? = null,
+    val rawCalibrationDcpId: String? = null,
     val rawEmbeddedDngProfileId: String? = null,
     val rawHncsProfileId: String? = HncsProfileManager.DEFAULT_PROFILE_ID,
     val rawHncsRenderIntent: HncsRenderIntent = HncsRenderIntent.Standard,
     val rawHncsFilmCurveMode: HncsFilmCurveMode = HncsFilmCurveMode.Standard,
-    val rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.AdobeCurve,
+    val rawRenderingEngine: RawRenderingEngine = RawRenderingEngine.Standard,
     val rawToneMappingParameters: RawToneMappingParameters = RawToneMappingParameters.DEFAULT,
     /** Professional-mode output magnification algorithm used for this capture. */
     val rawOutputUpscaleMode: RawOutputUpscaleMode = RawOutputUpscaleMode.DEFAULT,
@@ -350,6 +351,7 @@ data class MediaMetadata(
                     rawWhitePointCorrection = if (obj.isNull("rawWhitePointCorrection")) null else obj.optDouble("rawWhitePointCorrection").toFloat(),
                     rawLensShadingCorrectionEnabled = if (obj.isNull("rawLensShadingCorrectionEnabled")) null else obj.optBoolean("rawLensShadingCorrectionEnabled"),
                     rawDcpId = if (obj.isNull("rawDcpId")) null else obj.optString("rawDcpId"),
+                    rawCalibrationDcpId = if (obj.isNull("rawCalibrationDcpId")) null else obj.optString("rawCalibrationDcpId"),
                     rawEmbeddedDngProfileId = if (obj.isNull("rawEmbeddedDngProfileId")) {
                         null
                     } else {
@@ -366,7 +368,7 @@ data class MediaMetadata(
                     ),
                     rawRenderingEngine = RawRenderingEngine.fromPersistedName(
                         if (obj.isNull("rawColorEngine")) null else obj.optString("rawColorEngine"),
-                        fallback = RawRenderingEngine.AdobeCurve
+                        fallback = RawRenderingEngine.Standard
                     ),
                     // Absent on older photos, which were all magnified with Lanczos-3.
                     rawOutputUpscaleMode = RawOutputUpscaleMode.fromName(

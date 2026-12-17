@@ -71,6 +71,7 @@ import com.hinnka.mycamera.R
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.GridStyle
 import com.hinnka.mycamera.raw.DcpInfo
+import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawToneMappingParameters
@@ -146,7 +147,8 @@ internal data class M3QuickSettingsUiState(
 @Immutable
 internal data class M3QuickSettingsRawState(
     val rawDcpId: String?,
-    val rawDcpIdsByLens: Map<String, String?>,
+    val rawCalibrationDcpId: String? = null,
+    val rawCalibrationDcpIdsByLens: Map<String, String?> = emptyMap(),
     val rawDcpLensOptions: List<RawDcpLensOption>,
     val availableDcps: List<DcpInfo>,
     val rawHncsFilmCurveMode: HncsFilmCurveMode,
@@ -170,9 +172,10 @@ internal class M3QuickSettingsActions(
     var onUltraHdrToggle: (Boolean) -> Unit,
     var onPhotoPreviewStabilizationChange: (Boolean) -> Unit,
     var onRawDcpChange: (String?) -> Unit,
-    var onRawDcpIdsByLensChange: ((Map<String, String?>) -> Unit)?,
+    var onRawCalibrationDcpChange: ((String?) -> Unit)? = null,
+    var onRawCalibrationDcpIdsByLensChange: ((Map<String, String?>) -> Unit)? = null,
     var onRawHncsFilmCurveModeChange: (HncsFilmCurveMode) -> Unit,
-    var onImportRawDcp: (() -> Unit)?,
+    var onImportRawDcp: ((DcpRole) -> Unit)?,
     var onDeleteRawDcp: ((DcpInfo) -> Unit)?,
     var onRawColorEngineChange: (RawRenderingEngine) -> Unit,
     var onRawToneMappingParametersChange: (RawToneMappingParameters) -> Unit,
@@ -306,7 +309,8 @@ internal fun M3CameraQuickSettingsSheet(
             ) {
                 RawRenderingEngineSettingsPanel(
                     selectedDcpId = rawState.rawDcpId,
-                    rawDcpIdsByLens = rawState.rawDcpIdsByLens,
+                    selectedCalibrationDcpId = rawState.rawCalibrationDcpId,
+                    rawCalibrationDcpIdsByLens = rawState.rawCalibrationDcpIdsByLens,
                     dcpLensOptions = rawState.rawDcpLensOptions,
                     availableDcps = rawState.availableDcps,
                     rawRenderingEngine = rawState.rawRenderingEngine,
@@ -315,7 +319,8 @@ internal fun M3CameraQuickSettingsSheet(
                     spectralFilmSelection = rawState.rawSpectralFilmSelection,
                     spectralFilmPrint = rawState.rawSpectralFilmPrint,
                     onSelectDcp = actions.onRawDcpChange,
-                    onRawDcpIdsByLensChange = actions.onRawDcpIdsByLensChange,
+                    onSelectCalibrationDcp = actions.onRawCalibrationDcpChange,
+                    onRawCalibrationDcpIdsByLensChange = actions.onRawCalibrationDcpIdsByLensChange,
                     onImportDcp = actions.onImportRawDcp,
                     onDeleteDcp = actions.onDeleteRawDcp,
                     hncsFilmCurveMode = rawState.rawHncsFilmCurveMode,

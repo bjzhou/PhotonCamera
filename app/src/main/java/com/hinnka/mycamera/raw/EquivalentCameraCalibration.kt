@@ -107,7 +107,7 @@ internal class EquivalentCameraCalibration(private val target: EquivalentCameraT
 }
 
 internal enum class EquivalentCameraTarget(val assetPath: String) {
-    LumixS9("dcp/Panasonic DC-S9 Adobe Standard.dcp"),
+    LumixS9("dcp/calibration/Panasonic DC-S9 Adobe Standard.dcp"),
     HasselbladX2DII100C("hncs/x2d_ii_100c_calibration.json"),
     CanonEOSR5("canon/eos_r5/calibration.json"),
     LeicaM9("leica/m9/PROCESS/LUTS.bin");

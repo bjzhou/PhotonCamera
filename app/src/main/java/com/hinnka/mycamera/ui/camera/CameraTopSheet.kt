@@ -55,6 +55,7 @@ import com.hinnka.mycamera.R
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.GridStyle
 import com.hinnka.mycamera.raw.DcpInfo
+import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawToneMappingParameters
@@ -114,7 +115,8 @@ fun CameraTopSheet(
     useRaw: Boolean,
     isRawSupported: Boolean,
     rawDcpId: String?,
-    rawDcpIdsByLens: Map<String, String?> = emptyMap(),
+    rawCalibrationDcpId: String? = null,
+    rawCalibrationDcpIdsByLens: Map<String, String?> = emptyMap(),
     rawDcpLensOptions: List<RawDcpLensOption> = emptyList(),
     availableDcps: List<DcpInfo>,
     rawHncsFilmCurveMode: HncsFilmCurveMode,
@@ -130,9 +132,10 @@ fun CameraTopSheet(
     photoPreviewStabilizationAvailable: Boolean,
     onPhotoPreviewStabilizationChange: (Boolean) -> Unit,
     onRawDcpChange: (String?) -> Unit,
-    onRawDcpIdsByLensChange: ((Map<String, String?>) -> Unit)? = null,
+    onRawCalibrationDcpChange: ((String?) -> Unit)? = null,
+    onRawCalibrationDcpIdsByLensChange: ((Map<String, String?>) -> Unit)? = null,
     onRawHncsFilmCurveModeChange: (HncsFilmCurveMode) -> Unit,
-    onImportRawDcp: (() -> Unit)?,
+    onImportRawDcp: ((DcpRole) -> Unit)?,
     onDeleteRawDcp: ((DcpInfo) -> Unit)?,
     onRawColorEngineChange: (RawRenderingEngine) -> Unit,
     onRawToneMappingParametersChange: (RawToneMappingParameters) -> Unit,
@@ -453,7 +456,8 @@ fun CameraTopSheet(
             ) {
                 RawRenderingEngineSettingsPanel(
                     selectedDcpId = rawDcpId,
-                    rawDcpIdsByLens = rawDcpIdsByLens,
+                    selectedCalibrationDcpId = rawCalibrationDcpId,
+                    rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens,
                     dcpLensOptions = rawDcpLensOptions,
                     availableDcps = availableDcps,
                     rawRenderingEngine = rawRenderingEngine,
@@ -462,7 +466,8 @@ fun CameraTopSheet(
                     spectralFilmSelection = rawSpectralFilmSelection,
                     spectralFilmPrint = rawSpectralFilmPrint,
                     onSelectDcp = onRawDcpChange,
-                    onRawDcpIdsByLensChange = onRawDcpIdsByLensChange,
+                    onSelectCalibrationDcp = onRawCalibrationDcpChange,
+                    onRawCalibrationDcpIdsByLensChange = onRawCalibrationDcpIdsByLensChange,
                     onImportDcp = onImportRawDcp,
                     onDeleteDcp = onDeleteRawDcp,
                     hncsFilmCurveMode = rawHncsFilmCurveMode,

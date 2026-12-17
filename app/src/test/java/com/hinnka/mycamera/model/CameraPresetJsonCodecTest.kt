@@ -350,7 +350,7 @@ class CameraPresetJsonCodecTest {
         val preset = presets.first()
         assertEquals("preset_1", preset.id)
         assertEquals("Legacy Preset", preset.name)
-        assertEquals(RawRenderingEngine.AdobeCurve.name, preset.rawRenderingEngine)
+        assertEquals(RawRenderingEngine.Standard.name, preset.rawRenderingEngine)
         assertEquals(AspectRatio.RATIO_4_3.name, preset.aspectRatio)
         assertFalse(preset.ultraHdrGainMapEnabled)
         assertEquals(1f, preset.rawMaxSharpening, 0f)
@@ -427,7 +427,7 @@ class CameraPresetJsonCodecTest {
 
         requireNotNull(preset)
         assertEquals(AspectRatio.RATIO_4_3.name, preset.aspectRatio)
-        assertEquals(RawRenderingEngine.AdobeCurve.name, preset.rawRenderingEngine)
+        assertEquals(RawRenderingEngine.Standard.name, preset.rawRenderingEngine)
         assertEquals("OFF", preset.rawDROMode)
         assertNull(preset.lutId)
         assertNull(preset.frameId)
