@@ -29,7 +29,6 @@
 | CPU/GPU Float 除法 | 已确认，Adreno；跨驱动精度约束 | CPU 算法迁到 GPU 时不能假定 `/` 与 JVM Float 逐位一致 |
 | 后台 compute 调度 | 已确认，Mali | 以资源 RAW/WAR/WAW 冲突和 fence 管理并发，不以队列长度代替所有权 |
 | `GL_EXT_disjoint_timer_query` 计时 compute | 已确认，Adreno 840 | `GL_TIME_ELAPSED` 包住 `glDispatchCompute` 读数约为 0（非 disjoint）；compute 耗时用排空队列后的 `glFinish` 墙钟测，仅限调试 |
-| 10-bit 编码器 EGL config | 已确认，Pixel 8 Pro / Mali | `RGB10_A2` 不带 `EGL_RECORDABLE_ANDROID`；先查 recordable，再查不带该属性的精确 10/10/10/2，最后才回退 8-bit |
 | IMG/PowerVR `imageSize` | 研究线索，项目未复现 | 只做对照验证，复现前不建立全局兼容分支 |
 
 ## 全局基线
@@ -489,20 +488,6 @@ Radiance/VGN 连续提交 compute、fusion、chroma 时，CPU 可能覆写 GPU �
 - 调度不得改变 shader、pass 数、帧选择、参数、累加顺序或输出格式。
 
 验证 long frame 开启/关闭时的 Radiance、chroma、导出、单帧 RAW；pending fence 不超过 2，所有等待均可归因于声明的冲突或所有权交接；修复前后像素一致，并比较各路径总耗时。
-
-## 10-bit 编码器输入 Surface 的 EGL config
-
-Pixel 8 Pro / Android 17 / `c2.exynos.hevc.encoder` 上，以 10/10/10/2 加
-`EGL_RECORDABLE_ANDROID=1` 查询返回 0 个 config；去掉该属性返回唯一的
-`RGB10_A2`（`recordable=0`）。因此只查 recordable 会静默回退 RGBA8888：码流
-profile 仍为 Main10，但 SPS 的 luma/chroma 位深为 8。
-
-同一梯度经两种 config 编码后解码对照：RGBA8888 为 8-bit、23 个亮度级；
-非 recordable 的 `RGB10_A2` 为 10-bit、89 个亮度级。
-
-- `eglChooseConfig` 的分量位数是下限，且位深更高的 config 排在前面；必须逐个读回
-  分量位数做精确匹配，不能直接取第一个。
-- 验证位深以 SPS 的 `bit_depth_luma/chroma` 为准，不以 codec profile 为准。
 
 ## IMG/PowerVR `imageSize`：仅作研究线索
 

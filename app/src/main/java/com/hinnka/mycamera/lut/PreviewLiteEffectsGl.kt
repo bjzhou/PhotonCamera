@@ -19,7 +19,6 @@ internal class PreviewLiteEffectsGl(private val tag: String) {
     private data class DownsampleVariant(
         val oes: Boolean,
         val sceneLinearInput: Boolean,
-        val hlgInput: Boolean,
     )
 
     private val programs = mutableMapOf<DownsampleVariant, Int>()
@@ -36,12 +35,10 @@ internal class PreviewLiteEffectsGl(private val tag: String) {
         sourceHeight: Int,
         drawQuad: (Int) -> Unit,
         sceneLinearInput: Boolean = false,
-        hlgInput: Boolean = false,
     ): Int {
         val variant = DownsampleVariant(
             oes = sourceTarget == GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
             sceneLinearInput = sceneLinearInput,
-            hlgInput = hlgInput,
         )
         val program = ensureProgram(variant)
         if (program == 0) return 0
@@ -141,11 +138,7 @@ internal class PreviewLiteEffectsGl(private val tag: String) {
 
         // Four bilinear taps cover the 4x4 source footprint of each quarter-resolution texel.
         private fun downsampleShader(variant: DownsampleVariant): String {
-            val develop = when {
-                variant.hlgInput -> "clamp(hlgToExtendedSrgb(color), 0.0, 1.0)"
-                variant.sceneLinearInput -> "linearToSrgb(clamp(color, 0.0, 1.0))"
-                else -> "color"
-            }
+            val develop = if (variant.sceneLinearInput) "linearToSrgb(clamp(color, 0.0, 1.0))" else "color"
             return """
                 #version 300 es
                 ${if (variant.oes) "#extension GL_OES_EGL_image_external_essl3 : require" else ""}
@@ -154,8 +147,7 @@ internal class PreviewLiteEffectsGl(private val tag: String) {
                 out vec4 fragColor;
                 uniform highp ${if (variant.oes) "samplerExternalOES" else "sampler2D"} uSource;
                 uniform vec2 uSourceTexel;
-                ${if (variant.sceneLinearInput || variant.hlgInput) PreviewColorShaderModules.COLOR_TRANSFER_CORE else ""}
-                ${if (variant.hlgInput) HlgInputGl.GLSL else ""}
+                ${if (variant.sceneLinearInput) PreviewColorShaderModules.COLOR_TRANSFER_CORE else ""}
 
                 vec3 sampleSource(vec2 uv) {
                     vec3 color = texture(uSource, uv).rgb;

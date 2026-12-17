@@ -61,7 +61,6 @@ class RealtimeVideoRenderer(
         private const val TAG = "RealtimeVideoRenderer"
         private const val EGL_RECORDABLE_ANDROID = 0x3142
         private const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
-        private const val RGB10_A2_LABEL = "RGB10_A2"
     }
 
     private data class LayerResources(
@@ -144,7 +143,6 @@ class RealtimeVideoRenderer(
     private var cameraTextureId = 0
     private var cameraSurfaceTexture: SurfaceTexture? = null
     private var cameraSurface: Surface? = null
-    private var loggedSourceHlg: Boolean? = null
     private val cameraFramePending = AtomicBoolean(false)
     val inputSurface: Surface? get() = cameraSurface
     private var intermediateTextureId = 0
@@ -265,7 +263,6 @@ class RealtimeVideoRenderer(
         val sourceTextureId: Int
         var sourceStMatrix = mgcEisPresentationTransform.matrix
         var sourceCropRect = cameraCropRect
-        var sourceHlg = false
         val timestampNs: Long
 
         val session = stabilizationSession
@@ -289,11 +286,6 @@ class RealtimeVideoRenderer(
             timing.cpu("source.dequeue") {
                 surfaceTexture.updateTexImage()
                 surfaceTexture.getTransformMatrix(stMatrix)
-            }
-            sourceHlg = HlgInputGl.isHlgFrame(surfaceTexture)
-            if (loggedSourceHlg != sourceHlg) {
-                loggedSourceHlg = sourceHlg
-                PLog.i(TAG, "Camera frame transfer: ${if (sourceHlg) "HLG 10-bit" else "SDR"}")
             }
             updateCameraTransformGeometry(stMatrix)
             sourceTextureSource = PreviewColorTextureSource.EXTERNAL_OES
@@ -335,7 +327,6 @@ class RealtimeVideoRenderer(
                 mvpMatrix = frameMvpMatrix,
                 enableVideoLog = videoLogProfile.isEnabled,
                 presentationTimeNs = timestampNs,
-                hlgInput = sourceHlg,
             )
 
             if (layers.size > 1) {
@@ -564,7 +555,6 @@ class RealtimeVideoRenderer(
         mvpMatrix: FloatArray,
         enableVideoLog: Boolean,
         presentationTimeNs: Long,
-        hlgInput: Boolean = false,
         toneBaseOnly: Boolean = false,
     ) {
         val lutEnabled = layer.lutConfig != null && layer.lutTextureId != 0
@@ -574,7 +564,7 @@ class RealtimeVideoRenderer(
             lutConfig = layer.lutConfig,
             lutEnabled = lutEnabled,
             videoLogEnabled = enableVideoLog,
-        ).copy(hlgInput = hlgInput)
+        )
         val locations = colorProgramCache.get(variant)
             ?: throw IllegalStateException("Cannot create realtime video color shader: $variant")
 
@@ -595,7 +585,6 @@ class RealtimeVideoRenderer(
                 mvpMatrix = mvpMatrix,
                 enableVideoLog = enableVideoLog,
                 presentationTimeNs = presentationTimeNs,
-                hlgInput = hlgInput,
                 toneBaseOnly = true,
             )
             toneBase.buildLevels(::drawSimpleQuad)
@@ -810,12 +799,8 @@ class RealtimeVideoRenderer(
         }
         val candidates = buildList {
             if (encoderColorConfig.prefer10BitInputSurface) {
-                // Some drivers (Pixel / Mali) expose RGB10_A2 without EGL_RECORDABLE_ANDROID, yet
-                // their encoders accept that buffer format directly.
-                (
-                    chooseConfig(red = 10, green = 10, blue = 10, alpha = 2)
-                        ?: chooseConfig(red = 10, green = 10, blue = 10, alpha = 2, recordable = false)
-                    )?.let { add(RGB10_A2_LABEL to it) }
+                chooseConfig(red = 10, green = 10, blue = 10, alpha = 2)
+                    ?.let { add("RGB10_A2" to it) }
             }
             chooseConfig(red = 8, green = 8, blue = 8, alpha = 8)
                 ?.let { add("RGBA8888" to it) }
@@ -845,14 +830,14 @@ class RealtimeVideoRenderer(
                 0,
             )
             if (encoderEglSurface != EGL14.EGL_NO_SURFACE && makeCurrent()) {
-                if (encoderColorConfig.prefer10BitInputSurface && label != RGB10_A2_LABEL) {
+                if (encoderColorConfig.prefer10BitInputSurface && label != "RGB10_A2") {
                     PLog.w(
                         TAG,
                         "10-bit encoder EGL surface unavailable; using RGBA8888 for " +
                             "${encoderColorConfig.debugName}"
                     )
                 } else {
-                    PLog.i(TAG, "Using $label EGL surface for ${encoderColorConfig.debugName}")
+                    PLog.i(TAG, "Using $label recordable EGL surface for ${encoderColorConfig.debugName}")
                 }
                 return
             }
@@ -875,15 +860,9 @@ class RealtimeVideoRenderer(
         )
     }
 
-    private fun chooseConfig(
-        red: Int,
-        green: Int,
-        blue: Int,
-        alpha: Int,
-        recordable: Boolean = true,
-    ): EGLConfig? {
-        return chooseConfig(red, green, blue, alpha, EGL_OPENGL_ES3_BIT_KHR, recordable)
-            ?: chooseConfig(red, green, blue, alpha, EGL14.EGL_OPENGL_ES2_BIT, recordable)
+    private fun chooseConfig(red: Int, green: Int, blue: Int, alpha: Int): EGLConfig? {
+        return chooseConfig(red, green, blue, alpha, EGL_OPENGL_ES3_BIT_KHR)
+            ?: chooseConfig(red, green, blue, alpha, EGL14.EGL_OPENGL_ES2_BIT)
     }
 
     private fun chooseConfig(
@@ -892,38 +871,29 @@ class RealtimeVideoRenderer(
         blue: Int,
         alpha: Int,
         renderableType: Int,
-        recordable: Boolean,
     ): EGLConfig? {
+        val configs = arrayOfNulls<EGLConfig>(1)
         val count = IntArray(1)
-        val attributes = buildList {
-            addAll(listOf(EGL14.EGL_RED_SIZE, red))
-            addAll(listOf(EGL14.EGL_GREEN_SIZE, green))
-            addAll(listOf(EGL14.EGL_BLUE_SIZE, blue))
-            addAll(listOf(EGL14.EGL_ALPHA_SIZE, alpha))
-            addAll(listOf(EGL14.EGL_RENDERABLE_TYPE, renderableType))
-            if (recordable) addAll(listOf(EGL_RECORDABLE_ANDROID, 1))
-            add(EGL14.EGL_NONE)
-        }.toIntArray()
-        if (!EGL14.eglChooseConfig(eglDisplay, attributes, 0, null, 0, 0, count, 0) || count[0] <= 0) {
-            return null
-        }
-        val configs = arrayOfNulls<EGLConfig>(count[0])
-        if (!EGL14.eglChooseConfig(eglDisplay, attributes, 0, configs, 0, configs.size, count, 0)) {
-            return null
-        }
-        // Requested sizes are minimums and deeper configs sort first, so match the format exactly.
-        return configs.take(count[0]).firstOrNull { config ->
-            config != null &&
-                configAttribute(config, EGL14.EGL_RED_SIZE) == red &&
-                configAttribute(config, EGL14.EGL_GREEN_SIZE) == green &&
-                configAttribute(config, EGL14.EGL_BLUE_SIZE) == blue &&
-                configAttribute(config, EGL14.EGL_ALPHA_SIZE) == alpha
-        }
-    }
-
-    private fun configAttribute(config: EGLConfig, attribute: Int): Int {
-        val value = IntArray(1)
-        return if (EGL14.eglGetConfigAttrib(eglDisplay, config, attribute, value, 0)) value[0] else -1
+        val attributes = intArrayOf(
+            EGL14.EGL_RED_SIZE, red,
+            EGL14.EGL_GREEN_SIZE, green,
+            EGL14.EGL_BLUE_SIZE, blue,
+            EGL14.EGL_ALPHA_SIZE, alpha,
+            EGL14.EGL_RENDERABLE_TYPE, renderableType,
+            EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_NONE,
+        )
+        val success = EGL14.eglChooseConfig(
+            eglDisplay,
+            attributes,
+            0,
+            configs,
+            0,
+            configs.size,
+            count,
+            0,
+        )
+        return if (success && count[0] > 0) configs[0] else null
     }
 
     private fun makeCurrent(): Boolean {
