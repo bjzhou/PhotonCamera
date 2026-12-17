@@ -29,7 +29,6 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
     private val fusion = RawGoogleLtmFusionGl(timing)
     private val dehaze = RawGoogleLtmDehazeGl(timing)
     private val shadow = RawGoogleLtmShadowGl(timing)
-    private val curve = RawGlesTexture()
     private val gain = RawGlesTexture()
     private val output = RawGlesTexture()
     private var exportTransfer: RawFloatTextureTransfer? = null
@@ -126,7 +125,7 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
                 RawGlesProgram.compileCompute(GAIN_SHADER, "GOOGLE_LTM_GAIN")
             }
         }
-        if (gainProgram == 0 || !ensureOutputCurve()) return null
+        if (gainProgram == 0) return null
         val input = inputs.prepare(source, bounds, matrix, exposure, previewGrid) ?: return null
         val plan = planner.prepare(context, exposure) ?: return null
         val fused = fusion.render(input.shortTexture, input.width, input.height, plan.curves, plan.parameters)
@@ -143,10 +142,8 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         bind(gainProgram, "uLtm0", 1, toneInputs.ltm0Texture)
         bind(gainProgram, "uShort", 2, input.shortLinearTexture)
         bind(gainProgram, "uLtm1", 3, toneInputs.ltm1Texture)
-        bind(gainProgram, "uOutputCurve", 4, curve.id)
-        bind(gainProgram, "uExposure", 5, exposure)
+        bind(gainProgram, "uExposure", 4, exposure)
         GLES31.glUniform2i(uniform(gainProgram, "uSize"), input.width, input.height)
-        GLES31.glUniform1i(uniform(gainProgram, "uCurveLast"), MgcOutputCurve.ltmSamples().lastIndex)
         GLES31.glUniform1f(uniform(gainProgram, "uBaselineGain"), baselineGain)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, matchBuffer)
         try {
@@ -160,19 +157,6 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         return Gain(gain.id, input.width, input.height)
     }
 
-    private fun ensureOutputCurve(): Boolean {
-        if (curve.id != 0) return true
-        val samples = MgcOutputCurve.ltmSamples()
-        val height = (samples.size + CURVE_WIDTH - 1) / CURVE_WIDTH
-        if (!curve.ensure(CURVE_WIDTH, height, GLES30.GL_R32F)) return false
-        val buffer = directFloats(CURVE_WIDTH * height)
-        buffer.put(samples).position(0)
-        upload(curve.id, CURVE_WIDTH, height, GLES30.GL_RED, buffer)
-        if (checkGl("inverse ACR3 upload")) return true
-        curve.release()
-        return false
-    }
-
     fun release() {
         inputs.release()
         planner.release()
@@ -181,7 +165,6 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         shadow.release()
         exportTransfer?.release()
         exportTransfer = null
-        curve.release()
         gain.release()
         output.release()
         if (gainProgram != 0) GLES31.glDeleteProgram(gainProgram)
@@ -192,7 +175,6 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
 
     private companion object {
         const val TILE = GlesComputeWorkGroup.IMAGE_TILE_SIZE
-        const val CURVE_WIDTH = 1024
 
         val GAIN_SHADER = """
             #version 310 es
@@ -205,15 +187,21 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
             uniform highp sampler2D uLtm0;
             uniform highp sampler2D uShort;
             uniform highp sampler2D uLtm1;
-            uniform highp sampler2D uOutputCurve;
             uniform highp sampler2D uExposure;
             uniform ivec2 uSize;
-            uniform int uCurveLast;
             uniform float uBaselineGain;
             ${RawGoogleLtmExposureShader.GLSL}
 
-            float curve(int index) {
-                return texelFetch(uOutputCurve, ivec2(index % $CURVE_WIDTH, index / $CURVE_WIDTH), 0).r;
+            // Shift Display-referred LTM output down by 0.70 EV into Scene-referred linear space
+            // so downstream tone engines (ACR3, HNCS, Canon, Filmic, etc.) apply their full native
+            // contrast, with a C2-continuous cubic unlock above 0.78 to preserve true white (1.0).
+            float toSceneLinear(float x) {
+                const float LINEAR_SCALE = 0.61557; // 2^(-0.70)
+                const float KNEE = 0.78;
+                const float INV_SHOULDER = 2.5; // 1.0 / (1.0 - KNEE)
+                float clamped = clamp(x, 0.0, 1.0);
+                float t = max(clamped - KNEE, 0.0) * INV_SHOULDER;
+                return LINEAR_SCALE * clamped + (1.0 - LINEAR_SCALE) * (t * t * t);
             }
 
             float maxRgb(vec3 value) {
@@ -239,8 +227,7 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
                 vec3 shortRgb = texelFetch(uShort, p, 0).rgb * 0.0000610500647;
                 float weight = clamp(4.0 * maxRgb(shortRgb) - 1.0, 0.0, 1.0);
                 vec3 anchored = mix(processed, max(processed, shortRgb), weight);
-                // Preserve the Q12 RGB quantization before computing the inverse-ACR3 luminance.
-                return floor(clamp(anchored, 0.0, 1.0) * 4095.0 + 0.5) / 4095.0;
+                return clamp(anchored, 0.0, 1.0);
             }
 
             void main() {
@@ -254,10 +241,7 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
                 if (valid && sourceLuma > 0.0) {
                     vec3 target = hasMatch ? shadowMatchedRgb(p, match) : vec3(0.0);
                     vec3 weights = vec3(0.2126, 0.7152, 0.0722);
-                    float index = clamp(dot(target, weights), 0.0, 1.0) * float(uCurveLast);
-                    int lower = min(int(index), uCurveLast - 1);
-                    float y0 = curve(lower);
-                    float y = y0 + (curve(lower + 1) - y0) * (index - float(lower));
+                    float y = toSceneLinear(dot(target, weights));
                     gain = clamp(y / sourceLuma / uBaselineGain, 1.0 / 4096.0, 4096.0);
                 }
                 vec4 packedGain = vec4(gain, 0.0, 0.0, valid ? 1.0 : 0.0);
