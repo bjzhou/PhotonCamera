@@ -29,11 +29,11 @@ class RawToneMappingParametersTest {
     fun photonHdrIsIndependentFromAdobeProfileToneMap() {
         val parameters = RawToneMappingParameters.DEFAULT
             .withPhotonHdr(true)
-            .withOppoMasterToneMap(true)
+            .withFilmToneMap(true)
 
         assertTrue(parameters.usePhotonHdr)
-        assertTrue(parameters.useOppoMasterToneMap)
-        assertEquals(RawProfileToneMapMode.OppoMaster, parameters.profileToneMapMode)
+        assertTrue(parameters.useFilmToneMap)
+        assertEquals(RawProfileToneMapMode.Film, parameters.profileToneMapMode)
     }
 
     @Test

@@ -980,6 +980,9 @@
     <string name="settings_accent_color_hex_hint">ป้อนรหัสสีหกหลักในรูปแบบ #RRGGBB</string>
     <string name="settings_accent_color_hex_error">ป้อนอักขระฐานสิบหกหกตัว (0–9, A–F)</string>
     <string name="settings_raw_color_engine_leica_description">สีและโทนภาพแบบ Leica M9</string>
+    <string name="settings_raw_color_engine_oppo_master_description">ปรับสีและโทนตามฉากโดยได้แรงบันดาลใจจากโหมดมาสเตอร์ของ OPPO</string>
+    <string name="settings_raw_oppo_master_vignette">ขอบมืดมาสเตอร์</string>
+    <string name="settings_raw_oppo_master_vignette_description">ใช้เอฟเฟกต์ขอบมืดแบบโหมดมาสเตอร์ของ OPPO (เปิดไว้เป็นค่าเริ่มต้น)</string>
     <string name="settings_raw_color_engine_spectral_film">Spektrafilm</string>
     <string name="settings_raw_color_engine_spectral_film_description">การสร้างสีเนกาทีฟและภาพพิมพ์เชิงสเปกตรัมจากข้อมูลฟิล์มและกระดาษ ปรับความหนาแน่นสีฟ้าอมเขียว ม่วงแดง และเหลืองได้ละเอียด</string>
     <string name="settings_raw_color_engine_fotufilm">Fotufilm</string>

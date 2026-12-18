@@ -1331,6 +1331,9 @@
     <string name="category_name_unavailable">此名稱已被使用或屬於系統分類，請使用其他名稱。</string>
     <string name="settings_raw_color_engine_leica">徠卡 M9</string>
     <string name="settings_raw_color_engine_leica_description">徠卡 M9 色彩與色調。</string>
+    <string name="settings_raw_color_engine_oppo_master_description">參考 OPPO 大師模式，依場景亮度和明暗比呈現色彩與影調。</string>
+    <string name="settings_raw_oppo_master_vignette">大師暗角</string>
+    <string name="settings_raw_oppo_master_vignette_description">套用 OPPO 大師模式暗角壓暗效果（預設開啟）。</string>
     <string name="settings_raw_canon_color_matrix">色彩矩陣</string>
     <string name="settings_raw_canon_color_matrix_description">選擇使用拍攝裝置或 EOS R5 的色彩矩陣進行校準。</string>
     <string name="settings_raw_canon_color_matrix_device">預設</string>

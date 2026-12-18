@@ -1456,6 +1456,9 @@
     <string name="frame_editor_summary_free_layer">Free layer · %1$s · X %2$.1f%% · Y %3$.1f%%</string>
     <string name="settings_raw_color_engine_leica">Leica M9</string>
     <string name="settings_raw_color_engine_leica_description">Leica M9 color and tone.</string>
+    <string name="settings_raw_color_engine_oppo_master_description">Scene-adaptive color and tone inspired by OPPO Master mode.</string>
+    <string name="settings_raw_oppo_master_vignette">Master Vignette</string>
+    <string name="settings_raw_oppo_master_vignette_description">Apply OPPO Master mode vignette falloff (enabled by default).</string>
     <string name="settings_raw_canon_color_matrix">Color matrix</string>
     <string name="settings_raw_canon_color_matrix_description">Use the color matrix from the camera that took the photo or from the EOS R5.</string>
     <string name="settings_raw_canon_color_matrix_device">Default</string>

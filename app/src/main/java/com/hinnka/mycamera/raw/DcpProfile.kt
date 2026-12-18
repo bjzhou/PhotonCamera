@@ -498,29 +498,8 @@ object DcpProfileParser {
         )
     }
 
-    private val builtInOppoMasterProfile by lazy {
-        DcpProfile(
-            profileName = "OPPO Master",
-            calibrationIlluminant1 = 0,
-            calibrationIlluminant2 = 0,
-            baselineExposureOffset = 0f,
-            defaultBlackRender = DcpDefaultBlackRender.Auto,
-            supportsOverrange = false,
-            colorMatrix1 = null,
-            colorMatrix2 = null,
-            forwardMatrix1 = null,
-            forwardMatrix2 = null,
-            hueSatDeltas1 = null,
-            hueSatDeltas2 = null,
-            lookTable = null,
-            toneCurve = null,
-            prebuiltToneCurveLut = DngProfileToneCurve.oppoEmbeddedToneCurveLut(),
-        )
-    }
-
     internal fun resolveProgrammaticBuiltInProfile(profileId: String?): DcpProfile? = when (profileId) {
         DcpManager.BUILTIN_PROFILE_STANDARD -> builtInStandardProfile
-        DcpManager.BUILTIN_PROFILE_OPPO_MASTER -> builtInOppoMasterProfile
         else -> null
     }
 

@@ -380,6 +380,9 @@
     <string name="settings_accent_color_hex_hint">#RRGGBB 형식의 6자리 색상 코드를 입력하세요.</string>
     <string name="settings_accent_color_hex_error">16진수 문자(0–9, A–F) 6자리를 입력하세요.</string>
     <string name="settings_raw_color_engine_leica_description">Leica M9의 색상과 계조.</string>
+    <string name="settings_raw_color_engine_oppo_master_description">OPPO 마스터 모드에서 영감을 받아 장면에 따라 색상과 톤을 조정합니다.</string>
+    <string name="settings_raw_oppo_master_vignette">마스터 비네팅</string>
+    <string name="settings_raw_oppo_master_vignette_description">OPPO 마스터 모드의 비네팅 효과를 적용합니다(기본값: 켜짐).</string>
     <string name="settings_raw_color_engine_spectral_film">Spektrafilm</string>
     <string name="settings_raw_color_engine_spectral_film_description">필름과 인화지 분광 데이터에 기반한 네거티브·인화 색 재현. 시안·마젠타·옐로 농도를 미세 조정할 수 있습니다.</string>
     <string name="settings_raw_color_engine_fotufilm">Fotufilm</string>

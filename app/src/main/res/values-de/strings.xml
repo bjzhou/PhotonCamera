@@ -379,6 +379,9 @@
     <string name="settings_accent_color_hex_hint">Einen sechsstelligen Farbcode im Format #RRGGBB eingeben.</string>
     <string name="settings_accent_color_hex_error">Sechs hexadezimale Zeichen (0–9, A–F) eingeben.</string>
     <string name="settings_raw_color_engine_leica_description">Farben und Tonwerte der Leica M9.</string>
+    <string name="settings_raw_color_engine_oppo_master_description">Szenenabhängige Farben und Tonwerte nach dem Vorbild des OPPO Master-Modus.</string>
+    <string name="settings_raw_oppo_master_vignette">Master-Vignette</string>
+    <string name="settings_raw_oppo_master_vignette_description">Vignettierung im OPPO Master-Modus anwenden (standardmäßig aktiviert).</string>
     <string name="settings_raw_color_engine_spectral_film">Spektrafilm</string>
     <string name="settings_raw_color_engine_spectral_film_description">Spektrale Farbwiedergabe von Negativ und Abzug aus Film- und Papierdaten, mit Feinabstimmung der Cyan-, Magenta- und Gelbdichte.</string>
     <string name="settings_raw_color_engine_fotufilm">Fotufilm</string>

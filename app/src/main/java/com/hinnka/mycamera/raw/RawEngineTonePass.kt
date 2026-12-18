@@ -31,10 +31,11 @@ internal class RawEngineTonePass(
         val lumixRenderPlan: LumixRenderPlan? = null,
         val canonRenderPlan: CanonRenderPlan? = null,
         val leicaRenderPlan: LeicaRenderPlan? = null,
+        val oppoFrame: OppoMasterFrame? = null,
         val fotufilm: FotufilmRenderRequest? = null,
         val bindProfileGainTable: (program: Int) -> Unit,
     ) {
-        fun toColorResources() = RawEngineColorResources(
+        fun toColorResources(includeSpatialEffects: Boolean = true) = RawEngineColorResources(
             colorEngine = colorEngine,
             toneMappingParameters = toneMappingParameters,
             profileExposure = profileExposure,
@@ -46,6 +47,22 @@ internal class RawEngineTonePass(
             lumixRenderPlan = lumixRenderPlan,
             canonRenderPlan = canonRenderPlan,
             leicaRenderPlan = leicaRenderPlan,
+            oppoScene = oppoFrame?.scene,
+            oppoVignetteRect = if (
+                includeSpatialEffects &&
+                colorEngine == RawRenderingEngine.OppoMaster &&
+                toneMappingParameters.oppoMasterVignetteEnabled
+            ) {
+                OppoMasterVignetteRect(
+                    originX = globalOriginX.toFloat() / fullImageWidth.coerceAtLeast(1),
+                    originY = globalOriginY.toFloat() / fullImageHeight.coerceAtLeast(1),
+                    scaleX = globalWidth.toFloat() / fullImageWidth.coerceAtLeast(1),
+                    scaleY = globalHeight.toFloat() / fullImageHeight.coerceAtLeast(1),
+                    swapAxes = fullImageHeight > fullImageWidth,
+                )
+            } else {
+                null
+            },
             fotufilm = fotufilm,
         )
     }
@@ -59,6 +76,7 @@ internal class RawEngineTonePass(
     )
 
     private val adobeCurveAlgorithm = AdobeCurveToneAlgorithm(quad, dcpTextures, curveTextures)
+    private val oppoAlgorithm = OppoMasterToneAlgorithm(quad)
     private val agxAlgorithm = AgXToneAlgorithm(quad)
     private val spektrafilmAlgorithm = SpektrafilmToneAlgorithm(quad)
     private val spektrafilmScannerPass = SpektrafilmScannerPass(quad)
@@ -76,6 +94,12 @@ internal class RawEngineTonePass(
             return spektrafilmGraph.render(input)
         }
         spektrafilmGraph.discardInactiveGraph()
+        input.oppoFrame?.let { frame ->
+            if (frame.scene == null) {
+                val image = fotufilmStage.meterScene(input, OppoMasterScene.METER_EDGE) ?: return null
+                frame.scene = OppoMasterScene.measure(image)
+            }
+        }
         return when {
             input.colorEngine.isFotufilm -> fotufilmStage.render(input)
             input.colorEngine == RawRenderingEngine.Spektrafilm && input.spectralFilmLut != null ->
@@ -88,7 +112,7 @@ internal class RawEngineTonePass(
         spektrafilmGraph.measureMaximum(input, left, top, width, height)
 
     /** Whole-frame metering contribution of one full-resolution tile; see [FotufilmToneStage.meterTile]. */
-    internal fun meterFotufilmTile(
+    internal fun meterSceneTile(
         input: Input,
         coreLeft: Int,
         coreTop: Int,
@@ -121,6 +145,7 @@ internal class RawEngineTonePass(
 
     fun release() {
         adobeCurveAlgorithm.release()
+        oppoAlgorithm.release()
         agxAlgorithm.release()
         spektrafilmAlgorithm.release()
         spektrafilmScannerPass.release()
@@ -139,6 +164,7 @@ internal class RawEngineTonePass(
     private fun algorithmFor(colorEngine: RawRenderingEngine): RawRenderingEngineToneAlgorithm {
         return when (colorEngine) {
             RawRenderingEngine.Standard -> adobeCurveAlgorithm
+            RawRenderingEngine.OppoMaster -> oppoAlgorithm
             RawRenderingEngine.AgX -> agxAlgorithm
             RawRenderingEngine.Spektrafilm -> spektrafilmAlgorithm
             RawRenderingEngine.DarktableSigmoid -> darktableSigmoidAlgorithm
@@ -358,6 +384,7 @@ internal class RawEngineTonePass(
         ): RawEngineToneShaderDefinition {
             return when (colorEngine) {
                 RawRenderingEngine.Standard -> AdobeCurveToneShader.DEFINITION
+                RawRenderingEngine.OppoMaster -> OppoMasterToneShader.DEFINITION
                 RawRenderingEngine.AgX -> AgXToneShader.DEFINITION
                 RawRenderingEngine.Spektrafilm -> SpektrafilmToneShader.DEFINITION
                 RawRenderingEngine.DarktableSigmoid -> DarktableSigmoidToneShader.DEFINITION

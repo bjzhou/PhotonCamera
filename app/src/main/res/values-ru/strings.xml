@@ -1380,6 +1380,9 @@
     <string name="frame_editor_summary_free_layer">Свободный слой · %1$s · X %2$.1f%% · Y %3$.1f%%</string>
     <string name="settings_raw_color_engine_leica">Leica M9</string>
     <string name="settings_raw_color_engine_leica_description">Цветопередача и тона Leica M9.</string>
+    <string name="settings_raw_color_engine_oppo_master_description">Цвет и тон с учётом сцены в стиле режима «Мастер» OPPO.</string>
+    <string name="settings_raw_oppo_master_vignette">Виньетка «Мастер»</string>
+    <string name="settings_raw_oppo_master_vignette_description">Применять виньетирование режима «Мастер» OPPO (включено по умолчанию).</string>
     <string name="settings_raw_canon_color_matrix">Цветовая матрица</string>
     <string name="settings_raw_canon_color_matrix_description">Использовать цветовую матрицу камеры, которой сделан снимок, или матрицу EOS R5.</string>
     <string name="settings_raw_canon_color_matrix_device">По умолчанию</string>

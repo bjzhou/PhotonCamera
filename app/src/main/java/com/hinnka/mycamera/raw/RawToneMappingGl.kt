@@ -7,10 +7,6 @@ import kotlin.math.min
 import kotlin.math.pow
 
 object RawToneMappingGl {
-    private val OPPO_MASTER_ADOBE_CURVE by lazy {
-        DngProfileToneCurve.oppoEmbeddedToneCurveLut()
-    }
-
     data class FilmicToneCurveUniforms(
         val blackRelativeExposure: Float,
         val whiteRelativeExposure: Float,
@@ -30,7 +26,6 @@ object RawToneMappingGl {
         val normalized = params.normalized()
         return when (normalized.profileToneMapMode) {
             RawProfileToneMapMode.Film -> FilmCurve.samples()
-            RawProfileToneMapMode.OppoMaster -> OPPO_MASTER_ADOBE_CURVE
             RawProfileToneMapMode.Default,
             RawProfileToneMapMode.Profile -> ACR3Curve.samples()
         }

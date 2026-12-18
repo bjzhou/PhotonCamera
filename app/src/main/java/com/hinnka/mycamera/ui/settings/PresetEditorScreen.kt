@@ -111,8 +111,8 @@ fun PresetEditorScreen(
     var rawCanonPictureStyle by remember { mutableStateOf(CanonPictureStyle.fromPersistedValue(sourcePreset.rawCanonPictureStyle)) }
     var rawCanonUseR5ColorMatrix by remember { mutableStateOf(sourcePreset.rawCanonUseR5ColorMatrix) }
     var rawLeicaUseM9ColorMatrix by remember { mutableStateOf(sourcePreset.rawLeicaUseM9ColorMatrix) }
+    var rawOppoMasterVignetteEnabled by remember { mutableStateOf(sourcePreset.rawOppoMasterVignetteEnabled) }
     var rawCanonExposureCompensationEv by remember { mutableStateOf(sourcePreset.rawCanonExposureCompensationEv) }
-    var rawOppoMasterToneMap by remember { mutableStateOf(sourcePreset.rawOppoMasterToneMap) }
     var rawFilmToneMap by remember { mutableStateOf(sourcePreset.rawFilmToneMap) }
     var rawSpectralFilmStock by remember { mutableStateOf(sourcePreset.rawSpectralFilmStock) }
     var rawSpectralFilmPrint by remember { mutableStateOf(sourcePreset.rawSpectralFilmPrint) }
@@ -160,7 +160,6 @@ fun PresetEditorScreen(
         rawShadowsAdjustment = rawShadowsAdjustment,
         rawBlackPointCorrection = rawBlackPointCorrection,
         rawWhitePointCorrection = rawWhitePointCorrection,
-        rawOppoMasterToneMap = rawOppoMasterToneMap,
         rawFilmToneMap = rawFilmToneMap,
         rawLumixPhotoStyle = rawLumixPhotoStyle.assetName,
         rawCanonPictureStyle = rawCanonPictureStyle.persistedValue,
@@ -169,6 +168,7 @@ fun PresetEditorScreen(
         rawHncsColorMatchingEnabled = rawHncsColorMatchingEnabled,
         rawCanonUseR5ColorMatrix = rawCanonUseR5ColorMatrix,
         rawLeicaUseM9ColorMatrix = rawLeicaUseM9ColorMatrix,
+        rawOppoMasterVignetteEnabled = rawOppoMasterVignetteEnabled,
         rawAgxBlackRelativeExposure = rawEngineToneCurve.agxBlackRelativeExposure,
         rawAgxWhiteRelativeExposure = rawEngineToneCurve.agxWhiteRelativeExposure,
         rawAgxToe = rawEngineToneCurve.agxToe,
@@ -466,6 +466,7 @@ fun PresetEditorScreen(
                         RawRenderingEngine.Lumix -> stringResource(R.string.settings_raw_color_engine_lumix)
                         RawRenderingEngine.Canon -> stringResource(R.string.settings_raw_color_engine_canon)
                         RawRenderingEngine.Leica -> stringResource(R.string.settings_raw_color_engine_leica)
+                        RawRenderingEngine.OppoMaster -> stringResource(R.string.settings_raw_profile_tone_map_oppo_master)
                         RawRenderingEngine.Fotufilm -> stringResource(R.string.settings_raw_color_engine_fotufilm)
                         RawRenderingEngine.Hncs -> stringResource(
                             R.string.settings_raw_color_engine_hncs
@@ -586,6 +587,15 @@ fun PresetEditorScreen(
                     )
                 }
 
+                AnimatedVisibility(visible = rawRenderingEngine.isOppoMaster) {
+                    SwitchSettingItem(
+                        title = stringResource(R.string.settings_raw_oppo_master_vignette),
+                        description = stringResource(R.string.settings_raw_oppo_master_vignette_description),
+                        checked = rawOppoMasterVignetteEnabled,
+                        onCheckedChange = { rawOppoMasterVignetteEnabled = it },
+                    )
+                }
+
                 AnimatedVisibility(visible = rawRenderingEngine.isCanon) {
                     Column {
                         CanonPictureStyleSelector(
@@ -608,7 +618,6 @@ fun PresetEditorScreen(
 
                         val effectivePresetProfileId = rawDcpId ?: when {
                             rawFilmToneMap -> DcpManager.BUILTIN_PROFILE_FILM
-                            rawOppoMasterToneMap -> DcpManager.BUILTIN_PROFILE_OPPO_MASTER
                             else -> DcpManager.DEFAULT_PROFILE_ID
                         }
                         val presetProfileTakesOverCalibration =
@@ -631,7 +640,6 @@ fun PresetEditorScreen(
                             availableDcps = availableDcps,
                             onSelectDcp = { selectedId ->
                                 rawDcpId = selectedId
-                                rawOppoMasterToneMap = false
                                 rawFilmToneMap = false
                             },
                         )

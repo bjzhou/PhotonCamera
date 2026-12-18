@@ -92,19 +92,6 @@ class DcpManager(private val context: Context) {
     }
 
     private fun getBuiltInLegacyProfiles(): List<DcpInfo> {
-        val oppoMaster = DcpInfo(
-            id = BUILTIN_PROFILE_OPPO_MASTER,
-            nameMap = localizedNames(
-                en = "OPPO Master",
-                zh = "OPPO 大师",
-                fallback = context.getString(R.string.settings_raw_profile_tone_map_oppo_master),
-            ),
-            filePath = "",
-            isBuiltIn = true,
-            group = DcpProfileGroup.BUILT_IN_LEGACY,
-            role = DcpRole.PROFILE,
-            takesOverCameraCalibration = false,
-        )
         val calibrationFiles = runCatching {
             context.assets.list(BUILT_IN_DCP_CALIBRATION_DIR)?.toList().orEmpty()
         }.getOrDefault(emptyList())
@@ -142,7 +129,7 @@ class DcpManager(private val context: Context) {
                     takesOverCameraCalibration = !isXmp,
                 )
             }
-        return listOf(oppoMaster) + calibrationDcps + stylizedDcps
+        return calibrationDcps + stylizedDcps
     }
 
     private fun localizedNames(en: String, zh: String, fallback: String): Map<String, String> {
@@ -172,14 +159,13 @@ class DcpManager(private val context: Context) {
         const val BUILTIN_PROFILE_LANDSCAPE = "builtin_profile_landscape"
         const val BUILTIN_PROFILE_FILM = "builtin_profile_film"
         const val BUILTIN_PROFILE_FILM2 = "builtin_profile_film2"
-        const val BUILTIN_PROFILE_OPPO_MASTER = "builtin_profile_oppo_master"
         const val DEFAULT_PROFILE_ID = BUILTIN_PROFILE_COLOR
 
         fun isStandardBuiltInId(profileId: String?): Boolean =
             profileId == null || profileId == DEFAULT_PROFILE_ID
 
         /**
-         * Resolves legacy separate tone-map flags (Film / OPPO Master) into unified profile IDs
+         * Resolves legacy separate tone-map flags (Film) into unified profile IDs
          * when no explicit profile ID was previously selected.
          */
         fun resolveEffectiveProfileId(
@@ -189,7 +175,6 @@ class DcpManager(private val context: Context) {
             if (selectedProfileId != null) return selectedProfileId
             return when (toneMappingParameters.profileToneMapMode) {
                 RawProfileToneMapMode.Film -> BUILTIN_PROFILE_FILM
-                RawProfileToneMapMode.OppoMaster -> BUILTIN_PROFILE_OPPO_MASTER
                 RawProfileToneMapMode.Default -> DEFAULT_PROFILE_ID
                 RawProfileToneMapMode.Profile -> null
             }

@@ -529,6 +529,22 @@ fun RawRenderingEngineSettingsPanel(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
+        if (rawRenderingEngine.isOppoMaster) {
+            RawSwitchSettingItem(
+                title = stringResource(R.string.settings_raw_oppo_master_vignette),
+                description = stringResource(R.string.settings_raw_oppo_master_vignette_description),
+                checked = rawToneMappingParameters.oppoMasterVignetteEnabled,
+                onCheckedChange = { enabled ->
+                    onAdjustmentStart()
+                    onRawToneMappingParametersChange(
+                        rawToneMappingParameters.copy(oppoMasterVignetteEnabled = enabled)
+                    )
+                    onAdjustmentEnd()
+                },
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
         if (rawRenderingEngine == RawRenderingEngine.Standard) {
             val normalizedTone = rawToneMappingParameters.normalized()
             val activeEmbeddedProfile = if (selectedDcpId == null &&
@@ -1420,6 +1436,7 @@ private fun rawRenderingEngineName(engine: RawRenderingEngine): String {
         RawRenderingEngine.Lumix -> stringResource(R.string.settings_raw_color_engine_lumix)
         RawRenderingEngine.Canon -> stringResource(R.string.settings_raw_color_engine_canon)
         RawRenderingEngine.Leica -> stringResource(R.string.settings_raw_color_engine_leica)
+        RawRenderingEngine.OppoMaster -> stringResource(R.string.settings_raw_profile_tone_map_oppo_master)
         RawRenderingEngine.Fotufilm -> stringResource(R.string.settings_raw_color_engine_fotufilm)
     }
 }
@@ -1436,6 +1453,7 @@ private fun rawColorEngineDescription(engine: RawRenderingEngine): String {
         RawRenderingEngine.Lumix -> stringResource(R.string.settings_raw_color_engine_lumix_description)
         RawRenderingEngine.Canon -> stringResource(R.string.settings_raw_color_engine_canon_description)
         RawRenderingEngine.Leica -> stringResource(R.string.settings_raw_color_engine_leica_description)
+        RawRenderingEngine.OppoMaster -> stringResource(R.string.settings_raw_color_engine_oppo_master_description)
         RawRenderingEngine.Fotufilm -> stringResource(R.string.settings_raw_color_engine_fotufilm_description)
     }
 }

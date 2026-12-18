@@ -1215,6 +1215,9 @@
     <string name="settings_accent_color_hex_hint">#RRGGBB 形式で6桁のカラーコードを入力してください。</string>
     <string name="settings_accent_color_hex_error">16進数の文字（0–9、A–F）を6桁入力してください。</string>
     <string name="settings_raw_color_engine_leica_description">Leica M9 の色と階調。</string>
+    <string name="settings_raw_color_engine_oppo_master_description">OPPO マスターモードを参考に、シーンに応じて色と階調を調整します。</string>
+    <string name="settings_raw_oppo_master_vignette">マスター周辺光量落ち</string>
+    <string name="settings_raw_oppo_master_vignette_description">OPPO マスターモードの周辺減光を適用します（デフォルトで有効）。</string>
     <string name="settings_raw_canon_color_matrix">カラーマトリクス</string>
     <string name="settings_raw_canon_color_matrix_description">色補正に使うカラーマトリクスを、撮影機器と EOS R5 から選びます。</string>
     <string name="settings_raw_canon_color_matrix_device">デフォルト</string>

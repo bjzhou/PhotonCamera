@@ -45,7 +45,6 @@ data class CameraPreset(
     val rawShadowsAdjustment: Float = 0f,
     val rawBlackPointCorrection: Float = 0f,
     val rawWhitePointCorrection: Float = 0f,
-    val rawOppoMasterToneMap: Boolean = false,
     val rawFilmToneMap: Boolean = false,
     val rawLumixPhotoStyle: String = LumixPhotoStyle.Standard.assetName,
     val rawCanonPictureStyle: String = CanonPictureStyle.Standard.persistedValue,
@@ -54,6 +53,7 @@ data class CameraPreset(
     val rawHncsColorMatchingEnabled: Boolean = true,
     val rawCanonUseR5ColorMatrix: Boolean = false,
     val rawLeicaUseM9ColorMatrix: Boolean = false,
+    val rawOppoMasterVignetteEnabled: Boolean = true,
     val rawAgxBlackRelativeExposure: Float = RawToneMappingParameters.AGX_BLACK_RELATIVE_EXPOSURE_DEFAULT,
     val rawAgxWhiteRelativeExposure: Float = RawToneMappingParameters.AGX_WHITE_RELATIVE_EXPOSURE_DEFAULT,
     val rawAgxToe: Float = RawToneMappingParameters.AGX_TOE_DEFAULT,
@@ -104,8 +104,7 @@ data class CameraPreset(
             rawDcpIdsByLens.values.any { !com.hinnka.mycamera.raw.DcpManager.isStandardBuiltInId(it) } ||
             rawCalibrationDcpId != null ||
             rawCalibrationDcpIdsByLens.values.any { it != null } ||
-            rawFilmToneMap ||
-            rawOppoMasterToneMap
+            rawFilmToneMap
     }
 
     /**
@@ -202,7 +201,6 @@ data class CameraPreset(
                 rawShadowsAdjustment = rawShadowsAdjustment.coerceIn(-1f, 1f),
                 rawBlackPointCorrection = rawBlackPointCorrection.coerceIn(-1f, 1f),
                 rawWhitePointCorrection = rawWhitePointCorrection.coerceIn(-1f, 1f),
-                rawOppoMasterToneMap = rawOppoMasterToneMap && !rawFilmToneMap,
                 rawFilmToneMap = rawFilmToneMap,
                 rawLumixPhotoStyle = LumixPhotoStyle.fromPersistedValue(rawLumixPhotoStyle).assetName,
                 rawCanonPictureStyle = CanonPictureStyle.fromPersistedValue(rawCanonPictureStyle).persistedValue,

@@ -81,6 +81,8 @@ data class GalleryMediaEntity(
     val rawCanonUseR5ColorMatrix: Boolean = false,
     @ColumnInfo(defaultValue = "0")
     val rawLeicaUseM9ColorMatrix: Boolean = false,
+    @ColumnInfo(defaultValue = "1")
+    val rawOppoMasterVignetteEnabled: Boolean = true,
     val rawAgxBlackRelativeExposure: Float,
     val rawAgxWhiteRelativeExposure: Float,
     val rawAgxToe: Float,

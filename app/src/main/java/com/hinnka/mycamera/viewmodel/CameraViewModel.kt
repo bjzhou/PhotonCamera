@@ -334,7 +334,6 @@ private data class PresetMatchSnapshot(
     val rawShadowsAdjustment: Float,
     val rawBlackPointCorrection: Float,
     val rawWhitePointCorrection: Float,
-    val rawOppoMasterToneMap: Boolean,
     val rawFilmToneMap: Boolean,
     val rawLumixPhotoStyle: LumixPhotoStyle,
     val rawCanonPictureStyle: CanonPictureStyle,
@@ -343,6 +342,7 @@ private data class PresetMatchSnapshot(
     val rawHncsColorMatchingEnabled: Boolean,
     val rawCanonUseR5ColorMatrix: Boolean,
     val rawLeicaUseM9ColorMatrix: Boolean,
+    val rawOppoMasterVignetteEnabled: Boolean,
     /** 仅含 AgX / Filmic 曲线参数，见 [RawToneMappingParameters.engineToneCurve]。 */
     val rawEngineToneCurve: RawToneMappingParameters,
     val rawSpectralFilmStock: String?,
@@ -391,7 +391,7 @@ private data class PresetMatchSnapshot(
             rawHncsColorMatchingEnabled == preset.rawHncsColorMatchingEnabled &&
             rawCanonUseR5ColorMatrix == preset.rawCanonUseR5ColorMatrix &&
             rawLeicaUseM9ColorMatrix == preset.rawLeicaUseM9ColorMatrix &&
-            rawOppoMasterToneMap == preset.rawOppoMasterToneMap &&
+            rawOppoMasterVignetteEnabled == preset.rawOppoMasterVignetteEnabled &&
             rawFilmToneMap == preset.rawFilmToneMap &&
             rawEngineToneCurve == preset.rawEngineToneCurve() &&
             rawSpectralFilmStock == preset.rawSpectralFilmStock &&
@@ -520,10 +520,10 @@ private data class PresetMatchSnapshot(
                             "preset=${preset.rawLeicaUseM9ColorMatrix}"
                     )
                 }
-                if (rawOppoMasterToneMap != preset.rawOppoMasterToneMap) {
+                if (rawOppoMasterVignetteEnabled != preset.rawOppoMasterVignetteEnabled) {
                     add(
-                        "rawOppoMasterToneMap current=$rawOppoMasterToneMap " +
-                            "preset=${preset.rawOppoMasterToneMap}"
+                        "rawOppoMasterVignetteEnabled current=$rawOppoMasterVignetteEnabled " +
+                            "preset=${preset.rawOppoMasterVignetteEnabled}"
                     )
                 }
                 if (rawFilmToneMap != preset.rawFilmToneMap) {
@@ -626,7 +626,6 @@ private data class CameraFeatureUpdate(
     val rawBlackPointCorrection: SettingValue<Float>? = null,
     val rawWhitePointCorrection: SettingValue<Float>? = null,
     val rawProfileToneMapMode: SettingValue<RawProfileToneMapMode>? = null,
-    val rawOppoMasterToneMap: SettingValue<Boolean>? = null,
     val rawFilmToneMap: SettingValue<Boolean>? = null,
     val rawLumixPhotoStyle: SettingValue<LumixPhotoStyle>? = null,
     val rawCanonPictureStyle: SettingValue<CanonPictureStyle>? = null,
@@ -635,6 +634,7 @@ private data class CameraFeatureUpdate(
     val rawHncsColorMatchingEnabled: SettingValue<Boolean>? = null,
     val rawCanonUseR5ColorMatrix: SettingValue<Boolean>? = null,
     val rawLeicaUseM9ColorMatrix: SettingValue<Boolean>? = null,
+    val rawOppoMasterVignetteEnabled: SettingValue<Boolean>? = null,
     /** 仅消费 AgX / Filmic 曲线参数。 */
     val rawEngineToneCurve: SettingValue<RawToneMappingParameters>? = null,
     val rawSpectralFilmStock: SettingValue<String?>? = null,
@@ -875,7 +875,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawShadowsAdjustment = userPreferences.value.rawShadowsAdjustment,
             rawBlackPointCorrection = userPreferences.value.rawBlackPointCorrection,
             rawWhitePointCorrection = userPreferences.value.rawWhitePointCorrection,
-            rawOppoMasterToneMap = userPreferencesRepository.current.rawToneMappingParameters.useOppoMasterToneMap,
             rawFilmToneMap = userPreferencesRepository.current.rawToneMappingParameters.useFilmToneMap,
             rawLumixPhotoStyle = userPreferencesRepository.current.rawToneMappingParameters.lumixPhotoStyle.assetName,
             rawCanonPictureStyle = userPreferencesRepository.current.rawToneMappingParameters.canonPictureStyle.persistedValue,
@@ -884,6 +883,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawHncsColorMatchingEnabled = userPreferencesRepository.current.rawToneMappingParameters.hncsColorMatchingEnabled,
             rawCanonUseR5ColorMatrix = userPreferencesRepository.current.rawToneMappingParameters.canonUseR5ColorMatrix,
             rawLeicaUseM9ColorMatrix = userPreferencesRepository.current.rawToneMappingParameters.leicaUseM9ColorMatrix,
+            rawOppoMasterVignetteEnabled = userPreferencesRepository.current.rawToneMappingParameters.oppoMasterVignetteEnabled,
             rawAgxBlackRelativeExposure = userPreferencesRepository.current.rawToneMappingParameters.agxBlackRelativeExposure,
             rawAgxWhiteRelativeExposure = userPreferencesRepository.current.rawToneMappingParameters.agxWhiteRelativeExposure,
             rawAgxToe = userPreferencesRepository.current.rawToneMappingParameters.agxToe,
@@ -982,7 +982,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawShadowsAdjustment = SettingValue(this?.rawShadowsAdjustment ?: 0f),
             rawBlackPointCorrection = SettingValue(this?.rawBlackPointCorrection ?: 0f),
             rawWhitePointCorrection = SettingValue(this?.rawWhitePointCorrection ?: 0f),
-            rawOppoMasterToneMap = SettingValue(this?.rawOppoMasterToneMap ?: false),
             rawFilmToneMap = SettingValue(this?.rawFilmToneMap ?: false),
             rawLumixPhotoStyle = SettingValue(LumixPhotoStyle.fromPersistedValue(this?.rawLumixPhotoStyle)),
             rawCanonPictureStyle = SettingValue(CanonPictureStyle.fromPersistedValue(this?.rawCanonPictureStyle)),
@@ -992,6 +991,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawHncsColorMatchingEnabled = SettingValue(this?.rawHncsColorMatchingEnabled ?: true),
             rawCanonUseR5ColorMatrix = SettingValue(this?.rawCanonUseR5ColorMatrix ?: false),
             rawLeicaUseM9ColorMatrix = SettingValue(this?.rawLeicaUseM9ColorMatrix ?: false),
+            rawOppoMasterVignetteEnabled = SettingValue(this?.rawOppoMasterVignetteEnabled ?: true),
             rawEngineToneCurve = SettingValue(
                 this?.rawEngineToneCurve() ?: RawToneMappingParameters.DEFAULT
             ),
@@ -1156,19 +1156,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         val rawToneMappingUpdate = if (
             update.rawProfileToneMapMode != null ||
-            update.rawOppoMasterToneMap != null || update.rawFilmToneMap != null ||
+            update.rawFilmToneMap != null ||
             update.rawLumixPhotoStyle != null ||
             update.rawCanonPictureStyle != null || update.rawCanonExposureCompensationEv != null ||
             update.rawLumixColorMatchingEnabled != null || update.rawHncsColorMatchingEnabled != null ||
             update.rawCanonUseR5ColorMatrix != null ||
-            update.rawLeicaUseM9ColorMatrix != null || update.rawEngineToneCurve != null
+            update.rawLeicaUseM9ColorMatrix != null || update.rawOppoMasterVignetteEnabled != null ||
+            update.rawEngineToneCurve != null
         ) {
             var toneMappingParameters = prefs.rawToneMappingParameters
             update.rawProfileToneMapMode?.let {
                 toneMappingParameters = toneMappingParameters.withProfileToneMapMode(it.value)
-            }
-            update.rawOppoMasterToneMap?.let {
-                toneMappingParameters = toneMappingParameters.withOppoMasterToneMap(it.value)
             }
             update.rawFilmToneMap?.let {
                 toneMappingParameters = toneMappingParameters.withFilmToneMap(it.value)
@@ -1193,6 +1191,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             update.rawLeicaUseM9ColorMatrix?.let {
                 toneMappingParameters = toneMappingParameters.copy(leicaUseM9ColorMatrix = it.value)
+            }
+            update.rawOppoMasterVignetteEnabled?.let {
+                toneMappingParameters = toneMappingParameters.copy(oppoMasterVignetteEnabled = it.value)
             }
             update.rawEngineToneCurve?.let {
                 toneMappingParameters = toneMappingParameters.withEngineToneCurveFrom(it.value)
@@ -1457,7 +1458,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawShadowsAdjustment = prefs.rawShadowsAdjustment,
             rawBlackPointCorrection = prefs.rawBlackPointCorrection,
             rawWhitePointCorrection = prefs.rawWhitePointCorrection,
-            rawOppoMasterToneMap = prefs.rawToneMappingParameters.useOppoMasterToneMap,
             rawFilmToneMap = prefs.rawToneMappingParameters.useFilmToneMap,
             rawLumixPhotoStyle = prefs.rawToneMappingParameters.lumixPhotoStyle,
             rawCanonPictureStyle = prefs.rawToneMappingParameters.canonPictureStyle,
@@ -1466,6 +1466,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawHncsColorMatchingEnabled = prefs.rawToneMappingParameters.hncsColorMatchingEnabled,
             rawCanonUseR5ColorMatrix = prefs.rawToneMappingParameters.canonUseR5ColorMatrix,
             rawLeicaUseM9ColorMatrix = prefs.rawToneMappingParameters.leicaUseM9ColorMatrix,
+            rawOppoMasterVignetteEnabled = prefs.rawToneMappingParameters.oppoMasterVignetteEnabled,
             rawEngineToneCurve = prefs.rawToneMappingParameters.engineToneCurve(),
             rawSpectralFilmStock = prefs.rawSpectralFilmStock,
             rawSpectralFilmPrint = prefs.rawSpectralFilmPrint,

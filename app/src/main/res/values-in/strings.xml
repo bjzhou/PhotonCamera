@@ -379,6 +379,9 @@
     <string name="settings_accent_color_hex_hint">Masukkan kode warna enam digit dalam format #RRGGBB.</string>
     <string name="settings_accent_color_hex_error">Masukkan enam karakter heksadesimal (0–9, A–F).</string>
     <string name="settings_raw_color_engine_leica_description">Warna dan tonal Leica M9.</string>
+    <string name="settings_raw_color_engine_oppo_master_description">Warna dan rona sesuai suasana, terinspirasi mode Master OPPO.</string>
+    <string name="settings_raw_oppo_master_vignette">Vinyet Master</string>
+    <string name="settings_raw_oppo_master_vignette_description">Terapkan efek vinyet mode Master OPPO (aktif secara default).</string>
     <string name="settings_raw_color_engine_spectral_film">Spektrafilm</string>
     <string name="settings_raw_color_engine_spectral_film_description">Reproduksi warna negatif-dan-cetak spektral dari data film dan kertas, dengan penyetelan halus densitas sian, magenta, dan kuning.</string>
     <string name="settings_raw_color_engine_fotufilm">Fotufilm</string>

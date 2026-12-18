@@ -100,6 +100,7 @@ internal object CameraPresetJsonCodec {
             rawHncsColorMatchingEnabled = obj.boolean("rawHncsColorMatchingEnabled", true),
             rawCanonUseR5ColorMatrix = obj.boolean("rawCanonUseR5ColorMatrix", false),
             rawLeicaUseM9ColorMatrix = obj.boolean("rawLeicaUseM9ColorMatrix", false),
+            rawOppoMasterVignetteEnabled = obj.boolean("rawOppoMasterVignetteEnabled", true),
             rawAgxBlackRelativeExposure = obj.float(
                 "rawAgxBlackRelativeExposure",
                 RawToneMappingParameters.AGX_BLACK_RELATIVE_EXPOSURE_DEFAULT,
@@ -118,7 +119,6 @@ internal object CameraPresetJsonCodec {
                 "rawFilmicWhiteRelativeExposure",
                 RawToneMappingParameters.FILMIC_WHITE_RELATIVE_EXPOSURE_DEFAULT,
             ),
-            rawOppoMasterToneMap = obj.boolean("rawOppoMasterToneMap", false),
             rawFilmToneMap = obj.boolean("rawFilmToneMap", false),
             rawSpectralFilmStock = obj.stringOrNull("rawSpectralFilmStock"),
             rawSpectralFilmPrint = obj.stringOrNull("rawSpectralFilmPrint"),

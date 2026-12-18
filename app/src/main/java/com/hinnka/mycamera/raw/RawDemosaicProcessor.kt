@@ -496,6 +496,7 @@ class RawDemosaicProcessor {
             lumixRenderPlan = null,
             canonRenderPlan = null,
             leicaRenderPlan = if (warmupColorEngine.isLeica) LeicaProfile.createRenderPlan(context) else null,
+            oppoFrame = null,
             colorEngine = warmupColorEngine,
             profileToEngineTransform = identityMatrix3x3(),
             profileExposureUniforms = ProfileExposureUniforms.NEUTRAL,
@@ -1425,6 +1426,7 @@ class RawDemosaicProcessor {
         val lumixRenderPlan: LumixRenderPlan?,
         val canonRenderPlan: CanonRenderPlan?,
         val leicaRenderPlan: LeicaRenderPlan?,
+        val oppoFrame: OppoMasterFrame?,
         val engineWorkingColorSpace: ColorSpace,
         val profileToEngineTransform: FloatArray,
         val shadowsHighlightsParams: ShadowsHighlightsParams,
@@ -3053,6 +3055,7 @@ class RawDemosaicProcessor {
                 colorCorrectionCoordinate = lumixColorCorrectionCoordinate,
             )
         } else null
+        val oppoFrame = if (colorEngine == RawRenderingEngine.OppoMaster) OppoMasterFrame() else null
         val leicaRenderPlan = if (colorEngine.isLeica) {
             LeicaProfile.createRenderPlan(context).also {
                 PLog.i(TAG, "Leica M9 DSP: input=wb-camera-rgb output=linear-sRGB " +
@@ -3517,6 +3520,7 @@ class RawDemosaicProcessor {
                         lumixRenderPlan = lumixRenderPlan,
                         canonRenderPlan = canonRenderPlan,
                         leicaRenderPlan = leicaRenderPlan,
+                        oppoFrame = oppoFrame,
                         engineWorkingColorSpace = engineWorkingColorSpace,
                         profileToEngineTransform = profileToEngineTransform,
                         shadowsHighlightsParams = shadowsHighlightsParams,
@@ -3685,6 +3689,7 @@ class RawDemosaicProcessor {
                     lumixRenderPlan = lumixRenderPlan,
                     canonRenderPlan = canonRenderPlan,
                     leicaRenderPlan = leicaRenderPlan,
+                    oppoFrame = oppoFrame,
                     colorEngine = colorEngine,
                     outputWorkingColorSpace = engineWorkingColorSpace,
                     profileToEngineTransform = combinedProfileToEngineTransform,
@@ -3716,6 +3721,7 @@ class RawDemosaicProcessor {
                             lumixRenderPlan = lumixRenderPlan,
                             canonRenderPlan = canonRenderPlan,
                             leicaRenderPlan = leicaRenderPlan,
+                            oppoFrame = oppoFrame,
                             colorEngine = colorEngine,
                             outputWorkingColorSpace = engineWorkingColorSpace,
                             profileToEngineTransform = combinedProfileToEngineTransform,
@@ -3922,6 +3928,7 @@ class RawDemosaicProcessor {
                             lumixRenderPlan = lumixRenderPlan,
                             canonRenderPlan = canonRenderPlan,
                             leicaRenderPlan = leicaRenderPlan,
+                            oppoFrame = oppoFrame,
                             colorEngine = colorEngine,
                             outputWorkingColorSpace = engineWorkingColorSpace,
                             profileToEngineTransform = profileToEngineTransform,
@@ -4306,6 +4313,30 @@ class RawDemosaicProcessor {
                 }
             }
 
+            suspend fun meterFrame(longEdge: Int): FotufilmMeteringAccumulator? {
+                val accumulator = FotufilmMeteringAccumulator(config.fullWidth, config.fullHeight, longEdge)
+                for (tile in config.tiles) {
+                    currentCoroutineContext().ensureActive()
+                    prepareTileSource(tile)
+                    val working = tile.sourceWorking
+                    val cells = engineTonePass.meterSceneTile(
+                        input = tileToneInput(config, demosaicTextureId, working),
+                        coreLeft = tile.sourceCore.left - working.left,
+                        coreTop = tile.sourceCore.top - working.top,
+                        coreWidth = tile.sourceCore.width,
+                        coreHeight = tile.sourceCore.height,
+                        cellSize = accumulator.cellSize,
+                    ) ?: return null
+                    accumulator.add(cells)
+                }
+                return accumulator
+            }
+
+            config.oppoFrame?.let { frame ->
+                val meter = meterFrame(OppoMasterScene.METER_EDGE) ?: return null
+                frame.scene = OppoMasterScene.measure(meter.image("oppo-tiles"))
+            }
+
             // Fotufilm meters the whole frame before any tile develops (Auto Levels, Lab Scan,
             // regional tone): every tile's core is developed to the tone input once and folded
             // into a reduced whole-frame image, then the frame is built from it for all tiles.
@@ -4318,21 +4349,7 @@ class RawDemosaicProcessor {
                     request
                 } else {
                     val meteringStartNs = System.nanoTime()
-                    val accumulator = FotufilmMeteringAccumulator(config.fullWidth, config.fullHeight)
-                    for (tile in config.tiles) {
-                        currentCoroutineContext().ensureActive()
-                        prepareTileSource(tile)
-                        val working = tile.sourceWorking
-                        val cells = engineTonePass.meterFotufilmTile(
-                            input = tileToneInput(config, demosaicTextureId, working),
-                            coreLeft = tile.sourceCore.left - working.left,
-                            coreTop = tile.sourceCore.top - working.top,
-                            coreWidth = tile.sourceCore.width,
-                            coreHeight = tile.sourceCore.height,
-                            cellSize = accumulator.cellSize,
-                        ) ?: return null
-                        accumulator.add(cells)
-                    }
+                    val accumulator = meterFrame(FotufilmToneStage.METERING_LONG_EDGE) ?: return null
                     val image = accumulator.image("tiles-${config.fullWidth}x${config.fullHeight}-$meteringStartNs")
                     PLog.i(
                         TAG,
@@ -4360,6 +4377,7 @@ class RawDemosaicProcessor {
                     lumixRenderPlan = config.lumixRenderPlan,
                     canonRenderPlan = config.canonRenderPlan,
                     leicaRenderPlan = config.leicaRenderPlan,
+                    oppoFrame = config.oppoFrame,
                     colorEngine = config.colorEngine,
                     outputWorkingColorSpace = config.engineWorkingColorSpace,
                     profileToEngineTransform = config.profileToEngineTransform,
@@ -4400,6 +4418,7 @@ class RawDemosaicProcessor {
                         lumixRenderPlan = config.lumixRenderPlan,
                         canonRenderPlan = config.canonRenderPlan,
                         leicaRenderPlan = config.leicaRenderPlan,
+                        oppoFrame = config.oppoFrame,
                         colorEngine = config.colorEngine,
                         outputWorkingColorSpace = config.engineWorkingColorSpace,
                         profileToEngineTransform = config.profileToEngineTransform,
@@ -6555,6 +6574,7 @@ class RawDemosaicProcessor {
         lumixRenderPlan: LumixRenderPlan? = null,
         canonRenderPlan: CanonRenderPlan? = null,
         leicaRenderPlan: LeicaRenderPlan? = null,
+        oppoFrame: OppoMasterFrame? = null,
         colorEngine: RawRenderingEngine = RawRenderingEngine.Standard,
         outputWorkingColorSpace: ColorSpace = ColorSpace.ProPhoto,
         profileToEngineTransform: FloatArray = identityMatrix3x3(),
@@ -6585,6 +6605,7 @@ class RawDemosaicProcessor {
                 lumixRenderPlan = lumixRenderPlan,
                 canonRenderPlan = canonRenderPlan,
                 leicaRenderPlan = leicaRenderPlan,
+                oppoFrame = oppoFrame,
                 colorEngine = colorEngine,
                 profileToEngineTransform = profileToEngineTransform,
                 profileExposureUniforms = profileExposureUniforms,
@@ -6706,6 +6727,7 @@ class RawDemosaicProcessor {
         lumixRenderPlan: LumixRenderPlan?,
         canonRenderPlan: CanonRenderPlan?,
         leicaRenderPlan: LeicaRenderPlan?,
+        oppoFrame: OppoMasterFrame?,
         colorEngine: RawRenderingEngine,
         profileToEngineTransform: FloatArray,
         profileExposureUniforms: ProfileExposureUniforms,
@@ -6748,6 +6770,7 @@ class RawDemosaicProcessor {
                 lumixRenderPlan = lumixRenderPlan,
                 canonRenderPlan = canonRenderPlan,
                 leicaRenderPlan = leicaRenderPlan,
+                oppoFrame = oppoFrame,
                 fotufilm = fotufilm,
                 bindProfileGainTable = { program ->
                     if (metadata != null) {
@@ -7194,6 +7217,7 @@ class RawDemosaicProcessor {
         lumixRenderPlan: LumixRenderPlan?,
         canonRenderPlan: CanonRenderPlan?,
         leicaRenderPlan: LeicaRenderPlan?,
+        oppoFrame: OppoMasterFrame?,
         colorEngine: RawRenderingEngine,
         outputWorkingColorSpace: ColorSpace,
         profileToEngineTransform: FloatArray,
@@ -7239,6 +7263,7 @@ class RawDemosaicProcessor {
                         lumixRenderPlan = lumixRenderPlan,
                         canonRenderPlan = canonRenderPlan,
                         leicaRenderPlan = leicaRenderPlan,
+                        oppoFrame = oppoFrame,
                         bindProfileGainTable = { program ->
                             bindProfileGainTableMap(
                                 program = program,

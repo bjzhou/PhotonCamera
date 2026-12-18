@@ -421,7 +421,7 @@ data class MediaMetadata(
                         hncsColorMatchingEnabled = obj.optBoolean("rawHncsColorMatchingEnabled", true),
                         canonUseR5ColorMatrix = obj.optBoolean("rawCanonUseR5ColorMatrix", false),
                         leicaUseM9ColorMatrix = obj.optBoolean("rawLeicaUseM9ColorMatrix", false),
-                        useOppoMasterToneMap = obj.optBoolean("rawOppoMasterToneMap", false),
+                        oppoMasterVignetteEnabled = obj.optBoolean("rawOppoMasterVignetteEnabled", true),
                         useFilmToneMap = obj.optBoolean("rawFilmToneMap", false),
                         useGoogleLtm = rawExposureMode == RawAdaptiveExposureMode.GOOGLE_LTM,
                         useQualcommAdrc = rawExposureMode == RawAdaptiveExposureMode.QUALCOMM_ADRC ||

@@ -47,6 +47,12 @@ enum class RawRenderingEngine(
         defaultExposureCompensationEv = 0f,
         exposureCompensationDomain = RawExposureCompensationDomain.Linear
     ),
+    OppoMaster(
+        shaderId = 12,
+        workingColorSpace = ColorSpace.DisplayP3,
+        defaultExposureCompensationEv = 0f,
+        exposureCompensationDomain = RawExposureCompensationDomain.Linear
+    ),
     AgX(
         shaderId = 1,
         workingColorSpace = ColorSpace.BT2020,
@@ -97,6 +103,9 @@ enum class RawRenderingEngine(
 
     val isLeica: Boolean
         get() = this == Leica
+
+    val isOppoMaster: Boolean
+        get() = this == OppoMaster
 
     val usesCameraInputDomain: Boolean
         get() = isLumix || isHncs || isCanon || isLeica

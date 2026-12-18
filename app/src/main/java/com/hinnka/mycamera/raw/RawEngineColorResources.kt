@@ -13,5 +13,7 @@ internal data class RawEngineColorResources(
     val lumixRenderPlan: LumixRenderPlan?,
     val canonRenderPlan: CanonRenderPlan?,
     val leicaRenderPlan: LeicaRenderPlan?,
+    val oppoScene: OppoMasterScene? = null,
+    val oppoVignetteRect: OppoMasterVignetteRect? = null,
     val fotufilm: FotufilmRenderRequest? = null,
 )

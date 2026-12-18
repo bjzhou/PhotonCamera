@@ -19,7 +19,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Whole-frame metering image for a frame rendered in tiles: linear Rec.2020 scene light of the
+ * Whole-frame metering image for a frame rendered in tiles: linear engine RGB of the
  * entire frame at a reduced, aspect-preserving size, laid out as RGBA floats (direct buffer).
  * [identity] names its content so frames built from it are cached.
  */
@@ -54,6 +54,13 @@ internal data class FotufilmRenderRequest(
  * keep their size on the film.
  */
 internal class FotufilmToneStage(private val quad: RawFullscreenQuad) {
+    // The input pass applies the caller's profile-to-engine transform, without a film simulation.
+    fun meterScene(input: RawEngineTonePass.Input, longEdge: Int): FotufilmMeteringImage? {
+        val accumulator = FotufilmMeteringAccumulator(input.width, input.height, longEdge)
+        if (!meterRegion(input, 0, 0, input.width, input.height, 0, 0, accumulator.cellSize, accumulator::add)) return null
+        return accumulator.image("frame-${input.width}x${input.height}")
+    }
+
     /** Prepares the engine input; also binds its shared resources for callers outside [render]. */
     internal val inputAlgorithm = FotufilmInputToneAlgorithm(quad)
     private val renderer = FotufilmRenderer(quad)
@@ -150,7 +157,7 @@ internal class FotufilmToneStage(private val quad: RawFullscreenQuad) {
         cellSize: Int,
     ): FotufilmMeterCells? {
         require(input.width == input.globalWidth && input.height == input.globalHeight) {
-            "Fotufilm tile metering reads full-resolution tiles"
+            "Tile metering reads full-resolution tiles"
         }
         val frameLeft = input.globalOriginX + coreLeft
         val frameTop = input.globalOriginY + coreTop
@@ -196,10 +203,7 @@ internal class FotufilmToneStage(private val quad: RawFullscreenQuad) {
             "Fotufilm frame ${frameWidth}x$frameHeight meters the scene; a tile needs a metering image"
         }
         // The whole input is the whole frame: meter it window by window on the reduced lattice.
-        val accumulator = FotufilmMeteringAccumulator(input.width, input.height)
-        val metered = meterRegion(input, 0, 0, input.width, input.height, 0, 0, accumulator.cellSize, accumulator::add)
-        if (!metered) return null
-        val image = accumulator.image("frame-${input.width}x${input.height}")
+        val image = meterScene(input, METERING_LONG_EDGE) ?: return null
         PLog.d(TAG, "Metered ${frameWidth}x$frameHeight on a ${image.width}x${image.height} image")
         return FotufilmRuntime.buildFrame(
             request.context, request.document, frameWidth, frameHeight,
@@ -545,8 +549,10 @@ internal class FotufilmMeterCells(
 )
 
 /** Accumulates tile metering cells into the whole-frame metering image. */
-internal class FotufilmMeteringAccumulator(frameWidth: Int, frameHeight: Int) {
-    val cellSize = max(1, ceil(max(frameWidth, frameHeight).toDouble() / FotufilmToneStage.METERING_LONG_EDGE).toInt())
+internal class FotufilmMeteringAccumulator(
+    frameWidth: Int, frameHeight: Int, longEdge: Int = FotufilmToneStage.METERING_LONG_EDGE,
+) {
+    val cellSize = max(1, ceil(max(frameWidth, frameHeight).toDouble() / longEdge).toInt())
     val width = (frameWidth + cellSize - 1) / cellSize
     val height = (frameHeight + cellSize - 1) / cellSize
     private val sums = DoubleArray(width * height * 4)
@@ -597,7 +603,7 @@ internal class FotufilmMeteringAccumulator(frameWidth: Int, frameHeight: Int) {
     }
 }
 
-/** The shared engine-input shader with an identity engine: linear Rec.2020 scene light out. */
+/** Identity tone shader for preparing and metering linear engine RGB. */
 internal object FotufilmInputToneShader {
     val DEFINITION = RawEngineToneShaderDefinition(
         engineUniforms = "uniform mat3 uOutputTransform;",

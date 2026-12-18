@@ -124,7 +124,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
             location(activeProgram, "uHdrBaseCurveTexture"),
             HDR_BASE_CURVE_TEXTURE_UNIT,
         )
-        bindSharedPipelineResources(activeProgram, input)
+        bindSharedPipelineResources(activeProgram, input, includeSpatialEffects = false)
         bindHdrCoordinateInput(activeProgram, input, coordinateInput)
         GLES30.glUniform1f(
             location(activeProgram, "uHdrSceneExposureGain"),
@@ -232,7 +232,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrBaseCurveFramebufferId)
         GLES30.glViewport(0, 0, RawHdrReferenceMath.BASE_CURVE_SAMPLE_COUNT, 1)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        bindSharedPipelineResources(activeProgram, input)
+        bindSharedPipelineResources(activeProgram, input, includeSpatialEffects = false)
         GLES30.glUniformMatrix3fv(
             location(activeProgram, "uHdrEngineToLinearSrgb"),
             1,
@@ -293,6 +293,7 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         val params = input.toneMappingParameters.normalized()
         val endpoint = when (input.colorEngine) {
             // Measure through each engine's configured scene-white or authored LUT limit.
+            RawRenderingEngine.OppoMaster -> 4f
             RawRenderingEngine.AgX -> 0.18f * 2f.pow(params.agxWhiteRelativeExposure)
             RawRenderingEngine.DarktableFilmic -> 0.1845f * 2f.pow(params.filmicWhiteRelativeExposure)
             RawRenderingEngine.Spektrafilm -> input.spectralFilmLut?.inputScale ?: 1f
@@ -406,8 +407,9 @@ internal abstract class RawRenderingEngineToneAlgorithm(
     private fun bindSharedPipelineResources(
         program: Int,
         input: RawEngineTonePass.Input,
+        includeSpatialEffects: Boolean = true,
     ) {
-        bindColorResources(program, input.toColorResources())
+        bindColorResources(program, input.toColorResources(includeSpatialEffects = includeSpatialEffects))
         input.bindProfileGainTable(program)
         GLES30.glUniform2f(
             location(program, "uGlobalUvOrigin"),

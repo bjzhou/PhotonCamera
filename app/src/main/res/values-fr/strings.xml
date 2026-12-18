@@ -359,6 +359,9 @@
     <string name="settings_accent_color_hex_hint">Saisissez un code couleur à six chiffres au format #RRGGBB.</string>
     <string name="settings_accent_color_hex_error">Saisissez six caractères hexadécimaux (0–9, A–F).</string>
     <string name="settings_raw_color_engine_leica_description">Couleurs et tonalités du Leica M9.</string>
+    <string name="settings_raw_color_engine_oppo_master_description">Couleurs et tonalités adaptées à la scène, inspirées du mode Maître OPPO.</string>
+    <string name="settings_raw_oppo_master_vignette">Vignettage Maître</string>
+    <string name="settings_raw_oppo_master_vignette_description">Appliquer le vignettage du mode Maître OPPO (activé par défaut).</string>
     <string name="settings_raw_color_engine_spectral_film">Spektrafilm</string>
     <string name="settings_raw_color_engine_spectral_film_description">Rendu spectral négatif-tirage d’après les données des pellicules et papiers, avec réglage fin des densités cyan, magenta et jaune.</string>
     <string name="settings_raw_color_engine_fotufilm">Fotufilm</string>

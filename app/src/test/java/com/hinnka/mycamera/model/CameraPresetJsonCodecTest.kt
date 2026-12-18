@@ -253,12 +253,12 @@ class CameraPresetJsonCodecTest {
         )
 
         requireNotNull(preset)
-        assertTrue(preset.rawOppoMasterToneMap)
         val json = preset.toJson()
         assertFalse(json.contains("rawPhotonHdr"))
         assertFalse(json.contains("rawPhotonPgtmToneMap"))
         assertFalse(json.contains("rawGooglePixelToneMap"))
         assertFalse(json.contains("rawAutoExposure"))
+        assertFalse(json.contains("rawOppoMasterToneMap"))
     }
 
     @Test

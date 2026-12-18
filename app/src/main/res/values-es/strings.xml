@@ -1380,6 +1380,9 @@
     <string name="frame_editor_summary_free_layer">Capa libre · %1$s · X %2$.1f%% · Y %3$.1f%%</string>
     <string name="settings_raw_color_engine_leica">Leica M9</string>
     <string name="settings_raw_color_engine_leica_description">Color y tono de Leica M9.</string>
+    <string name="settings_raw_color_engine_oppo_master_description">Color y tono adaptados a la escena, inspirados en el modo Maestro de OPPO.</string>
+    <string name="settings_raw_oppo_master_vignette">Viñeta Maestro</string>
+    <string name="settings_raw_oppo_master_vignette_description">Aplica el viñeteado del modo Maestro de OPPO (activado por defecto).</string>
     <string name="settings_raw_canon_color_matrix">Matriz de color</string>
     <string name="settings_raw_canon_color_matrix_description">Usa la matriz de color de la cámara con la que se tomó la foto o la de la EOS R5.</string>
     <string name="settings_raw_canon_color_matrix_device">Predeterminada</string>

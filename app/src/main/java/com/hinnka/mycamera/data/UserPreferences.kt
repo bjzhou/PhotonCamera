@@ -345,7 +345,6 @@ class UserPreferences internal constructor(
             filmicWhiteRelativeExposure = p[K.RAW_FILMIC_WHITE_RELATIVE_EXPOSURE_KEY]
                 ?: RawToneMappingParameters.FILMIC_WHITE_RELATIVE_EXPOSURE_DEFAULT,
             useProfileToneMap = p[K.RAW_PROFILE_TONE_MAP_KEY] ?: true,
-            useOppoMasterToneMap = p[K.RAW_OPPO_MASTER_TONE_MAP_KEY] ?: false,
             useFilmToneMap = p[K.RAW_FILM_TONE_MAP_KEY] ?: false,
             lumixPhotoStyle = LumixPhotoStyle.fromPersistedValue(p[K.RAW_LUMIX_PHOTO_STYLE_KEY]),
             canonPictureStyle = CanonPictureStyle.fromPersistedValue(p[K.RAW_CANON_PICTURE_STYLE_KEY]),
@@ -355,6 +354,7 @@ class UserPreferences internal constructor(
             hncsColorMatchingEnabled = p[K.RAW_HNCS_COLOR_MATCHING_KEY] ?: true,
             canonUseR5ColorMatrix = p[K.RAW_CANON_USE_R5_COLOR_MATRIX_KEY] ?: false,
             leicaUseM9ColorMatrix = p[K.RAW_LEICA_USE_M9_COLOR_MATRIX_KEY] ?: false,
+            oppoMasterVignetteEnabled = p[K.RAW_OPPO_MASTER_VIGNETTE_ENABLED_KEY] ?: true,
         ).withAdaptiveExposureMode(rawAdaptiveExposureModeForLens(null))
     }) { p, v ->
         p[K.RAW_AGX_BLACK_RELATIVE_EXPOSURE_KEY] = v.agxBlackRelativeExposure
@@ -364,7 +364,6 @@ class UserPreferences internal constructor(
         p[K.RAW_FILMIC_BLACK_RELATIVE_EXPOSURE_KEY] = v.filmicBlackRelativeExposure
         p[K.RAW_FILMIC_WHITE_RELATIVE_EXPOSURE_KEY] = v.filmicWhiteRelativeExposure
         p[K.RAW_PROFILE_TONE_MAP_KEY] = v.useProfileToneMap
-        p[K.RAW_OPPO_MASTER_TONE_MAP_KEY] = v.useOppoMasterToneMap
         p[K.RAW_FILM_TONE_MAP_KEY] = v.useFilmToneMap
         p[K.RAW_LUMIX_PHOTO_STYLE_KEY] = v.lumixPhotoStyle.assetName
         p[K.RAW_CANON_PICTURE_STYLE_KEY] = v.canonPictureStyle.persistedValue
@@ -373,6 +372,7 @@ class UserPreferences internal constructor(
         p[K.RAW_HNCS_COLOR_MATCHING_KEY] = v.hncsColorMatchingEnabled
         p[K.RAW_CANON_USE_R5_COLOR_MATRIX_KEY] = v.canonUseR5ColorMatrix
         p[K.RAW_LEICA_USE_M9_COLOR_MATRIX_KEY] = v.leicaUseM9ColorMatrix
+        p[K.RAW_OPPO_MASTER_VIGNETTE_ENABLED_KEY] = v.oppoMasterVignetteEnabled
     }
     var rawAdaptiveExposureModeOverride: RawAdaptiveExposureMode? by stored({ p ->
         RawAdaptiveExposureMode.parsePersistedValue(p[K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY])
@@ -1008,7 +1008,6 @@ internal object PreferenceKeys {
     val RAW_FILMIC_BLACK_RELATIVE_EXPOSURE_KEY = floatPreferencesKey("raw_filmic_black_relative_exposure")
     val RAW_FILMIC_WHITE_RELATIVE_EXPOSURE_KEY = floatPreferencesKey("raw_filmic_white_relative_exposure")
     val RAW_PROFILE_TONE_MAP_KEY = booleanPreferencesKey("raw_profile_tone_map")
-    val RAW_OPPO_MASTER_TONE_MAP_KEY = booleanPreferencesKey("raw_oppo_master_tone_map")
     val RAW_FILM_TONE_MAP_KEY = booleanPreferencesKey("raw_film_tone_map")
     val RAW_ADAPTIVE_EXPOSURE_MODE_KEY = stringPreferencesKey("raw_adaptive_exposure_mode")
     val RAW_LUMIX_PHOTO_STYLE_KEY = stringPreferencesKey("raw_lumix_photo_style")
@@ -1018,6 +1017,7 @@ internal object PreferenceKeys {
     val RAW_HNCS_COLOR_MATCHING_KEY = booleanPreferencesKey("raw_hncs_color_matching_enabled")
     val RAW_CANON_USE_R5_COLOR_MATRIX_KEY = booleanPreferencesKey("raw_canon_use_r5_color_matrix")
     val RAW_LEICA_USE_M9_COLOR_MATRIX_KEY = booleanPreferencesKey("raw_leica_use_m9_color_matrix")
+    val RAW_OPPO_MASTER_VIGNETTE_ENABLED_KEY = booleanPreferencesKey("raw_oppo_master_vignette_enabled")
     val RAW_DRO_ENABLED_KEY = booleanPreferencesKey("raw_dro_enabled")
     val RAW_SPECTRAL_FILM_TUNINGS_BY_STOCK_KEY = stringPreferencesKey("raw_spectral_film_tunings_by_stock")
     val RAW_BLACK_LEVEL_MODES_KEY = stringPreferencesKey("raw_black_level_modes")

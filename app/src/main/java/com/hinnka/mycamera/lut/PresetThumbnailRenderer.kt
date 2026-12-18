@@ -53,7 +53,6 @@ class PresetThumbnailRenderer(private val context: Context) {
                     val engine = RawRenderingEngine.fromPersistedName(preset.rawRenderingEngine)
                     val stock = preset.rawSpectralFilmStock ?: "kodak_portra_400"
                     val tone = input.tone.withEngineToneCurveFrom(preset.rawEngineToneCurve()).copy(
-                        useOppoMasterToneMap = preset.rawOppoMasterToneMap && !preset.rawFilmToneMap,
                         useFilmToneMap = preset.rawFilmToneMap,
                         lumixPhotoStyle = LumixPhotoStyle.fromPersistedValue(preset.rawLumixPhotoStyle),
                         canonPictureStyle = CanonPictureStyle.fromPersistedValue(preset.rawCanonPictureStyle),
@@ -62,6 +61,7 @@ class PresetThumbnailRenderer(private val context: Context) {
                         hncsColorMatchingEnabled = preset.rawHncsColorMatchingEnabled,
                         canonUseR5ColorMatrix = preset.rawCanonUseR5ColorMatrix,
                         leicaUseM9ColorMatrix = preset.rawLeicaUseM9ColorMatrix,
+                        oppoMasterVignetteEnabled = preset.rawOppoMasterVignetteEnabled,
                     ).normalized()
                     val effectiveProfileId = DcpManager.resolveEffectiveProfileId(
                         selectedProfileId = preset.rawDcpId,

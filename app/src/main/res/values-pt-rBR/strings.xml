@@ -380,6 +380,9 @@
     <string name="settings_accent_color_hex_hint">Insira um código de cor de seis dígitos no formato #RRGGBB.</string>
     <string name="settings_accent_color_hex_error">Insira seis caracteres hexadecimais (0–9, A–F).</string>
     <string name="settings_raw_color_engine_leica_description">Cores e tonalidade da Leica M9.</string>
+    <string name="settings_raw_color_engine_oppo_master_description">Cores e tons adaptados à cena, inspirados no modo Master da OPPO.</string>
+    <string name="settings_raw_oppo_master_vignette">Vinheta Master</string>
+    <string name="settings_raw_oppo_master_vignette_description">Aplicar vinheta do modo Master da OPPO (ativado por padrão).</string>
     <string name="settings_raw_color_engine_spectral_film">Spektrafilm</string>
     <string name="settings_raw_color_engine_spectral_film_description">Reprodução espectral de cor de negativo e ampliação a partir de dados de filmes e papéis, com ajuste fino das densidades ciano, magenta e amarelo.</string>
     <string name="settings_raw_color_engine_fotufilm">Fotufilm</string>
