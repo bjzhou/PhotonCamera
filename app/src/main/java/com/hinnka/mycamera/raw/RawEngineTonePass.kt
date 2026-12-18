@@ -254,6 +254,45 @@ internal class RawEngineTonePass(
             } else {
                 ""
             }
+            val nativeHdrGainFunctions = shaderDefinition.nativeHdrGainFunctions
+            if (nativeHdrGainFunctions != null) {
+                return source.substring(0, cutoff) + """
+
+            ${DngProfileGainTableRenderShader.GLSL}
+
+            vec3 prepareLongExposureInput(vec3 color, float longGain) {
+                $prepareLongExposureInput
+            }
+
+            uniform highp sampler2D uHdrCoordinateTexture;
+            uniform int uHdrInputIsPreparedEngineRgb;
+            uniform mat3 uHdrCoordinateProfileToEngineTransform;
+            uniform float uHdrSceneExposureGain;
+
+            $nativeHdrGainFunctions
+
+            void main() {
+                vec3 profileColor = texture(uInputTexture, vTexCoord).rgb;
+                bool prepared = uHdrInputIsPreparedEngineRgb != 0;
+                vec3 mappedProfileColor = prepared ? profileColor : applyProfileGainTableMap(profileColor);
+                vec3 sdrEngineColor = prepared ? mappedProfileColor : prepareEngineInput(mappedProfileColor);
+                vec3 longEngineColor = sdrEngineColor;
+                if (uHdrSceneExposureGain > 0.0) {
+                    if (prepared) {
+                        vec3 rawProfileColor = texture(uHdrCoordinateTexture, vTexCoord).rgb;
+                        longEngineColor = uHdrCoordinateProfileToEngineTransform *
+                            (rawProfileColor * uHdrSceneExposureGain);
+                    } else {
+                        longEngineColor = prepareLongExposureInput(profileColor, uHdrSceneExposureGain);
+                    }
+                }
+                $openMappedProfileFallback
+
+                vec3 gain = applyEngineHdrGain(sdrEngineColor, longEngineColor, uHdrSceneExposureGain);
+                fragColor = vec4(gain, 1.0);
+            }
+                """.trimIndent()
+            }
             return source.substring(0, cutoff) + """
 
             ${DngProfileGainTableRenderShader.GLSL}

@@ -40,6 +40,7 @@ import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.raw.RawPhotonHdrMetadata
 import com.hinnka.mycamera.raw.RawMgcTuningSnr
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
+import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import com.hinnka.mycamera.utils.BitmapUtils
 import com.hinnka.mycamera.raw.fotufilm.FotufilmDocumentStorage
@@ -455,6 +456,9 @@ class PhotoProcessor(
                 sdr = lutImageProcessor.applyLutStack(
                     sdrBitmap, colorCorrection.baselineLayer, colorCorrection.creativeLayer, forDetailTiles,
                 )
+                val hdrLutStack = lutImageProcessor.prepareHdrLutStack(
+                    colorCorrection.baselineLayer, colorCorrection.creativeLayer,
+                )
                 return GainmapSourceSet(
                     sdrBase = sdr,
                     sourceKind = SourceKind.RAW,
@@ -464,9 +468,9 @@ class PhotoProcessor(
                     hdrColorReference = HdrBuffer(
                         reference, HdrBufferEncoding.LINEAR_SRGB,
                         requiresExposureMatch = referencePixels.requiresExposureMatch,
-                        lutStack = lutImageProcessor.prepareHdrLutStack(
-                            colorCorrection.baselineLayer, colorCorrection.creativeLayer,
-                        ),
+                        lutStack = hdrLutStack,
+                        hasColorLook = hdrLutStack != null ||
+                            metadata.rawRenderingEngine == RawRenderingEngine.OppoMaster,
                     ),
                 ).also { success = true }
             } finally {
@@ -565,7 +569,9 @@ class PhotoProcessor(
             val gradedHdr = lutImageProcessor.applyHdrLutStack(
                 hdr, colorCorrection.baselineLayer, colorCorrection.creativeLayer,
             )
-            val hasColorLook = gradedHdr !== hdr || metadata.computationalAperture != null
+            val hasColorLook = gradedHdr !== hdr ||
+                metadata.computationalAperture != null ||
+                metadata.rawRenderingEngine == RawRenderingEngine.OppoMaster
             hdr = replace(hdr, gradedHdr)
             sdr = replace(sdr, applyPostEditGeometry(sdr, metadata, "raw_sdr", recycleIntermediates = true))
             hdr = replace(hdr, applyPostEditGeometry(hdr, metadata, "raw_hdr", recycleIntermediates = true))

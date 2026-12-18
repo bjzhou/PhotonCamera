@@ -74,6 +74,8 @@ internal object OppoMasterToneShader {
                 0.19859737, 0.94177722,  0.01760172,
                 0.04756960, 0.01247893,  0.98360862
             );
+            // ITU-R BT.2408 HLG 1000-nit peak / 203-nit SDR white (log2 = 2.30045, matching OPPO GainMapMax).
+            const float OPPO_HDR_PEAK_RATIO = 1000.0 / 203.0;
             // proproc_gamma_table.bin matches ST.2084 PQ (round(PQ(i / 65535) * 1023) for all 65536 entries).
             // Photon scene white corresponds to 1023/65535 in ProProc's base 10-bit PQ domain.
             vec3 masterGamma(vec3 x) {
@@ -127,28 +129,60 @@ internal object OppoMasterToneShader {
                 );
                 return clamp(rgb, 0.0, 1.0);
             }
-            vec3 applyEngineTone(vec3 color) {
+            vec3 oppoMasterHlg(vec3 color) {
                 vec3 bt2020 = DISPLAY_P3_TO_BT2020 * color;
                 vec3 code = masterGamma(bt2020);
                 vec3 coord = (code * 63.0 + 0.5) / 64.0;
                 coord.z = (coord.z + uMasterScene.x) / 3.0;
                 vec3 h = mix(masterRow(uMasterLow, coord), masterRow(uMasterHigh, coord), uMasterScene.z);
-                h = applyMasterVignette(h);
-
+                return applyMasterVignette(h);
+            }
+            vec3 oppoMasterHlgToHdrLinear(vec3 h) {
+                vec3 light = mix(h * h / 3.0, (exp((h - 0.55991073) * 5.59181631) + 0.28466892) / 12.0,
+                                 greaterThan(h, vec3(0.5)));
+                float ootfLuma = dot(light, vec3(0.2627, 0.678, 0.0593));
+                return light * (ootfLuma > 0.0 ? pow(ootfLuma, 0.2) : 0.0);
+            }
+            vec3 oppoMasterHlgToSdrLinear(vec3 h, vec3 light) {
                 // MasterQuick: tone controls luminance, HLG decoding + OOTF controls color (Display P3).
                 const vec3 y = vec3(0.299, 0.587, 0.114);
                 float brightness = dot(vec3(masterTone(h.r), masterTone(h.g), masterTone(h.b)), y);
-                vec3 light = mix(h*h/3.0, (exp((h-0.55991073)*5.59181631)+0.28466892)/12.0,
-                                 greaterThan(h, vec3(0.5)));
-                float ootfLuma = dot(light, vec3(0.2627, 0.678, 0.0593));
-                light *= ootfLuma > 0.0 ? pow(ootfLuma, 0.2) : 0.0;
-                vec3 reference = mix(12.92*light, 1.055010719*pow(max(light, vec3(1e-7)), vec3(1.0/2.4))-0.055010719,
+                vec3 reference = mix(12.92 * light, 1.055010719 * pow(max(light, vec3(1e-7)), vec3(1.0 / 2.4)) - 0.055010719,
                                      greaterThanEqual(light, vec3(0.00304128256)));
                 vec3 encoded = clamp(brightness * reference / (dot(reference, y) + 1.1920929e-7), 0.0, 1.0);
                 // The shared output pass expects linear RGB and performs display encoding once.
-                vec3 linear = mix(encoded/12.92, pow((encoded+0.055)/1.055, vec3(2.4)),
-                                  greaterThan(encoded, vec3(0.04045)));
-                return uOutputTransform * linear;
+                return mix(encoded / 12.92, pow((encoded + 0.055) / 1.055, vec3(2.4)),
+                           greaterThan(encoded, vec3(0.04045)));
+            }
+            vec3 applyEngineTone(vec3 color) {
+                vec3 h = oppoMasterHlg(color);
+                vec3 light = oppoMasterHlgToHdrLinear(h);
+                return uOutputTransform * oppoMasterHlgToSdrLinear(h, light);
+            }
+        """.trimIndent(),
+        nativeHdrGainFunctions = """
+            vec3 applyEngineHdrGain(vec3 sdrEngineColor, vec3 longEngineColor, float sceneExposureGain) {
+                vec3 hSdr = oppoMasterHlg(sdrEngineColor);
+                vec3 sdrLight = oppoMasterHlgToHdrLinear(hSdr);
+                vec3 sdrLinear = max(uOutputTransform * oppoMasterHlgToSdrLinear(hSdr, sdrLight), vec3(0.0));
+
+                vec3 hdrLight = sdrLight;
+                if (sceneExposureGain > 0.0) {
+                    float sdrPeak = max(max(sdrEngineColor.r, sdrEngineColor.g), sdrEngineColor.b);
+                    float longPeak = max(max(longEngineColor.r, longEngineColor.g), longEngineColor.b);
+                    if (longPeak > sdrPeak) {
+                        vec3 hdrEngineColor = sdrPeak > 1e-6
+                            ? sdrEngineColor * (longPeak / sdrPeak)
+                            : longEngineColor;
+                        hdrLight = oppoMasterHlgToHdrLinear(oppoMasterHlg(hdrEngineColor));
+                    }
+                }
+
+                // Match libOPAlgoCamHDRTransformCamera's HLG-to-SDR gainmask kernel:
+                // per-channel linear ratio clamped to [1.0, 1000/203], keeping black HDR pixels unboosted.
+                vec3 hdrLinear = max(uOutputTransform * (hdrLight * OPPO_HDR_PEAK_RATIO), vec3(0.0));
+                vec3 ratio = clamp(hdrLinear / (sdrLinear + vec3(1e-6)), vec3(1.0), vec3(OPPO_HDR_PEAK_RATIO));
+                return mix(vec3(1.0), ratio, greaterThan(hdrLinear, vec3(1e-6)));
             }
         """.trimIndent(),
     )

@@ -308,7 +308,7 @@ internal class RawOutputPass(
                     source = texelFetch(uTexture, p, 0);
                     sdr = uApplyHdrGain != 0 ? texelFetch(uSdrBase, p, 0).rgb : source.rgb;
                 }
-                float hdrGain = source.r;
+                vec3 hdrGain = source.rgb;
                 if (uResample != 0) {
                     ivec2 size = textureSize(uTexture, 0);
                     vec3 scaled = uLanczosQ6 != 0 ? sampleV25Output() :

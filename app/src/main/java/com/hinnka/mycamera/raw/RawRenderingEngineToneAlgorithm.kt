@@ -13,6 +13,7 @@ internal data class RawEngineToneShaderDefinition(
     val profileUniforms: String = RawEngineTonePass.PROFILE_EXPOSURE_COMBINED_UNIFORMS,
     val profileFunctions: String = "",
     val includeAdobeProfilePipeline: Boolean = false,
+    val nativeHdrGainFunctions: String? = null,
 )
 
 /** Shared GLES lifecycle for one selectable rendering-engine shader. */
@@ -109,7 +110,12 @@ internal abstract class RawRenderingEngineToneAlgorithm(
     ): RawEngineTonePass.Output? {
         val activeProgram = ensureHdrReferenceProgram(input)
         if (activeProgram == 0) return null
-        val curveExtension = analyzeHdrBaseCurve(input) ?: return null
+        val hasNativeHdrGain = shaderDefinition.nativeHdrGainFunctions != null
+        val curveExtension = if (hasNativeHdrGain) {
+            null
+        } else {
+            analyzeHdrBaseCurve(input) ?: return null
+        }
 
         GLES30.glUseProgram(activeProgram)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, input.targetFramebufferId)
@@ -118,51 +124,61 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
         GLES30.glUniform1i(location(activeProgram, "uInputTexture"), 0)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_BASE_CURVE_TEXTURE_UNIT)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrBaseCurveTextureId)
-        GLES30.glUniform1i(
-            location(activeProgram, "uHdrBaseCurveTexture"),
-            HDR_BASE_CURVE_TEXTURE_UNIT,
+        if (!hasNativeHdrGain) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_BASE_CURVE_TEXTURE_UNIT)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrBaseCurveTextureId)
+            GLES30.glUniform1i(
+                location(activeProgram, "uHdrBaseCurveTexture"),
+                HDR_BASE_CURVE_TEXTURE_UNIT,
+            )
+        }
+        bindSharedPipelineResources(
+            activeProgram,
+            input,
+            includeSpatialEffects = hasNativeHdrGain,
         )
-        bindSharedPipelineResources(activeProgram, input, includeSpatialEffects = false)
         bindHdrCoordinateInput(activeProgram, input, coordinateInput)
         GLES30.glUniform1f(
             location(activeProgram, "uHdrSceneExposureGain"),
             sceneExposureGain?.takeIf { it.isFinite() && it > 0f } ?: 0f,
         )
-        GLES30.glUniform1f(
-            location(activeProgram, "uHdrBaseCurveMaxInput"),
-            curveExtension.maxInput,
-        )
-        GLES30.glUniformMatrix3fv(
-            location(activeProgram, "uHdrEngineToLinearSrgb"),
-            1,
-            false,
-            transpose3x3(input.outputTransform),
-            0,
-        )
-        GLES30.glUniform1f(
-            location(activeProgram, "uHdrCurveJoinInput"),
-            curveExtension.joinInput,
-        )
-        GLES30.glUniform1f(
-            location(activeProgram, "uHdrCurveJoinOutput"),
-            curveExtension.joinOutput,
-        )
-        GLES30.glUniform1f(
-            location(activeProgram, "uHdrCurveJoinSlope"),
-            curveExtension.joinSlope,
-        )
+        if (curveExtension != null) {
+            GLES30.glUniform1f(
+                location(activeProgram, "uHdrBaseCurveMaxInput"),
+                curveExtension.maxInput,
+            )
+            GLES30.glUniformMatrix3fv(
+                location(activeProgram, "uHdrEngineToLinearSrgb"),
+                1,
+                false,
+                transpose3x3(input.outputTransform),
+                0,
+            )
+            GLES30.glUniform1f(
+                location(activeProgram, "uHdrCurveJoinInput"),
+                curveExtension.joinInput,
+            )
+            GLES30.glUniform1f(
+                location(activeProgram, "uHdrCurveJoinOutput"),
+                curveExtension.joinOutput,
+            )
+            GLES30.glUniform1f(
+                location(activeProgram, "uHdrCurveJoinSlope"),
+                curveExtension.joinSlope,
+            )
+        }
         // Resource binders may leave another texture unit active; restore all pass inputs.
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
         GLES30.glUniform1i(location(activeProgram, "uInputTexture"), 0)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_BASE_CURVE_TEXTURE_UNIT)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrBaseCurveTextureId)
-        GLES30.glUniform1i(
-            location(activeProgram, "uHdrBaseCurveTexture"),
-            HDR_BASE_CURVE_TEXTURE_UNIT,
-        )
+        if (!hasNativeHdrGain) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_BASE_CURVE_TEXTURE_UNIT)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrBaseCurveTextureId)
+            GLES30.glUniform1i(
+                location(activeProgram, "uHdrBaseCurveTexture"),
+                HDR_BASE_CURVE_TEXTURE_UNIT,
+            )
+        }
         if (coordinateInput != null) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_COORDINATE_TEXTURE_UNIT)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, coordinateInput.textureId)
@@ -293,7 +309,6 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         val params = input.toneMappingParameters.normalized()
         val endpoint = when (input.colorEngine) {
             // Measure through each engine's configured scene-white or authored LUT limit.
-            RawRenderingEngine.OppoMaster -> 4f
             RawRenderingEngine.AgX -> 0.18f * 2f.pow(params.agxWhiteRelativeExposure)
             RawRenderingEngine.DarktableFilmic -> 0.1845f * 2f.pow(params.filmicWhiteRelativeExposure)
             RawRenderingEngine.Spektrafilm -> input.spectralFilmLut?.inputScale ?: 1f
