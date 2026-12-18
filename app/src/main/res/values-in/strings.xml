@@ -594,6 +594,7 @@
     <string name="settings_raw_profile_monochrome">Monokrom</string>
     <string name="settings_raw_profile_landscape">Lanskap</string>
     <string name="settings_raw_profile_film">Film</string>
+    <string name="settings_raw_profile_film2">Film2</string>
     <string name="settings_raw_color_engine_adobe_curve">Standar</string>
     <string name="settings_raw_color_engine_adobe_curve_description">Rendering standar DNG dengan dukungan profil DCP dan XMP.</string>
     <string name="raw_camera_calibration_title">Kalibrasi Warna Kamera</string>

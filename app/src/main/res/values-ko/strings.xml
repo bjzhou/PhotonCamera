@@ -595,6 +595,7 @@
     <string name="settings_raw_profile_monochrome">흑백</string>
     <string name="settings_raw_profile_landscape">풍경</string>
     <string name="settings_raw_profile_film">필름</string>
+    <string name="settings_raw_profile_film2">필름2</string>
     <string name="settings_raw_color_engine_adobe_curve">표준</string>
     <string name="settings_raw_color_engine_adobe_curve_description">DCP 및 XMP 프로필을 지원하는 DNG 표준 렌더링입니다.</string>
     <string name="raw_camera_calibration_title">카메라 색상 보정</string>

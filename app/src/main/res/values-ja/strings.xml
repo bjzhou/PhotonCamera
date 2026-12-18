@@ -548,6 +548,7 @@
     <string name="settings_raw_profile_monochrome">モノクロ</string>
     <string name="settings_raw_profile_landscape">風景</string>
     <string name="settings_raw_profile_film">フィルム</string>
+    <string name="settings_raw_profile_film2">フィルム2</string>
     <string name="raw_noise_profile_title">ノイズモデル</string>
     <string name="raw_noise_profile_import">モデルを読み込み</string>
     <string name="raw_noise_profile_import_success">ノイズモデルを読み込みました： %1$s</string>

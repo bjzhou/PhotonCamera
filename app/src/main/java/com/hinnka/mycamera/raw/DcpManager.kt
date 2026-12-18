@@ -77,6 +77,17 @@ class DcpManager(private val context: Context) {
                 isBuiltIn = true,
                 group = DcpProfileGroup.BUILT_IN_STANDARD,
             ),
+            DcpInfo(
+                id = BUILTIN_PROFILE_FILM2,
+                nameMap = localizedNames(
+                    en = "Film2",
+                    zh = "胶片2",
+                    fallback = context.getString(R.string.settings_raw_profile_film2),
+                ),
+                filePath = BUILTIN_FILM2_PROFILE_ASSET_PATH,
+                isBuiltIn = true,
+                group = DcpProfileGroup.BUILT_IN_STANDARD,
+            ),
         )
     }
 
@@ -153,12 +164,14 @@ class DcpManager(private val context: Context) {
         internal const val BUILTIN_MONOCHROME_PROFILE_ASSET_PATH = "$BUILT_IN_PROFILES_DIR/Adobe Monochrome.xmp"
         internal const val BUILTIN_LANDSCAPE_PROFILE_ASSET_PATH = "$BUILT_IN_PROFILES_DIR/Adobe Landscape.xmp"
         internal const val BUILTIN_FILM_PROFILE_ASSET_PATH = "$BUILT_IN_PROFILES_DIR/Photon Film.xmp"
+        internal const val BUILTIN_FILM2_PROFILE_ASSET_PATH = "$BUILT_IN_PROFILES_DIR/Photon Film2.xmp"
 
         const val BUILTIN_PROFILE_STANDARD = "builtin_profile_standard"
         const val BUILTIN_PROFILE_COLOR = "builtin_profile_color"
         const val BUILTIN_PROFILE_MONOCHROME = "builtin_profile_monochrome"
         const val BUILTIN_PROFILE_LANDSCAPE = "builtin_profile_landscape"
         const val BUILTIN_PROFILE_FILM = "builtin_profile_film"
+        const val BUILTIN_PROFILE_FILM2 = "builtin_profile_film2"
         const val BUILTIN_PROFILE_OPPO_MASTER = "builtin_profile_oppo_master"
         const val DEFAULT_PROFILE_ID = BUILTIN_PROFILE_COLOR
 

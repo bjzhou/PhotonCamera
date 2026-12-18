@@ -248,6 +248,7 @@
     <string name="settings_raw_profile_monochrome">ขาวดำ</string>
     <string name="settings_raw_profile_landscape">ทิวทัศน์</string>
     <string name="settings_raw_profile_film">ฟิล์ม</string>
+    <string name="settings_raw_profile_film2">ฟิล์ม2</string>
     <string name="settings_baseline_dialog_description">เลือก LUT พื้นฐานสำหรับเป้าหมายปัจจุบัน โดยจะใช้ก่อน LUT ครีเอทีฟโฆษณาปกติ</string>
     <string name="settings_baseline_edit_recipe">แก้ไขสูตร</string>
     <string name="settings_baseline_clear">ชัดเจน</string>

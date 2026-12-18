@@ -356,6 +356,7 @@
     <string name="settings_raw_profile_monochrome">Чёрно-белый</string>
     <string name="settings_raw_profile_landscape">Пейзаж</string>
     <string name="settings_raw_profile_film">Плёнка</string>
+    <string name="settings_raw_profile_film2">Плёнка2</string>
     <string name="raw_noise_profile_title">Модель шума</string>
     <string name="raw_noise_profile_import">Импортировать модель</string>
     <string name="raw_noise_profile_import_success">Импортирована модель шума: %1$s</string>

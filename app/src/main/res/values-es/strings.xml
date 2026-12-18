@@ -356,6 +356,7 @@
     <string name="settings_raw_profile_monochrome">Monocromo</string>
     <string name="settings_raw_profile_landscape">Paisaje</string>
     <string name="settings_raw_profile_film">Película</string>
+    <string name="settings_raw_profile_film2">Película2</string>
     <string name="raw_noise_profile_title">Modelo de ruido</string>
     <string name="raw_noise_profile_import">Importar modelo</string>
     <string name="raw_noise_profile_import_success">Modelo de ruido importado: %1$s</string>

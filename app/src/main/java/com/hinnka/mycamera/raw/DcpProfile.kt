@@ -311,6 +311,7 @@ object DcpProfileParser {
             DcpManager.BUILTIN_PROFILE_MONOCHROME -> DcpManager.BUILTIN_MONOCHROME_PROFILE_ASSET_PATH
             DcpManager.BUILTIN_PROFILE_LANDSCAPE -> DcpManager.BUILTIN_LANDSCAPE_PROFILE_ASSET_PATH
             DcpManager.BUILTIN_PROFILE_FILM -> DcpManager.BUILTIN_FILM_PROFILE_ASSET_PATH
+            DcpManager.BUILTIN_PROFILE_FILM2 -> DcpManager.BUILTIN_FILM2_PROFILE_ASSET_PATH
             else -> return null
         }
         return resolveProfile(

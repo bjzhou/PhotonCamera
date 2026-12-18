@@ -595,6 +595,7 @@
     <string name="settings_raw_profile_monochrome">Monocromático</string>
     <string name="settings_raw_profile_landscape">Paisagem</string>
     <string name="settings_raw_profile_film">Filme</string>
+    <string name="settings_raw_profile_film2">Filme2</string>
     <string name="settings_raw_color_engine_adobe_curve">Padrão</string>
     <string name="settings_raw_color_engine_adobe_curve_description">Renderização padrão DNG com suporte para perfis DCP e XMP.</string>
     <string name="raw_camera_calibration_title">Calibração de cor da câmera</string>

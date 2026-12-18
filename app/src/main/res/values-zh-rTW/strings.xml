@@ -362,6 +362,7 @@
     <string name="settings_raw_profile_monochrome">黑白</string>
     <string name="settings_raw_profile_landscape">風景</string>
     <string name="settings_raw_profile_film">膠片</string>
+    <string name="settings_raw_profile_film2">膠片2</string>
     <string name="settings_baseline_dialog_description">為當前目標選擇一個基準 LUT。它會在普通創意 LUT 之前應用。</string>
     <string name="settings_baseline_edit_recipe">編輯配方</string>
     <string name="settings_baseline_clear">清除</string>

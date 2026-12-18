@@ -363,6 +363,7 @@
     <string name="settings_raw_profile_monochrome">黑白</string>
     <string name="settings_raw_profile_landscape">风景</string>
     <string name="settings_raw_profile_film">胶片</string>
+    <string name="settings_raw_profile_film2">胶片2</string>
     <string name="raw_noise_profile_title">降噪模型</string>
     <string name="raw_noise_profile_import">导入模型</string>
     <string name="raw_noise_profile_import_success">已导入降噪模型：%1$s</string>
