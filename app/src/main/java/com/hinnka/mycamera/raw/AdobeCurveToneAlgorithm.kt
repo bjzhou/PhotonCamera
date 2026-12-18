@@ -31,9 +31,6 @@ internal object AdobeCurveToneShader {
         ${RawEngineTonePass.PROFILE_EXPOSURE_COMBINED_UNIFORMS}
         uniform bool uProfileExposureRampEnabled;
         uniform float uProfileExposureRampSlope;
-        uniform float uProfileExposureRampBlack;
-        uniform float uProfileExposureRampRadius;
-        uniform float uProfileExposureRampQScale;
         uniform bool uProfileExposureSupportOverrange;
         uniform bool uProfileExposureToneEnabled;
         uniform float uProfileExposureToneSlope;
@@ -323,31 +320,13 @@ internal object AdobeCurveToneShader {
             return mapped;
         }
 
-        float applyProfileExposureRampValue(float value, bool preserveHighlights) {
-            float black = uProfileExposureRampBlack;
-            float radius = uProfileExposureRampRadius;
-            if (value <= black - radius) {
-                return 0.0;
-            }
-            if (value >= black + radius) {
-                float ramped = max((value - black) * uProfileExposureRampSlope, 0.0);
-                return (preserveHighlights || uProfileExposureSupportOverrange)
-                    ? ramped : min(ramped, 1.0);
-            }
-            float y = value - (black - radius);
-            return uProfileExposureRampQScale * y * y;
-        }
-
         vec3 applyProfileExposureRamp(vec3 color, bool preserveHighlights) {
             if (!uProfileExposureRampEnabled) {
                 return color * uProfileExposureLinearGain;
             }
-            vec3 ramped = vec3(
-                applyProfileExposureRampValue(color.r, preserveHighlights),
-                applyProfileExposureRampValue(color.g, preserveHighlights),
-                applyProfileExposureRampValue(color.b, preserveHighlights)
-            );
-            return ramped;
+            vec3 ramped = max(color, vec3(0.0)) * uProfileExposureRampSlope;
+            return (preserveHighlights || uProfileExposureSupportOverrange)
+                ? ramped : min(ramped, vec3(1.0));
         }
 
         float applyProfileExposureToneValue(float value) {

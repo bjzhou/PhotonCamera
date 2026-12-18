@@ -199,7 +199,7 @@ class RawDemosaicProcessor {
             lensShadingMapHeight = dngRawData.lensShadingMapHeight,
             lensShadingMapGrid = dngRawData.lensShadingMapGrid,
             baselineExposure = DngBaselineExposure.sanitize(dngRawData.baselineExposure),
-            shadowScale = RawProfileExposureGl.sanitizeShadowScale(dngRawData.shadowScale),
+            shadowScale = dngRawData.shadowScale.takeIf { it > 0f && it <= 1f } ?: 1f,
             dngOutputReferred = dngRawData.dngOutputReferred,
             exposureBias = if (dngRawData.exposureBias == 0f) {
                 if (baseMetadata != null && baseMetadata.exposureBias != 0f) baseMetadata.exposureBias else exposureBias
@@ -3469,14 +3469,7 @@ class RawDemosaicProcessor {
                     "engineAdjustmentEv=$engineExposureCompensation " +
                     "engineCompensationDomain=${colorEngine.exposureCompensationDomain} " +
                     "profileExposureEv=${profileExposureUniforms.exposureEv} " +
-                    "defaultBlackRender=${resolveProfileDefaultBlackRender(
-                        metadata = actualMetadata,
-                        dcpRenderPlan = activeDcpRenderPlan,
-                        useRamp = useProfileExposureRamp,
-                    )} " +
-                    "profileRampBlack=${profileExposureUniforms.rampBlack} " +
                     "profileSupportOverrange=${profileExposureUniforms.supportOverrange} " +
-                    "dngShadowScale=${actualMetadata.shadowScale} " +
                     "dngBaselineExposure=${actualMetadata.baselineExposure} " +
                     "linearCameraWhite=${linearCameraWhite.contentToString()} " +
                     "dngBaselineExposureInLinear=$applyLinearDngBaselineExposure " +
@@ -7575,11 +7568,6 @@ class RawDemosaicProcessor {
         val hueSatMap = dcpRenderPlan?.hueSatMap?.takeIf { it.isValid }
         val lookEnabled = dcpRenderPlan?.lookTable?.isValid == true
         val profileToneCurveEnabled = useAdobeProfilePipeline && dcpRenderPlan?.toneCurveLut != null
-        val defaultBlackRender = resolveProfileDefaultBlackRender(
-            metadata = metadata,
-            dcpRenderPlan = dcpRenderPlan,
-            useRamp = useProfileExposureRamp,
-        )
         val dcpBaselineExposureOffset = if (applyDcpBaselineExposureOffset) {
             dcpBaselineExposureOffsetOrZero(dcpRenderPlan)
         } else {
@@ -7604,7 +7592,6 @@ class RawDemosaicProcessor {
                 "profileExposureRamp=$useProfileExposureRamp " +
                 "profileSupportsOverrange=${dcpRenderPlan?.supportsOverrange == true} " +
                 "hueSatSupportsOverrange=$hueSatMapSupportsOverrange " +
-                "defaultBlackRender=$defaultBlackRender " +
                 "baselineExposureOffset=$dcpBaselineExposureOffset " +
                 "cameraWhite=${cameraWhite.contentToString()} " +
                 "profileToEngine=${formatMatrix3x3(profileToEngineTransform)}"
@@ -7653,26 +7640,8 @@ class RawDemosaicProcessor {
             profileExposureCompensation = profileExposureCompensation,
             dngBaselineExposure = dngBaselineExposure,
             dcpBaselineExposureOffset = dcpBaselineExposureOffset,
-            defaultBlackRender = resolveProfileDefaultBlackRender(
-                metadata = metadata,
-                dcpRenderPlan = dcpRenderPlan,
-                useRamp = useRamp,
-            ),
-            shadowScale = metadata.shadowScale,
             supportOverrange = useRamp && dcpRenderPlan?.supportsOverrange == true,
             useRamp = useRamp
-        )
-    }
-
-    private fun resolveProfileDefaultBlackRender(
-        metadata: RawMetadata,
-        dcpRenderPlan: DcpRenderPlan?,
-        useRamp: Boolean,
-    ): DcpDefaultBlackRender {
-        if (!useRamp) return DcpDefaultBlackRender.None
-        return RawProfileExposureGl.resolveDefaultBlackRender(
-            requested = dcpRenderPlan?.defaultBlackRender ?: DcpDefaultBlackRender.Auto,
-            outputReferred = metadata.dngOutputReferred,
         )
     }
 

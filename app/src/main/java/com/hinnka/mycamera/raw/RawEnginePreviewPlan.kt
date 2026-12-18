@@ -198,7 +198,7 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
         if (engine == RawRenderingEngine.Standard && profile == null) {
             profile = DcpRenderPlan(
                 profileName = "Standard preview", workingColorSpace = ColorSpace.ProPhoto,
-                baselineExposureOffset = 0f, defaultBlackRender = DcpDefaultBlackRender.Auto,
+                baselineExposureOffset = 0f, defaultBlackRender = DcpDefaultBlackRender.None,
                 colorCorrectionMatrix = input, hueSatMap = null, lookTable = null, toneCurveLut = null,
             )
         }
@@ -207,7 +207,6 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
                 tone.engineExposureCompensationEv(engine),
             // The ISP has already applied sensor exposure/post-RAW gain. Never apply them twice.
             dcpBaselineExposureOffset = profile?.baselineExposureOffset?.takeIf(Float::isFinite) ?: 0f,
-            defaultBlackRender = profile?.defaultBlackRender ?: DcpDefaultBlackRender.None,
             supportOverrange = profile?.supportsOverrange == true,
             useRamp = engine == RawRenderingEngine.Standard,
         )

@@ -25,7 +25,6 @@ internal class RawForwardPreviewEngineGl(
         val profileToLinearSrgb: FloatArray,
         val rendererBaselineExposureEv: Float,
         internal val adjustments: RawEnginePreviewAdjustments,
-        internal val adaptiveProfileExposure: RawProfileExposureGl.Uniforms?,
         internal val toneInput: RawEngineTonePass.Input,
     )
 
@@ -47,7 +46,6 @@ internal class RawForwardPreviewEngineGl(
         val hncsCameraDomain: HncsCameraDomainContract?,
         val rendererBaselineExposureEv: Float,
         val adjustments: RawEnginePreviewAdjustments,
-        val adaptiveProfileExposure: RawProfileExposureGl.Uniforms?,
         val resources: RawEngineColorResources,
     )
 
@@ -161,7 +159,6 @@ internal class RawForwardPreviewEngineGl(
                 profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
                 rendererBaselineExposureEv = color.rendererBaselineExposureEv,
                 adjustments = color.adjustments,
-                adaptiveProfileExposure = color.adaptiveProfileExposure,
                 toneInput = RawEngineTonePass.Input(
                     textureId = profile.textureId,
                     targetFramebufferId = gl.tone.framebuffer,
@@ -198,12 +195,8 @@ internal class RawForwardPreviewEngineGl(
     fun render(prepared: PreparedFrame, workingTextureId: Int = prepared.textureId): Int = timing.cpu("raw.develop.render") {
         try {
             bindDrawState()
-            val adaptiveProfileExposure = prepared.adaptiveProfileExposure.takeIf {
-                workingTextureId != prepared.textureId
-            }
             var input = prepared.toneInput.copy(
                 textureId = workingTextureId,
-                profileExposure = adaptiveProfileExposure ?: prepared.toneInput.profileExposure,
             )
             if (input.colorEngine == RawRenderingEngine.DarktableFilmic) {
                 val reconstructed = gl.pass("raw.develop.filmicHighlights") {
@@ -270,7 +263,7 @@ internal class RawForwardPreviewEngineGl(
             previous.cameraWhite.contentEquals(metadata.cameraWhite) &&
             previous.whitePointXy.contentEquals(metadata.whitePointXy) &&
             (!assets.engine.isLumix || previous.iso == metadata.iso) &&
-            previous.baselineExposure == metadata.baselineExposure && previous.shadowScale == metadata.shadowScale
+            previous.baselineExposure == metadata.baselineExposure
         ) frameColor?.let { return it }
         return resolveFrameColor(assets, metadata).also {
             colorAssets = assets
@@ -283,10 +276,6 @@ internal class RawForwardPreviewEngineGl(
         val engine = assets.engine
         val tone = assets.tone
         val dcp = assets.dcp?.let { DcpProfileParser.resolveRenderPlan(it, metadata, ColorSpace.ProPhoto) }
-        val generatedBlackRender = DcpDefaultBlackRender.generated(
-            isLinearRaw = assets.settings.isLinearRawCapture,
-            hasGainMap = false,
-        )
         val profile = if (engine == RawRenderingEngine.Standard) dcp else null
         val target = assets.target?.calibration
         val direct = target != null && (!tone.colorMatchingEnabled(engine) || metadata.cameraCalibration == null)
@@ -308,27 +297,13 @@ internal class RawForwardPreviewEngineGl(
         val dcpBaselineOffset = profile?.baselineExposureOffset?.takeIf(Float::isFinite) ?: 0f
         val exposureCompensation = assets.settings.exposureEv + engine.defaultExposureCompensationEv +
             tone.engineExposureCompensationEv(engine)
-        fun computeProfileExposure(blackRender: DcpDefaultBlackRender) = RawProfileExposureGl.compute(
+        val profileExposure = RawProfileExposureGl.compute(
             profileExposureCompensation = exposureCompensation,
             dngBaselineExposure = sourceBaselineExposure,
             dcpBaselineExposureOffset = dcpBaselineOffset,
-            defaultBlackRender = blackRender,
-            shadowScale = metadata.shadowScale,
             supportOverrange = profile?.supportsOverrange == true,
             useRamp = engine == RawRenderingEngine.Standard,
         )
-        val blackRender = profile?.defaultBlackRender ?: generatedBlackRender
-        val profileExposure = computeProfileExposure(blackRender)
-        val adaptiveBlackRender = DcpDefaultBlackRender.generated(
-            isLinearRaw = assets.settings.isLinearRawCapture,
-            hasGainMap = true,
-        )
-        val adaptiveProfileExposure = if (engine == RawRenderingEngine.Standard &&
-            assets.dcp?.hasCameraCalibration != true &&
-            adaptiveBlackRender != blackRender
-        ) {
-            computeProfileExposure(adaptiveBlackRender)
-        } else null
         val hncsDomain = if (engine.isHncs) HncsCameraDomain.resolve(
             compositeCameraToWorkingMatrix = cameraToProfile,
             cameraGains = HncsCameraDomain.fromWhiteBalanceGains(metadata.whiteBalanceGains),
@@ -340,7 +315,7 @@ internal class RawForwardPreviewEngineGl(
         )
         return FrameColor(
             cameraToProfile, cameraWhite, profileToEngine, hncsDomain,
-            sourceBaselineExposure + dcpBaselineOffset, assets.settings.adjustments, adaptiveProfileExposure, resources,
+            sourceBaselineExposure + dcpBaselineOffset, assets.settings.adjustments, resources,
         )
     }
 

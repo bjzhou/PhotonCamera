@@ -192,13 +192,13 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
             uniform float uBaselineGain;
             ${RawGoogleLtmExposureShader.GLSL}
 
-            // Shift Display-referred LTM output down by 0.70 EV into Scene-referred linear space
+            // Shift Display-referred LTM output down into Scene-referred linear space
             // so downstream tone engines (ACR3, HNCS, Canon, Filmic, etc.) apply their full native
-            // contrast, with a C2-continuous cubic unlock above 0.78 to preserve true white (1.0).
+            // contrast, with a C2-continuous cubic unlock above KNEE to preserve true white (1.0).
             float toSceneLinear(float x) {
-                const float LINEAR_SCALE = 0.61557; // 2^(-0.70)
-                const float KNEE = 0.78;
-                const float INV_SHOULDER = 2.5; // 1.0 / (1.0 - KNEE)
+                const float LINEAR_SCALE = 0.6;
+                const float KNEE = 0.4;
+                const float INV_SHOULDER = 1.0 / (1.0 - KNEE);
                 float clamped = clamp(x, 0.0, 1.0);
                 float t = max(clamped - KNEE, 0.0) * INV_SHOULDER;
                 return LINEAR_SCALE * clamped + (1.0 - LINEAR_SCALE) * (t * t * t);

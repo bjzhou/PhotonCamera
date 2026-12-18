@@ -205,7 +205,7 @@ internal class RawEngineTonePass(
                 """
                 color = applyDcpHueSatMap(color, true);
                 if (uProfileExposureRampEnabled) {
-                    // Retain the profile's black ramp. It already applies the render exposure,
+                    // Retain the profile's exposure ramp. It already applies the render exposure,
                     // so enter it with the relative gain for the calibrated long exposure.
                     color = applyProfileExposureRamp(color * (longGain / uProfileExposureLinearGain), true);
                     color = applyDcpLookTable(color, true);
