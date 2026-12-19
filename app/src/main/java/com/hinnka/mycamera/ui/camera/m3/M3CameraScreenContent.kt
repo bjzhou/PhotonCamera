@@ -373,30 +373,6 @@ internal fun M3CameraLayout(
                                 )
                         )
                     }
-                    if (isTallOverlayLayout || parametersFloatOverPreview || zoomFloatsOverPreview) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(
-                                    when {
-                                        isTallOverlayLayout && isProShootingMode -> 190.dp
-                                        isTallOverlayLayout -> 148.dp
-                                        isProShootingMode -> 120.dp
-                                        else -> 88.dp
-                                    }
-                                )
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            Color.Black.copy(alpha = 0.20f),
-                                            Color.Black.copy(alpha = if (isTallOverlayLayout) 0.46f else 0.34f)
-                                        )
-                                    )
-                                )
-                        )
-                    }
                 }
             }
 
