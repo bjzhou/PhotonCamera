@@ -161,7 +161,12 @@ internal object OppoMasterToneShader {
             }
         """.trimIndent(),
         nativeHdrGainFunctions = """
-            vec3 applyEngineHdrGain(vec3 sdrEngineColor, vec3 longEngineColor, float sceneExposureGain) {
+            vec3 applyEngineHdrGain(
+                vec3 sdrEngineColor,
+                vec3 longEngineColor,
+                float sceneExposureGain,
+                float droMidtoneScale
+            ) {
                 vec3 hSdr = oppoMasterHlg(sdrEngineColor);
                 vec3 sdrLight = oppoMasterHlgToHdrLinear(hSdr);
                 vec3 sdrLinear = max(uOutputTransform * oppoMasterHlgToSdrLinear(hSdr, sdrLight), vec3(0.0));
@@ -169,11 +174,20 @@ internal object OppoMasterToneShader {
                 vec3 hdrLight = sdrLight;
                 if (sceneExposureGain > 0.0) {
                     float sdrPeak = max(max(sdrEngineColor.r, sdrEngineColor.g), sdrEngineColor.b);
-                    float longPeak = max(max(longEngineColor.r, longEngineColor.g), longEngineColor.b);
-                    if (longPeak > sdrPeak) {
+                    float alignedLongPeak = max(
+                        max(longEngineColor.r, longEngineColor.g),
+                        longEngineColor.b
+                    ) * droMidtoneScale;
+                    float droWeight = smoothstep(
+                        ${RawHdrReferenceMath.HDR_DRO_HIGHLIGHT_START},
+                        ${RawHdrReferenceMath.HDR_DRO_HIGHLIGHT_FULL},
+                        sdrPeak
+                    );
+                    float hdrPeak = mix(sdrPeak, max(sdrPeak, alignedLongPeak), droWeight);
+                    if (hdrPeak > sdrPeak) {
                         vec3 hdrEngineColor = sdrPeak > 1e-6
-                            ? sdrEngineColor * (longPeak / sdrPeak)
-                            : longEngineColor;
+                            ? sdrEngineColor * (hdrPeak / sdrPeak)
+                            : longEngineColor * droMidtoneScale;
                         hdrLight = oppoMasterHlgToHdrLinear(oppoMasterHlg(hdrEngineColor));
                     }
                 }

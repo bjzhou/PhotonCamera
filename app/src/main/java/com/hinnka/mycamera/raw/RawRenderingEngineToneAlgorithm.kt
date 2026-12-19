@@ -24,8 +24,11 @@ internal abstract class RawRenderingEngineToneAlgorithm(
     private var program = 0
     private var hdrReferenceProgram = 0
     private var hdrBaseCurveProgram = 0
+    private var hdrDroAlignmentProgram = 0
     private var hdrBaseCurveTextureId = 0
     private var hdrBaseCurveFramebufferId = 0
+    private var hdrDroAlignmentTextureId = 0
+    private var hdrDroAlignmentFramebufferId = 0
     private val uniformLocations = HashMap<Int, MutableMap<String, Int>>()
 
     /** Compile without drawing when capture-specific calibration is not available yet. */
@@ -59,6 +62,14 @@ internal abstract class RawRenderingEngineToneAlgorithm(
             ),
             "rawHdrBaseCurve${javaClass.simpleName}",
         ).also { hdrBaseCurveProgram = it }
+    }
+
+    private fun ensureHdrDroAlignmentProgram(): Int {
+        if (hdrDroAlignmentProgram != 0) return hdrDroAlignmentProgram
+        return quad.createProgram(
+            RawEngineTonePass.hdrDroAlignmentFragmentShader(shaderDefinition),
+            "rawHdrDroAlignment${javaClass.simpleName}",
+        ).also { hdrDroAlignmentProgram = it }
     }
 
     fun render(input: RawEngineTonePass.Input): RawEngineTonePass.Output? =
@@ -107,9 +118,16 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         input: RawEngineTonePass.Input,
         sceneExposureGain: Float?,
         coordinateInput: RawEngineTonePass.HdrCoordinateInput?,
+        droMidtoneScale: Float? = null,
     ): RawEngineTonePass.Output? {
         val activeProgram = ensureHdrReferenceProgram(input)
         if (activeProgram == 0) return null
+        val effectiveSceneGain = sceneExposureGain?.takeIf { it.isFinite() && it > 0f } ?: 0f
+        val resolvedDroMidtoneScale = when {
+            effectiveSceneGain <= 0f -> 1f
+            droMidtoneScale != null && droMidtoneScale.isFinite() && droMidtoneScale > 0f -> droMidtoneScale
+            else -> measureFullFrameDroMidtoneScale(input, effectiveSceneGain, coordinateInput)
+        }
         val hasNativeHdrGain = shaderDefinition.nativeHdrGainFunctions != null
         val curveExtension = if (hasNativeHdrGain) {
             null
@@ -138,10 +156,15 @@ internal abstract class RawRenderingEngineToneAlgorithm(
             includeSpatialEffects = hasNativeHdrGain,
         )
         bindHdrCoordinateInput(activeProgram, input, coordinateInput)
-        GLES30.glUniform1f(
-            location(activeProgram, "uHdrSceneExposureGain"),
-            sceneExposureGain?.takeIf { it.isFinite() && it > 0f } ?: 0f,
-        )
+        GLES30.glUniform1f(location(activeProgram, "uHdrSceneExposureGain"), effectiveSceneGain)
+        GLES30.glUniform1f(location(activeProgram, "uHdrDroMidtoneScale"), resolvedDroMidtoneScale)
+        if (effectiveSceneGain > 0f) {
+            PLog.d(
+                TAG,
+                "RAW HDR DRO alignment engine=${input.colorEngine} " +
+                    "sceneGain=$effectiveSceneGain midtoneScale=$resolvedDroMidtoneScale",
+            )
+        }
         if (curveExtension != null) {
             GLES30.glUniform1f(
                 location(activeProgram, "uHdrBaseCurveMaxInput"),
@@ -408,6 +431,166 @@ internal abstract class RawRenderingEngineToneAlgorithm(
         return true
     }
 
+    private fun measureFullFrameDroMidtoneScale(
+        input: RawEngineTonePass.Input,
+        sceneExposureGain: Float,
+        coordinateInput: RawEngineTonePass.HdrCoordinateInput?,
+    ): Float {
+        val sampleWidth = minOf(input.width, RawHdrReferenceMath.HDR_DRO_ALIGNMENT_SIZE).coerceAtLeast(1)
+        val sampleHeight = minOf(input.height, RawHdrReferenceMath.HDR_DRO_ALIGNMENT_SIZE).coerceAtLeast(1)
+        val accumulator = RawHdrReferenceMath.DroMidtoneAccumulator(sampleWidth * sampleHeight)
+        if (!sampleHdrDroAlignment(
+                input = input,
+                sceneExposureGain = sceneExposureGain,
+                coordinateInput = coordinateInput,
+                windowX = 0,
+                windowY = 0,
+                windowWidth = input.width,
+                windowHeight = input.height,
+                sampleWidth = sampleWidth,
+                sampleHeight = sampleHeight,
+                accumulator = accumulator,
+            )
+        ) {
+            return 1f
+        }
+        return accumulator.solve()
+    }
+
+    internal fun sampleHdrDroAlignment(
+        input: RawEngineTonePass.Input,
+        sceneExposureGain: Float,
+        coordinateInput: RawEngineTonePass.HdrCoordinateInput?,
+        windowX: Int,
+        windowY: Int,
+        windowWidth: Int,
+        windowHeight: Int,
+        sampleWidth: Int,
+        sampleHeight: Int,
+        accumulator: RawHdrReferenceMath.DroMidtoneAccumulator,
+    ): Boolean {
+        val targetWidth = sampleWidth.coerceIn(1, RawHdrReferenceMath.HDR_DRO_ALIGNMENT_SIZE)
+        val targetHeight = sampleHeight.coerceIn(1, RawHdrReferenceMath.HDR_DRO_ALIGNMENT_SIZE)
+        val activeProgram = ensureHdrDroAlignmentProgram()
+        if (activeProgram == 0 || !ensureHdrDroAlignmentTarget()) return false
+
+        GLES30.glUseProgram(activeProgram)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrDroAlignmentFramebufferId)
+        GLES30.glViewport(0, 0, targetWidth, targetHeight)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
+        GLES30.glUniform1i(location(activeProgram, "uInputTexture"), 0)
+        bindSharedPipelineResources(activeProgram, input, includeSpatialEffects = false)
+        bindHdrCoordinateInput(activeProgram, input, coordinateInput)
+        GLES30.glUniform1f(location(activeProgram, "uHdrSceneExposureGain"), sceneExposureGain)
+        quad.bindTextureWindowMatrix(
+            activeProgram,
+            windowX,
+            windowY,
+            windowWidth,
+            windowHeight,
+            input.width,
+            input.height,
+        )
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
+        GLES30.glUniform1i(location(activeProgram, "uInputTexture"), 0)
+        if (coordinateInput != null) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HDR_COORDINATE_TEXTURE_UNIT)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, coordinateInput.textureId)
+            GLES30.glUniform1i(
+                location(activeProgram, "uHdrCoordinateTexture"),
+                HDR_COORDINATE_TEXTURE_UNIT,
+            )
+        }
+        quad.draw(activeProgram)
+
+        val pixelCount = targetWidth * targetHeight
+        val readback = ByteBuffer.allocateDirect(pixelCount * 4 * Short.SIZE_BYTES)
+            .order(ByteOrder.nativeOrder())
+            .asShortBuffer()
+        GLES30.glReadPixels(
+            0,
+            0,
+            targetWidth,
+            targetHeight,
+            GLES30.GL_RGBA,
+            GLES30.GL_HALF_FLOAT,
+            readback,
+        )
+        val error = GLES30.glGetError()
+        if (error != GLES30.GL_NO_ERROR) {
+            PLog.e(
+                TAG,
+                "Unable to read ${javaClass.simpleName} HDR DRO alignment: " +
+                    "glError=0x${Integer.toHexString(error)}",
+            )
+            return false
+        }
+        for (i in 0 until pixelCount) {
+            val base = i * 4
+            accumulator.add(Half.toFloat(readback.get(base)), Half.toFloat(readback.get(base + 1)))
+        }
+        return true
+    }
+
+    private fun ensureHdrDroAlignmentTarget(): Boolean {
+        if (hdrDroAlignmentTextureId != 0 && hdrDroAlignmentFramebufferId != 0) return true
+        val size = RawHdrReferenceMath.HDR_DRO_ALIGNMENT_SIZE
+        val textures = IntArray(1)
+        GLES30.glGenTextures(1, textures, 0)
+        hdrDroAlignmentTextureId = textures[0]
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrDroAlignmentTextureId)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D,
+            0,
+            GLES30.GL_RGBA16F,
+            size,
+            size,
+            0,
+            GLES30.GL_RGBA,
+            GLES30.GL_HALF_FLOAT,
+            null,
+        )
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+        val framebuffers = IntArray(1)
+        GLES30.glGenFramebuffers(1, framebuffers, 0)
+        hdrDroAlignmentFramebufferId = framebuffers[0]
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrDroAlignmentFramebufferId)
+        GLES30.glFramebufferTexture2D(
+            GLES30.GL_FRAMEBUFFER,
+            GLES30.GL_COLOR_ATTACHMENT0,
+            GLES30.GL_TEXTURE_2D,
+            hdrDroAlignmentTextureId,
+            0,
+        )
+        if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) !=
+            GLES30.GL_FRAMEBUFFER_COMPLETE
+        ) {
+            PLog.e(TAG, "Unable to create ${javaClass.simpleName} HDR DRO alignment target")
+            releaseHdrDroAlignmentTarget()
+            return false
+        }
+        return true
+    }
+
+    private fun releaseHdrDroAlignmentTarget() {
+        if (hdrDroAlignmentTextureId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(hdrDroAlignmentTextureId), 0)
+            hdrDroAlignmentTextureId = 0
+        }
+        if (hdrDroAlignmentFramebufferId != 0) {
+            GLES30.glDeleteFramebuffers(1, intArrayOf(hdrDroAlignmentFramebufferId), 0)
+            hdrDroAlignmentFramebufferId = 0
+        }
+    }
+
     private fun releaseHdrBaseCurveTarget() {
         if (hdrBaseCurveTextureId != 0) {
             GLES30.glDeleteTextures(1, intArrayOf(hdrBaseCurveTextureId), 0)
@@ -463,7 +646,12 @@ internal abstract class RawRenderingEngineToneAlgorithm(
     }
 
     private fun location(program: Int, name: String): Int {
-        if (program != this.program && program != hdrReferenceProgram && program != hdrBaseCurveProgram) {
+        if (
+            program != this.program &&
+            program != hdrReferenceProgram &&
+            program != hdrBaseCurveProgram &&
+            program != hdrDroAlignmentProgram
+        ) {
             return GLES30.glGetUniformLocation(program, name)
         }
         return uniformLocations.getOrPut(program) { HashMap() }.getOrPut(name) {
@@ -485,7 +673,12 @@ internal abstract class RawRenderingEngineToneAlgorithm(
             GLES30.glDeleteProgram(hdrBaseCurveProgram)
             hdrBaseCurveProgram = 0
         }
+        if (hdrDroAlignmentProgram != 0) {
+            GLES30.glDeleteProgram(hdrDroAlignmentProgram)
+            hdrDroAlignmentProgram = 0
+        }
         releaseHdrBaseCurveTarget()
+        releaseHdrDroAlignmentTarget()
         releaseEngineResources()
     }
 

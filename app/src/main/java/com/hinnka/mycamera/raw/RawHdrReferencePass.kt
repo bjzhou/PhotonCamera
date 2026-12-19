@@ -14,6 +14,7 @@ internal class RawHdrReferencePass(
         val engineInput: RawEngineTonePass.Input,
         val sceneExposureGain: Float?,
         val coordinateInput: RawEngineTonePass.HdrCoordinateInput? = null,
+        val droMidtoneScale: Float? = null,
     )
 
     data class Output(val textureId: Int, val width: Int, val height: Int)
@@ -25,6 +26,7 @@ internal class RawHdrReferencePass(
             input = input.engineInput,
             sceneExposureGain = input.sceneExposureGain,
             coordinateInput = input.coordinateInput,
+            droMidtoneScale = input.droMidtoneScale,
         )?.let { Output(it.textureId, it.width, it.height) }
     }
 

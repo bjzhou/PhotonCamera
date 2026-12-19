@@ -4313,8 +4313,41 @@ class RawDemosaicProcessor {
                 }
             }
 
+            val tiledDroSceneGain = config.hdrReferenceSceneExposureGain
+                ?.takeIf { config.includeHdrReference && it.isFinite() && it > 0f }
+            val tiledDroAccumulator = tiledDroSceneGain?.let {
+                RawHdrReferenceMath.DroMidtoneAccumulator()
+            }
+            fun sampleTileDroAlignment(tile: RawRenderTile) {
+                val sceneGain = tiledDroSceneGain ?: return
+                val accumulator = tiledDroAccumulator ?: return
+                val working = tile.sourceWorking
+                val core = tile.sourceCore
+                val grid = RawHdrReferenceMath.HDR_DRO_ALIGNMENT_SIZE
+                val sampleW = kotlin.math.round(core.width.toDouble() * grid / config.fullWidth.coerceAtLeast(1))
+                    .toInt()
+                    .coerceIn(1, grid)
+                val sampleH = kotlin.math.round(core.height.toDouble() * grid / config.fullHeight.coerceAtLeast(1))
+                    .toInt()
+                    .coerceIn(1, grid)
+                engineTonePass.sampleHdrDroAlignment(
+                    input = tileToneInput(config, demosaicTextureId, working),
+                    sceneExposureGain = sceneGain,
+                    coordinateInput = null,
+                    windowX = core.left - working.left,
+                    windowY = core.top - working.top,
+                    windowWidth = core.width,
+                    windowHeight = core.height,
+                    sampleWidth = sampleW,
+                    sampleHeight = sampleH,
+                    accumulator = accumulator,
+                )
+            }
+            var sampledDroDuringMetering = false
+
             suspend fun meterFrame(longEdge: Int): FotufilmMeteringAccumulator? {
                 val accumulator = FotufilmMeteringAccumulator(config.fullWidth, config.fullHeight, longEdge)
+                val collectDro = tiledDroAccumulator != null && !sampledDroDuringMetering
                 for (tile in config.tiles) {
                     currentCoroutineContext().ensureActive()
                     prepareTileSource(tile)
@@ -4328,6 +4361,12 @@ class RawDemosaicProcessor {
                         cellSize = accumulator.cellSize,
                     ) ?: return null
                     accumulator.add(cells)
+                    if (collectDro) {
+                        sampleTileDroAlignment(tile)
+                    }
+                }
+                if (collectDro) {
+                    sampledDroDuringMetering = true
                 }
                 return accumulator
             }
@@ -4358,6 +4397,17 @@ class RawDemosaicProcessor {
                     )
                     request.copy(metering = image)
                 }
+            }
+
+            val tiledDroMidtoneScale = tiledDroAccumulator?.let { accumulator ->
+                if (!sampledDroDuringMetering) {
+                    for (tile in config.tiles) {
+                        currentCoroutineContext().ensureActive()
+                        prepareTileSource(tile)
+                        sampleTileDroAlignment(tile)
+                    }
+                }
+                accumulator.solve()
             }
 
             suspend fun developWorkingTile(tile: RawRenderTile): Boolean {
@@ -4424,6 +4474,7 @@ class RawDemosaicProcessor {
                         profileToEngineTransform = config.profileToEngineTransform,
                         profileExposureUniforms = config.profileExposureUniforms,
                         sceneExposureGain = config.hdrReferenceSceneExposureGain,
+                        droMidtoneScale = tiledDroMidtoneScale,
                         rawToneMappingParameters = config.rawToneMappingParameters,
                         applyProfileGainTableMap = config.hasProfileGainTableMap,
                         applyDcpHueSatMap = config.deferDcpHueSatUntilAfterPgtm,
@@ -6814,7 +6865,11 @@ class RawDemosaicProcessor {
         dcpRenderPlan = config.activeDcpRenderPlan,
         applyDcpHueSatMap = config.deferDcpHueSatUntilAfterPgtm,
         spectralFilmLut = config.spectralFilmLut,
-        hncsRenderPlan = null,
+        hncsRenderPlan = config.hncsRenderPlan,
+        lumixRenderPlan = config.lumixRenderPlan,
+        canonRenderPlan = config.canonRenderPlan,
+        leicaRenderPlan = config.leicaRenderPlan,
+        oppoFrame = config.oppoFrame,
         fotufilm = config.fotufilm,
         bindProfileGainTable = { program ->
             bindProfileGainTableMap(
@@ -7227,6 +7282,7 @@ class RawDemosaicProcessor {
         applyProfileGainTableMap: Boolean,
         applyDcpHueSatMap: Boolean = false,
         coordinateInput: RawEngineTonePass.HdrCoordinateInput? = null,
+        droMidtoneScale: Float? = null,
         globalOriginX: Int = 0,
         globalOriginY: Int = 0,
         fullImageWidth: Int = metadata.width,
@@ -7276,6 +7332,7 @@ class RawDemosaicProcessor {
                     ),
                     sceneExposureGain = sceneExposureGain,
                     coordinateInput = coordinateInput,
+                    droMidtoneScale = droMidtoneScale,
                 ),
             ),
         ) { "RAW HDR reference pass failed" }

@@ -8,8 +8,53 @@ import kotlin.math.pow
 /** Extends the measured neutral engine response along the local tangent before its SDR shoulder. */
 object RawHdrReferenceMath {
     const val BASE_CURVE_SAMPLE_COUNT = 1024
+    /** ITU-R BT.2408 HLG 1000-nit peak / 203-nit SDR diffuse white (+2.30 EV). */
+    const val HDR_OPEN_CURVE_CEILING = 1000f / 203f
+    const val HDR_DRO_ALIGNMENT_SIZE = 64
+    const val HDR_DRO_HIGHLIGHT_START = 0.22f
+    const val HDR_DRO_HIGHLIGHT_FULL = 0.62f
     private const val SCENE_MIDDLE_GRAY = 0.18f
     private const val SLOPE_WINDOWS_PER_CURVE = 64
+    private const val DRO_MIDTONE_MIN_SDR = 0.08f
+    private const val DRO_MIDTONE_MAX_SDR = 0.45f
+    private const val DRO_FALLBACK_MIN_SDR = 0.02f
+    private const val DRO_MIN_LONG = 1e-6f
+    private const val DRO_MIN_SCALE = 1e-4f
+
+    /** Accumulates (sdrPeak, longPeak) pairs to align DRO's long exposure to SDR midtones. */
+    internal class DroMidtoneAccumulator(initialCapacity: Int = HDR_DRO_ALIGNMENT_SIZE * HDR_DRO_ALIGNMENT_SIZE) {
+        private var midtoneRatios = FloatArray(initialCapacity.coerceAtLeast(64))
+        private var midtoneCount = 0
+        private var fallbackRatios = FloatArray(initialCapacity.coerceAtLeast(64))
+        private var fallbackCount = 0
+
+        fun add(sdrPeak: Float, longPeak: Float) {
+            if (!sdrPeak.isFinite() || !longPeak.isFinite() || longPeak <= DRO_MIN_LONG) return
+            if (sdrPeak < DRO_FALLBACK_MIN_SDR) return
+            val ratio = sdrPeak / longPeak
+            if (!ratio.isFinite() || ratio <= 0f) return
+            if (fallbackCount == fallbackRatios.size) {
+                fallbackRatios = fallbackRatios.copyOf(fallbackRatios.size * 2)
+            }
+            fallbackRatios[fallbackCount++] = ratio
+            if (sdrPeak in DRO_MIDTONE_MIN_SDR..DRO_MIDTONE_MAX_SDR) {
+                if (midtoneCount == midtoneRatios.size) {
+                    midtoneRatios = midtoneRatios.copyOf(midtoneRatios.size * 2)
+                }
+                midtoneRatios[midtoneCount++] = ratio
+            }
+        }
+
+        fun solve(): Float {
+            if (fallbackCount == 0) return 1f
+            val useMidtone = midtoneCount >= maxOf(16, fallbackCount / 50)
+            val source = if (useMidtone) midtoneRatios else fallbackRatios
+            val count = if (useMidtone) midtoneCount else fallbackCount
+            java.util.Arrays.sort(source, 0, count)
+            val median = (source[(count - 1) / 2] + source[count / 2]) * 0.5f
+            return if (median.isFinite()) median.coerceIn(DRO_MIN_SCALE, 1f) else 1f
+        }
+    }
 
     /** RAW -> HDRNet long reference from physical short gain and HDR ratio. */
     internal fun hdrNetSceneExposureGain(
