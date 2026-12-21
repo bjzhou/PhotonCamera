@@ -147,7 +147,7 @@ object GalleryManager {
     private const val PHOTO_FILE = "original.jpg"
     private const val HIGH_QUALITY_PHOTO_FILE = "original.heic"
     private const val LEGACY_JXL_FILE = "original.jxl"
-    private const val INTERNAL_HEIC_QUALITY = 100
+    private const val INTERNAL_ORIGINAL_JPEG_QUALITY = 98
     private const val HDR_FILE = "original_hdr.bin"
     private const val VIDEO_FILE = "video.mp4"
     private const val DNG_FILE = "original.dng"
@@ -1626,53 +1626,34 @@ object GalleryManager {
 
     private fun writeInternalOriginalPhoto(photoDir: File, bitmap: Bitmap, jpegQuality: Int): File? {
         deleteDeprecatedJxlStorage(photoDir)
+        if (bitmap.isRecycled) return null
         val heicFile = File(photoDir, HIGH_QUALITY_PHOTO_FILE)
         val jpegFile = File(photoDir, PHOTO_FILE)
-
-        if (HeicExportEncoder.isSupported && !bitmap.isRecycled) {
-            val tempHeicFile = File(photoDir, "temp_original_${System.nanoTime()}.${HeicExportEncoder.EXTENSION}")
-            val saved = HeicExportEncoder.write(
-                bitmap = bitmap,
-                outputFile = tempHeicFile,
-                quality = INTERNAL_HEIC_QUALITY
-            )
-            if (saved) {
-                if (heicFile.exists() && !heicFile.delete()) {
-                    tempHeicFile.delete()
-                } else if (tempHeicFile.renameTo(heicFile)) {
-                    if (jpegFile.exists() && !jpegFile.delete()) {
-                        heicFile.delete()
-                    } else {
-                        return heicFile
-                    }
-                } else {
-                    tempHeicFile.delete()
-                }
-            } else {
-                tempHeicFile.delete()
-            }
-        }
-
-        heicFile.takeIf { it.exists() }?.delete()
+        val targetQuality = maxOf(jpegQuality.coerceIn(1, 100), INTERNAL_ORIGINAL_JPEG_QUALITY)
         val tempJpegFile = File(photoDir, "temp_original_${System.nanoTime()}.jpg")
-        val jpegSaved = FileOutputStream(tempJpegFile).use { outputStream ->
-            writeFinalJpeg(bitmap, outputStream, jpegQuality)
+
+        val jpegSaved = (Jpeg444ExportEncoder.isSupported && Jpeg444ExportEncoder.write(
+            bitmap = bitmap,
+            outputFile = tempJpegFile,
+            quality = targetQuality,
+        )) || FileOutputStream(tempJpegFile).use { outputStream ->
+            writeFinalJpeg(bitmap, outputStream, targetQuality)
         }
-        if (!jpegSaved) {
+        if (!jpegSaved || !tempJpegFile.exists() || tempJpegFile.length() <= 0L) {
             tempJpegFile.delete()
             jpegFile.takeIf { it.exists() && it.length() == 0L }?.delete()
             return null
         }
-        if (jpegFile.exists() && !jpegFile.delete()) {
+
+        val moved = tempJpegFile.renameTo(jpegFile) || (
+            (!jpegFile.exists() || jpegFile.delete()) && tempJpegFile.renameTo(jpegFile)
+        )
+        if (!moved) {
             tempJpegFile.delete()
             return null
         }
-        return if (tempJpegFile.renameTo(jpegFile)) {
-            jpegFile
-        } else {
-            tempJpegFile.delete()
-            null
-        }
+        heicFile.takeIf { it.exists() }?.delete()
+        return jpegFile
     }
 
     suspend fun buildDetailHdrCache(
@@ -4197,41 +4178,34 @@ object GalleryManager {
 
             val previewBitmap = result
 
-            val originalFile = writeInternalOriginalPhoto(photoDir, previewBitmap, photoQuality) ?: return@withContext
-            PLog.d(TAG, "saveYuvStackedPhoto internal original saved=${originalFile.name}")
-            markProcessingPhotoDisplayReady(photoId, originalFile, metadata)
-            if ((metadata.computationalAperture ?: 0f) > 0f) {
-                try {
+            try {
+                val originalFile = writeInternalOriginalPhoto(photoDir, previewBitmap, photoQuality) ?: return@withContext
+                PLog.d(TAG, "saveYuvStackedPhoto internal original saved=${originalFile.name}")
+                markProcessingPhotoDisplayReady(photoId, originalFile, metadata)
+                if ((metadata.computationalAperture ?: 0f) > 0f) {
                     finishBokehCapture(
                         context, photoId, metadata, previewBitmap, photoProcessor, shouldAutoSave, photoQuality,
                     )
-                } finally {
-                    if (!previewBitmap.isRecycled) previewBitmap.recycle()
+                    return@withContext
                 }
-                return@withContext
-            }
-            // Auto Save
-            if (shouldAutoSave) {
-                val metadata = loadMetadata(context, photoId) ?: return@withContext
-                val exportBitmap = if (hasHighQualityPhoto(context, photoId)) {
-                    null
-                } else {
-                    PLog.w(TAG, "Internal HEIC unavailable; exporting stacked preview bitmap")
-                    result
+                // Auto Save
+                if (shouldAutoSave) {
+                    val latestMetadata = loadMetadata(context, photoId) ?: return@withContext
+                    exportPhoto(
+                        context,
+                        photoId,
+                        previewBitmap,
+                        photoProcessor,
+                        latestMetadata,
+                        sharpeningValue,
+                        noiseReductionValue,
+                        chromaNoiseReductionValue,
+                        photoQuality
+                    )
                 }
-                exportPhoto(
-                    context,
-                    photoId,
-                    exportBitmap,
-                    photoProcessor,
-                    metadata,
-                    sharpeningValue,
-                    noiseReductionValue,
-                    chromaNoiseReductionValue,
-                    photoQuality
-                )
+            } finally {
+                if (!previewBitmap.isRecycled) previewBitmap.recycle()
             }
-            result.recycle()
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to savePhoto", e)
         }
