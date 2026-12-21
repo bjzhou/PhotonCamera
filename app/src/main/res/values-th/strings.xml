@@ -1231,4 +1231,27 @@
     <string name="raw_calibration_use_unified">ใช้การปรับเทียบรวม (%1$s)</string>
     <string name="raw_profile_takes_over_calibration_badge">รวมการปรับเทียบสีกล้อง</string>
     <string name="raw_profile_takes_over_calibration_hint">โปรไฟล์นี้รวมการปรับเทียบสีกล้องและจะรับช่วงการปรับเทียบสีโดยอัตโนมัติ</string>
+    <string name="settings_custom_session_modes">Session ID แบบกำหนดเอง</string>
+    <string name="settings_custom_session_modes_description">ตั้งค่าโหมดการทำงานของเซสชัน Camera2 (Session ID) สำหรับภาพถ่าย โหมดโปร หรือวิดีโอ ทั้งแบบรวมหรือแยกตามเลนส์ ตั้งค่าแล้ว: %1$d</string>
+    <string name="settings_custom_session_modes_warning">Session ID เป็นค่าเฉพาะผู้ผลิต หากใช้ ID ที่ไม่รองรับ การสร้างเซสชันจะล้มเหลวและกลับไปใช้โหมดปกติโดยอัตโนมัติ</string>
+    <string name="settings_custom_session_modes_empty">ยังไม่ได้ตั้งค่า Session ID แบบกำหนดเอง</string>
+    <string name="settings_custom_session_mode_add">เพิ่ม Session ID</string>
+    <string name="settings_custom_session_mode_editor_title">Session ID แบบกำหนดเอง</string>
+    <string name="settings_custom_session_mode_target">โหมดการถ่าย</string>
+    <string name="settings_custom_session_mode_target_photo">ภาพถ่าย</string>
+    <string name="settings_custom_session_mode_target_professional">โปร</string>
+    <string name="settings_custom_session_mode_target_video">วิดีโอ</string>
+    <string name="settings_custom_session_mode_target_photo_description">ใช้กับโหมดภาพถ่ายทั่วไปเท่านั้น (ไม่ใช่ RAW)</string>
+    <string name="settings_custom_session_mode_target_professional_description">ใช้กับโหมดโปร (RAW) เท่านั้น โหมด Ultra HD จะใช้โปรไฟล์ฮาร์ดแวร์เฉพาะของตนเอง</string>
+    <string name="settings_custom_session_mode_target_video_description">ใช้กับเซสชันพรีวิวและบันทึกวิดีโอ</string>
+    <string name="settings_custom_session_mode_oppo_override_note">Session ID วิดีโอแบบกำหนดเองจะมีลำดับความสำคัญเหนือ OPPO Ultra Steady สำหรับเลนส์ที่ตรงกัน</string>
+    <string name="settings_custom_session_mode_value">Session ID</string>
+    <string name="settings_custom_session_mode_placeholder">เช่น 61456 หรือ 0xF010</string>
+    <string name="settings_custom_session_mode_value_description">กรอก 0 (โหมดปกติ) หรือโหมดผู้ผลิต ≥ 32768 (0x8000) รองรับทั้งเลขฐานสิบและเลขฐานสิบหก 0x</string>
+    <string name="settings_custom_session_mode_invalid_value">กรุณากรอก 0 หรือจำนวนเต็ม ≥ 32768 (0x8000)</string>
+    <string name="settings_custom_session_mode_duplicate">มีกฎ Session ID สำหรับโหมดและเลนส์นี้อยู่แล้ว</string>
+    <string name="settings_custom_session_mode_regular">0 (ค่าเริ่มต้น)</string>
+    <string name="settings_custom_session_mode_parsed_preview">ค่าที่อ่านได้: %1$d (%2$s)</string>
+    <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
+    <string name="camera_custom_session_mode_fallback">เลนส์ %2$s ไม่รองรับ Session ID %1$s จึงสลับกลับไปใช้โหมดเริ่มต้นแล้ว</string>
 </resources>

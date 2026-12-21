@@ -361,6 +361,20 @@ fun CameraScreen(
             ).show()
         }
     }
+    LaunchedEffect(viewModel, context) {
+        viewModel.customSessionModeFallbackEvent.collect { fallback ->
+            val modeDisplay = com.hinnka.mycamera.camera.CustomSessionModeRule.formatDisplay(fallback.sessionMode)
+            android.widget.Toast.makeText(
+                context,
+                context.getString(
+                    R.string.camera_custom_session_mode_fallback,
+                    modeDisplay,
+                    fallback.cameraId
+                ),
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     fun discardTransientLookEdits() {
         previewRecipeParamsOverride = null

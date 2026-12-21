@@ -15,8 +15,10 @@ import com.google.gson.JsonPrimitive
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
-import com.hinnka.mycamera.camera.CustomVendorKey
 import com.hinnka.mycamera.camera.CustomFocalLengthValue
+import com.hinnka.mycamera.camera.CustomSessionModeRule
+import com.hinnka.mycamera.camera.CustomSessionModeTarget
+import com.hinnka.mycamera.camera.CustomVendorKey
 import com.hinnka.mycamera.camera.CustomVendorKeyTarget
 import com.hinnka.mycamera.camera.CustomVendorKeyValueType
 import com.hinnka.mycamera.camera.IszLensConfig
@@ -266,6 +268,8 @@ internal object DeviceConfigurationFields {
         },
         Field("custom_vendor_key_settings", Storage.JSON, ::validateCustomVendorKeys,
             merge = { current, incoming -> mergeById(current, incoming) { it.asJsonObject["id"].asString } }),
+        Field("custom_session_mode_settings", Storage.JSON, ::validateCustomSessionModes,
+            merge = { current, incoming -> mergeById(current, incoming, ::customSessionModeScopeId) }),
     ).associateBy { it.name }
 
     fun validate(overrides: JsonObject) {
@@ -288,6 +292,11 @@ internal object DeviceConfigurationFields {
         if (overrides.has("custom_vendor_key_settings")) {
             preferences[stringPreferencesKey("custom_vendor_key_settings")]?.let {
                 validateCustomVendorKeys(JsonParser.parseString(it))
+            }
+        }
+        if (overrides.has("custom_session_mode_settings")) {
+            preferences[stringPreferencesKey("custom_session_mode_settings")]?.let {
+                validateCustomSessionModes(JsonParser.parseString(it))
             }
         }
         if (overrides.has("isz_lens_configs")) {
@@ -365,6 +374,27 @@ internal object DeviceConfigurationFields {
                         ((existingLensId == null || lensId == null) && existing["value_type"] != key["value_type"]))
             }) { "Conflicting custom vendor keys" }
             validated.add(key)
+        }
+    }
+
+    private fun customSessionModeScopeId(value: JsonElement): String {
+        val rule = value.asJsonObject
+        val target = rule["target"].asString
+        val lensId = rule["lens_id"]?.takeUnless { it.isJsonNull }?.asString?.trim().orEmpty()
+        return "$target:$lensId"
+    }
+
+    private fun validateCustomSessionModes(value: JsonElement) {
+        require(value.isJsonArray)
+        val scopes = mutableSetOf<String>()
+        value.asJsonArray.forEach { element ->
+            val rule = element.asJsonObject
+            require(rule.keySet().all { it in setOf("target", "session_mode", "lens_id") })
+            choice(*CustomSessionModeTarget.entries.map { it.name }.toTypedArray())(rule["target"])
+            val mode = integer(rule["session_mode"])
+            require(CustomSessionModeRule.isValidSessionMode(mode))
+            rule["lens_id"]?.takeUnless { it.isJsonNull }?.let(::text)
+            require(scopes.add(customSessionModeScopeId(rule))) { "Duplicate custom session mode scope" }
         }
     }
 }

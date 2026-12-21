@@ -612,4 +612,27 @@
     <string name="raw_calibration_use_unified">공통 보정 사용(%1$s)</string>
     <string name="raw_profile_takes_over_calibration_badge">카메라 색상 보정 포함</string>
     <string name="raw_profile_takes_over_calibration_hint">이 프로필은 카메라 색상 보정을 포함하며 현재 보정 설정을 대체합니다</string>
+    <string name="settings_custom_session_modes">사용자 지정 Session ID</string>
+    <string name="settings_custom_session_modes_description">사진, 프로 또는 동영상의 Camera2 세션 작동 모드(Session ID)를 전체 또는 렌즈별로 독립 설정합니다. 설정됨: %1$d</string>
+    <string name="settings_custom_session_modes_warning">Session ID는 제조사 전용 값입니다. 지원되지 않는 ID는 세션 구성에 실패하며 자동으로 기본 모드로 전환됩니다.</string>
+    <string name="settings_custom_session_modes_empty">설정된 사용자 지정 Session ID가 없습니다.</string>
+    <string name="settings_custom_session_mode_add">Session ID 추가</string>
+    <string name="settings_custom_session_mode_editor_title">사용자 지정 Session ID</string>
+    <string name="settings_custom_session_mode_target">촬영 모드</string>
+    <string name="settings_custom_session_mode_target_photo">사진</string>
+    <string name="settings_custom_session_mode_target_professional">프로</string>
+    <string name="settings_custom_session_mode_target_video">동영상</string>
+    <string name="settings_custom_session_mode_target_photo_description">일반 사진 모드(비 RAW)에만 적용됩니다.</string>
+    <string name="settings_custom_session_mode_target_professional_description">프로 모드(RAW)에만 적용됩니다. 초고해상도 모드는 전용 하드웨어 프로필을 사용합니다.</string>
+    <string name="settings_custom_session_mode_target_video_description">동영상 미리보기 및 녹화 세션에 적용됩니다.</string>
+    <string name="settings_custom_session_mode_oppo_override_note">일치하는 렌즈에서는 사용자 지정 동영상 Session ID가 OPPO 울트라 스테디보다 우선합니다.</string>
+    <string name="settings_custom_session_mode_value">Session ID</string>
+    <string name="settings_custom_session_mode_placeholder">예: 61456 또는 0xF010</string>
+    <string name="settings_custom_session_mode_value_description">0(기본) 또는 제조사 모드 ≥ 32768(0x8000)을 입력하세요. 10진수 및 0x 16진수를 지원합니다.</string>
+    <string name="settings_custom_session_mode_invalid_value">0 또는 32768(0x8000) 이상의 정수를 입력하세요.</string>
+    <string name="settings_custom_session_mode_duplicate">이 모드와 렌즈 범위에 대한 Session ID 규칙이 이미 있습니다.</string>
+    <string name="settings_custom_session_mode_regular">0(기본값)</string>
+    <string name="settings_custom_session_mode_parsed_preview">해석값: %1$d (%2$s)</string>
+    <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
+    <string name="camera_custom_session_mode_fallback">렌즈 %2$s에서 Session ID %1$s을(를) 지원하지 않아 기본 모드로 전환되었습니다.</string>
 </resources>

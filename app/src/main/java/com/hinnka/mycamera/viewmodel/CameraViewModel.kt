@@ -751,6 +751,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _ultraHighResolutionFailureEvent = MutableSharedFlow<Boolean>()
     val ultraHighResolutionFailureEvent: SharedFlow<Boolean> = _ultraHighResolutionFailureEvent.asSharedFlow()
 
+    private val _customSessionModeFallbackEvent = MutableSharedFlow<CustomSessionModeFallback>(extraBufferCapacity = 1)
+    val customSessionModeFallbackEvent: SharedFlow<CustomSessionModeFallback> =
+        _customSessionModeFallbackEvent.asSharedFlow()
+
     // Shutter completion is independent of image delivery and the render/save queue.
     private val _captureCompletedEvent = MutableSharedFlow<MediaMetadata>()
     val captureCompletedEvent = _captureCompletedEvent.asSharedFlow()
@@ -1742,6 +1746,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             userPreferencesRepository.flow { it.saveLocation }.collect { applyLocationTracking(it) }
         }
+        cameraController.onCustomSessionModeFallback = { fallback ->
+            _customSessionModeFallbackEvent.tryEmit(fallback)
+        }
         cameraController.onEnhancedStabilizationUnavailable = { fallback ->
             viewModelScope.launch(Dispatchers.Main.immediate) {
                 showEnhancedStabilizationUnavailableDialog = true
@@ -2008,6 +2015,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (currentCameraState.customVendorKeySettings != it.customVendorKeySettings) {
                     cameraController.setCustomVendorKeySettings(it.customVendorKeySettings)
+                }
+                if (currentCameraState.customSessionModeSettings != it.customSessionModeSettings) {
+                    cameraController.setCustomSessionModeSettings(it.customSessionModeSettings)
                 }
                 // 同步 RAW 设置到相机控制器
                 if (currentCameraState.rawCfaCorrectionModes != it.rawCfaCorrectionModes) {
@@ -3911,6 +3921,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (cameraController.state.value.customVendorKeySettings != customSettings) {
             cameraController.setCustomVendorKeySettings(customSettings)
         }
+        val customSessionModes = userPreferencesRepository.current.customSessionModeSettings
+        if (cameraController.state.value.customSessionModeSettings != customSessionModes) {
+            cameraController.setCustomSessionModeSettings(customSessionModes)
+        }
     }
 
     /**
@@ -5375,6 +5389,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun upsertCustomSessionMode(
+        rule: CustomSessionModeRule,
+        replacing: CustomSessionModeRule? = null,
+    ) {
+        viewModelScope.launch {
+            userPreferencesRepository.update {
+                customSessionModeSettings = customSessionModeSettings.upsert(rule, replacing)
+            }
+        }
+    }
+
+    fun removeCustomSessionMode(target: CustomSessionModeTarget, lensId: String?) {
+        viewModelScope.launch {
+            userPreferencesRepository.update {
+                customSessionModeSettings = customSessionModeSettings.remove(target, lensId)
+            }
+        }
+    }
+
     /**
      * 设置摄像头方向偏移
      * @param cameraId 摄像头 ID
@@ -6576,6 +6609,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         cameraController.onEnhancedStabilizationUnavailable = null
+        cameraController.onCustomSessionModeFallback = null
         cameraController.onRawPreviewFallback = null
         cameraReopenJob?.cancel()
         cameraErrorRecoveryJob?.cancel()

@@ -165,6 +165,18 @@ class Camera2Controller(private val context: Context) {
         val readerFormat: Int
     )
 
+    private enum class SessionOperatingModeSource {
+        REGULAR,
+        CUSTOM,
+        OPPO_SUPER_STABILIZATION,
+        ULTRA_HIGH_RESOLUTION,
+    }
+
+    private data class ResolvedSessionOperatingMode(
+        val mode: Int,
+        val source: SessionOperatingModeSource,
+    )
+
     private data class CameraOpenRequest(
         val surfaceTexture: SurfaceTexture,
         val preserveVideoRecording: Boolean,
@@ -288,6 +300,7 @@ class Camera2Controller(private val context: Context) {
     private val previewUpdateScheduled = AtomicBoolean(false)
     private var pendingVendorSessionParameterRestart = false
     private var oppoSuperStabilizationEnabled = false
+    private var activeSessionOperatingMode = SessionConfiguration.SESSION_REGULAR
 
     private var previewSurface: Surface? = null
     private var previewSurfaceTexture: SurfaceTexture? = null
@@ -721,6 +734,7 @@ class Camera2Controller(private val context: Context) {
     val sharedEisRgbFrames = SharedEisRgbFrameChannel()
     val videoRecorder = VideoRecorder(context, realtimeStabilizationCoordinator, sharedEisRgbFrames)
     var onEnhancedStabilizationUnavailable: ((EnhancedStabilizationFallback) -> Unit)? = null
+    var onCustomSessionModeFallback: ((CustomSessionModeFallback) -> Unit)? = null
     var onVideoSaved: ((Uri?) -> Unit)? = null
     private var previousVideoStabilizationMode = VideoStabilizationMode.OIS
     private val enhancedStabilizationUnavailableCameraIds =
@@ -3852,11 +3866,18 @@ class Camera2Controller(private val context: Context) {
 
     private fun createPreviewSession(
         forceWithoutVendorSessionParameters: Boolean = false,
+        forceRegularOperatingMode: Boolean = false,
         openGeneration: Long = cameraOpenGeneration
     ) {
         val handler = cameraHandler ?: return
         if (Looper.myLooper() != handler.looper) {
-            handler.post { createPreviewSession(forceWithoutVendorSessionParameters, openGeneration) }
+            handler.post {
+                createPreviewSession(
+                    forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters,
+                    forceRegularOperatingMode = forceRegularOperatingMode,
+                    openGeneration = openGeneration
+                )
+            }
             return
         }
         if (openGeneration != cameraOpenGeneration) {
@@ -3934,6 +3955,11 @@ class Camera2Controller(private val context: Context) {
                 "captureMode=$captureMode, enhancedStabilization=$useEnhancedStabilization"
         )
         var vendorSessionParametersApplied = false
+        var resolvedOperatingMode = ResolvedSessionOperatingMode(
+            mode = SessionConfiguration.SESSION_REGULAR,
+            source = SessionOperatingModeSource.REGULAR
+        )
+        var resolvedOperatingTarget = CustomSessionModeTarget.PHOTO
 
         try {
             previewRequestBuilder = device.createCaptureRequest(templateType).apply {
@@ -3969,10 +3995,17 @@ class Camera2Controller(private val context: Context) {
             }
 
             if (captureMode == CaptureMode.VIDEO) {
-                val sessionOperatingMode = resolveVideoSessionOperatingMode()
+                resolvedOperatingTarget = CustomSessionModeTarget.VIDEO
+                resolvedOperatingMode = resolveVideoSessionOperatingMode(
+                    state = sessionState,
+                    forceRegularOperatingMode = forceRegularOperatingMode
+                )
+                val sessionOperatingMode = resolvedOperatingMode.mode
+                activeSessionOperatingMode = sessionOperatingMode
                 PLog.i(
                     TAG,
-                    "Creating video session: operatingMode=0x${sessionOperatingMode.toString(16)}, " +
+                    "Creating video session: operatingMode=$sessionOperatingMode (0x${sessionOperatingMode.toString(16)}), " +
+                        "source=${resolvedOperatingMode.source}, " +
                         "oppoSuperStabilization=${isOppoSuperStabilizationActive()}, " +
                         "lensFacing=${if (isCurrentCameraFrontFacing()) "front" else "rear"}"
                 )
@@ -4004,10 +4037,22 @@ class Camera2Controller(private val context: Context) {
                             }
                             PLog.e(TAG, "Video session configuration failed")
                             safeCloseCaptureSession(session, "video configure failure")
+                            if (!forceRegularOperatingMode &&
+                                retryPreviewSessionWithRegularOperatingMode(
+                                    resolvedMode = resolvedOperatingMode,
+                                    target = CustomSessionModeTarget.VIDEO,
+                                    reason = "video configure failed",
+                                    openGeneration = openGeneration,
+                                    forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters
+                                )
+                            ) {
+                                return
+                            }
                             if (vendorSessionParametersApplied &&
                                 retryPreviewSessionWithoutVendorSessionParameters(
                                     reason = "video configure failed",
-                                    openGeneration = openGeneration
+                                    openGeneration = openGeneration,
+                                    forceRegularOperatingMode = forceRegularOperatingMode
                                 )
                             ) {
                                 return
@@ -4031,9 +4076,19 @@ class Camera2Controller(private val context: Context) {
 
             // Android 9+ 使用 SessionConfiguration
             val readerFormat = reader?.imageFormat ?: ImageFormat.YUV_420_888
+            resolvedOperatingTarget = resolvePhotoSessionTarget(sessionState)
+            resolvedOperatingMode = resolvePhotoSessionOperatingMode(
+                state = sessionState,
+                ultraAttempt = ultraAttempt,
+                forceRegularOperatingMode = forceRegularOperatingMode
+            )
+            activeSessionOperatingMode = resolvedOperatingMode.mode
             PLog.i(
                 TAG,
                 "Creating preview session: readerFormat=${imageFormatToString(readerFormat)}, " +
+                        "target=$resolvedOperatingTarget, " +
+                        "operatingMode=${resolvedOperatingMode.mode} (0x${resolvedOperatingMode.mode.toString(16)}), " +
+                        "source=${resolvedOperatingMode.source}, " +
                         "isP010Supported=$isP010Supported"
             )
             val outputConfigs = buildList {
@@ -4048,7 +4103,7 @@ class Camera2Controller(private val context: Context) {
                 }
             }
             val sessionConfig = SessionConfiguration(
-                ultraAttempt?.variant?.operationMode ?: SessionConfiguration.SESSION_REGULAR,
+                resolvedOperatingMode.mode,
                 outputConfigs,
                 Executor { handler.post(it) },
                 object : CameraCaptureSession.StateCallback() {
@@ -4073,14 +4128,27 @@ class Camera2Controller(private val context: Context) {
                         PLog.e(
                             TAG,
                             "Session configuration failed: readerFormat=${imageFormatToString(readerFormat)}, " +
+                                    "operatingMode=${resolvedOperatingMode.mode} (0x${resolvedOperatingMode.mode.toString(16)}), " +
                                     "sessionColorSpace=${if (useP3ColorSpace) "DISPLAY_P3" else "DEFAULT"}"
                         )
                         safeCloseCaptureSession(session, "photo configure failure")
                         if (ultraAttempt != null && retryUltraHighResolution(ultraAttempt, "configure failed", openGeneration)) return
+                        if (!forceRegularOperatingMode &&
+                            retryPreviewSessionWithRegularOperatingMode(
+                                resolvedMode = resolvedOperatingMode,
+                                target = resolvedOperatingTarget,
+                                reason = "photo configure failed",
+                                openGeneration = openGeneration,
+                                forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters
+                            )
+                        ) {
+                            return
+                        }
                         if (vendorSessionParametersApplied &&
                             retryPreviewSessionWithoutVendorSessionParameters(
                                 reason = "photo configure failed",
-                                openGeneration = openGeneration
+                                openGeneration = openGeneration,
+                                forceRegularOperatingMode = forceRegularOperatingMode
                             )
                         ) {
                             return
@@ -4122,10 +4190,22 @@ class Camera2Controller(private val context: Context) {
         } catch (e: IllegalStateException) {
             PLog.w(TAG, "Failed to create preview session", e)
             if (ultraAttempt != null && retryUltraHighResolution(ultraAttempt, "create session illegal state", openGeneration)) return
+            if (!forceRegularOperatingMode &&
+                retryPreviewSessionWithRegularOperatingMode(
+                    resolvedMode = resolvedOperatingMode,
+                    target = resolvedOperatingTarget,
+                    reason = "create session illegal state: ${e.message}",
+                    openGeneration = openGeneration,
+                    forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters
+                )
+            ) {
+                return
+            }
             if (vendorSessionParametersApplied &&
                 retryPreviewSessionWithoutVendorSessionParameters(
                     reason = "create session illegal state: ${e.message}",
-                    openGeneration = openGeneration
+                    openGeneration = openGeneration,
+                    forceRegularOperatingMode = forceRegularOperatingMode
                 )
             ) {
                 return
@@ -4141,10 +4221,22 @@ class Camera2Controller(private val context: Context) {
         } catch (e: Exception) {
             PLog.w(TAG, "Failed to create preview session", e)
             if (ultraAttempt != null && retryUltraHighResolution(ultraAttempt, "create session exception", openGeneration)) return
+            if (!forceRegularOperatingMode &&
+                retryPreviewSessionWithRegularOperatingMode(
+                    resolvedMode = resolvedOperatingMode,
+                    target = resolvedOperatingTarget,
+                    reason = "create session exception: ${e.message}",
+                    openGeneration = openGeneration,
+                    forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters
+                )
+            ) {
+                return
+            }
             if (vendorSessionParametersApplied &&
                 retryPreviewSessionWithoutVendorSessionParameters(
                     reason = "create session exception: ${e.message}",
-                    openGeneration = openGeneration
+                    openGeneration = openGeneration,
+                    forceRegularOperatingMode = forceRegularOperatingMode
                 )
             ) {
                 return
@@ -4352,14 +4444,57 @@ class Camera2Controller(private val context: Context) {
         }
     }
 
+    private fun retryPreviewSessionWithRegularOperatingMode(
+        resolvedMode: ResolvedSessionOperatingMode,
+        target: CustomSessionModeTarget,
+        reason: String,
+        openGeneration: Long,
+        forceWithoutVendorSessionParameters: Boolean = false
+    ): Boolean {
+        if (openGeneration != cameraOpenGeneration) return false
+        if (resolvedMode.mode == SessionConfiguration.SESSION_REGULAR ||
+            resolvedMode.source == SessionOperatingModeSource.ULTRA_HIGH_RESOLUTION
+        ) {
+            return false
+        }
+        val cameraId = _state.value.currentCameraId
+        PLog.w(
+            TAG,
+            "Retrying preview session with regular operating mode: " +
+                "failedMode=${resolvedMode.mode} (0x${resolvedMode.mode.toString(16)}), " +
+                "source=${resolvedMode.source}, target=$target, camera=$cameraId, reason=$reason"
+        )
+        if (resolvedMode.source == SessionOperatingModeSource.CUSTOM) {
+            try {
+                onCustomSessionModeFallback?.invoke(
+                    CustomSessionModeFallback(
+                        target = target,
+                        sessionMode = resolvedMode.mode,
+                        cameraId = cameraId
+                    )
+                )
+            } catch (error: RuntimeException) {
+                PLog.w(TAG, "Custom session mode fallback callback failed: ${error.message}")
+            }
+        }
+        createPreviewSession(
+            forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters,
+            forceRegularOperatingMode = true,
+            openGeneration = openGeneration
+        )
+        return true
+    }
+
     private fun retryPreviewSessionWithoutVendorSessionParameters(
         reason: String,
-        openGeneration: Long
+        openGeneration: Long,
+        forceRegularOperatingMode: Boolean = false
     ): Boolean {
         if (openGeneration != cameraOpenGeneration) return false
         PLog.w(TAG, "Retrying preview session without vendor session parameters: $reason")
         createPreviewSession(
             forceWithoutVendorSessionParameters = true,
+            forceRegularOperatingMode = forceRegularOperatingMode,
             openGeneration = openGeneration
         )
         return true
@@ -6593,6 +6728,56 @@ class Camera2Controller(private val context: Context) {
         }
     }
 
+    fun setCustomSessionModeSettings(settings: CustomSessionModeSettings) {
+        val handler = cameraHandler
+        if (handler != null && Looper.myLooper() != handler.looper) {
+            handler.post {
+                setCustomSessionModeSettings(settings)
+            }
+            return
+        }
+
+        val previousState = _state.value
+        if (previousState.customSessionModeSettings == settings) return
+
+        val updatedState = previousState.copy(customSessionModeSettings = settings)
+        val previousOperatingMode = if (previousState.captureMode == CaptureMode.VIDEO) {
+            resolveVideoSessionOperatingMode(previousState)
+        } else {
+            resolvePhotoSessionOperatingMode(previousState, ultraHighResolutionAttempt)
+        }
+        val updatedOperatingMode = if (updatedState.captureMode == CaptureMode.VIDEO) {
+            resolveVideoSessionOperatingMode(updatedState)
+        } else {
+            resolvePhotoSessionOperatingMode(updatedState, ultraHighResolutionAttempt)
+        }
+
+        _state.value = updatedState
+        PLog.d(TAG, "Custom session mode rule count: ${settings.rules.size}")
+
+        val shouldRecreateSession =
+            previousOperatingMode != updatedOperatingMode &&
+                cameraDevice != null &&
+                previewSurface != null
+        if (shouldRecreateSession) {
+            if (_state.value.videoRecordingState.isRecording) {
+                pendingVendorSessionParameterRestart = true
+                PLog.w(
+                    TAG,
+                    "Custom session mode changed during recording; keeping active session until recording finishes"
+                )
+                return
+            }
+            PLog.i(
+                TAG,
+                "Recreating preview session for custom session mode change: " +
+                    "old=${previousOperatingMode.mode} (0x${previousOperatingMode.mode.toString(16)}), " +
+                    "new=${updatedOperatingMode.mode} (0x${updatedOperatingMode.mode.toString(16)})"
+            )
+            createPreviewSession(openGeneration = cameraOpenGeneration)
+        }
+    }
+
     /**
      * 设置是否使用 RAW 格式拍照
      */
@@ -6609,11 +6794,27 @@ class Camera2Controller(private val context: Context) {
         val handler = cameraHandler
         if (handler != null && Looper.myLooper() != handler.looper) {
             handler.post {
-                restartCameraForRawCaptureOutputMismatch("RAW setting changed")
+                reconfigureAfterRawModeChange()
             }
             return
         }
-        restartCameraForRawCaptureOutputMismatch("RAW setting changed")
+        reconfigureAfterRawModeChange()
+    }
+
+    private fun reconfigureAfterRawModeChange() {
+        if (restartCameraForRawCaptureOutputMismatch("RAW setting changed")) return
+        val currentState = _state.value
+        if (!currentState.captureMode.isPhoto || cameraDevice == null || previewSurface == null) return
+        val expectedMode = resolvePhotoSessionOperatingMode(currentState, ultraHighResolutionAttempt).mode
+        if (expectedMode != activeSessionOperatingMode) {
+            PLog.i(
+                TAG,
+                "Recreating preview session for photo/professional session mode change: " +
+                    "old=$activeSessionOperatingMode (0x${activeSessionOperatingMode.toString(16)}), " +
+                    "new=$expectedMode (0x${expectedMode.toString(16)})"
+            )
+            createPreviewSession(openGeneration = cameraOpenGeneration)
+        }
     }
 
     fun setRawPreviewStream(stream: RawPreviewStream) {
@@ -8586,15 +8787,87 @@ class Camera2Controller(private val context: Context) {
         oppoSuperStabilizationEnabled && DeviceUtil.isOppo &&
             _state.value.videoConfig.effectiveInputMode.allowsOppoSuperStabilization()
 
-    private fun resolveVideoSessionOperatingMode(): Int {
-        if (!isOppoSuperStabilizationActive()) {
-            return SessionConfiguration.SESSION_REGULAR
+    private fun resolvePhotoSessionTarget(state: CameraState): CustomSessionModeTarget =
+        if (state.isProfessionalMode) CustomSessionModeTarget.PROFESSIONAL else CustomSessionModeTarget.PHOTO
+
+    private fun resolvePhotoSessionOperatingMode(
+        state: CameraState = _state.value,
+        ultraAttempt: UltraHighResolutionAttempt? = null,
+        forceRegularOperatingMode: Boolean = false
+    ): ResolvedSessionOperatingMode {
+        if (ultraAttempt != null) {
+            return ResolvedSessionOperatingMode(
+                mode = ultraAttempt.variant.operationMode,
+                source = SessionOperatingModeSource.ULTRA_HIGH_RESOLUTION
+            )
         }
-        return if (isCurrentCameraFrontFacing()) {
+        if (forceRegularOperatingMode) {
+            return ResolvedSessionOperatingMode(
+                mode = SessionConfiguration.SESSION_REGULAR,
+                source = SessionOperatingModeSource.REGULAR
+            )
+        }
+        val customMode = state.customSessionModeSettings.resolveSessionMode(
+            target = resolvePhotoSessionTarget(state),
+            cameraId = state.currentCameraId,
+            fallbackCameraId = activeOpenCameraId.takeIf { it.isNotEmpty() }
+        )
+        if (customMode != null) {
+            return ResolvedSessionOperatingMode(
+                mode = customMode,
+                source = if (customMode == SessionConfiguration.SESSION_REGULAR) {
+                    SessionOperatingModeSource.REGULAR
+                } else {
+                    SessionOperatingModeSource.CUSTOM
+                }
+            )
+        }
+        return ResolvedSessionOperatingMode(
+            mode = SessionConfiguration.SESSION_REGULAR,
+            source = SessionOperatingModeSource.REGULAR
+        )
+    }
+
+    private fun resolveVideoSessionOperatingMode(
+        state: CameraState = _state.value,
+        forceRegularOperatingMode: Boolean = false
+    ): ResolvedSessionOperatingMode {
+        if (forceRegularOperatingMode) {
+            return ResolvedSessionOperatingMode(
+                mode = SessionConfiguration.SESSION_REGULAR,
+                source = SessionOperatingModeSource.REGULAR
+            )
+        }
+        val customMode = state.customSessionModeSettings.resolveSessionMode(
+            target = CustomSessionModeTarget.VIDEO,
+            cameraId = state.currentCameraId,
+            fallbackCameraId = activeOpenCameraId.takeIf { it.isNotEmpty() }
+        )
+        if (customMode != null) {
+            return ResolvedSessionOperatingMode(
+                mode = customMode,
+                source = if (customMode == SessionConfiguration.SESSION_REGULAR) {
+                    SessionOperatingModeSource.REGULAR
+                } else {
+                    SessionOperatingModeSource.CUSTOM
+                }
+            )
+        }
+        if (!isOppoSuperStabilizationActive()) {
+            return ResolvedSessionOperatingMode(
+                mode = SessionConfiguration.SESSION_REGULAR,
+                source = SessionOperatingModeSource.REGULAR
+            )
+        }
+        val oppoMode = if (isCurrentCameraFrontFacing()) {
             OPPO_SUPER_STABILIZATION_FRONT_SESSION_MODE
         } else {
             OPPO_SUPER_STABILIZATION_REAR_SESSION_MODE
         }
+        return ResolvedSessionOperatingMode(
+            mode = oppoMode,
+            source = SessionOperatingModeSource.OPPO_SUPER_STABILIZATION
+        )
     }
 
     private fun shouldUseVideoEnhancedStabilization(): Boolean {

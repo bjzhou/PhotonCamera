@@ -1554,4 +1554,27 @@
     <string name="raw_calibration_use_unified">使用統一校正（%1$s）</string>
     <string name="raw_profile_takes_over_calibration_badge">包含相機色彩校正</string>
     <string name="raw_profile_takes_over_calibration_hint">此設定檔包含相機色彩校正，已自動接管色彩校正</string>
+    <string name="settings_custom_session_modes">自訂 Session ID</string>
+    <string name="settings_custom_session_modes_description">為拍照、專業或錄影獨立設定 Camera2 工作階段操作模式（Session ID），支援全域或依鏡頭覆寫。已設定：%1$d</string>
+    <string name="settings_custom_session_modes_warning">Session ID 為廠商私有值，不支援的 ID 會導致工作階段建立失敗並自動退回預設常規模式。</string>
+    <string name="settings_custom_session_modes_empty">尚未設定自訂 Session ID。</string>
+    <string name="settings_custom_session_mode_add">新增 Session ID</string>
+    <string name="settings_custom_session_mode_editor_title">自訂 Session ID</string>
+    <string name="settings_custom_session_mode_target">拍攝模式</string>
+    <string name="settings_custom_session_mode_target_photo">拍照</string>
+    <string name="settings_custom_session_mode_target_professional">專業</string>
+    <string name="settings_custom_session_mode_target_video">錄影</string>
+    <string name="settings_custom_session_mode_target_photo_description">僅套用於一般拍照模式（非 RAW）。</string>
+    <string name="settings_custom_session_mode_target_professional_description">僅套用於專業模式（RAW）；超高像素模式沿用其專用硬體設定。</string>
+    <string name="settings_custom_session_mode_target_video_description">套用於錄影預覽與錄製工作階段。</string>
+    <string name="settings_custom_session_mode_oppo_override_note">自訂錄影 Session ID 在對應鏡頭上的優先順序高於 OPPO 超級防震。</string>
+    <string name="settings_custom_session_mode_value">Session ID</string>
+    <string name="settings_custom_session_mode_placeholder">例如 61456 或 0xF010</string>
+    <string name="settings_custom_session_mode_value_description">輸入 0（預設常規）或廠商模式值 ≥ 32768（0x8000），支援十進位與 0x 十六進位。</string>
+    <string name="settings_custom_session_mode_invalid_value">請輸入 0 或 ≥ 32768（0x8000）的整數。</string>
+    <string name="settings_custom_session_mode_duplicate">此拍攝模式與鏡頭範圍已存在 Session ID 規則。</string>
+    <string name="settings_custom_session_mode_regular">0（預設）</string>
+    <string name="settings_custom_session_mode_parsed_preview">解析值：%1$d（%2$s）</string>
+    <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
+    <string name="camera_custom_session_mode_fallback">鏡頭 %2$s 不支援 Session ID %1$s，已退回預設模式。</string>
 </resources>

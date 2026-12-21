@@ -611,4 +611,27 @@
     <string name="raw_calibration_use_unified">Gemeinsame Kalibrierung verwenden (%1$s)</string>
     <string name="raw_profile_takes_over_calibration_badge">Enthält Kamera-Farbkalibrierung</string>
     <string name="raw_profile_takes_over_calibration_hint">Dieses Profil enthält eine Kamera-Farbkalibrierung und übernimmt die Kalibrierung</string>
+    <string name="settings_custom_session_modes">Benutzerdefinierte Session-IDs</string>
+    <string name="settings_custom_session_modes_description">Benutzerdefinierte Camera2-Session-Betriebsmodi (Session ID) für Foto, Pro oder Video global oder pro Objektiv festlegen. Konfiguriert: %1$d</string>
+    <string name="settings_custom_session_modes_warning">Session-IDs sind herstellerspezifisch. Eine nicht unterstützte ID schlägt bei der Konfiguration fehl und fällt automatisch auf den Standardmodus zurück.</string>
+    <string name="settings_custom_session_modes_empty">Keine benutzerdefinierten Session-IDs konfiguriert.</string>
+    <string name="settings_custom_session_mode_add">Session-ID hinzufügen</string>
+    <string name="settings_custom_session_mode_editor_title">Benutzerdefinierte Session-ID</string>
+    <string name="settings_custom_session_mode_target">Aufnahmemodus</string>
+    <string name="settings_custom_session_mode_target_photo">Foto</string>
+    <string name="settings_custom_session_mode_target_professional">Pro</string>
+    <string name="settings_custom_session_mode_target_video">Video</string>
+    <string name="settings_custom_session_mode_target_photo_description">Wird nur im regulären Fotomodus (kein RAW) angewendet.</string>
+    <string name="settings_custom_session_mode_target_professional_description">Wird nur im Pro-Modus (RAW) angewendet. Ultra HD nutzt sein eigenes Hardwareprofil.</string>
+    <string name="settings_custom_session_mode_target_video_description">Wird auf Videovorschau- und Aufnahmesitzungen angewendet.</string>
+    <string name="settings_custom_session_mode_oppo_override_note">Benutzerdefinierte Video-Session-IDs haben für passende Objektive Vorrang vor OPPO Ultra Steady.</string>
+    <string name="settings_custom_session_mode_value">Session-ID</string>
+    <string name="settings_custom_session_mode_placeholder">z. B. 61456 oder 0xF010</string>
+    <string name="settings_custom_session_mode_value_description">0 (Standard) oder Herstellermodus ≥ 32768 (0x8000) eingeben. Dezimal und 0x-Hex werden unterstützt.</string>
+    <string name="settings_custom_session_mode_invalid_value">Bitte 0 oder eine Ganzzahl ≥ 32768 (0x8000) eingeben.</string>
+    <string name="settings_custom_session_mode_duplicate">Für diesen Modus und dieses Objektiv existiert bereits eine Regel.</string>
+    <string name="settings_custom_session_mode_regular">0 (Standard)</string>
+    <string name="settings_custom_session_mode_parsed_preview">Erkannt: %1$d (%2$s)</string>
+    <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
+    <string name="camera_custom_session_mode_fallback">Session-ID %1$s wird von Objektiv %2$s nicht unterstützt; auf Standardmodus zurückgesetzt.</string>
 </resources>

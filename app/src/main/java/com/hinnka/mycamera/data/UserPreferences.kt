@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.CustomCaptureSettings
 import com.hinnka.mycamera.camera.CustomFocalLengthValue
+import com.hinnka.mycamera.camera.CustomSessionModeSettings
 import com.hinnka.mycamera.camera.CustomVendorKeySettings
 import com.hinnka.mycamera.camera.GridStyle
 import com.hinnka.mycamera.camera.IszLensConfig
@@ -442,6 +443,9 @@ class UserPreferences internal constructor(
     var customVendorKeySettings: CustomVendorKeySettings by stored({ p ->
         CustomVendorKeySettings.deserialize(p[K.CUSTOM_VENDOR_KEY_SETTINGS])
     }) { p, v -> p.put(K.CUSTOM_VENDOR_KEY_SETTINGS, v.takeIf { it.isEnabled }?.serialize()) }
+    var customSessionModeSettings: CustomSessionModeSettings by stored({ p ->
+        CustomSessionModeSettings.deserialize(p[K.CUSTOM_SESSION_MODE_SETTINGS])
+    }) { p, v -> p.put(K.CUSTOM_SESSION_MODE_SETTINGS, v.takeIf { it.isEnabled }?.serialize()) }
     var meteringMode: MeteringMode by stored({ p ->
         MeteringMode.valueOf(p[K.METERING_MODE] ?: MeteringMode.SYSTEM_DEFAULT.name)
     }) { p, v -> p[K.METERING_MODE] = v.name }
@@ -1037,6 +1041,7 @@ internal object PreferenceKeys {
     val PHOTO_SAVE_TREE_URI = stringPreferencesKey("photo_save_tree_uri")
     val VENDOR_CAPTURE_SETTINGS = stringPreferencesKey("vendor_capture_settings")
     val CUSTOM_VENDOR_KEY_SETTINGS = stringPreferencesKey("custom_vendor_key_settings")
+    val CUSTOM_SESSION_MODE_SETTINGS = stringPreferencesKey("custom_session_mode_settings")
     val USE_RAW = booleanPreferencesKey("use_raw")
     val METERING_MODE = stringPreferencesKey("metering_mode")
     val FILTER_ORDER = stringPreferencesKey("filter_order")

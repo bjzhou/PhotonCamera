@@ -611,4 +611,27 @@
     <string name="raw_calibration_use_unified">Gunakan kalibrasi terpadu (%1$s)</string>
     <string name="raw_profile_takes_over_calibration_badge">Mencakup kalibrasi warna kamera</string>
     <string name="raw_profile_takes_over_calibration_hint">Profil ini mencakup kalibrasi warna kamera dan mengambil alih kalibrasi</string>
+    <string name="settings_custom_session_modes">Session ID Kustom</string>
+    <string name="settings_custom_session_modes_description">Atur mode operasi sesi Camera2 (Session ID) untuk Foto, Pro, atau Video secara global atau per lensa. Terkonfigurasi: %1$d</string>
+    <string name="settings_custom_session_modes_warning">Session ID bersifat khusus vendor. ID yang tidak didukung akan gagal dikonfigurasi dan otomatis kembali ke mode reguler default.</string>
+    <string name="settings_custom_session_modes_empty">Belum ada Session ID kustom yang dikonfigurasi.</string>
+    <string name="settings_custom_session_mode_add">Tambah Session ID</string>
+    <string name="settings_custom_session_mode_editor_title">Session ID Kustom</string>
+    <string name="settings_custom_session_mode_target">Mode pengambilan</string>
+    <string name="settings_custom_session_mode_target_photo">Foto</string>
+    <string name="settings_custom_session_mode_target_professional">Pro</string>
+    <string name="settings_custom_session_mode_target_video">Video</string>
+    <string name="settings_custom_session_mode_target_photo_description">Hanya diterapkan pada mode Foto standar (non-RAW).</string>
+    <string name="settings_custom_session_mode_target_professional_description">Hanya diterapkan pada mode Pro (RAW). Ultra HD menggunakan profil perangkat kerasnya sendiri.</string>
+    <string name="settings_custom_session_mode_target_video_description">Diterapkan pada sesi pratinjau dan perekaman video.</string>
+    <string name="settings_custom_session_mode_oppo_override_note">Session ID video kustom diprioritaskan di atas OPPO Ultra Steady untuk lensa yang cocok.</string>
+    <string name="settings_custom_session_mode_value">Session ID</string>
+    <string name="settings_custom_session_mode_placeholder">mis. 61456 atau 0xF010</string>
+    <string name="settings_custom_session_mode_value_description">Masukkan 0 (reguler) atau mode vendor ≥ 32768 (0x8000). Mendukung desimal dan heksadesimal 0x.</string>
+    <string name="settings_custom_session_mode_invalid_value">Masukkan 0 atau bilangan bulat ≥ 32768 (0x8000).</string>
+    <string name="settings_custom_session_mode_duplicate">Aturan Session ID untuk mode dan lensa ini sudah ada.</string>
+    <string name="settings_custom_session_mode_regular">0 (Default)</string>
+    <string name="settings_custom_session_mode_parsed_preview">Terbaca: %1$d (%2$s)</string>
+    <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
+    <string name="camera_custom_session_mode_fallback">Session ID %1$s tidak didukung pada lensa %2$s; kembali ke mode default.</string>
 </resources>

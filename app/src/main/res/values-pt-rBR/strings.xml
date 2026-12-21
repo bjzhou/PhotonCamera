@@ -612,4 +612,27 @@
     <string name="raw_calibration_use_unified">Usar calibração unificada (%1$s)</string>
     <string name="raw_profile_takes_over_calibration_badge">Inclui calibração de cor da câmera</string>
     <string name="raw_profile_takes_over_calibration_hint">Este perfil inclui calibração de cor da câmera e assume o controle da calibração</string>
+    <string name="settings_custom_session_modes">Session IDs personalizados</string>
+    <string name="settings_custom_session_modes_description">Defina modos de operação de sessão Camera2 (Session ID) para Foto, Pro ou Vídeo, globalmente ou por lente. Configurados: %1$d</string>
+    <string name="settings_custom_session_modes_warning">Session IDs são específicos do fabricante. Um ID incompatível falhará na configuração da sessão e voltará automaticamente ao modo padrão.</string>
+    <string name="settings_custom_session_modes_empty">Nenhum Session ID personalizado configurado.</string>
+    <string name="settings_custom_session_mode_add">Adicionar Session ID</string>
+    <string name="settings_custom_session_mode_editor_title">Session ID personalizado</string>
+    <string name="settings_custom_session_mode_target">Modo de captura</string>
+    <string name="settings_custom_session_mode_target_photo">Foto</string>
+    <string name="settings_custom_session_mode_target_professional">Pro</string>
+    <string name="settings_custom_session_mode_target_video">Vídeo</string>
+    <string name="settings_custom_session_mode_target_photo_description">Aplicado apenas ao modo Foto padrão (sem RAW).</string>
+    <string name="settings_custom_session_mode_target_professional_description">Aplicado apenas ao modo Pro (RAW). Ultra HD usa seu próprio perfil de hardware.</string>
+    <string name="settings_custom_session_mode_target_video_description">Aplicado a sessões de visualização e gravação de vídeo.</string>
+    <string name="settings_custom_session_mode_oppo_override_note">Session IDs de vídeo personalizados têm prioridade sobre o OPPO Ultra Steady nas lentes correspondentes.</string>
+    <string name="settings_custom_session_mode_value">Session ID</string>
+    <string name="settings_custom_session_mode_placeholder">ex.: 61456 ou 0xF010</string>
+    <string name="settings_custom_session_mode_value_description">Informe 0 (padrão) ou um modo do fabricante ≥ 32768 (0x8000). Aceita decimal e hexadecimal 0x.</string>
+    <string name="settings_custom_session_mode_invalid_value">Informe 0 ou um número inteiro ≥ 32768 (0x8000).</string>
+    <string name="settings_custom_session_mode_duplicate">Já existe uma regra de Session ID para este modo e lente.</string>
+    <string name="settings_custom_session_mode_regular">0 (Padrão)</string>
+    <string name="settings_custom_session_mode_parsed_preview">Interpretado: %1$d (%2$s)</string>
+    <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
+    <string name="camera_custom_session_mode_fallback">O Session ID %1$s não é compatível com a lente %2$s; revertido para o modo padrão.</string>
 </resources>

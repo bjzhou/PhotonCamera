@@ -1615,4 +1615,27 @@
     <string name="raw_calibration_use_unified">Использовать общую калибровку (%1$s)</string>
     <string name="raw_profile_takes_over_calibration_badge">Включает цветовую калибровку камеры</string>
     <string name="raw_profile_takes_over_calibration_hint">Этот профиль содержит калибровку камеры и переопределяет настройку калибровки</string>
+    <string name="settings_custom_session_modes">Пользовательские Session ID</string>
+    <string name="settings_custom_session_modes_description">Задать режимы сессии Camera2 (Session ID) для Фото, Про или Видео глобально или по объективам. Настроено: %1$d</string>
+    <string name="settings_custom_session_modes_warning">Session ID зависят от производителя. Неподдерживаемый ID приведёт к ошибке конфигурации и автоматическому возврату в стандартный режим.</string>
+    <string name="settings_custom_session_modes_empty">Пользовательские Session ID не настроены.</string>
+    <string name="settings_custom_session_mode_add">Добавить Session ID</string>
+    <string name="settings_custom_session_mode_editor_title">Пользовательский Session ID</string>
+    <string name="settings_custom_session_mode_target">Режим съёмки</string>
+    <string name="settings_custom_session_mode_target_photo">Фото</string>
+    <string name="settings_custom_session_mode_target_professional">Про</string>
+    <string name="settings_custom_session_mode_target_video">Видео</string>
+    <string name="settings_custom_session_mode_target_photo_description">Применяется только к обычному режиму Фото (без RAW).</string>
+    <string name="settings_custom_session_mode_target_professional_description">Применяется только к режиму Про (RAW). Ultra HD использует собственный аппаратный профиль.</string>
+    <string name="settings_custom_session_mode_target_video_description">Применяется к предпросмотру и записи видео.</string>
+    <string name="settings_custom_session_mode_oppo_override_note">Пользовательские Session ID для видео имеют приоритет над OPPO Ultra Steady для соответствующих объективов.</string>
+    <string name="settings_custom_session_mode_value">Session ID</string>
+    <string name="settings_custom_session_mode_placeholder">например, 61456 или 0xF010</string>
+    <string name="settings_custom_session_mode_value_description">Введите 0 (обычный) или режим производителя ≥ 32768 (0x8000). Поддерживаются десятичный и 0x шестнадцатеричный форматы.</string>
+    <string name="settings_custom_session_mode_invalid_value">Введите 0 или целое число ≥ 32768 (0x8000).</string>
+    <string name="settings_custom_session_mode_duplicate">Правило Session ID для этого режима и объектива уже существует.</string>
+    <string name="settings_custom_session_mode_regular">0 (По умолчанию)</string>
+    <string name="settings_custom_session_mode_parsed_preview">Значение: %1$d (%2$s)</string>
+    <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
+    <string name="camera_custom_session_mode_fallback">Session ID %1$s не поддерживается объективом %2$s; выполнен возврат к стандартному режиму.</string>
 </resources>

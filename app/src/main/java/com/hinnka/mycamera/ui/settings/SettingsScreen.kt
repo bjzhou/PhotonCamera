@@ -129,6 +129,9 @@ import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.GridStyle
 import com.hinnka.mycamera.camera.CameraInfo
 import com.hinnka.mycamera.camera.CustomFocalLengthValue
+import com.hinnka.mycamera.camera.CustomSessionModeRule
+import com.hinnka.mycamera.camera.CustomSessionModeSettings
+import com.hinnka.mycamera.camera.CustomSessionModeTarget
 import com.hinnka.mycamera.camera.CustomVendorKey
 import com.hinnka.mycamera.camera.CustomVendorKeySettings
 import com.hinnka.mycamera.camera.CustomVendorKeyTarget
@@ -367,6 +370,7 @@ fun SettingsScreen(
     var videoEdgeLevel by rememberPreference(UserPreferences::videoEdgeLevel)
     val vendorCaptureSettingsByLens by preferenceValue { it.vendorCaptureSettingsByLens }
     val customVendorKeySettings by preferenceValue { it.customVendorKeySettings }
+    val customSessionModeSettings by preferenceValue { it.customSessionModeSettings }
     val useRaw by preferenceValue { it.useRaw }
     var exportDngWithRawExport by rememberPreference(UserPreferences::exportDngWithRawExport)
     var defaultFocalLength by rememberPreference(UserPreferences::defaultFocalLength)
@@ -528,6 +532,7 @@ fun SettingsScreen(
     var showAddIszLensDialog by remember { mutableStateOf(false) }
     var showExternalLensStabilizationDialog by remember { mutableStateOf(false) }
     var showCustomVendorKeysDialog by remember { mutableStateOf(false) }
+    var showCustomSessionModesDialog by remember { mutableStateOf(false) }
     var backupOperation by remember { mutableStateOf<BackupOperation?>(null) }
     var showBackupSelectionDialog by rememberSaveable { mutableStateOf(false) }
     var availableBackupCategories by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -1453,6 +1458,20 @@ fun SettingsScreen(
                                 customVendorKeySettings.keys.size
                             ),
                             onClick = { showCustomVendorKeysDialog = true }
+                        )
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+
+                        NavigationSettingItem(
+                            title = stringResource(R.string.settings_custom_session_modes),
+                            description = stringResource(
+                                R.string.settings_custom_session_modes_description,
+                                customSessionModeSettings.rules.size
+                            ),
+                            onClick = { showCustomSessionModesDialog = true }
                         )
                     }
                 }
@@ -3400,6 +3419,17 @@ fun SettingsScreen(
         )
     }
 
+    if (showCustomSessionModesDialog) {
+        CustomSessionModesDialog(
+            availableCameras = state.availableCameras,
+            settings = customSessionModeSettings,
+            showOppoSuperStabilizationNote = DeviceUtil.isOppo && userPreferences.effectiveOppoSuperStabilizationEnabled,
+            onSave = viewModel::upsertCustomSessionMode,
+            onDelete = viewModel::removeCustomSessionMode,
+            onDismiss = { showCustomSessionModesDialog = false }
+        )
+    }
+
     LaunchedEffect(rawBaselineLutId) {
         if (rawBaselineLutId == null) {
             showRawBaselineRecipeEditor = false
@@ -4578,6 +4608,306 @@ private fun PremiumCard(
     }
 }
 
+
+@Composable
+private fun CustomSessionModesDialog(
+    availableCameras: List<CameraInfo>,
+    settings: CustomSessionModeSettings,
+    showOppoSuperStabilizationNote: Boolean,
+    onSave: (CustomSessionModeRule, CustomSessionModeRule?) -> Unit,
+    onDelete: (CustomSessionModeTarget, String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var showEditor by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<CustomSessionModeRule?>(null) }
+    var target by remember { mutableStateOf(CustomSessionModeTarget.PHOTO) }
+    var sessionModeText by remember { mutableStateOf("") }
+    var lensId by remember { mutableStateOf<String?>(null) }
+
+    val lensIds = remember(availableCameras, settings.rules) {
+        (availableCameras.map { it.cameraId } + settings.rules.mapNotNull { it.lensId })
+            .distinct()
+    }
+    val allLensesLabel = stringResource(R.string.settings_custom_vendor_key_all_lenses)
+    val photoTargetLabel = stringResource(R.string.settings_custom_session_mode_target_photo)
+    val professionalTargetLabel = stringResource(R.string.settings_custom_session_mode_target_professional)
+    val videoTargetLabel = stringResource(R.string.settings_custom_session_mode_target_video)
+    val regularModeLabel = stringResource(R.string.settings_custom_session_mode_regular)
+    val targetOptions = listOf(
+        CustomSessionModeTarget.PHOTO to photoTargetLabel,
+        CustomSessionModeTarget.PROFESSIONAL to professionalTargetLabel,
+        CustomSessionModeTarget.VIDEO to videoTargetLabel,
+    )
+    val lensOptions = listOf<String?>(null) + lensIds
+    val lensLabels = lensOptions.map { id ->
+        id to if (id == null) {
+            allLensesLabel
+        } else {
+            stringResource(R.string.settings_custom_vendor_key_lens_id, id)
+        }
+    }
+
+    fun beginAdd() {
+        editingRule = null
+        target = CustomSessionModeTarget.PHOTO
+        sessionModeText = ""
+        lensId = null
+        showEditor = true
+    }
+
+    fun beginEdit(rule: CustomSessionModeRule) {
+        editingRule = rule
+        target = rule.target
+        sessionModeText = rule.sessionMode.toString()
+        lensId = rule.lensId
+        showEditor = true
+    }
+
+    val parsedMode = CustomSessionModeRule.parseSessionMode(sessionModeText)
+    val isModeValid = parsedMode != null
+    val hasDuplicate = settings.rules.any { existing ->
+        val isEditingSameRule = editingRule?.sameScope(existing) == true
+        !isEditingSameRule && existing.sameScope(target, lensId)
+    }
+    val isDraftValid = isModeValid && !hasDuplicate
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(
+                    if (showEditor) {
+                        R.string.settings_custom_session_mode_editor_title
+                    } else {
+                        R.string.settings_custom_session_modes
+                    }
+                )
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_custom_session_modes_warning),
+                    color = Color(0xFFFFB74D),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (showEditor) {
+                    DropdownSettingItem(
+                        title = stringResource(R.string.settings_custom_session_mode_target),
+                        description = stringResource(
+                            when (target) {
+                                CustomSessionModeTarget.PHOTO ->
+                                    R.string.settings_custom_session_mode_target_photo_description
+                                CustomSessionModeTarget.PROFESSIONAL ->
+                                    R.string.settings_custom_session_mode_target_professional_description
+                                CustomSessionModeTarget.VIDEO ->
+                                    R.string.settings_custom_session_mode_target_video_description
+                            }
+                        ),
+                        value = targetOptions.first { it.first == target }.second,
+                        options = targetOptions.map { it.second },
+                        isLoading = false,
+                        onExpanded = {},
+                        onOptionSelected = { selected ->
+                            targetOptions.firstOrNull { it.second == selected }?.let {
+                                target = it.first
+                            }
+                        }
+                    )
+
+                    if (showOppoSuperStabilizationNote && target == CustomSessionModeTarget.VIDEO) {
+                        Text(
+                            text = stringResource(R.string.settings_custom_session_mode_oppo_override_note),
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+
+                    DropdownSettingItem(
+                        title = stringResource(R.string.settings_custom_vendor_key_lens),
+                        value = lensLabels.firstOrNull { it.first == lensId }?.second ?: allLensesLabel,
+                        options = lensLabels.map { it.second },
+                        isLoading = false,
+                        onExpanded = {},
+                        onOptionSelected = { selected ->
+                            lensLabels.firstOrNull { it.second == selected }?.let {
+                                lensId = it.first
+                            }
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    androidx.compose.material3.OutlinedTextField(
+                        value = sessionModeText,
+                        onValueChange = { sessionModeText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.settings_custom_session_mode_value)) },
+                        placeholder = { Text(stringResource(R.string.settings_custom_session_mode_placeholder)) },
+                        supportingText = {
+                            Text(
+                                when {
+                                    hasDuplicate ->
+                                        stringResource(R.string.settings_custom_session_mode_duplicate)
+                                    sessionModeText.isBlank() ->
+                                        stringResource(R.string.settings_custom_session_mode_value_description)
+                                    parsedMode == null ->
+                                        stringResource(R.string.settings_custom_session_mode_invalid_value)
+                                    parsedMode == CustomSessionModeRule.SESSION_MODE_REGULAR ->
+                                        regularModeLabel
+                                    else ->
+                                        stringResource(
+                                            R.string.settings_custom_session_mode_parsed_preview,
+                                            parsedMode,
+                                            CustomSessionModeRule.formatHex(parsedMode)
+                                        )
+                                }
+                            )
+                        },
+                        isError = hasDuplicate || (sessionModeText.isNotBlank() && !isModeValid),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                        colors = customVendorKeyTextFieldColors()
+                    )
+                } else {
+                    if (settings.rules.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.settings_custom_session_modes_empty),
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    } else {
+                        settings.rules.forEachIndexed { index, rule ->
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    color = Color.White.copy(alpha = 0.08f),
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
+                            }
+                            val ruleTargetLabel = when (rule.target) {
+                                CustomSessionModeTarget.PHOTO -> photoTargetLabel
+                                CustomSessionModeTarget.PROFESSIONAL -> professionalTargetLabel
+                                CustomSessionModeTarget.VIDEO -> videoTargetLabel
+                            }
+                            val ruleLensLabel = lensLabels.firstOrNull { it.first == rule.lensId }
+                                ?.second
+                                ?: rule.lensId.orEmpty()
+                            val modeTitle = if (rule.sessionMode == CustomSessionModeRule.SESSION_MODE_REGULAR) {
+                                regularModeLabel
+                            } else {
+                                CustomSessionModeRule.formatDisplay(rule.sessionMode)
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { beginEdit(rule) }
+                                        .padding(vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = modeTitle,
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.settings_custom_session_mode_summary,
+                                            ruleTargetLabel,
+                                            ruleLensLabel
+                                        ),
+                                        color = Color.White.copy(alpha = 0.6f),
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp
+                                    )
+                                }
+                                IconButton(onClick = { beginEdit(rule) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = stringResource(R.string.edit),
+                                        tint = Color.White.copy(alpha = 0.7f)
+                                    )
+                                }
+                                IconButton(onClick = { onDelete(rule.target, rule.lensId) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = stringResource(R.string.delete),
+                                        tint = Color(0xFFFF8A80)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    TextButton(
+                        onClick = ::beginAdd,
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.settings_custom_session_mode_add))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (showEditor) {
+                TextButton(
+                    enabled = isDraftValid,
+                    onClick = {
+                        val validMode = parsedMode ?: return@TextButton
+                        onSave(
+                            CustomSessionModeRule(
+                                target = target,
+                                sessionMode = validMode,
+                                lensId = lensId
+                            ),
+                            editingRule
+                        )
+                        showEditor = false
+                    }
+                ) {
+                    Text(stringResource(R.string.save))
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        },
+        dismissButton = if (showEditor) {
+            {
+                TextButton(onClick = { showEditor = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        } else {
+            null
+        }
+    )
+}
 
 @Composable
 private fun CustomVendorKeysDialog(

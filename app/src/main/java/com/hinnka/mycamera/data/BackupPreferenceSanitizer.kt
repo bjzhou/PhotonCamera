@@ -66,6 +66,7 @@ internal object BackupPreferenceSanitizer {
         "raw_lens_shading_correction_enabled",
         "vendor_capture_settings",
         "custom_vendor_key_settings",
+        "custom_session_mode_settings",
         "camera_orientation_offsets",
         "default_focal_length",
         "custom_focal_lengths",
