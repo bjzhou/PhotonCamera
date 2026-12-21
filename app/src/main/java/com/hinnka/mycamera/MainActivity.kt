@@ -43,6 +43,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +88,7 @@ import com.hinnka.mycamera.ui.gallery.GalleryDetailScreen
 import com.hinnka.mycamera.ui.gallery.GalleryScreen
 import com.hinnka.mycamera.ui.gallery.GalleryEditScreen
 import com.hinnka.mycamera.ui.settings.FilterManagementScreen
+import com.hinnka.mycamera.ui.settings.PendingLutImportRequest
 import com.hinnka.mycamera.ui.settings.FrameEditorScreen
 import com.hinnka.mycamera.ui.settings.FrameManagementScreen
 import com.hinnka.mycamera.ui.settings.PhantomPipCropScreen
@@ -216,7 +218,8 @@ open class MainActivity : AppCompatActivity() {
 
     private var hasPermissions by mutableStateOf(false)
     private var pendingRoute by mutableStateOf<String?>(null)
-    private var pendingLutImportUris by mutableStateOf<List<Uri>>(emptyList())
+    private var pendingLutImportRequest by mutableStateOf<PendingLutImportRequest?>(null)
+    private var nextLutImportRequestId = 1L
     private var externalGalleryReviewReturnToCaller by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
@@ -395,8 +398,12 @@ open class MainActivity : AppCompatActivity() {
                                     galleryViewModel = galleryViewModel,
                                     pendingRoute = pendingRoute,
                                     onRouteHandled = { pendingRoute = null },
-                                    pendingLutImportUris = pendingLutImportUris,
-                                    onLutImportHandled = { pendingLutImportUris = emptyList() },
+                                    pendingLutImportRequest = pendingLutImportRequest,
+                                    onLutImportHandled = { handledId ->
+                                        if (pendingLutImportRequest?.id == handledId) {
+                                            pendingLutImportRequest = null
+                                        }
+                                    },
                                     externalGalleryReviewReturnToCaller = externalGalleryReviewReturnToCaller,
                                     onExternalGalleryReviewBack = {
                                         externalGalleryReviewReturnToCaller = false
@@ -441,6 +448,7 @@ open class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIntent(intent)
     }
 
@@ -453,8 +461,9 @@ open class MainActivity : AppCompatActivity() {
         intent ?: return
         val lutImportUris = getExternalLutImportUris(intent)
         if (lutImportUris.isNotEmpty()) {
-            PLog.d("MainActivity", "External LUT import intent: action=${intent.action}, type=${intent.type}, count=${lutImportUris.size}")
-            pendingLutImportUris = lutImportUris
+            val requestId = nextLutImportRequestId++
+            PLog.d("MainActivity", "External LUT import intent: action=${intent.action}, type=${intent.type}, count=${lutImportUris.size}, requestId=$requestId")
+            pendingLutImportRequest = PendingLutImportRequest(id = requestId, uris = lutImportUris)
             pendingRoute = Routes.filterManagement()
         } else if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
             val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -562,7 +571,7 @@ open class MainActivity : AppCompatActivity() {
             return true
         }
 
-        val normalizedMimeType = mimeType
+        val normalizedMimeType = (mimeType ?: contentResolver.getType(uri))
             ?.substringBefore(';')
             ?.trim()
             ?.lowercase(Locale.US)
@@ -578,20 +587,33 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun getStreamUri(intent: Intent): Uri? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val extraUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         } else {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         }
+        if (extraUri != null) return extraUri
+        val clipData = intent.clipData ?: return null
+        for (i in 0 until clipData.itemCount) {
+            clipData.getItemAt(i)?.uri?.let { return it }
+        }
+        return null
     }
 
     private fun getStreamUris(intent: Intent): List<Uri> {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val extraUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)?.filterNotNull().orEmpty()
         } else {
             @Suppress("DEPRECATION")
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+        }
+        if (extraUris.isNotEmpty()) return extraUris
+        val clipData = intent.clipData ?: return emptyList()
+        return buildList {
+            for (i in 0 until clipData.itemCount) {
+                clipData.getItemAt(i)?.uri?.let { add(it) }
+            }
         }
     }
 
@@ -735,18 +757,22 @@ fun NavigationHost(
     galleryViewModel: GalleryViewModel,
     pendingRoute: String? = null,
     onRouteHandled: () -> Unit = {},
-    pendingLutImportUris: List<Uri> = emptyList(),
-    onLutImportHandled: () -> Unit = {},
+    pendingLutImportRequest: PendingLutImportRequest? = null,
+    onLutImportHandled: (Long) -> Unit = {},
     externalGalleryReviewReturnToCaller: Boolean = false,
     onExternalGalleryReviewBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
+    val navBackStackEntryState = navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntryState.value?.destination?.route
+    val latestPendingLutImportRequestState = rememberUpdatedState(pendingLutImportRequest)
+    val latestOnLutImportHandledState = rememberUpdatedState(onLutImportHandled)
+    val latestExternalGalleryReviewReturnToCallerState = rememberUpdatedState(externalGalleryReviewReturnToCaller)
+    val latestOnExternalGalleryReviewBackState = rememberUpdatedState(onExternalGalleryReviewBack)
     val handleGalleryBack: () -> Unit = {
-        if (externalGalleryReviewReturnToCaller) {
-            onExternalGalleryReviewBack()
+        if (latestExternalGalleryReviewReturnToCallerState.value) {
+            latestOnExternalGalleryReviewBackState.value()
         } else {
             navController.popBackStack()
         }
@@ -761,8 +787,13 @@ fun NavigationHost(
     }
 
     androidx.compose.runtime.LaunchedEffect(pendingRoute) {
-        pendingRoute?.let {
-            navController.navigate(it)
+        pendingRoute?.let { route ->
+            val isAlreadyOnFilterManagement =
+                route == Routes.filterManagement() &&
+                    navController.currentDestination?.route == Routes.FILTER_MANAGEMENT
+            if (!isAlreadyOnFilterManagement) {
+                navController.navigate(route)
+            }
             onRouteHandled()
         }
     }
@@ -851,7 +882,7 @@ fun NavigationHost(
                     selectedTab = GalleryTab.valueOf(tab),
                     photoId = photoId,
                     onBack = {
-                        if (externalGalleryReviewReturnToCaller ||
+                        if (latestExternalGalleryReviewReturnToCallerState.value ||
                             navController.previousBackStackEntry?.destination?.route != Routes.GALLERY
                         ) {
                             galleryViewModel.requestGalleryScrollToPhoto(null)
@@ -989,13 +1020,14 @@ fun NavigationHost(
             ) { backStackEntry ->
                 val locateLutId = backStackEntry.arguments?.getString("locateLutId")
                 val videoLut = backStackEntry.arguments?.getBoolean("videoLut") ?: false
+                val isCurrentEntry = navBackStackEntryState.value?.id == backStackEntry.id
                 FilterManagementScreen(
                     viewModel = cameraViewModel,
                     onBack = {
                         navController.popBackStack()
                     },
-                    pendingLutImportUris = pendingLutImportUris,
-                    onLutImportHandled = onLutImportHandled,
+                    pendingLutImportRequest = if (isCurrentEntry) latestPendingLutImportRequestState.value else null,
+                    onLutImportHandled = { requestId -> latestOnLutImportHandledState.value(requestId) },
                     locateLutId = locateLutId,
                     manageVideoLut = videoLut
                 )

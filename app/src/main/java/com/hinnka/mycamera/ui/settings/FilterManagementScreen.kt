@@ -69,6 +69,11 @@ import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import com.hinnka.mycamera.ui.icons.AppIcons
 
+data class PendingLutImportRequest(
+    val id: Long,
+    val uris: List<Uri>
+)
+
 private data class CategoryManagementItem(
     val name: String,
     val isFixed: Boolean
@@ -100,8 +105,8 @@ private fun isZipImportUri(context: android.content.Context, uri: Uri): Boolean 
 fun FilterManagementScreen(
     viewModel: CameraViewModel,
     onBack: () -> Unit,
-    pendingLutImportUris: List<Uri> = emptyList(),
-    onLutImportHandled: () -> Unit = {},
+    pendingLutImportRequest: PendingLutImportRequest? = null,
+    onLutImportHandled: (Long) -> Unit = {},
     locateLutId: String? = null,
     manageVideoLut: Boolean = false,
     modifier: Modifier = Modifier
@@ -195,12 +200,16 @@ fun FilterManagementScreen(
     var pendingImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var pendingZipUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
 
-    LaunchedEffect(pendingLutImportUris) {
-        if (pendingLutImportUris.isNotEmpty()) {
-            pendingImportUris = pendingLutImportUris
-            pendingZipUris = pendingLutImportUris.filter { isZipImportUri(context, it) }.toSet()
+    LaunchedEffect(pendingLutImportRequest?.id) {
+        val request = pendingLutImportRequest ?: return@LaunchedEffect
+        if (request.uris.isNotEmpty()) {
+            val zipUris = withContext(Dispatchers.IO) {
+                request.uris.filter { isZipImportUri(context, it) }.toSet()
+            }
+            pendingImportUris = request.uris
+            pendingZipUris = zipUris
             importInitialCategory = ""
-            onLutImportHandled()
+            onLutImportHandled(request.id)
         }
     }
 
