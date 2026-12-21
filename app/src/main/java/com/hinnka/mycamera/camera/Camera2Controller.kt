@@ -5532,6 +5532,8 @@ class Camera2Controller(private val context: Context) {
             ?: result.takeIf { logicalPhysicalId == null || logicalPhysicalId == physicalId }
         val resultMode = frame?.get(CaptureResult.CONTROL_AWB_MODE)
             ?: result.get(CaptureResult.CONTROL_AWB_MODE)
+        val awbState = frame?.get(CaptureResult.CONTROL_AWB_STATE)
+            ?: result.get(CaptureResult.CONTROL_AWB_STATE)
         if (frame != null && resultMode == state.awbMode) {
             val gains = frame.readMetadataOrNull(CaptureResult.COLOR_CORRECTION_GAINS, whiteBalanceCameraId)
             // The CCT result fields describe the manual CCT mode. Auto uses the applied gains.
@@ -5546,11 +5548,13 @@ class Camera2Controller(private val context: Context) {
             val tint = if (isNativeCct) {
                 frame.readMetadataOrNull(CaptureResult.COLOR_CORRECTION_COLOR_TINT, whiteBalanceCameraId)
             } else null
-            if (resultMode != manualMode && temperature != null && gains != null &&
+            val awbReady = resultMode != CameraMetadata.CONTROL_AWB_MODE_AUTO ||
+                awbState != CaptureResult.CONTROL_AWB_STATE_INACTIVE
+            if (resultMode != manualMode && awbReady && temperature != null && gains != null &&
                 gains.hasValidWhiteBalanceGains() && usesSensorCalibratedWhiteBalance()
             ) {
                 val transform = frame.readMetadataOrNull(CaptureResult.COLOR_CORRECTION_TRANSFORM, whiteBalanceCameraId)
-                if (transform != null) {
+                if (transform != null && transform.hasValidColorCorrectionTransform()) {
                     latestAutoWhiteBalanceReference = AutoWhiteBalanceReference(
                         temperature, ManualWhiteBalanceMatrix(gains, transform),
                     )
@@ -5574,9 +5578,12 @@ class Camera2Controller(private val context: Context) {
             }
         }
         val pendingTemperature = pendingRetainedAwbTemperature
-        if (pendingTemperature != null && canAdjustManualWhiteBalance() &&
-            (!usesSensorCalibratedWhiteBalance() || resultMode != manualMode)
-        ) {
+        val canRestorePendingTemperature = if (usesSensorCalibratedWhiteBalance()) {
+            latestAutoWhiteBalanceReference != null && resultMode != manualMode
+        } else {
+            cctWhiteBalanceRange != null
+        }
+        if (pendingTemperature != null && canRestorePendingTemperature) {
             setAwbTemperature(pendingTemperature)
         } else if (outputChanged && wasManual) {
             updatePreviewWhiteBalance()
@@ -5585,6 +5592,19 @@ class Camera2Controller(private val context: Context) {
 
     private fun RggbChannelVector.hasValidWhiteBalanceGains(): Boolean =
         minOf(red, greenEven, greenOdd, blue) > 0f && maxOf(red, greenEven, greenOdd, blue).isFinite()
+
+    private fun ColorSpaceTransform.hasValidColorCorrectionTransform(): Boolean {
+        val m = extractMatrix3x3(this)
+        if (!m.all(Float::isFinite)) return false
+        val row0Sum = m[0] + m[1] + m[2]
+        val row1Sum = m[3] + m[4] + m[5]
+        val row2Sum = m[6] + m[7] + m[8]
+        if (minOf(row0Sum, row1Sum, row2Sum) <= 0f) return false
+        val det = m[0] * (m[4] * m[8] - m[5] * m[7]) -
+            m[1] * (m[3] * m[8] - m[5] * m[6]) +
+            m[2] * (m[3] * m[7] - m[4] * m[6])
+        return det.isFinite() && det > 1e-4f
+    }
 
     private fun RggbChannelVector.toStateGains(): WhiteBalanceGains {
         return WhiteBalanceGains(
