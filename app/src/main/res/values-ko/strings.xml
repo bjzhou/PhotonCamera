@@ -646,4 +646,14 @@
     <string name="settings_raw_demosaic_algorithm_description">단일 프레임 Bayer RAW의 디모자이크 방식을 선택합니다. 표준은 Sabre Resolve를 사용해 처리 속도가 빠르며, 정밀은 VGN을 사용해 위색과 모아레 억제에 유리하지만 시간이 더 걸립니다.</string>
     <string name="settings_raw_demosaic_algorithm_standard">표준</string>
     <string name="settings_raw_demosaic_algorithm_fine">정밀</string>
+    <string name="frame_editor_location_format_place_name">장소명</string>
+    <string name="frame_editor_location_format_dms">도분초 좌표 (DMS)</string>
+    <string name="frame_editor_location_format_decimal">전체 GPS 좌표</string>
+    <string name="frame_editor_location_place_fields">위치 세부 정보</string>
+    <string name="frame_editor_location_field_country">국가</string>
+    <string name="frame_editor_location_field_province">시 / 도</string>
+    <string name="frame_editor_location_field_city">시 / 군</string>
+    <string name="frame_editor_location_field_district">구 / 군</string>
+    <string name="frame_editor_location_field_commune">읍 / 면 / 동</string>
+    <string name="frame_editor_location_preview_format">예: %1$s</string>
 </resources>

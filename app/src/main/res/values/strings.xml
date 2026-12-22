@@ -1710,4 +1710,14 @@
     <string name="settings_raw_demosaic_algorithm_description">Choose how single-frame Bayer RAW is demosaiced. Standard uses Sabre Resolve for faster processing; Fine uses VGN for stronger false-color and moiré suppression at a higher time cost.</string>
     <string name="settings_raw_demosaic_algorithm_standard">Standard</string>
     <string name="settings_raw_demosaic_algorithm_fine">Fine</string>
+    <string name="frame_editor_location_format_place_name">Place Name</string>
+    <string name="frame_editor_location_format_dms">DMS Coordinates</string>
+    <string name="frame_editor_location_format_decimal">Full GPS Coordinates</string>
+    <string name="frame_editor_location_place_fields">Location Details</string>
+    <string name="frame_editor_location_field_country">Country</string>
+    <string name="frame_editor_location_field_province">Province / State</string>
+    <string name="frame_editor_location_field_city">City</string>
+    <string name="frame_editor_location_field_district">District</string>
+    <string name="frame_editor_location_field_commune">Commune</string>
+    <string name="frame_editor_location_preview_format">Example: %1$s</string>
 </resources>

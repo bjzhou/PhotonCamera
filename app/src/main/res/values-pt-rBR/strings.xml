@@ -646,4 +646,14 @@
     <string name="settings_raw_demosaic_algorithm_description">Escolha o demosaic do RAW Bayer de quadro único. Padrão usa Sabre Resolve para maior velocidade; Fino usa VGN para melhor redução de cores falsas e moiré, levando mais tempo.</string>
     <string name="settings_raw_demosaic_algorithm_standard">Padrão</string>
     <string name="settings_raw_demosaic_algorithm_fine">Fino</string>
+    <string name="frame_editor_location_format_place_name">Nome do local</string>
+    <string name="frame_editor_location_format_dms">Coordenadas DMS</string>
+    <string name="frame_editor_location_format_decimal">Coordenadas GPS completas</string>
+    <string name="frame_editor_location_place_fields">Detalhes do local</string>
+    <string name="frame_editor_location_field_country">País</string>
+    <string name="frame_editor_location_field_province">Estado / Província</string>
+    <string name="frame_editor_location_field_city">Cidade</string>
+    <string name="frame_editor_location_field_district">Distrito</string>
+    <string name="frame_editor_location_field_commune">Comuna</string>
+    <string name="frame_editor_location_preview_format">Exemplo: %1$s</string>
 </resources>

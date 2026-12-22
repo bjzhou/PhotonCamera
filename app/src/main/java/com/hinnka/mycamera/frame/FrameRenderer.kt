@@ -1209,7 +1209,13 @@ class FrameRenderer(
                 formatDate(it, element.format ?: "yyyy.MM.dd HH:mm")
             }
 
-            TextType.LOCATION -> metadata.location
+            TextType.LOCATION -> FrameLocationFormat.format(
+                rawFormat = element.format,
+                latitude = metadata.latitude,
+                longitude = metadata.longitude,
+                address = metadata.resolvedLocationAddress,
+                legacyLocation = metadata.location,
+            )
             TextType.ISO -> metadata.iso?.let { "ISO $it" }
             TextType.SHUTTER_SPEED -> metadata.shutterSpeed
             TextType.FOCAL_LENGTH -> metadata.focalLength

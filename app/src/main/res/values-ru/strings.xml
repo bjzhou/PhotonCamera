@@ -1645,4 +1645,14 @@
     <string name="settings_raw_demosaic_algorithm_description">Выбирает алгоритм демозаики для однокадрового Bayer RAW. Стандартный (Sabre Resolve) работает быстрее; Точный (VGN) лучше подавляет ложные цвета и муар, но требует больше времени.</string>
     <string name="settings_raw_demosaic_algorithm_standard">Стандартный</string>
     <string name="settings_raw_demosaic_algorithm_fine">Точный</string>
+    <string name="frame_editor_location_format_place_name">Название места</string>
+    <string name="frame_editor_location_format_dms">Координаты DMS</string>
+    <string name="frame_editor_location_format_decimal">Полные GPS-координаты</string>
+    <string name="frame_editor_location_place_fields">Детали места</string>
+    <string name="frame_editor_location_field_country">Страна</string>
+    <string name="frame_editor_location_field_province">Область / Штат</string>
+    <string name="frame_editor_location_field_city">Город</string>
+    <string name="frame_editor_location_field_district">Район</string>
+    <string name="frame_editor_location_field_commune">Коммуна / Поселение</string>
+    <string name="frame_editor_location_preview_format">Пример: %1$s</string>
 </resources>

@@ -59,7 +59,7 @@ class FrameManager(private val context: Context) {
     val previewRevision = _previewRevision.asStateFlow()
 
     // 反向地理编码结果缓存。同一照片在预览、导出 HDR/SDR 时无需重复查询。
-    private val locationCache = LruCache<String, String>(LOCATION_CACHE_SIZE)
+    private val locationCache = LruCache<String, LocationAddress>(LOCATION_CACHE_SIZE)
     
     // 可用边框列表
     private var availableFrames: List<FrameInfo> = emptyList()
@@ -185,41 +185,49 @@ class FrameManager(private val context: Context) {
     }
 
     /**
-     * 在模板包含地点文本时，用照片 GPS 补全可供边框渲染的地点名称。
+     * 在模板包含地名模式的地点文本时，用照片 GPS 反地理编码补全结构化地址信息。
      *
-     * 模板或照片级 LOCATION 覆盖值优先；系统地理编码不可用时显示经纬度，
-     * 避免已经保存 GPS 的照片出现空白地点元素。
+     * 模板或照片级 LOCATION 覆盖值优先；仅使用坐标格式（DMS/十进制度）时无需触发地理编码；
+     * 系统地理编码不可用时保留原始经纬度，由渲染阶段统一回退为坐标文本。
      */
     suspend fun resolveFrameLocation(
         template: FrameTemplate,
         metadata: MediaMetadata,
     ): MediaMetadata {
-        if (!template.requiresMetadataLocation(metadata)) return metadata
+        if (!template.requiresGeocodedLocation(metadata)) return metadata
 
-        val latitude = metadata.latitude?.takeIf { it in -90.0..90.0 } ?: return metadata
-        val longitude = metadata.longitude?.takeIf { it in -180.0..180.0 } ?: return metadata
+        val latitude = metadata.latitude?.takeIf { it.isFinite() && it in -90.0..90.0 } ?: return metadata
+        val longitude = metadata.longitude?.takeIf { it.isFinite() && it in -180.0..180.0 } ?: return metadata
         val cacheKey = locationCacheKey(latitude, longitude)
-        val displayLocation = locationCache.get(cacheKey)
+        val address = locationCache.get(cacheKey)
             ?: resolveAddress(latitude, longitude)
                 ?.also { locationCache.put(cacheKey, it) }
-            ?: formatCoordinates(latitude, longitude)
 
-        return metadata.copy(location = displayLocation)
+        return if (address != null) {
+            metadata.copy(resolvedLocationAddress = address)
+        } else {
+            metadata
+        }
     }
 
-    private fun FrameTemplate.requiresMetadataLocation(metadata: MediaMetadata): Boolean {
-        if (!metadata.location.isNullOrBlank() || metadata.customProperties.containsKey(TextType.LOCATION.name)) {
+    private fun FrameTemplate.requiresGeocodedLocation(metadata: MediaMetadata): Boolean {
+        if (!metadata.location.isNullOrBlank() ||
+            metadata.resolvedLocationAddress != null ||
+            metadata.customProperties.containsKey(TextType.LOCATION.name)
+        ) {
             return false
         }
 
         return (elements + elementsTop.orEmpty())
             .filterIsInstance<FrameElement.Text>()
             .any { element ->
-                element.textType == TextType.LOCATION && element.overrideText == null
+                element.textType == TextType.LOCATION &&
+                    element.overrideText == null &&
+                    FrameLocationFormat.requiresPlaceName(element.format)
             }
     }
 
-    private suspend fun resolveAddress(latitude: Double, longitude: Double): String? {
+    private suspend fun resolveAddress(latitude: Double, longitude: Double): LocationAddress? {
         if (!Geocoder.isPresent()) return null
 
         return runCatching {
@@ -232,7 +240,9 @@ class FrameManager(private val context: Context) {
                     geocoder.getFromLocation(latitude, longitude, 1).orEmpty()
                 }
             }
-            addresses.firstOrNull()?.toDisplayLocation()
+            addresses.firstOrNull()
+                ?.let { LocationAddress.fromAddress(it) }
+                ?.takeIf { it.hasAnyField() }
         }.onFailure { error ->
             PLog.w(TAG, "Failed to resolve frame location", error)
         }.getOrNull()
@@ -259,29 +269,11 @@ class FrameManager(private val context: Context) {
         )
     }
 
-    private fun Address.toDisplayLocation(): String? {
-        val parts = listOf(subLocality, locality, subAdminArea, adminArea, countryName)
-            .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
-            .distinctBy { it.lowercase(Locale.getDefault()) }
-
-        return parts.takeIf { it.isNotEmpty() }?.joinToString(", ")
-            ?: getAddressLine(0)?.trim()?.takeIf(String::isNotEmpty)
-    }
-
     private fun locationCacheKey(latitude: Double, longitude: Double): String {
         return String.format(
             Locale.US,
             "%s:%.${LOCATION_COORDINATE_PRECISION}f,%.${LOCATION_COORDINATE_PRECISION}f",
             Locale.getDefault().toLanguageTag(),
-            latitude,
-            longitude,
-        )
-    }
-
-    private fun formatCoordinates(latitude: Double, longitude: Double): String {
-        return String.format(
-            Locale.US,
-            "%.${LOCATION_COORDINATE_PRECISION}f\u00B0, %.${LOCATION_COORDINATE_PRECISION}f\u00B0",
             latitude,
             longitude,
         )

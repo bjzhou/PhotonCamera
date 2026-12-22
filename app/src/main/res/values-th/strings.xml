@@ -1265,4 +1265,14 @@
     <string name="settings_raw_demosaic_algorithm_description">เลือกวิธีดีโมเสกสำหรับ Bayer RAW เฟรมเดียว แบบมาตรฐานใช้ Sabre Resolve เพื่อความเร็วสูงกว่า แบบละเอียดใช้ VGN เพื่อลดสีเพี้ยนและมัวเรได้ดีกว่าแต่ใช้เวลานานขึ้น</string>
     <string name="settings_raw_demosaic_algorithm_standard">มาตรฐาน</string>
     <string name="settings_raw_demosaic_algorithm_fine">ละเอียด</string>
+    <string name="frame_editor_location_format_place_name">ชื่อสถานที่</string>
+    <string name="frame_editor_location_format_dms">พิกัด DMS</string>
+    <string name="frame_editor_location_format_decimal">พิกัด GPS แบบเต็ม</string>
+    <string name="frame_editor_location_place_fields">รายละเอียดสถานที่</string>
+    <string name="frame_editor_location_field_country">ประเทศ</string>
+    <string name="frame_editor_location_field_province">จังหวัด / รัฐ</string>
+    <string name="frame_editor_location_field_city">เมือง</string>
+    <string name="frame_editor_location_field_district">อำเภอ / เขต</string>
+    <string name="frame_editor_location_field_commune">ตำบล / แขวง</string>
+    <string name="frame_editor_location_preview_format">ตัวอย่าง: %1$s</string>
 </resources>

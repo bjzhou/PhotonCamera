@@ -645,4 +645,14 @@
     <string name="settings_raw_demosaic_algorithm_description">Wählt das Demosaicing für Einzelbild-Bayer-RAW. Standard nutzt Sabre Resolve für schnellere Verarbeitung; Fein nutzt VGN für bessere Falschfarben- und Moiré-Unterdrückung bei längerer Rechenzeit.</string>
     <string name="settings_raw_demosaic_algorithm_standard">Standard</string>
     <string name="settings_raw_demosaic_algorithm_fine">Fein</string>
+    <string name="frame_editor_location_format_place_name">Ortsname</string>
+    <string name="frame_editor_location_format_dms">DMS-Koordinaten</string>
+    <string name="frame_editor_location_format_decimal">Vollständige GPS-Koordinaten</string>
+    <string name="frame_editor_location_place_fields">Ortsdetails</string>
+    <string name="frame_editor_location_field_country">Land</string>
+    <string name="frame_editor_location_field_province">Provinz / Bundesland</string>
+    <string name="frame_editor_location_field_city">Stadt</string>
+    <string name="frame_editor_location_field_district">Bezirk</string>
+    <string name="frame_editor_location_field_commune">Gemeinde</string>
+    <string name="frame_editor_location_preview_format">Beispiel: %1$s</string>
 </resources>

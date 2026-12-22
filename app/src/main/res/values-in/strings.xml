@@ -645,4 +645,14 @@
     <string name="settings_raw_demosaic_algorithm_description">Pilih metode demosaic untuk Bayer RAW bingkai tunggal. Standar menggunakan Sabre Resolve agar lebih cepat; Halus menggunakan VGN untuk meredam warna palsu dan moiré lebih baik dengan waktu proses lebih lama.</string>
     <string name="settings_raw_demosaic_algorithm_standard">Standar</string>
     <string name="settings_raw_demosaic_algorithm_fine">Halus</string>
+    <string name="frame_editor_location_format_place_name">Nama Tempat</string>
+    <string name="frame_editor_location_format_dms">Koordinat DMS</string>
+    <string name="frame_editor_location_format_decimal">Koordinat GPS Lengkap</string>
+    <string name="frame_editor_location_place_fields">Detail Lokasi</string>
+    <string name="frame_editor_location_field_country">Negara</string>
+    <string name="frame_editor_location_field_province">Provinsi / Negara Bagian</string>
+    <string name="frame_editor_location_field_city">Kota</string>
+    <string name="frame_editor_location_field_district">Distrik / Kecamatan</string>
+    <string name="frame_editor_location_field_commune">Kelurahan / Desa</string>
+    <string name="frame_editor_location_preview_format">Contoh: %1$s</string>
 </resources>

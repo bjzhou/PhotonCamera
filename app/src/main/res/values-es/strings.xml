@@ -1645,4 +1645,14 @@
     <string name="settings_raw_demosaic_algorithm_description">Elige cómo se realiza el demosaicing del RAW Bayer de un solo fotograma. Estándar usa Sabre Resolve para mayor rapidez; Fino usa VGN para reducir mejor los falsos colores y el muaré, con mayor tiempo de proceso.</string>
     <string name="settings_raw_demosaic_algorithm_standard">Estándar</string>
     <string name="settings_raw_demosaic_algorithm_fine">Fino</string>
+    <string name="frame_editor_location_format_place_name">Nombre del lugar</string>
+    <string name="frame_editor_location_format_dms">Coordenadas DMS</string>
+    <string name="frame_editor_location_format_decimal">Coordenadas GPS completas</string>
+    <string name="frame_editor_location_place_fields">Detalles de ubicación</string>
+    <string name="frame_editor_location_field_country">País</string>
+    <string name="frame_editor_location_field_province">Provincia / Estado</string>
+    <string name="frame_editor_location_field_city">Ciudad</string>
+    <string name="frame_editor_location_field_district">Distrito</string>
+    <string name="frame_editor_location_field_commune">Comuna</string>
+    <string name="frame_editor_location_preview_format">Ejemplo: %1$s</string>
 </resources>

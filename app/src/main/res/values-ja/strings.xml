@@ -1479,4 +1479,14 @@
     <string name="settings_raw_demosaic_algorithm_description">単一フレーム Bayer RAW のデモザイク方式を選択します。標準は Sabre Resolve を使用して高速に処理し、精細は VGN を使用して偽色やモアレの抑制に優れますが処理時間が長くなります。</string>
     <string name="settings_raw_demosaic_algorithm_standard">標準</string>
     <string name="settings_raw_demosaic_algorithm_fine">精細</string>
+    <string name="frame_editor_location_format_place_name">地名</string>
+    <string name="frame_editor_location_format_dms">度分秒座標 (DMS)</string>
+    <string name="frame_editor_location_format_decimal">完全な GPS 座標</string>
+    <string name="frame_editor_location_place_fields">場所の詳細</string>
+    <string name="frame_editor_location_field_country">国</string>
+    <string name="frame_editor_location_field_province">都道府県 / 州</string>
+    <string name="frame_editor_location_field_city">市区町村</string>
+    <string name="frame_editor_location_field_district">区 / 郡</string>
+    <string name="frame_editor_location_field_commune">町 / 地区</string>
+    <string name="frame_editor_location_preview_format">例：%1$s</string>
 </resources>

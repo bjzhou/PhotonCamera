@@ -1617,4 +1617,14 @@
     <string name="settings_raw_demosaic_algorithm_description">Choisit le dématriçage du RAW Bayer mono-image. Standard utilise Sabre Resolve pour plus de rapidité ; Fin utilise VGN pour mieux réduire les fausses couleurs et le moiré, au prix d\'un traitement plus long.</string>
     <string name="settings_raw_demosaic_algorithm_standard">Standard</string>
     <string name="settings_raw_demosaic_algorithm_fine">Fin</string>
+    <string name="frame_editor_location_format_place_name">Nom du lieu</string>
+    <string name="frame_editor_location_format_dms">Coordonnées DMS</string>
+    <string name="frame_editor_location_format_decimal">Coordonnées GPS complètes</string>
+    <string name="frame_editor_location_place_fields">Détails du lieu</string>
+    <string name="frame_editor_location_field_country">Pays</string>
+    <string name="frame_editor_location_field_province">Province / État</string>
+    <string name="frame_editor_location_field_city">Ville</string>
+    <string name="frame_editor_location_field_district">District</string>
+    <string name="frame_editor_location_field_commune">Commune</string>
+    <string name="frame_editor_location_preview_format">Exemple : %1$s</string>
 </resources>

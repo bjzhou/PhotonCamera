@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +46,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -96,10 +99,15 @@ import com.hinnka.mycamera.frame.FontWeight as FrameFontWeight
 import com.hinnka.mycamera.frame.FrameEditorDraft
 import com.hinnka.mycamera.frame.FrameBackgroundType
 import com.hinnka.mycamera.frame.FrameElementDraft
+import com.hinnka.mycamera.frame.FrameLocationFormat
 import com.hinnka.mycamera.frame.FramePosition
 import com.hinnka.mycamera.frame.FramePlacement
 import com.hinnka.mycamera.frame.FrameReference
 import com.hinnka.mycamera.frame.FrameTextStyle
+import com.hinnka.mycamera.frame.LocationAddress
+import com.hinnka.mycamera.frame.LocationDisplayMode
+import com.hinnka.mycamera.frame.LocationFormatSpec
+import com.hinnka.mycamera.frame.LocationPlaceField
 import com.hinnka.mycamera.frame.LogoType
 import com.hinnka.mycamera.frame.TextType
 import com.hinnka.mycamera.ui.components.CustomSlider
@@ -1210,16 +1218,25 @@ private fun ElementEditor(
     when (element) {
         is FrameElementDraft.Text -> {
             val isCustomText = element.textType == TextType.CUSTOM
-            val supportsFormat = when (element.textType) {
+            val supportsDateTimeFormat = when (element.textType) {
                 TextType.DATE, TextType.TIME, TextType.DATETIME -> true
                 else -> false
             }
+            val isLocationText = element.textType == TextType.LOCATION
             DropdownSelectionField(
                 label = stringResource(R.string.frame_editor_text_type),
                 currentLabel = textTypeLabel(element.textType),
                 options = TextType.entries,
                 optionLabel = { textTypeLabel(it) },
-                onSelected = { onElementChange(element.copy(textType = it)) }
+                onSelected = { newType ->
+                    val shouldResetFormat = textFormatCategory(element.textType) != textFormatCategory(newType)
+                    onElementChange(
+                        element.copy(
+                            textType = newType,
+                            format = if (shouldResetFormat) null else element.format
+                        )
+                    )
+                }
             )
             DropdownSelectionField(
                 label = stringResource(R.string.frame_editor_alignment),
@@ -1302,11 +1319,20 @@ private fun ElementEditor(
                     onValueChange = { onElementChange(element.copy(overrideText = it.ifBlank { null })) }
                 )
             }
-            if (supportsFormat) {
+            if (supportsDateTimeFormat) {
                 TextFieldSection(
                     label = stringResource(R.string.frame_editor_text_format),
                     value = element.format.orEmpty(),
                     onValueChange = { onElementChange(element.copy(format = it.ifBlank { null })) }
+                )
+            }
+            if (isLocationText) {
+                LocationFormatEditor(
+                    draftId = element.draftId,
+                    rawFormat = element.format,
+                    onFormatChange = { newFormat ->
+                        onElementChange(element.copy(format = newFormat))
+                    }
                 )
             }
             TextFieldSection(
@@ -2357,6 +2383,126 @@ private fun framePositionLabel(position: FramePosition): String = when (position
     FramePosition.OVERLAY -> stringResource(R.string.frame_editor_position_overlay)
     FramePosition.BORDER -> stringResource(R.string.frame_editor_position_border)
     FramePosition.IMAGE -> stringResource(R.string.frame_editor_position_image)
+}
+
+@Composable
+private fun LocationFormatEditor(
+    draftId: String,
+    rawFormat: String?,
+    onFormatChange: (String?) -> Unit,
+) {
+    val spec = FrameLocationFormat.parse(rawFormat)
+    var rememberedPlaceFields by remember(draftId) {
+        mutableStateOf(
+            (spec as? LocationFormatSpec.PlaceName)?.fields ?: LocationPlaceField.DEFAULT_FIELDS
+        )
+    }
+    if (spec is LocationFormatSpec.PlaceName) {
+        rememberedPlaceFields = spec.fields
+    }
+
+    DropdownSelectionField(
+        label = stringResource(R.string.frame_editor_text_format),
+        currentLabel = locationDisplayModeLabel(spec.mode),
+        options = LocationDisplayMode.entries,
+        optionLabel = { locationDisplayModeLabel(it) },
+        onSelected = { mode ->
+            val newSpec = when (mode) {
+                LocationDisplayMode.PLACE_NAME -> LocationFormatSpec.PlaceName(rememberedPlaceFields)
+                LocationDisplayMode.DMS_COORDINATES -> LocationFormatSpec.DmsCoordinates
+                LocationDisplayMode.DECIMAL_COORDINATES -> LocationFormatSpec.DecimalCoordinates
+            }
+            onFormatChange(newSpec.serialize())
+        }
+    )
+
+    if (spec is LocationFormatSpec.PlaceName) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = stringResource(R.string.frame_editor_location_place_fields),
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 12.sp
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                LocationPlaceField.ALL_ORDERED.forEach { field ->
+                    val selected = field in spec.fields
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            val updated = spec.fields.toMutableSet()
+                            if (selected) {
+                                if (updated.size <= 1) return@FilterChip
+                                updated.remove(field)
+                            } else {
+                                updated.add(field)
+                            }
+                            rememberedPlaceFields = updated
+                            onFormatChange(LocationFormatSpec.PlaceName(updated).serialize())
+                        },
+                        label = {
+                            Text(
+                                text = locationPlaceFieldLabel(field),
+                                fontSize = 12.sp
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AccentColor.copy(alpha = 0.22f),
+                            selectedLabelColor = AccentColor,
+                            containerColor = Color.White.copy(alpha = 0.08f),
+                            labelColor = Color.White.copy(alpha = 0.85f)
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = Color.White.copy(alpha = 0.2f),
+                            selectedBorderColor = AccentColor
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    val previewText = FrameLocationFormat.format(
+        spec = spec,
+        latitude = 31.2304,
+        longitude = 121.4737,
+        address = LocationAddress.sample(),
+        legacyLocation = null,
+    )
+    if (!previewText.isNullOrBlank()) {
+        Text(
+            text = stringResource(R.string.frame_editor_location_preview_format, previewText),
+            color = Color.White.copy(alpha = 0.6f),
+            fontSize = 12.sp
+        )
+    }
+}
+
+private fun textFormatCategory(type: TextType): Int = when (type) {
+    TextType.DATE, TextType.TIME, TextType.DATETIME -> 1
+    TextType.LOCATION -> 2
+    else -> 0
+}
+
+@Composable
+private fun locationDisplayModeLabel(mode: LocationDisplayMode): String = when (mode) {
+    LocationDisplayMode.PLACE_NAME -> stringResource(R.string.frame_editor_location_format_place_name)
+    LocationDisplayMode.DMS_COORDINATES -> stringResource(R.string.frame_editor_location_format_dms)
+    LocationDisplayMode.DECIMAL_COORDINATES -> stringResource(R.string.frame_editor_location_format_decimal)
+}
+
+@Composable
+private fun locationPlaceFieldLabel(field: LocationPlaceField): String = when (field) {
+    LocationPlaceField.COUNTRY -> stringResource(R.string.frame_editor_location_field_country)
+    LocationPlaceField.PROVINCE -> stringResource(R.string.frame_editor_location_field_province)
+    LocationPlaceField.CITY -> stringResource(R.string.frame_editor_location_field_city)
+    LocationPlaceField.DISTRICT -> stringResource(R.string.frame_editor_location_field_district)
+    LocationPlaceField.COMMUNE -> stringResource(R.string.frame_editor_location_field_commune)
 }
 
 @Composable

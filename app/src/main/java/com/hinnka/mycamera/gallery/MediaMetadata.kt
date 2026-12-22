@@ -9,6 +9,7 @@ import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
+import com.hinnka.mycamera.frame.LocationAddress
 import com.hinnka.mycamera.lut.BaselineColorCorrectionTarget
 import com.hinnka.mycamera.ml.DepthModel
 import com.hinnka.mycamera.model.ColorRecipeParams
@@ -94,6 +95,7 @@ data class MediaMetadata(
     val brand: String? = null,
     val dateTaken: Long? = null,
     val location: String? = null,
+    val resolvedLocationAddress: LocationAddress? = null,
     // GPS（可选）
     val latitude: Double? = null,
     val longitude: Double? = null,
