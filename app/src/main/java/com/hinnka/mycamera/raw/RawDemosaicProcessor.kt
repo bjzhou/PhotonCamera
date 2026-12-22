@@ -2103,7 +2103,6 @@ class RawDemosaicProcessor {
             cameraWhite = embeddedDngRenderPlan.cameraWhite.copyOf(),
             exposureBias = exposureBias,
         )
-        onMetadata?.invoke(renderMetadata)
         PLog.i(
             TAG,
             "RAW_DNG_BUFFER_BYPASS source=" +
@@ -2181,6 +2180,7 @@ class RawDemosaicProcessor {
                 photonHdrRatio = photonHdrRatio,
                 photonSourceToShortGain = photonSourceToShortGain,
                 mgcTuningSnr = mgcTuningSnr,
+                onMetadata = onMetadata,
                 defaultCropIsAuthoritative = true,
             )
         } catch (e: CancellationException) {
@@ -2547,8 +2547,6 @@ class RawDemosaicProcessor {
                 )
             }
         }
-        if (dngFile != null) onMetadata?.invoke(requireNotNull(actualMetadata))
-
         // A selected denoise profile may override the embedded coefficients. Preserve the DNG's
         // own noise model for the V25 sharpening coordinate before applying that selection.
         val embeddedSharpenNoise = actualMetadata?.takeIf {
@@ -2589,6 +2587,7 @@ class RawDemosaicProcessor {
             PLog.e(TAG, "Missing source data or metadata")
             return@withContext null
         }
+        onMetadata?.invoke(actualMetadata)
 
         if (!applyLensShadingCorrection) {
             if (hasValidLensShadingMap(actualMetadata)) {
@@ -3628,6 +3627,11 @@ class RawDemosaicProcessor {
                 globalOriginY = 0,
                 fullImageWidth = actualWidth,
                 fullImageHeight = actualHeight,
+                onEffectiveDenoiseSnr = { effectiveSnr ->
+                    if (effectiveSnr != actualMetadata.mgcDenoiseTuningSnr) {
+                        onMetadata?.invoke(actualMetadata.copy(mgcDenoiseTuningSnr = effectiveSnr))
+                    }
+                },
             )
             // AdobeCurve keeps BaselineExposure for the DNG SDK exposure ramp. HNCS consumes
             // it through ColorCorrectAll's camera-domain inputEV; other linear engines retain
@@ -5212,6 +5216,7 @@ class RawDemosaicProcessor {
         globalOriginY: Int,
         fullImageWidth: Int,
         fullImageHeight: Int,
+        onEffectiveDenoiseSnr: ((Float) -> Unit)? = null,
     ): Int {
         val lumaStrength = DenoiseStrength.clamp(denoiseValue)
         val chromaStrength = DenoiseStrength.clamp(chromaDenoiseValue)
@@ -5258,6 +5263,8 @@ class RawDemosaicProcessor {
                 PLog.w(TAG, "MGC multi-frame RAW denoise could not measure merged noise", error)
             }.getOrNull()
         } else null
+        val effectiveSnr = if (useSabreMultiFramePass) observedStackNoise?.snr ?: tuningSnr else tuningSnr
+        onEffectiveDenoiseSnr?.invoke(effectiveSnr)
         val useLscStrength = hasValidLensShadingMap(metadata)
         val denoiseStartNs = System.nanoTime()
         val denoiseConfig = MgcFullResolutionDenoise.prepareRawGpuDenoiseConfig(

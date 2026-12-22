@@ -56,6 +56,7 @@
     <string name="items_selected">%d sélectionnés</string>
     <string name="selected">Sélectionné</string>
     <string name="imported">Importé</string>
+    <string name="photo_info_file_name">Nom du fichier</string>
     <string name="photo_info_date">Date</string>
     <string name="photo_info_resolution">Résolution</string>
     <string name="photo_info_size">Taille</string>

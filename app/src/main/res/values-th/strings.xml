@@ -123,6 +123,7 @@
     <string name="items_selected">เลือกแล้ว %d รายการ</string>
     <string name="selected">เลือกแล้ว</string>
     <string name="imported">นำเข้าแล้ว</string>
+    <string name="photo_info_file_name">ชื่อไฟล์</string>
     <string name="photo_info_date">วันที่</string>
     <string name="photo_info_resolution">ความละเอียด</string>
     <string name="photo_info_size">ขนาด</string>

@@ -16,6 +16,7 @@ import com.hinnka.mycamera.processor.BokehStyle
 import com.hinnka.mycamera.hdr.HdrGainmapStrength
 import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.raw.RawMetadata
+import com.hinnka.mycamera.raw.RawMgcTuningSnr
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.HncsProfileManager
@@ -246,7 +247,11 @@ data class MediaMetadata(
             exposureBias = raw.exposureBias,
             width = resolvedWidth.takeIf { it > 0 } ?: width,
             height = resolvedHeight.takeIf { it > 0 } ?: height,
-            rotation = resolvedRotation
+            rotation = resolvedRotation,
+            customProperties = RawMgcTuningSnr.writeEffectiveDenoiseSnr(
+                customProperties,
+                raw.mgcDenoiseTuningSnr,
+            ),
         )
     }
 

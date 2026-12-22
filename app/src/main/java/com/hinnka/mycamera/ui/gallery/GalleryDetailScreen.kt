@@ -59,10 +59,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import com.hinnka.mycamera.ui.theme.WarningYellow
+import com.hinnka.mycamera.BuildConfig
 import com.hinnka.mycamera.R
 import androidx.compose.ui.res.painterResource
 import com.hinnka.mycamera.gallery.MediaData
+import com.hinnka.mycamera.gallery.MediaMetadata
 import com.hinnka.mycamera.gallery.GalleryManager
+import com.hinnka.mycamera.raw.RawMgcTuningSnr
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.OnAccentColor
 import com.hinnka.mycamera.viewmodel.GalleryViewModel
@@ -111,6 +114,7 @@ import me.saket.telephoto.zoomable.rememberZoomableState
 import kotlinx.coroutines.withContext
 import me.saket.telephoto.zoomable.DoubleClickToZoomListener
 import java.io.File
+import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
 import com.hinnka.mycamera.ui.icons.AppIcons
@@ -395,29 +399,6 @@ fun GalleryDetailScreen(
     val isCurrentRawPhoto = !isCurrentPhotoProcessing && currentPhoto?.let {
         it.isImage && (viewModel.selectedTab == GalleryTab.PHOTON || it.relatedPhoto != null) && viewModel.isRaw(it.id)
     } == true
-    var displayPhotoSize by remember(currentPhoto?.id) { mutableLongStateOf(currentPhoto?.size ?: 0L) }
-
-    LaunchedEffect(currentPhoto?.id, currentPhoto?.size, currentPhoto?.uri, currentPhoto?.sourceUri, canViewCurrentPhoto) {
-        if (!canViewCurrentPhoto) return@LaunchedEffect
-        val photo = currentPhoto
-        displayPhotoSize = photo.size
-        if (displayPhotoSize > 0L) return@LaunchedEffect
-
-        var resolvedSize = withContext(Dispatchers.IO) {
-            resolveCurrentMediaSize(context, photo)
-        }
-        if (resolvedSize <= 0L && viewModel.awaitPreparedPhotoReady(photo)) {
-            resolvedSize = withContext(Dispatchers.IO) {
-                maxOf(
-                    resolveCurrentMediaSize(context, photo),
-                    viewModel.getInternalPhotoSize(photo.id)
-                )
-            }
-        }
-        if (resolvedSize > 0L) {
-            displayPhotoSize = resolvedSize
-        }
-    }
 
     fun leaveDetail(onNavigate: () -> Unit) {
         viewModel.requestGalleryScrollToPhoto(photos.getOrNull(pagerState.currentPage)?.id)
@@ -1098,19 +1079,68 @@ fun GalleryDetailScreen(
     // 照片信息对话框
     if (showInfoDialog && currentPhoto != null && canViewCurrentPhoto) {
         val infoPhoto = currentPhoto.relatedPhoto ?: currentPhoto
-        val infoMetadata = infoPhoto.metadata ?: currentPhoto.metadata
+        val fallbackMetadata = infoPhoto.metadata ?: currentPhoto.metadata
+        var resolvedInfoMetadata by remember(infoPhoto.id, fallbackMetadata) {
+            mutableStateOf(fallbackMetadata)
+        }
+        var exportedFileInfo by remember(currentPhoto.id, viewModel.selectedTab) {
+            mutableStateOf(
+                if (viewModel.selectedTab == GalleryTab.SYSTEM) {
+                    ExportedFileInfo(
+                        displayName = currentPhoto.displayName.takeIf { it.isNotBlank() },
+                        formattedSize = currentPhoto.size.takeIf { it > 0L }?.let(::formatExportedFileSize),
+                    )
+                } else {
+                    ExportedFileInfo()
+                }
+            )
+        }
+        var isExportedFileInfoLoaded by remember(currentPhoto.id, viewModel.selectedTab) {
+            mutableStateOf(
+                viewModel.selectedTab == GalleryTab.SYSTEM &&
+                    !exportedFileInfo.displayName.isNullOrBlank() &&
+                    !exportedFileInfo.formattedSize.isNullOrBlank()
+            )
+        }
+        LaunchedEffect(currentPhoto.id, infoPhoto.id, viewModel.selectedTab, viewModel.photoRefreshKeys[infoPhoto.id]) {
+            val (latestMetadata, resolvedFileInfo) = withContext(Dispatchers.IO) {
+                val metadata = if (viewModel.selectedTab == GalleryTab.PHOTON || currentPhoto.relatedPhoto != null) {
+                    GalleryManager.loadMetadata(context, infoPhoto.id) ?: fallbackMetadata
+                } else {
+                    fallbackMetadata
+                }
+                val fileInfo = resolveExportedFileInfo(
+                    context = context,
+                    photo = currentPhoto,
+                    metadata = metadata,
+                    selectedTab = viewModel.selectedTab,
+                )
+                metadata to fileInfo
+            }
+            resolvedInfoMetadata = latestMetadata
+            exportedFileInfo = resolvedFileInfo
+            isExportedFileInfoLoaded = true
+        }
         AlertDialog(
             onDismissRequest = { showInfoDialog = false },
             title = { Text(stringResource(if (currentPhoto.isVideo) R.string.video_info else R.string.photo_info)) },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    if (viewModel.selectedTab == GalleryTab.SYSTEM) {
-                        InfoRow(stringResource(R.string.name), currentPhoto.displayName)
+                    if (exportedFileInfo.displayName != null || isExportedFileInfoLoaded) {
+                        InfoRow(
+                            stringResource(R.string.photo_info_file_name),
+                            exportedFileInfo.displayName ?: "N/A",
+                        )
                     }
                     InfoRow(stringResource(R.string.photo_info_date), currentPhoto.getFormattedDate())
                     InfoRow(stringResource(R.string.photo_info_resolution), currentPhoto.getResolution())
-                    InfoRow(stringResource(R.string.photo_info_size), currentPhoto.copy(size = displayPhotoSize).getFormattedSize())
-                    infoMetadata?.let {
+                    if (exportedFileInfo.formattedSize != null || isExportedFileInfoLoaded) {
+                        InfoRow(
+                            stringResource(R.string.photo_info_size),
+                            exportedFileInfo.formattedSize ?: "N/A",
+                        )
+                    }
+                    resolvedInfoMetadata?.let {
                         if (currentPhoto.isVideo) {
                             InfoRow(stringResource(R.string.video_info_duration), currentPhoto.getFormattedDuration())
                             InfoRow(stringResource(R.string.video_info_mime), it.mimeType ?: (currentPhoto.mimeType ?: "N/A"))
@@ -1123,9 +1153,10 @@ fun GalleryDetailScreen(
                             InfoRow(stringResource(R.string.photo_info_aperture), it.aperture ?: "N/A")
                             InfoRow(stringResource(R.string.photo_info_iso), it.iso?.toString() ?: "N/A")
                             InfoRow(stringResource(R.string.photo_info_shutter_speed), it.shutterSpeed ?: "N/A")
-                            if (DeviceUtil.canShowPhantom) {
-                                InfoRow("LV", "%.2f".format(it.lv))
-                                InfoRow("平均亮度", "%.2f".format(viewModel.currentBrightness[currentPhoto.id]))
+                            if (BuildConfig.DEBUG) {
+                                RawMgcTuningSnr.readDenoiseSnr(it.customProperties)?.let { snr ->
+                                    InfoRow("SNR", String.format(Locale.US, "%.2f", snr))
+                                }
                             }
                         }
                     }
@@ -1836,7 +1867,7 @@ private fun InfoRow(label: String, value: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.Top
     ) {
         Text(
             text = label,
@@ -1852,47 +1883,119 @@ private fun InfoRow(label: String, value: String) {
     }
 }
 
-private fun resolveCurrentMediaSize(context: Context, photo: MediaData): Long {
-    if (photo.size > 0L) return photo.size
+private data class ExportedFileEntry(
+    val displayName: String,
+    val sizeBytes: Long?,
+)
 
-    val candidates = listOfNotNull(photo.uri, photo.sourceUri).distinctBy { it.toString() }
-    candidates.forEach { uri ->
-        val size = resolveUriSize(context, uri)
-        if (size > 0L) return size
+private data class ExportedFileInfo(
+    val displayName: String? = null,
+    val formattedSize: String? = null,
+)
+
+private fun resolveExportedFileInfo(
+    context: Context,
+    photo: MediaData,
+    metadata: MediaMetadata?,
+    selectedTab: GalleryTab,
+): ExportedFileInfo {
+    if (selectedTab == GalleryTab.SYSTEM) {
+        val queried = if (photo.displayName.isBlank() || photo.size <= 0L) {
+            resolveUriFileEntry(context, photo.uri)
+        } else {
+            null
+        }
+        val displayName = photo.displayName.takeIf { it.isNotBlank() } ?: queried?.displayName
+        val sizeBytes = photo.size.takeIf { it > 0L } ?: queried?.sizeBytes
+        return ExportedFileInfo(
+            displayName = displayName,
+            formattedSize = sizeBytes?.let(::formatExportedFileSize),
+        )
     }
 
-    return photo.size
+    val candidateUris = buildList {
+        metadata?.exportedUris?.forEach { uriString ->
+            runCatching { Uri.parse(uriString) }.getOrNull()?.let(::add)
+        }
+        if (photo.isVideo && metadata?.isImported != true) {
+            val recordedUri = metadata?.sourceUri
+                ?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                ?: photo.sourceUri
+            recordedUri?.let(::add)
+        }
+    }.distinctBy { it.toString() }
+
+    val entries = candidateUris
+        .mapNotNull { uri -> resolveUriFileEntry(context, uri) }
+        .distinctBy { it.displayName to it.sizeBytes }
+
+    if (entries.isEmpty()) return ExportedFileInfo()
+
+    val displayName = entries.map { it.displayName }.distinct().joinToString("\n")
+    val formattedSize = entries
+        .mapNotNull { it.sizeBytes }
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString("\n", transform = ::formatExportedFileSize)
+
+    return ExportedFileInfo(
+        displayName = displayName,
+        formattedSize = formattedSize,
+    )
 }
 
-private fun resolveUriSize(context: Context, uri: Uri): Long {
-    if (uri.scheme == null || uri.scheme == "file") {
-        return uri.path?.let { File(it).takeIf(File::exists)?.length() } ?: 0L
+private fun resolveUriFileEntry(context: Context, uri: Uri): ExportedFileEntry? {
+    if (uri.scheme == "file") {
+        val file = uri.path?.let(::File)?.takeIf(File::exists) ?: return null
+        val name = file.name.takeIf { it.isNotBlank() } ?: return null
+        return ExportedFileEntry(
+            displayName = name,
+            sizeBytes = file.length().takeIf { it > 0L },
+        )
     }
-
     if (uri.scheme == "content") {
-        val queriedSize = runCatching {
+        val queried = runCatching {
             context.contentResolver.query(
                 uri,
-                arrayOf(OpenableColumns.SIZE),
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
                 null,
                 null,
-                null
+                null,
             )?.use { cursor ->
-                if (!cursor.moveToFirst()) return@use 0L
+                if (!cursor.moveToFirst()) return@use null
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val name = if (nameIndex != -1 && !cursor.isNull(nameIndex)) {
+                    cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                } ?: return@use null
                 val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (sizeIndex != -1 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else 0L
-            } ?: 0L
-        }.getOrDefault(0L)
-        if (queriedSize > 0L) return queriedSize
+                val size = if (sizeIndex != -1 && !cursor.isNull(sizeIndex)) {
+                    cursor.getLong(sizeIndex).takeIf { it > 0L }
+                } else {
+                    null
+                }
+                ExportedFileEntry(displayName = name, sizeBytes = size)
+            }
+        }.getOrNull() ?: return null
 
-        return runCatching {
+        val resolvedSize = queried.sizeBytes ?: runCatching {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
-                descriptor.statSize.takeIf { it > 0L } ?: 0L
-            } ?: 0L
-        }.getOrDefault(0L)
-    }
+                descriptor.statSize.takeIf { it > 0L }
+            }
+        }.getOrNull()
 
-    return 0L
+        return queried.copy(sizeBytes = resolvedSize)
+    }
+    return null
+}
+
+private fun formatExportedFileSize(sizeBytes: Long): String {
+    return when {
+        sizeBytes < 1024L -> "$sizeBytes B"
+        sizeBytes < 1024L * 1024L -> "${sizeBytes / 1024L} KB"
+        else -> String.format(Locale.US, "%.1f MB", sizeBytes / (1024.0 * 1024.0))
+    }
 }
 
 private fun Context.findActivity(): Activity? {

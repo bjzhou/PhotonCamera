@@ -65,6 +65,7 @@
     <string name="items_selected">%d개 선택됨</string>
     <string name="selected">선택됨</string>
     <string name="imported">가져옴</string>
+    <string name="photo_info_file_name">파일 이름</string>
     <string name="photo_info_date">날짜</string>
     <string name="photo_info_resolution">해상도</string>
     <string name="photo_info_size">크기</string>

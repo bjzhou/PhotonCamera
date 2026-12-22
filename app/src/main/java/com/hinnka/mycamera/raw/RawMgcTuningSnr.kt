@@ -21,6 +21,7 @@ data class RawMgcTuningSnr(
         private const val SHARPEN_PROPERTY = "mgcSharpenTuningSnr"
         private const val FINISH_SHARPEN_PROPERTY = "mgcFinishSharpenTuningSnr"
         private const val DENOISE_PROPERTY = "mgcDenoiseTuningSnr"
+        private const val EFFECTIVE_DENOISE_SNR_PROPERTY = "mgcEffectiveDenoiseTuningSnr"
         private const val SENSOR_SIZE_GROUP_PROPERTY = "photonSensorSizeGroup"
         private const val IMAGING_TUNING_PROPERTY = "photonRawImagingTuning"
         private const val SHARPEN_ATTENUATION_PROPERTY = "mgcSharpenAttenuationScale"
@@ -36,6 +37,7 @@ data class RawMgcTuningSnr(
         // All per-photo capture/source properties stored in MediaMetadata.customProperties.
         // Never transferred across photos when copying/pasting edit settings or saving frame fields.
         private val PRESERVED_CAPTURE_PROPERTIES = TUNING_PROPERTIES + setOf(
+            EFFECTIVE_DENOISE_SNR_PROPERTY,
             "photonHdrNetRatio",
             "photonHdrNetRatioContract",
             "photonHdrNetSourceToShortGain",
@@ -83,6 +85,21 @@ data class RawMgcTuningSnr(
             imagingTuningJson?.takeIf(String::isNotBlank)?.let { put(IMAGING_TUNING_PROPERTY, it) }
             sharpenAttenuationScale?.takeIf { it.isFinite() && it >= 0f }
                 ?.let { put(SHARPEN_ATTENUATION_PROPERTY, it.toString()) }
+        }
+
+        fun writeEffectiveDenoiseSnr(
+            properties: Map<String, String>,
+            snr: Float?,
+        ): Map<String, String> {
+            val validSnr = snr?.takeIf { it.isFinite() && it >= 0f } ?: return properties
+            return properties.toMutableMap().apply {
+                put(EFFECTIVE_DENOISE_SNR_PROPERTY, validSnr.toString())
+            }
+        }
+
+        fun readDenoiseSnr(properties: Map<String, String>): Float? {
+            fun value(key: String) = properties[key]?.toFloatOrNull()?.takeIf { it.isFinite() && it >= 0f }
+            return value(EFFECTIVE_DENOISE_SNR_PROPERTY) ?: value(DENOISE_PROPERTY)
         }
 
         fun read(properties: Map<String, String>): RawMgcTuningSnr? {

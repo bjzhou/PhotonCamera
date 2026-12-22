@@ -68,6 +68,7 @@
     <string name="items_selected">%d個選択済み</string>
     <string name="selected">選択済み</string>
     <string name="imported">インポート済み</string>
+    <string name="photo_info_file_name">ファイル名</string>
     <string name="photo_info_date">日付</string>
     <string name="photo_info_resolution">解像度</string>
     <string name="photo_info_size">サイズ</string>

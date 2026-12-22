@@ -143,6 +143,7 @@
     <string name="items_selected">Выбрано: %d</string>
     <string name="selected">Выбрано</string>
     <string name="imported">Импортировано</string>
+    <string name="photo_info_file_name">Имя файла</string>
     <string name="photo_info_date">Дата</string>
     <string name="photo_info_resolution">Разрешение</string>
     <string name="photo_info_size">Размер</string>

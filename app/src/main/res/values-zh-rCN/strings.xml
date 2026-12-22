@@ -137,6 +137,7 @@
     <string name="items_selected">已选择 %d</string>
     <string name="selected">已选择</string>
     <string name="imported">导入</string>
+    <string name="photo_info_file_name">文件名</string>
     <string name="photo_info_date">拍摄时间</string>
     <string name="photo_info_resolution">分辨率</string>
     <string name="photo_info_size">文件大小</string>

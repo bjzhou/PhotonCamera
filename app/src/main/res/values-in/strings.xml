@@ -64,6 +64,7 @@
     <string name="items_selected">%d Terpilih</string>
     <string name="selected">Terpilih</string>
     <string name="imported">Diimpor</string>
+    <string name="photo_info_file_name">Nama file</string>
     <string name="photo_info_date">Tanggal</string>
     <string name="photo_info_resolution">Resolusi</string>
     <string name="photo_info_size">Ukuran</string>

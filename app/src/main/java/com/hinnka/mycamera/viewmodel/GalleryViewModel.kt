@@ -361,9 +361,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private var currentPhotoMetadataId: String? = null
 
-    // 当前照片的平均亮度（调试用）
-    val currentBrightness = SnapshotStateMap<String, Float>()
-
     // 照片刷新密钥，用于强制 UI 重新加载图片
     val photoRefreshKeys = SnapshotStateMap<String, Long>()
     private val preparedPhotoThumbnailRefreshKeys = SnapshotStateMap<String, Long>()
@@ -3873,11 +3870,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         return GalleryManager.awaitInternalPhotoReady(context, photo.id)
     }
 
-    fun getInternalPhotoSize(photoId: String): Long {
-        val context = getApplication<Application>()
-        return GalleryManager.getOriginalImageFile(context, photoId)?.length() ?: 0L
-    }
-
     private fun invalidateGridThumbnailCache(photoId: String) {
         val snapshot = gridThumbnailCache.snapshot()
         snapshot.keys.filter { it.startsWith("${photoId}_") }.forEach {
@@ -4086,7 +4078,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     )
                     // 仅全分辨率路径写入渲染结果缓存，避免高频滑块中间帧冲爆 LRU
                     if (maxEdge >= FULL_QUALITY_PREVIEW_MAX_EDGE) {
-                        currentBrightness[photo.id] = estimateAverageBrightness(result)
                         previewBitmapCache.put(previewCacheKey, result)
                     }
 
@@ -5494,31 +5485,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      * 获取自定义导入管理器
      */
     fun getCustomImportManager() = contentRepository.getCustomImportManager()
-
-    /**
-     * 估计 Bitmap 的平均亮度（调试用）
-     */
-    private fun estimateAverageBrightness(bitmap: Bitmap): Float {
-        return try {
-            // 缩小尺寸以快速计算
-            val scaledBitmap = bitmap.scale(64, 64, false)
-            val pixels = IntArray(64 * 64)
-            scaledBitmap.getPixels(pixels, 0, 64, 0, 0, 64, 64)
-
-            var totalLuma = 0f
-            for (pixel in pixels) {
-                val r = (pixel shr 16) and 0xFF
-                val g = (pixel shr 8) and 0xFF
-                val b = pixel and 0xFF
-                totalLuma += (0.2126f * r + 0.7152f * g + 0.0722f * b)
-            }
-            scaledBitmap.recycle()
-            totalLuma / (64 * 64) / 255f
-        } catch (e: Exception) {
-            PLog.e(TAG, "Failed to estimate brightness", e)
-            0f
-        }
-    }
 
     fun canToggleManualHdrEnhance(photo: MediaData): Boolean {
         if (photo.isVideo) return false
