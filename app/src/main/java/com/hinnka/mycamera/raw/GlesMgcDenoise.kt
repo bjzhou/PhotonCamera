@@ -67,10 +67,10 @@ internal class GlesMgcDenoise {
                     bindTexture(p, "uSource", 0, source)
                     GLES30.glUniform2i(loc(p, "uInputSize"), width, height)
                     GLES30.glUniform2i(loc(p, "uTileGrid"), gridWidth, gridHeight)
-                    GLES30.glUniform3fv(
-                        loc(p, "uWhiteBalance"), 1,
-                        MgcFullResolutionDenoise.normalizedRgbWhiteBalance(metadata.whiteBalanceGains), 0,
-                    )
+                    val wb = MgcFullResolutionDenoise.normalizedRgbWhiteBalance(metadata.whiteBalanceGains)
+                    val exposureGain = MgcFullResolutionDenoise.resolveDenoiseExposureGain(metadata)
+                    val effectiveWb = if (exposureGain == 1f) wb else FloatArray(3) { wb[it] * exposureGain }
+                    GLES30.glUniform3fv(loc(p, "uWhiteBalance"), 1, effectiveWb, 0)
                 }
             }
             val wordCount = gridWidth * gridHeight * 4
@@ -457,6 +457,10 @@ internal class GlesMgcDenoise {
                 GLES30.glUniform2i(loc(p, "uLowMax"), lowW - 1, lowH - 1)
                 GLES30.glUniform1f(loc(p, "uLowFactor"), (1 shl lowFreqLog2).toFloat())
                 GLES30.glUniform3fv(loc(p, "uInvWhiteBalance"), 1, invWb, 0)
+                GLES30.glUniform1i(
+                    loc(p, "uHighlightGuard"),
+                    if (config.denoiseExposureGain > 1f) 1 else 0,
+                )
             }
 
             checkGlError("passes")
@@ -464,6 +468,7 @@ internal class GlesMgcDenoise {
             PLog.d(
                 TAG,
                 "MGC denoise phases size=${width}x$height padded=${paddedW}x$paddedH " +
+                    "expGain=${config.denoiseExposureGain} " +
                     "poolReused=${scratch.reusedCount} poolAllocated=${scratch.allocatedCount} " +
                     "initMs=${(initEndNs - startNs) / 1_000_000L} " +
                     "lumaMs=${(lumaEndNs - initEndNs) / 1_000_000L} " +

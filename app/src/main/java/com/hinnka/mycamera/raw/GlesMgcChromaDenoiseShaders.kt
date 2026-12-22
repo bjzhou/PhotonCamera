@@ -456,11 +456,18 @@ internal object GlesMgcChromaDenoiseShaders {
         uniform float uLowFactor;
         uniform vec3 uWhiteBalance;
         uniform vec3 uInvWhiteBalance;
+        uniform int uHighlightGuard;
         layout(location = 0) out vec4 oColor;
 
         void main() {
             ivec2 p = ivec2(gl_FragCoord.xy);
             vec4 src = texelFetch(uSource, p, 0);
+            float clipWeight = 1.0;
+            if (uHighlightGuard != 0) {
+                vec3 wbRgb = max(src.rgb, vec3(0.0)) * uWhiteBalance;
+                float peak = max(wbRgb.r, max(wbRgb.g, wbRgb.b));
+                clipWeight = clamp((1.0 - peak) * 12.5, 0.0, 1.0);
+            }
             ivec3 initYuv = rgbToQ14Yuv(src.rgb, uWhiteBalance);
             ivec3 finalYuv = texelFetch(uFinalYuv, p, 0).rgb;
             float deltaY = (uApplyLuma != 0)
@@ -488,7 +495,7 @@ internal object GlesMgcChromaDenoiseShaders {
                 deltaY - 0.132114176 * deltaUv.x - 0.234062875 * deltaUv.y,
                 deltaY + 1.308706174 * deltaUv.x
             );
-            oColor = vec4(src.rgb + deltaRgb * uInvWhiteBalance, src.a);
+            oColor = vec4(src.rgb + (deltaRgb * clipWeight) * uInvWhiteBalance, src.a);
         }
     """.trimIndent())
 

@@ -194,31 +194,31 @@
             // Node at FinishRaw SNR 5.
             "5": {
               // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
-              "strength": [0.6, 0.55, 0.4, 0.37, 0.5],
+              "strength": [0.85, 0.75, 0.55, 0.48, 0.5],
               // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
               "revert_factor": [0, 0, 0, 0, 0],
-              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
-              "outlier_distance": [0.08, 0.03, 0.03, 0.03, 0.04]
+              // Luma outlier distance per level. Effective trigger threshold starts at 0.25 (uOutlierQ4 >= 4). The fifth entry is reserved.
+              "outlier_distance": [0.3125, 0.25, 0.25, 0.25, 0.25]
             },
 
             // Node at FinishRaw SNR 20.
             "20": {
               // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
-              "strength": [0.6, 0.5, 0.33, 0.23, 0.05],
+              "strength": [0.85, 0.68, 0.45, 0.32, 0.08],
               // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
               "revert_factor": [0, 0, 0, 0, 0],
-              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
-              "outlier_distance": [0.06, 0.05, 0.04, 0.06, 0.07]
+              // Luma outlier distance per level. Effective trigger threshold starts at 0.25 (uOutlierQ4 >= 4). The fifth entry is reserved.
+              "outlier_distance": [0.25, 0.25, 0.25, 0.25, 0.25]
             },
 
             // Node at FinishRaw SNR 40.
             "40": {
               // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
-              "strength": [0.6, 0.35, 0.13, 0.18, 0.19],
+              "strength": [0.8, 0.55, 0.3, 0.28, 0.22],
               // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
               "revert_factor": [0, 0, 0, 0, 0],
-              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
-              "outlier_distance": [0.08, 0.07, 0.06, 0.05, 0.01]
+              // Luma outlier distance per level. Effective trigger threshold starts at 0.25 (uOutlierQ4 >= 4). The fifth entry is reserved.
+              "outlier_distance": [0.25, 0.25, 0.25, 0.25, 0.25]
             }
           },
 

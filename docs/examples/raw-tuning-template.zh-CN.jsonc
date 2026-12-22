@@ -194,31 +194,31 @@
             // FinishRaw SNR 为 5 时的节点。
             "5": {
               // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
-              "strength": [0.6, 0.55, 0.4, 0.37, 0.5],
+              "strength": [0.85, 0.75, 0.55, 0.48, 0.5],
               // 亮度降噪逐层回混原始细节的系数。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，实际回混权重限制在 [0, 1]，0 无回混，第五项保留。
               "revert_factor": [0, 0, 0, 0, 0],
-              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效范围 [0, 4095.9375]，区间外饱和，第五项保留。
-              "outlier_distance": [0.08, 0.03, 0.03, 0.03, 0.04]
+              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效触发区间 >= 0.25（uOutlierQ4 >= 4），第五项保留。
+              "outlier_distance": [0.3125, 0.25, 0.25, 0.25, 0.25]
             },
 
             // FinishRaw SNR 为 20 时的节点。
             "20": {
               // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
-              "strength": [0.6, 0.5, 0.33, 0.23, 0.05],
+              "strength": [0.85, 0.68, 0.45, 0.32, 0.08],
               // 亮度降噪逐层回混原始细节的系数。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，实际回混权重限制在 [0, 1]，0 无回混，第五项保留。
               "revert_factor": [0, 0, 0, 0, 0],
-              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效范围 [0, 4095.9375]，区间外饱和，第五项保留。
-              "outlier_distance": [0.06, 0.05, 0.04, 0.06, 0.07]
+              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效触发区间 >= 0.25（uOutlierQ4 >= 4），第五项保留。
+              "outlier_distance": [0.25, 0.25, 0.25, 0.25, 0.25]
             },
 
             // FinishRaw SNR 为 40 时的节点。
             "40": {
               // 逐层绝对滤波强度，每项 [0, Float.MAX_VALUE]。0 为零强度，值越大滤波越强。
-              "strength": [0.6, 0.35, 0.13, 0.18, 0.19],
+              "strength": [0.8, 0.55, 0.3, 0.28, 0.22],
               // 亮度降噪逐层回混原始细节的系数。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，实际回混权重限制在 [0, 1]，0 无回混，第五项保留。
               "revert_factor": [0, 0, 0, 0, 0],
-              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效范围 [0, 4095.9375]，区间外饱和，第五项保留。
-              "outlier_distance": [0.08, 0.07, 0.06, 0.05, 0.01]
+              // 逐层亮度离群距离。每项可填[-Float.MAX_VALUE, Float.MAX_VALUE]，有效触发区间 >= 0.25（uOutlierQ4 >= 4），第五项保留。
+              "outlier_distance": [0.25, 0.25, 0.25, 0.25, 0.25]
             }
           },
 

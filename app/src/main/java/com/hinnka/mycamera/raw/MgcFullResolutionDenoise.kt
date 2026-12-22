@@ -18,6 +18,23 @@ import com.hinnka.mycamera.utils.PLog
  */
 internal object MgcFullResolutionDenoise {
     private const val TAG = "MgcFullResolutionDenoise"
+    private const val MAX_DENOISE_EXPOSURE_GAIN = 16f
+
+    /**
+     * Linear exposure gain applied when entering Q14 denoise space (and divided out on exit).
+     *
+     * Exposure-normalized RAWs (such as Bento merges with an accepted ultrashort highlight frame,
+     * which divide linear pixels by `exposureRatio` and record `baselineExposure = log2(ratio) > 0`)
+     * otherwise leave shadow signals near zero in Q14 integer space, causing Pecan's fixed-point
+     * `readCoeff`/`shotCoeff` and `(yPos * uShotCoeff) >> 8` to underflow to zero. Lifting both
+     * pixels and noise model back into the reference-exposure Q14 domain preserves fixed-point
+     * precision while `applyDenoiseDelta`'s highlight guard leaves extended-range highlights intact.
+     */
+    internal fun resolveDenoiseExposureGain(metadata: RawMetadata): Float {
+        val ev = DngBaselineExposure.sanitize(metadata.baselineExposure)
+        if (ev <= 0f) return 1f
+        return DngBaselineExposure.exactGain(ev).coerceIn(1f, MAX_DENOISE_EXPOSURE_GAIN)
+    }
     data class Tuning(
         val strength: FloatArray,
         val revertFactor: FloatArray,
@@ -86,6 +103,7 @@ internal object MgcFullResolutionDenoise {
         val luma: LumaDenoiseConfig?,
         val chroma: ChromaDenoiseConfig?,
         val lensShadingMapGrid: FloatArray? = null,
+        val denoiseExposureGain: Float = 1f,
     )
 
     /**
@@ -178,6 +196,13 @@ internal object MgcFullResolutionDenoise {
             (useSabreModel || applyLensShadingToDenoiseStrength) &&
                 hasValidLensShadingMap(metadata)
         val rgbWhiteBalance = normalizedRgbWhiteBalance(metadata.whiteBalanceGains)
+        val exposureGain = resolveDenoiseExposureGain(metadata)
+        val denoiseWhiteBalance = if (exposureGain == 1f) {
+            rgbWhiteBalance
+        } else {
+            FloatArray(3) { rgbWhiteBalance[it] * exposureGain }
+        }
+        val scaledPreparedYuv = preparedYuvNoiseModel?.withExposureGain(exposureGain)
 
         val stackObservation = observedStackNoise.takeIf { useSabreModel }
         val effectiveSnr = stackObservation?.snr ?: tuningSnr
@@ -192,8 +217,8 @@ internal object MgcFullResolutionDenoise {
             val noise = filterNoiseObservation?.luma ?: MgcLumaNoiseModel.prepareQ14Noise(
                 normalizedRgbRead = rgbRead,
                 normalizedRgbShot = rgbShot,
-                whiteBalance = rgbWhiteBalance,
-                preparedYuv = preparedYuvNoiseModel,
+                whiteBalance = denoiseWhiteBalance,
+                preparedYuv = scaledPreparedYuv,
                 lumaCorrelation = lumaCorrelation,
             )
             LumaDenoiseConfig(
@@ -218,8 +243,8 @@ internal object MgcFullResolutionDenoise {
             val noise = filterNoiseObservation?.chroma ?: MgcChromaNoiseModel.prepareQ14Noise(
                 normalizedRgbRead = rgbRead,
                 normalizedRgbShot = rgbShot,
-                whiteBalance = rgbWhiteBalance,
-                preparedYuv = preparedYuvNoiseModel,
+                whiteBalance = denoiseWhiteBalance,
+                preparedYuv = scaledPreparedYuv,
                 chromaCorrelation = chromaCorrelation,
             )
             ChromaDenoiseConfig(
@@ -238,7 +263,7 @@ internal object MgcFullResolutionDenoise {
             outputScale == 1f
 
         return GpuDenoiseConfig(
-            whiteBalance = rgbWhiteBalance,
+            whiteBalance = denoiseWhiteBalance,
             responseOffset = frequencyResponse.responseOffset,
             responseCosineOffset = frequencyResponse.cosineOffset,
             measureMoireEnabled = measureMoireEnabled,
@@ -251,6 +276,7 @@ internal object MgcFullResolutionDenoise {
             luma = lumaConfig,
             chroma = chromaConfig,
             lensShadingMapGrid = metadata.lensShadingMapGrid.takeIf { useLensShadingForStrength },
+            denoiseExposureGain = exposureGain,
         )
     }
 
@@ -409,6 +435,16 @@ internal object MgcFullResolutionDenoise {
         return metadata.lensShadingMapWidth > 0 && metadata.lensShadingMapHeight > 0 &&
             expectedSize in 1L..Int.MAX_VALUE.toLong() && map.size == expectedSize.toInt() &&
             map.all { it.isFinite() && it > 0f }
+    }
+
+    private fun PreparedYuvNoiseModel.withExposureGain(gain: Float): PreparedYuvNoiseModel {
+        if (gain == 1f) return this
+        val gainSq = gain * gain
+        return copy(
+            normalizedRead = FloatArray(normalizedRead.size) { normalizedRead[it] * gainSq },
+            normalizedLumaShot = normalizedLumaShot * gain,
+            normalizedChromaShot = normalizedChromaShot * gain,
+        )
     }
 
     private fun MgcLumaNoiseModel.Q14LumaNoise.withVarianceScale(scale: Float) =
