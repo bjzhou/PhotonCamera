@@ -1303,9 +1303,9 @@
     <string name="settings_raw_group_capture_output">Output</string>
     <string name="settings_raw_group_sensor_correction">Sensor Correction</string>
     <string name="settings_raw_max_default_luma_denoise">Luminance noise reduction</string>
-    <string name="settings_raw_max_default_luma_denoise_description">Reduce grain after merging. The result is saved in the DNG.</string>
+    <string name="settings_raw_max_default_luma_denoise_description">Reduce grain during RAW development. Can be adjusted later in the editor and is not written to the DNG.</string>
     <string name="settings_raw_max_default_chroma_denoise">Color noise reduction</string>
-    <string name="settings_raw_max_default_chroma_denoise_description">Reduce colored speckles after merging. The result is saved in the DNG.</string>
+    <string name="settings_raw_max_default_chroma_denoise_description">Reduce colored speckles during RAW development. Can be adjusted later in the editor and is not written to the DNG.</string>
     <string name="preset_import">Import Preset</string>
     <string name="preset_export">Export Preset</string>
     <string name="preset_import_success">Imported %1$d presets</string>
@@ -1699,4 +1699,14 @@
     <string name="settings_custom_session_mode_parsed_preview">Parsed: %1$d (%2$s)</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">Session ID %1$s is unsupported on lens %2$s; fell back to default mode.</string>
+    <string name="settings_professional_group_capture_processing">Capture &amp; processing</string>
+    <string name="settings_professional_group_exposure_dr">Exposure &amp; dynamic range</string>
+    <string name="settings_raw_processing_mode">Processing mode</string>
+    <string name="settings_raw_processing_mode_description">High quality merges multiple RAW frames for better dynamic range and lower noise. Fast processes a single RAW frame for quicker capture and output.</string>
+    <string name="settings_raw_processing_mode_high_quality">High quality</string>
+    <string name="settings_raw_processing_mode_fast">Fast</string>
+    <string name="settings_raw_demosaic_algorithm">Demosaic algorithm</string>
+    <string name="settings_raw_demosaic_algorithm_description">Choose how single-frame Bayer RAW is demosaiced. Standard uses Sabre Resolve for faster processing; Fine uses VGN for stronger false-color and moiré suppression at a higher time cost.</string>
+    <string name="settings_raw_demosaic_algorithm_standard">Standard</string>
+    <string name="settings_raw_demosaic_algorithm_fine">Fine</string>
 </resources>

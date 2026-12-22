@@ -634,4 +634,14 @@
     <string name="settings_custom_session_mode_parsed_preview">Terbaca: %1$d (%2$s)</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">Session ID %1$s tidak didukung pada lensa %2$s; kembali ke mode default.</string>
+    <string name="settings_professional_group_capture_processing">Pengambilan &amp; pemrosesan</string>
+    <string name="settings_professional_group_exposure_dr">Eksposur &amp; rentang dinamis</string>
+    <string name="settings_raw_processing_mode">Mode pemrosesan</string>
+    <string name="settings_raw_processing_mode_description">Kualitas tinggi menggabungkan beberapa bingkai RAW untuk rentang dinamis lebih baik dan noise lebih rendah. Cepat memproses satu bingkai RAW agar lebih cepat.</string>
+    <string name="settings_raw_processing_mode_high_quality">Kualitas tinggi</string>
+    <string name="settings_raw_processing_mode_fast">Cepat</string>
+    <string name="settings_raw_demosaic_algorithm">Algoritma demosaic</string>
+    <string name="settings_raw_demosaic_algorithm_description">Pilih metode demosaic untuk Bayer RAW bingkai tunggal. Standar menggunakan Sabre Resolve agar lebih cepat; Halus menggunakan VGN untuk meredam warna palsu dan moiré lebih baik dengan waktu proses lebih lama.</string>
+    <string name="settings_raw_demosaic_algorithm_standard">Standar</string>
+    <string name="settings_raw_demosaic_algorithm_fine">Halus</string>
 </resources>

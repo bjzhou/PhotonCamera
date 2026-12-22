@@ -365,6 +365,16 @@ internal class RawTuningConfiguration private constructor(
             .onFailure { PLog.w(TAG, "Unreadable saved RAW tuning configuration, using defaults", it) }
             .getOrNull()
 
+        fun hasLegacySingleFrameHdrPlusCount(raw: String?): Boolean {
+            val text = raw?.takeIf(String::isNotBlank) ?: return false
+            return runCatching {
+                val root = JsonParser.parseString(text).asJsonObject
+                val common = root.get("common")?.takeIf { it.isJsonObject }?.asJsonObject
+                common?.get("hdr_plus_frame_count")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                    ?.asInt == 1
+            }.getOrDefault(false)
+        }
+
         private fun decodeScope(scope: JsonObject): RawTuningOverride {
             return RawTuningOverride(
                 rawNoiseProfileId = readField { scope.text("raw_noise_profile_id")?.also(::requireIdentifier) },
@@ -406,12 +416,7 @@ internal class RawTuningConfiguration private constructor(
                     val rawMax = readField { obj("denoise")?.obj("raw_max") }
                     rawMax?.remove("luma_strength_scales")
                     rawMax?.remove("chroma_strength_scales")
-                    (rawMax?.get("spatial_luma") as? JsonObject)?.entrySet()?.forEach { (_, point) ->
-                        (point as? JsonObject)?.apply {
-                            remove("field_3")
-                            remove("field_4")
-                        }
-                    }
+                    rawMax?.remove("spatial_luma")
                 }?.toString(),
             )
         }

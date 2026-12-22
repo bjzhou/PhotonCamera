@@ -635,4 +635,14 @@
     <string name="settings_custom_session_mode_parsed_preview">해석값: %1$d (%2$s)</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">렌즈 %2$s에서 Session ID %1$s을(를) 지원하지 않아 기본 모드로 전환되었습니다.</string>
+    <string name="settings_professional_group_capture_processing">촬영 및 처리</string>
+    <string name="settings_professional_group_exposure_dr">노출 및 다이내믹 레인지</string>
+    <string name="settings_raw_processing_mode">처리 모드</string>
+    <string name="settings_raw_processing_mode_description">고화질은 다중 프레임 합성으로 다이내믹 레인지를 넓히고 노이즈를 줄입니다. 빠름은 단일 RAW 프레임으로 처리해 촬영과 저장 속도가 더 빠릅니다.</string>
+    <string name="settings_raw_processing_mode_high_quality">고화질</string>
+    <string name="settings_raw_processing_mode_fast">빠름</string>
+    <string name="settings_raw_demosaic_algorithm">디모자이크 알고리즘</string>
+    <string name="settings_raw_demosaic_algorithm_description">단일 프레임 Bayer RAW의 디모자이크 방식을 선택합니다. 표준은 Sabre Resolve를 사용해 처리 속도가 빠르며, 정밀은 VGN을 사용해 위색과 모아레 억제에 유리하지만 시간이 더 걸립니다.</string>
+    <string name="settings_raw_demosaic_algorithm_standard">표준</string>
+    <string name="settings_raw_demosaic_algorithm_fine">정밀</string>
 </resources>

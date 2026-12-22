@@ -1254,4 +1254,14 @@
     <string name="settings_custom_session_mode_parsed_preview">ค่าที่อ่านได้: %1$d (%2$s)</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">เลนส์ %2$s ไม่รองรับ Session ID %1$s จึงสลับกลับไปใช้โหมดเริ่มต้นแล้ว</string>
+    <string name="settings_professional_group_capture_processing">การถ่ายและการประมวลผล</string>
+    <string name="settings_professional_group_exposure_dr">การรับแสงและช่วงไดนามิก</string>
+    <string name="settings_raw_processing_mode">โหมดประมวลผล</string>
+    <string name="settings_raw_processing_mode_description">คุณภาพสูงรวมภาพ RAW หลายเฟรมเพื่อเพิ่มช่วงไดนามิกและลดนอยส์ แบบเร็วประมวลผล RAW เฟรมเดียวเพื่อการถ่ายและบันทึกที่เร็วขึ้น</string>
+    <string name="settings_raw_processing_mode_high_quality">คุณภาพสูง</string>
+    <string name="settings_raw_processing_mode_fast">เร็ว</string>
+    <string name="settings_raw_demosaic_algorithm">อัลกอริทึมดีโมเสก</string>
+    <string name="settings_raw_demosaic_algorithm_description">เลือกวิธีดีโมเสกสำหรับ Bayer RAW เฟรมเดียว แบบมาตรฐานใช้ Sabre Resolve เพื่อความเร็วสูงกว่า แบบละเอียดใช้ VGN เพื่อลดสีเพี้ยนและมัวเรได้ดีกว่าแต่ใช้เวลานานขึ้น</string>
+    <string name="settings_raw_demosaic_algorithm_standard">มาตรฐาน</string>
+    <string name="settings_raw_demosaic_algorithm_fine">ละเอียด</string>
 </resources>

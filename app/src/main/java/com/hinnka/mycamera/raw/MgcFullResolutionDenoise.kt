@@ -25,13 +25,11 @@ internal object MgcFullResolutionDenoise {
     )
 
     /**
-     * Merge defaults consume their processor-specific model exactly once before DNG write.
-     * User adjustment ignores the merge's variance map. When the caller supplies
-     * a measured demosaic model it consumes the propagated spectrum/YUV coefficients and applies
-     * LSC through the identity base-strength map; otherwise it retains the identity fallback.
+     * Multi-frame captures use the merged noise model, spatial coverage strength map, and
+     * `denoise.raw_max` curves; single-frame captures use the demosaic noise transfer and
+     * `denoise.single_frame` curves. Both are evaluated non-destructively at RAW develop time.
      */
     enum class Pass {
-        SPATIAL_DEFAULT,
         SABRE_DEFAULT,
         USER_ADJUSTMENT,
     }
@@ -92,7 +90,7 @@ internal object MgcFullResolutionDenoise {
 
     /**
      * Prepares all parameters needed to run [GlesMgcDenoise] (luma and/or chroma) for a RAW pass
-     * (`SPATIAL_DEFAULT`, `SABRE_DEFAULT`, or `USER_ADJUSTMENT`).
+     * (`SABRE_DEFAULT` for multi-frame merged RAW, or `USER_ADJUSTMENT` for single-frame RAW).
      */
     fun prepareRawGpuDenoiseConfig(
         fullWidth: Int,
@@ -117,58 +115,43 @@ internal object MgcFullResolutionDenoise {
         ) {
             return null
         }
-        val useSpatialModel = pass == Pass.SPATIAL_DEFAULT
         val useSabreModel = pass == Pass.SABRE_DEFAULT
         if (preparedYuvNoiseModel != null && !validPreparedYuvNoise(preparedYuvNoiseModel)) {
             PLog.e(TAG, "MGC denoise config rejected malformed prepared VGN YUV model")
             return null
         }
-        val mergedCorrelation = if (useSpatialModel || useSabreModel) {
-            metadata.mgcDenoiseCorrelation
-        } else null
         val coreTuning = metadata.resolvedPhotonImagingTuning
         val denoiseTuning = coreTuning.denoise
-        val stackTuning = denoiseTuning.rawMax
-        val effectiveLumaScale = if (useSpatialModel || useSabreModel) {
-            finiteLumaScale * stackTuning.lumaStrengthScale
-        } else {
-            finiteLumaScale
-        }
-        val effectiveChromaScale = if (useSpatialModel || useSabreModel) {
-            finiteChromaScale * stackTuning.chromaStrengthScale
-        } else {
-            finiteChromaScale
-        }
+        val activeTuning = if (useSabreModel) denoiseTuning.rawMax else denoiseTuning.singleFrame
+        val effectiveLumaScale = finiteLumaScale * activeTuning.lumaStrengthScale
+        val effectiveChromaScale = finiteChromaScale * activeTuning.chromaStrengthScale
         val lumaActive = effectiveLumaScale > 0f
         val chromaActive = effectiveChromaScale > 0f
         if (!lumaActive && !chromaActive) {
             return null
         }
-        val filterNoiseVarianceScale = if (useSpatialModel || useSabreModel) {
-            stackTuning.filterNoiseVarianceScale
-        } else 1f
-        val frequencyResponse = if (pass == Pass.USER_ADJUSTMENT) {
-            SingleImageDenoiseTuning.frequencyResponse
-        } else {
-            denoiseTuning.frequencyResponse
-        }
-        val defaultCorrelation = if (!useSpatialModel && !useSabreModel) {
+        val filterNoiseVarianceScale = activeTuning.filterNoiseVarianceScale
+        val frequencyResponse = denoiseTuning.frequencyResponse
+        val mergedCorrelation = if (useSabreModel) {
+            metadata.mgcDenoiseCorrelation
+                ?: FloatArray(128) { coreTuning.noiseModel.defaultSpectrumSeed }
+        } else null
+        val defaultCorrelation = if (!useSabreModel) {
             FloatArray(128) { SingleImageDenoiseTuning.NOISE_SPECTRUM_SEED }
         } else null
         val lumaCorrelation = preparedYuvNoiseModel?.lumaCorrelation ?: mergedCorrelation ?: defaultCorrelation
         val chromaCorrelation = preparedYuvNoiseModel?.chromaCorrelation ?: mergedCorrelation ?: defaultCorrelation
-        if ((useSpatialModel || useSabreModel) &&
+        if (useSabreModel &&
             ((lumaActive && !validCorrelation(lumaCorrelation)) ||
                 (chromaActive && !validCorrelation(chromaCorrelation)))
         ) {
             PLog.e(TAG, "MGC denoise config rejected missing/malformed $pass correlation spectrum")
             return null
         }
-        val spatialStrengthMap = metadata.mgcSpatialStrengthMap.takeIf { useSpatialModel || useSabreModel }
-        if ((useSpatialModel && spatialStrengthMap == null) ||
-            (spatialStrengthMap != null &&
-                (spatialStrengthMap.width != (fullWidth + 3) / 4 ||
-                    spatialStrengthMap.height != (fullHeight + 3) / 4))
+        val spatialStrengthMap = metadata.mgcSpatialStrengthMap.takeIf { useSabreModel }
+        if (spatialStrengthMap != null &&
+            (spatialStrengthMap.width != (fullWidth + 3) / 4 ||
+                spatialStrengthMap.height != (fullHeight + 3) / 4)
         ) {
             PLog.e(TAG, "MGC denoise config rejected $pass strength map")
             return null
@@ -178,9 +161,9 @@ internal object MgcFullResolutionDenoise {
         if (preparedYuvNoiseModel != null) {
             rgbRead = FloatArray(3)
             rgbShot = FloatArray(3)
-        } else if (useSpatialModel || useSabreModel) {
-            rgbRead = metadata.mgcDenoiseReadNoise?.copyOf() ?: return null
-            rgbShot = metadata.mgcDenoiseShotNoise?.copyOf() ?: return null
+        } else if (useSabreModel && metadata.mgcDenoiseReadNoise != null && metadata.mgcDenoiseShotNoise != null) {
+            rgbRead = metadata.mgcDenoiseReadNoise.copyOf()
+            rgbShot = metadata.mgcDenoiseShotNoise.copyOf()
             if (!validRgbNoise(rgbRead) || !validRgbNoise(rgbShot) ||
                 (rgbRead.none { it > 0f } && rgbShot.none { it > 0f })
             ) {
@@ -192,22 +175,20 @@ internal object MgcFullResolutionDenoise {
             rgbShot = resolvedNoise.shot
         }
         val useLensShadingForStrength =
-            (useSpatialModel || useSabreModel || applyLensShadingToDenoiseStrength) &&
+            (useSabreModel || applyLensShadingToDenoiseStrength) &&
                 hasValidLensShadingMap(metadata)
         val rgbWhiteBalance = normalizedRgbWhiteBalance(metadata.whiteBalanceGains)
 
-        val stackObservation = observedStackNoise.takeIf { useSpatialModel || useSabreModel }
+        val stackObservation = observedStackNoise.takeIf { useSabreModel }
         val effectiveSnr = stackObservation?.snr ?: tuningSnr
         val filterNoiseObservation = stackObservation.takeIf {
             coreTuning.noiseModel.stackDenoiseNoiseSource == PhotonStackDenoiseNoiseSource.OBSERVED
         }
         val lumaConfig = if (lumaActive) {
-            val lumaTuning = if (pass == Pass.USER_ADJUSTMENT) {
-                singleImageLumaTuning(effectiveSnr, effectiveLumaScale)
-            } else {
-                val points = if (useSabreModel) stackTuning.sabreLuma else stackTuning.spatialLuma
-                applyStrengthScale(interpolateTuning(effectiveSnr, points), effectiveLumaScale)
-            }
+            val lumaTuning = applyStrengthScale(
+                interpolateTuning(effectiveSnr, activeTuning.luma),
+                effectiveLumaScale,
+            )
             val noise = filterNoiseObservation?.luma ?: MgcLumaNoiseModel.prepareQ14Noise(
                 normalizedRgbRead = rgbRead,
                 normalizedRgbShot = rgbShot,
@@ -224,11 +205,10 @@ internal object MgcFullResolutionDenoise {
         } else null
 
         val chromaConfig = if (chromaActive) {
-            val chromaTuning = if (pass == Pass.USER_ADJUSTMENT) {
-                singleImageChromaTuning(effectiveSnr, effectiveChromaScale)
-            } else {
-                applyStrengthScale(interpolateTuning(effectiveSnr, stackTuning.chroma), effectiveChromaScale)
-            }
+            val chromaTuning = applyStrengthScale(
+                interpolateTuning(effectiveSnr, activeTuning.chroma),
+                effectiveChromaScale,
+            )
             val lowFrequencyLog2 = MgcFinishResolution.resolve(
                 cropWidth = fullWidth,
                 cropHeight = fullHeight,
@@ -247,11 +227,7 @@ internal object MgcFullResolutionDenoise {
                 strength = chromaTuning.strength,
                 outlierThreshold = chromaTuning.outlierDistance,
                 lowFrequencyLog2 = lowFrequencyLog2,
-                chromaMedianFilterType = if (pass == Pass.USER_ADJUSTMENT) {
-                    SingleImageDenoiseTuning.CHROMA_MEDIAN_FILTER_TYPE
-                } else {
-                    stackTuning.chromaMedianFilterType
-                },
+                chromaMedianFilterType = activeTuning.chromaMedianFilterType,
             )
         } else null
 
@@ -304,10 +280,15 @@ internal object MgcFullResolutionDenoise {
         check(spatialStrengthQ8 == null || spatialStrengthQ8.size == strengthWidth * strengthHeight) {
             "Bitmap strength map does not cover ${fullWidth}x$fullHeight"
         }
-        val frequencyResponse = SingleImageDenoiseTuning.frequencyResponse
+        val defaultDenoise = PhotonCoreImagingTuning.defaultProfile.denoise
+        val singleFrameTuning = defaultDenoise.singleFrame
+        val frequencyResponse = defaultDenoise.frequencyResponse
         val whiteBalance = floatArrayOf(1f, 1f, 1f)
         val lumaConfig = if (lumaScale > 0f) {
-            val lumaTuning = singleImageLumaTuning(tuningSnr, lumaScale)
+            val lumaTuning = applyStrengthScale(
+                interpolateTuning(tuningSnr, singleFrameTuning.luma),
+                lumaScale * singleFrameTuning.lumaStrengthScale,
+            )
             LumaDenoiseConfig(
                 q14Noise = MgcLumaNoiseModel.prepareQ14Noise(
                     normalizedRgbRead = FloatArray(3),
@@ -315,14 +296,17 @@ internal object MgcFullResolutionDenoise {
                     whiteBalance = whiteBalance,
                     preparedYuv = noiseModel,
                     lumaCorrelation = noiseModel.lumaCorrelation,
-                ),
+                ).withVarianceScale(singleFrameTuning.filterNoiseVarianceScale),
                 strength = lumaTuning.strength,
                 outlierDistance = lumaTuning.outlierDistance,
                 revertFactor = lumaTuning.revertFactor,
             )
         } else null
         val chromaConfig = if (chromaScale > 0f) {
-            val chromaTuning = singleImageChromaTuning(tuningSnr, chromaScale)
+            val chromaTuning = applyStrengthScale(
+                interpolateTuning(tuningSnr, singleFrameTuning.chroma),
+                chromaScale * singleFrameTuning.chromaStrengthScale,
+            )
             ChromaDenoiseConfig(
                 q14Noise = MgcChromaNoiseModel.prepareQ14Noise(
                     normalizedRgbRead = FloatArray(3),
@@ -330,11 +314,11 @@ internal object MgcFullResolutionDenoise {
                     whiteBalance = whiteBalance,
                     preparedYuv = noiseModel,
                     chromaCorrelation = noiseModel.chromaCorrelation,
-                ),
+                ).withVarianceScale(singleFrameTuning.filterNoiseVarianceScale),
                 strength = chromaTuning.strength,
                 outlierThreshold = chromaTuning.outlierDistance,
                 lowFrequencyLog2 = lowFrequencyLog2,
-                chromaMedianFilterType = SingleImageDenoiseTuning.CHROMA_MEDIAN_FILTER_TYPE,
+                chromaMedianFilterType = singleFrameTuning.chromaMedianFilterType,
             )
         } else null
         return GpuDenoiseConfig(
@@ -550,23 +534,4 @@ internal object MgcFullResolutionDenoise {
         revertFactor.toFloatArray(),
         outlierDistance.toFloatArray(),
     )
-
-    private fun singleImageLumaTuning(tuningSnr: Float, scale: Float): Tuning {
-        return applyCoreDenoiseScales(
-            tuning = interpolateTuning(tuningSnr, PhotonCoreImagingTuning.defaultProfile.denoise.rawMax.spatialLuma),
-            globalStrengthScale = scale,
-            strengthLevelScales = SingleImageDenoiseTuning.lumaStrengthScale.toFloatArray(),
-            revertLevelScales = SingleImageDenoiseTuning.lumaReconstructionBlendScale.toFloatArray(),
-            outlierLevelScales = SingleImageDenoiseTuning.lumaOutlierDistanceScale.toFloatArray(),
-        )
-    }
-
-    private fun singleImageChromaTuning(tuningSnr: Float, scale: Float): Tuning =
-        applyCoreDenoiseScales(
-            tuning = interpolateTuning(tuningSnr, PhotonCoreImagingTuning.defaultProfile.denoise.rawMax.chroma),
-            globalStrengthScale = scale,
-            strengthLevelScales = SingleImageDenoiseTuning.chromaStrengthScale.toFloatArray(),
-            revertLevelScales = FloatArray(5) { 1f },
-            outlierLevelScales = FloatArray(5) { 1f },
-        )
 }

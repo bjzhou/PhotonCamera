@@ -634,4 +634,14 @@
     <string name="settings_custom_session_mode_parsed_preview">Erkannt: %1$d (%2$s)</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">Session-ID %1$s wird von Objektiv %2$s nicht unterstützt; auf Standardmodus zurückgesetzt.</string>
+    <string name="settings_professional_group_capture_processing">Aufnahme &amp; Verarbeitung</string>
+    <string name="settings_professional_group_exposure_dr">Belichtung &amp; Dynamikumfang</string>
+    <string name="settings_raw_processing_mode">Verarbeitungsmodus</string>
+    <string name="settings_raw_processing_mode_description">Hohe Qualität kombiniert mehrere RAW-Aufnahmen für mehr Dynamikumfang und weniger Rauschen. Schnell verarbeitet eine einzelne RAW-Aufnahme für kürzere Zeiten.</string>
+    <string name="settings_raw_processing_mode_high_quality">Hohe Qualität</string>
+    <string name="settings_raw_processing_mode_fast">Schnell</string>
+    <string name="settings_raw_demosaic_algorithm">Demosaic-Algorithmus</string>
+    <string name="settings_raw_demosaic_algorithm_description">Wählt das Demosaicing für Einzelbild-Bayer-RAW. Standard nutzt Sabre Resolve für schnellere Verarbeitung; Fein nutzt VGN für bessere Falschfarben- und Moiré-Unterdrückung bei längerer Rechenzeit.</string>
+    <string name="settings_raw_demosaic_algorithm_standard">Standard</string>
+    <string name="settings_raw_demosaic_algorithm_fine">Fein</string>
 </resources>

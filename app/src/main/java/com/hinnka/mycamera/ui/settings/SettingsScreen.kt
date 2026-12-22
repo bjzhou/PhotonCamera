@@ -108,7 +108,9 @@ import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
+import com.hinnka.mycamera.raw.RawDemosaicAlgorithm
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
+import com.hinnka.mycamera.raw.RawProcessingMode
 import com.hinnka.mycamera.raw.RawSceneExposureMath
 import androidx.core.net.toUri
 import androidx.core.os.LocaleListCompat
@@ -443,6 +445,8 @@ fun SettingsScreen(
     val rawFotufilmDocument by viewModel.rawFotufilmDocument.collectAsState()
     val rawMaxOutputScale by viewModel.rawMaxOutputScale.collectAsState()
     val rawOutputUpscaleMode by preferenceValue { it.rawOutputUpscaleMode }
+    val rawProcessingMode by preferenceValue { it.rawProcessingMode }
+    val rawDemosaicAlgorithm by preferenceValue { it.rawDemosaicAlgorithm }
     val rawDigitalZoomResamplingEnabled by preferenceValue { it.rawDigitalZoomResamplingEnabled }
     val rawColorCalibrationMode by preferenceValue { it.rawColorCalibrationMode }
     val availableDcps = viewModel.availableDcps
@@ -2175,6 +2179,7 @@ fun SettingsScreen(
 
                 SettingsPage.PROFESSIONAL_MODE -> {
                     val rawTuningProfileModified by viewModel.rawTuningProfileModified.collectAsState()
+                    val isMultiFrameProMode = rawProcessingMode.isMultiFrame
                     SettingsSection(
                         title = stringResource(R.string.settings_raw_tuning_title),
                         showTitle = false,
@@ -2194,9 +2199,83 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(24.dp))
 
                     SettingsSection(
-                        title = stringResource(R.string.settings_raw_preview_stream),
-                        showTitle = false,
+                        title = stringResource(R.string.settings_professional_group_capture_processing)
                     ) {
+                        QualityLevelSetting(
+                            title = stringResource(R.string.settings_raw_processing_mode),
+                            description = stringResource(R.string.settings_raw_processing_mode_description),
+                            levels = listOf(
+                                RawProcessingMode.HIGH_QUALITY to stringResource(
+                                    R.string.settings_raw_processing_mode_high_quality
+                                ),
+                                RawProcessingMode.FAST to stringResource(
+                                    R.string.settings_raw_processing_mode_fast
+                                ),
+                            ),
+                            currentLevel = rawProcessingMode,
+                            onLevelSelected = viewModel::setRawProcessingMode,
+                        )
+
+                        if (isMultiFrameProMode) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+
+                            RawTuningSlider(
+                                lensId = null,
+                                title = stringResource(R.string.settings_hdr_plus_frame_count),
+                                description = stringResource(
+                                    R.string.settings_hdr_plus_frame_count_description
+                                ),
+                                value = proRawTuningValues.hdrPlusFrameCount.toFloat(),
+                                valueRange = MultiFrameConfig.MIN_HDR_PLUS_FRAME_COUNT.toFloat()..
+                                    MultiFrameConfig.MAX_FRAME_COUNT.toFloat(),
+                                resetValue = proRawTuningResetValues.hdrPlusFrameCount.toFloat(),
+                                onCommit = { count ->
+                                    editProRawTuning { it.copy(hdrPlusFrameCount = count?.roundToInt()) }
+                                },
+                                integerValue = true,
+                            )
+
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+
+                            SwitchSettingItem(
+                                title = stringResource(R.string.settings_hdr_plus_bracket_exposure),
+                                description = stringResource(R.string.settings_hdr_plus_bracket_exposure_description),
+                                checked = hdrPlusBracketExposureEnabled,
+                                onCheckedChange = viewModel::setHdrPlusBracketExposureEnabled,
+                            )
+                        } else {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+
+                            QualityLevelSetting(
+                                title = stringResource(R.string.settings_raw_demosaic_algorithm),
+                                description = stringResource(R.string.settings_raw_demosaic_algorithm_description),
+                                levels = listOf(
+                                    RawDemosaicAlgorithm.SABRE_RESOLVE to stringResource(
+                                        R.string.settings_raw_demosaic_algorithm_standard
+                                    ),
+                                    RawDemosaicAlgorithm.VGN to stringResource(
+                                        R.string.settings_raw_demosaic_algorithm_fine
+                                    ),
+                                ),
+                                currentLevel = rawDemosaicAlgorithm,
+                                onLevelSelected = viewModel::setRawDemosaicAlgorithm,
+                            )
+                        }
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
                         QualityLevelSetting(
                             title = stringResource(R.string.settings_raw_preview_stream),
                             description = stringResource(R.string.settings_raw_preview_stream_description),
@@ -2231,44 +2310,8 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(24.dp))
 
                     SettingsSection(
-                        title = stringResource(R.string.settings_professional_group_max_hdr)
+                        title = stringResource(R.string.settings_professional_group_exposure_dr)
                     ) {
-                        RawTuningSlider(
-                            lensId = null,
-                            title = stringResource(R.string.settings_hdr_plus_frame_count),
-                            description = stringResource(
-                                R.string.settings_hdr_plus_frame_count_description
-                            ),
-                            value = proRawTuningValues.hdrPlusFrameCount.toFloat(),
-                            valueRange = (if (hdrPlusBracketExposureEnabled) {
-                                MultiFrameConfig.MIN_HDR_PLUS_BRACKET_FRAME_COUNT
-                            } else {
-                                MultiFrameConfig.MIN_HDR_PLUS_FRAME_COUNT
-                            }).toFloat()..
-                                MultiFrameConfig.MAX_FRAME_COUNT.toFloat(),
-                            resetValue = proRawTuningResetValues.hdrPlusFrameCount.toFloat(),
-                            onCommit = { count ->
-                                editProRawTuning { it.copy(hdrPlusFrameCount = count?.roundToInt()) }
-                            },
-                            integerValue = true,
-                        )
-
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
-
-                        SwitchSettingItem(
-                            title = stringResource(R.string.settings_hdr_plus_bracket_exposure),
-                            description = stringResource(R.string.settings_hdr_plus_bracket_exposure_description),
-                            checked = hdrPlusBracketExposureEnabled,
-                            onCheckedChange = viewModel::setHdrPlusBracketExposureEnabled,
-                        )
-
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
                         val effectiveExposureMode = userPreferences.rawAdaptiveExposureModeForLens(
                             state.currentCameraId, state.getCurrentCameraInfo()?.sensorSizeGroup,
                         )
@@ -2362,89 +2405,68 @@ fun SettingsScreen(
                     SettingsSection(
                         title = stringResource(R.string.settings_professional_group_image_quality)
                     ) {
-                        QualityLevelSetting(
-                            title = stringResource(R.string.settings_raw_color_calibration_mode),
-                            description = stringResource(
-                                R.string.settings_raw_color_calibration_mode_description
-                            ),
-                            levels = listOf(
-                                RawColorCalibrationMode.AUTO to stringResource(
-                                    R.string.settings_raw_color_calibration_mode_auto
+                        if (isMultiFrameProMode) {
+                            QualityLevelSetting(
+                                title = stringResource(R.string.settings_raw_output_upscale_mode),
+                                description = stringResource(
+                                    R.string.settings_raw_output_upscale_mode_description
                                 ),
-                                RawColorCalibrationMode.DNG_DEFAULT to stringResource(
-                                    R.string.settings_raw_color_calibration_mode_dng_default
+                                levels = listOf(
+                                    RawOutputUpscaleMode.LANCZOS3 to stringResource(
+                                        R.string.settings_raw_output_upscale_mode_lanczos
+                                    ),
+                                    RawOutputUpscaleMode.MGC_RAISR to stringResource(
+                                        R.string.settings_raw_output_upscale_mode_raisr
+                                    ),
                                 ),
-                                RawColorCalibrationMode.BUILT_IN to stringResource(
-                                    R.string.settings_raw_color_calibration_mode_built_in
+                                currentLevel = rawOutputUpscaleMode,
+                                onLevelSelected = viewModel::setRawOutputUpscaleMode,
+                            )
+
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+
+                            val valueFormat = stringResource(R.string.settings_raw_max_output_scale_value)
+                            val raisrUpscaleActive = rawOutputUpscaleMode.isMgcRaisr
+                            SliderSettingItem(
+                                title = stringResource(R.string.settings_raw_max_output_scale),
+                                description = stringResource(
+                                    if (raisrUpscaleActive) {
+                                        R.string.settings_raw_max_output_scale_description_raisr
+                                    } else {
+                                        R.string.settings_raw_max_output_scale_description
+                                    }
                                 ),
-                            ),
-                            currentLevel = rawColorCalibrationMode,
-                            onLevelSelected = { preferencesRepository.updateAsync { this.rawColorCalibrationMode = it } },
-                        )
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
+                                value = rawMaxOutputScaleUi,
+                                valueRange = MultiFrameConfig.MIN_OUTPUT_SCALE..MultiFrameConfig.MAX_OUTPUT_SCALE,
+                                resetValue = proRawTuningResetValues.requestedRawMaxOutputScale,
+                                onResetValue = { scale ->
+                                    rawMaxOutputScaleUi = scale
+                                    viewModel.setRawMaxOutputScale(scale)
+                                },
+                                onValueChange = {
+                                    rawMaxOutputScaleUi = MultiFrameConfig.normalizeOutputScale(it)
+                                },
+                                onValueChangeFinished = {
+                                    viewModel.setRawMaxOutputScale(rawMaxOutputScaleUi)
+                                },
+                                valueTextFormatter = { scale -> String.format(valueFormat, scale) },
+                                enabled = !raisrUpscaleActive,
+                            )
+
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                        }
 
                         SwitchSettingItem(
                             title = stringResource(R.string.settings_raw_digital_zoom_resampling),
                             description = stringResource(R.string.settings_raw_digital_zoom_resampling_description),
                             checked = rawDigitalZoomResamplingEnabled,
                             onCheckedChange = { preferencesRepository.updateAsync { this.rawDigitalZoomResamplingEnabled = it } },
-                        )
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
-
-                        QualityLevelSetting(
-                            title = stringResource(R.string.settings_raw_output_upscale_mode),
-                            description = stringResource(
-                                R.string.settings_raw_output_upscale_mode_description
-                            ),
-                            levels = listOf(
-                                RawOutputUpscaleMode.LANCZOS3 to stringResource(
-                                    R.string.settings_raw_output_upscale_mode_lanczos
-                                ),
-                                RawOutputUpscaleMode.MGC_RAISR to stringResource(
-                                    R.string.settings_raw_output_upscale_mode_raisr
-                                ),
-                            ),
-                            currentLevel = rawOutputUpscaleMode,
-                            onLevelSelected = viewModel::setRawOutputUpscaleMode,
-                        )
-
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
-
-                        val valueFormat = stringResource(R.string.settings_raw_max_output_scale_value)
-                        val raisrUpscaleActive = rawOutputUpscaleMode.isMgcRaisr
-                        SliderSettingItem(
-                            title = stringResource(R.string.settings_raw_max_output_scale),
-                            description = stringResource(
-                                if (raisrUpscaleActive) {
-                                    R.string.settings_raw_max_output_scale_description_raisr
-                                } else {
-                                    R.string.settings_raw_max_output_scale_description
-                                }
-                            ),
-                            value = rawMaxOutputScaleUi,
-                            valueRange = MultiFrameConfig.MIN_OUTPUT_SCALE..MultiFrameConfig.MAX_OUTPUT_SCALE,
-                            resetValue = proRawTuningResetValues.requestedRawMaxOutputScale,
-                            onResetValue = { scale ->
-                                rawMaxOutputScaleUi = scale
-                                viewModel.setRawMaxOutputScale(scale)
-                            },
-                            onValueChange = {
-                                rawMaxOutputScaleUi = MultiFrameConfig.normalizeOutputScale(it)
-                            },
-                            onValueChangeFinished = {
-                                viewModel.setRawMaxOutputScale(rawMaxOutputScaleUi)
-                            },
-                            valueTextFormatter = { scale -> String.format(valueFormat, scale) },
-                            enabled = !raisrUpscaleActive,
                         )
 
                         HorizontalDivider(
@@ -2466,12 +2488,12 @@ fun SettingsScreen(
                             },
                         )
 
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.1f),
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
-
                         if (availableRawNoiseProfiles.isNotEmpty()) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+
                             val cameras = state.availableCameras.distinctBy { it.cameraId }
                             val profileIdsByLens = cameras.mapNotNull { camera ->
                                 val lensId = camera.cameraId
@@ -2526,11 +2548,12 @@ fun SettingsScreen(
                                     fontSize = 13.sp,
                                 )
                             }
-                            HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.1f),
-                                modifier = Modifier.padding(vertical = 12.dp)
-                            )
                         }
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
 
                         RawTuningSlider(
                             lensId = null,
@@ -2684,6 +2707,31 @@ fun SettingsScreen(
                     SettingsSection(
                         title = stringResource(R.string.settings_raw_group_sensor_correction)
                     ) {
+                        QualityLevelSetting(
+                            title = stringResource(R.string.settings_raw_color_calibration_mode),
+                            description = stringResource(
+                                R.string.settings_raw_color_calibration_mode_description
+                            ),
+                            levels = listOf(
+                                RawColorCalibrationMode.AUTO to stringResource(
+                                    R.string.settings_raw_color_calibration_mode_auto
+                                ),
+                                RawColorCalibrationMode.DNG_DEFAULT to stringResource(
+                                    R.string.settings_raw_color_calibration_mode_dng_default
+                                ),
+                                RawColorCalibrationMode.BUILT_IN to stringResource(
+                                    R.string.settings_raw_color_calibration_mode_built_in
+                                ),
+                            ),
+                            currentLevel = rawColorCalibrationMode,
+                            onLevelSelected = { preferencesRepository.updateAsync { this.rawColorCalibrationMode = it } },
+                        )
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            color = Color.White.copy(alpha = 0.1f)
+                        )
+
                         SwitchSettingItem(
                             title = stringResource(R.string.settings_raw_lens_shading_correction),
                             description = stringResource(R.string.settings_raw_lens_shading_correction_description),
@@ -3492,7 +3540,8 @@ private fun SettingsCategoryOverview(
         NavigationSettingItem(
             title = stringResource(R.string.settings_section_professional_mode),
             description = listOf(
-                stringResource(R.string.settings_professional_group_max_hdr),
+                stringResource(R.string.settings_professional_group_capture_processing),
+                stringResource(R.string.settings_professional_group_exposure_dr),
                 stringResource(R.string.settings_professional_group_image_quality),
                 stringResource(R.string.settings_raw_group_development),
                 stringResource(R.string.settings_raw_group_capture_output),

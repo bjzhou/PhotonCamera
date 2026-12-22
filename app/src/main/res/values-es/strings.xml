@@ -1240,9 +1240,9 @@
     <string name="settings_raw_group_capture_output">Salida</string>
     <string name="settings_raw_group_sensor_correction">Corrección del sensor</string>
     <string name="settings_raw_max_default_luma_denoise">Reducción de ruido de luminancia</string>
-    <string name="settings_raw_max_default_luma_denoise_description">Reduce el grano después de fusionar los fotogramas. El resultado se guarda en el DNG.</string>
+    <string name="settings_raw_max_default_luma_denoise_description">Reduce el grano durante el revelado RAW. Se puede ajustar en el editor y no se guarda en el DNG.</string>
     <string name="settings_raw_max_default_chroma_denoise">Reducción de ruido de color</string>
-    <string name="settings_raw_max_default_chroma_denoise_description">Reduce las motas de color después de fusionar los fotogramas. El resultado se guarda en el DNG.</string>
+    <string name="settings_raw_max_default_chroma_denoise_description">Reduce las motas de color durante el revelado RAW. Se puede ajustar en el editor y no se guarda en el DNG.</string>
     <string name="preset_import">Importar preajuste</string>
     <string name="preset_export">Exportar preajuste</string>
     <string name="preset_import_success">Preajustes importados: %1$d</string>
@@ -1634,4 +1634,14 @@
     <string name="settings_custom_session_mode_parsed_preview">Valor: %1$d (%2$s)</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">El Session ID %1$s no es compatible con la lente %2$s; se volvió al modo predeterminado.</string>
+    <string name="settings_professional_group_capture_processing">Captura y procesamiento</string>
+    <string name="settings_professional_group_exposure_dr">Exposición y rango dinámico</string>
+    <string name="settings_raw_processing_mode">Modo de procesamiento</string>
+    <string name="settings_raw_processing_mode_description">Alta calidad fusiona varios fotogramas RAW para mejorar el rango dinámico y reducir el ruido. Rápido procesa un solo fotograma RAW para mayor velocidad.</string>
+    <string name="settings_raw_processing_mode_high_quality">Alta calidad</string>
+    <string name="settings_raw_processing_mode_fast">Rápido</string>
+    <string name="settings_raw_demosaic_algorithm">Algoritmo de demosaicing</string>
+    <string name="settings_raw_demosaic_algorithm_description">Elige cómo se realiza el demosaicing del RAW Bayer de un solo fotograma. Estándar usa Sabre Resolve para mayor rapidez; Fino usa VGN para reducir mejor los falsos colores y el muaré, con mayor tiempo de proceso.</string>
+    <string name="settings_raw_demosaic_algorithm_standard">Estándar</string>
+    <string name="settings_raw_demosaic_algorithm_fine">Fino</string>
 </resources>

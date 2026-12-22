@@ -11,7 +11,7 @@ import com.hinnka.mycamera.processor.PhotonDenoiseTuning
 import com.hinnka.mycamera.processor.PhotonExposureMeteringTuning
 import com.hinnka.mycamera.processor.PhotonImagingProfile
 import com.hinnka.mycamera.processor.PhotonNoiseModelTuning
-import com.hinnka.mycamera.processor.PhotonRawMaxDenoiseTuning
+import com.hinnka.mycamera.processor.PhotonRawDenoiseTuning
 import com.hinnka.mycamera.processor.PhotonSabreKernelTuning
 import com.hinnka.mycamera.processor.PhotonSabreResolveCoverage
 import com.hinnka.mycamera.processor.PhotonSabreResolveTuning
@@ -40,7 +40,8 @@ internal object RawTuningImagingCodec {
         "sabre_kernel", "sabre_resolve", "noise_model", "denoise", "sharpen", "super_resolution", "exposure_metering",
     )
     private val coverageFields = arrayOf("full_demosaic_frame_coverage", "full_accumulated_rgb_frame_coverage")
-    private val denoiseCurves = arrayOf("sabre_luma", "spatial_luma", "chroma")
+    private val denoiseScopes = arrayOf("raw_max", "single_frame")
+    private val denoiseCurves = arrayOf("luma", "chroma")
     private val denoiseFields = arrayOf("strength", "revert_factor", "outlier_distance")
     private val sharpenBands = listOf("fine", "middle", "coarse")
     private val sharpenSourceNodes = listOf("2", "8", "16")
@@ -72,9 +73,9 @@ internal object RawTuningImagingCodec {
         val baseIsValid = accepts(canonicalBase)
         val result = if (baseIsValid) canonicalBase.deepCopy() else JsonObject()
         if (!baseIsValid) {
-            mergeFields(result, result, canonicalBase, emptyList(), PhotonCoreImagingTuning.defaultProfile.denoise.rawMax)
+            mergeFields(result, result, canonicalBase, emptyList(), PhotonCoreImagingTuning.defaultProfile.denoise)
         }
-        val inheritedDenoise = decode(result).denoise.rawMax
+        val inheritedDenoise = decode(result).denoise
         mergeFields(result, result, canonicalPatch, emptyList(), inheritedDenoise)
         return selectSharpenCurveSchema(canonicalBase, canonicalPatch, result)
     }
@@ -161,21 +162,30 @@ internal object RawTuningImagingCodec {
     private fun canonicalDenoiseSnrKeys(document: JsonObject): JsonObject {
         val result = document.deepCopy()
         val denoise = result["denoise"] as? JsonObject ?: return result
-        val rawMax = denoise["raw_max"] as? JsonObject ?: return result
-        for (curve in denoiseCurves) {
-            val rows = rawMax[curve] as? JsonObject ?: continue
-            val canonical = JsonObject()
-            for ((key, row) in rows.entrySet()) {
-                val snr = denoiseSnr(key)
-                val snrKey = when {
-                    snr == null -> key
-                    snr < Int.MAX_VALUE.toFloat() && snr == snr.toInt().toFloat() -> snr.toInt().toString()
-                    else -> snr.toString()
+        for (scopeName in denoiseScopes) {
+            val scope = denoise[scopeName] as? JsonObject ?: continue
+            if (scopeName == "raw_max") {
+                scope.remove("spatial_luma")
+                val legacySabreLuma = scope.remove("sabre_luma")
+                if (legacySabreLuma != null && !scope.has("luma")) {
+                    scope.add("luma", legacySabreLuma)
                 }
-                val previous = canonical[snrKey]
-                canonical.add(snrKey, if (previous is JsonObject && row is JsonObject) overlay(previous, row) else row)
             }
-            rawMax.add(curve, canonical)
+            for (curve in denoiseCurves) {
+                val rows = scope[curve] as? JsonObject ?: continue
+                val canonical = JsonObject()
+                for ((key, row) in rows.entrySet()) {
+                    val snr = denoiseSnr(key)
+                    val snrKey = when {
+                        snr == null -> key
+                        snr < Int.MAX_VALUE.toFloat() && snr == snr.toInt().toFloat() -> snr.toInt().toString()
+                        else -> snr.toString()
+                    }
+                    val previous = canonical[snrKey]
+                    canonical.add(snrKey, if (previous is JsonObject && row is JsonObject) overlay(previous, row) else row)
+                }
+                scope.add(curve, canonical)
+            }
         }
         return result
     }
@@ -199,7 +209,7 @@ internal object RawTuningImagingCodec {
         target: JsonObject,
         patch: JsonObject,
         path: List<String>,
-        inheritedDenoise: PhotonRawMaxDenoiseTuning,
+        inheritedDenoise: PhotonDenoiseTuning,
     ): Boolean {
         if (path.size > 4) return false
         val fields = patch.entrySet().filter { path.isNotEmpty() || it.key in sections }
@@ -216,7 +226,7 @@ internal object RawTuningImagingCodec {
         key: String,
         value: JsonElement,
         path: List<String>,
-        inheritedDenoise: PhotonRawMaxDenoiseTuning,
+        inheritedDenoise: PhotonDenoiseTuning,
     ): Boolean {
         val previous = target[key]
         if (value == previous) return false
@@ -252,14 +262,11 @@ internal object RawTuningImagingCodec {
         }
     }
 
-    private fun denoiseFallbackArray(rawMax: PhotonRawMaxDenoiseTuning, path: List<String>, key: String): JsonArray? {
-        if (path.size != 4 || path[0] != "denoise" || path[1] != "raw_max" || path[2] !in denoiseCurves) return null
+    private fun denoiseFallbackArray(denoise: PhotonDenoiseTuning, path: List<String>, key: String): JsonArray? {
+        if (path.size != 4 || path[0] != "denoise" || path[1] !in denoiseScopes || path[2] !in denoiseCurves) return null
         val snr = denoiseSnr(path[3]) ?: return null
-        val curve = when (path[2]) {
-            "sabre_luma" -> rawMax.sabreLuma
-            "spatial_luma" -> rawMax.spatialLuma
-            else -> rawMax.chroma
-        }
+        val scope = if (path[1] == "single_frame") denoise.singleFrame else denoise.rawMax
+        val curve = if (path[2] == "luma") scope.luma else scope.chroma
         val bands = when (key) {
             "strength" -> PhotonDenoisePoint::strength
             "revert_factor" -> PhotonDenoisePoint::revertFactor
@@ -399,24 +406,9 @@ internal object RawTuningImagingCodec {
     }
 
     private fun decodeDenoise(json: JsonObject, stock: PhotonDenoiseTuning): PhotonDenoiseTuning {
-        json.requireKeys("raw_max", "frequency_response")
-        val rawMax = json.obj("raw_max")?.let {
-            it.requireKeys(
-                *denoiseCurves, "filter_noise_variance_scale", "chroma_median_filter_type",
-                "luma_strength_scale", "chroma_strength_scale",
-            )
-            val defaultRaw = stock.rawMax
-            defaultRaw.copy(
-                sabreLuma = it.denoiseCurve("sabre_luma", defaultRaw.sabreLuma),
-                spatialLuma = it.denoiseCurve("spatial_luma", defaultRaw.spatialLuma),
-                chroma = it.denoiseCurve("chroma", defaultRaw.chroma),
-                filterNoiseVarianceScale = it.number("filter_noise_variance_scale", positive)
-                    ?: defaultRaw.filterNoiseVarianceScale,
-                chromaMedianFilterType = it.medianType() ?: defaultRaw.chromaMedianFilterType,
-                lumaStrengthScale = it.number("luma_strength_scale", nonnegative) ?: defaultRaw.lumaStrengthScale,
-                chromaStrengthScale = it.number("chroma_strength_scale", nonnegative) ?: defaultRaw.chromaStrengthScale,
-            )
-        }
+        json.requireKeys("raw_max", "single_frame", "frequency_response")
+        val rawMax = json.obj("raw_max")?.let { decodeRawDenoiseScope(it, stock.rawMax) }
+        val singleFrame = json.obj("single_frame")?.let { decodeRawDenoiseScope(it, stock.singleFrame) }
         val response = json.obj("frequency_response")?.let {
             it.requireKeys("response_offset", "cosine_offset")
             PhotonDenoiseFrequencyResponse(
@@ -426,7 +418,27 @@ internal object RawTuningImagingCodec {
         }
         return stock.copy(
             rawMax = rawMax ?: stock.rawMax,
+            singleFrame = singleFrame ?: stock.singleFrame,
             frequencyResponse = response ?: stock.frequencyResponse,
+        )
+    }
+
+    private fun decodeRawDenoiseScope(
+        json: JsonObject,
+        defaultScope: PhotonRawDenoiseTuning,
+    ): PhotonRawDenoiseTuning {
+        json.requireKeys(
+            *denoiseCurves, "filter_noise_variance_scale", "chroma_median_filter_type",
+            "luma_strength_scale", "chroma_strength_scale",
+        )
+        return defaultScope.copy(
+            luma = json.denoiseCurve("luma", defaultScope.luma),
+            chroma = json.denoiseCurve("chroma", defaultScope.chroma),
+            filterNoiseVarianceScale = json.number("filter_noise_variance_scale", positive)
+                ?: defaultScope.filterNoiseVarianceScale,
+            chromaMedianFilterType = json.medianType() ?: defaultScope.chromaMedianFilterType,
+            lumaStrengthScale = json.number("luma_strength_scale", nonnegative) ?: defaultScope.lumaStrengthScale,
+            chromaStrengthScale = json.number("chroma_strength_scale", nonnegative) ?: defaultScope.chromaStrengthScale,
         )
     }
 

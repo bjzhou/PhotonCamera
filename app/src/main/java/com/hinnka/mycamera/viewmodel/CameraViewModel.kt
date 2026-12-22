@@ -95,7 +95,9 @@ import com.hinnka.mycamera.raw.RawProfile
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawCaptureExposureCompensationMetadata
 import com.hinnka.mycamera.raw.RawDemosaicProcessor
+import com.hinnka.mycamera.raw.RawDemosaicAlgorithm
 import com.hinnka.mycamera.raw.RawDigitalZoomResampling
+import com.hinnka.mycamera.raw.RawProcessingMode
 import com.hinnka.mycamera.raw.DcpManager
 import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.RawProfileToneMapMode
@@ -103,7 +105,6 @@ import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.CanonPictureStyle
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
-import com.hinnka.mycamera.raw.SingleImageDenoiseTuning
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import com.hinnka.mycamera.raw.RawToneMappingParameters
 import com.hinnka.mycamera.raw.RawNoiseProfileInfo
@@ -252,8 +253,18 @@ private fun resolveEffectiveRawAutoExposure(
 
 private fun rawProcessingMetadataProperties(
     userPrefs: UserPreferences?,
-): Map<String, String> =
-    RawDigitalZoomResampling.captureProperties(userPrefs?.rawDigitalZoomResamplingEnabled == true)
+    includeDemosaicAlgorithm: Boolean = false,
+): Map<String, String> {
+    val base = RawDigitalZoomResampling.captureProperties(userPrefs?.rawDigitalZoomResamplingEnabled == true)
+    return if (includeDemosaicAlgorithm) {
+        RawDemosaicAlgorithm.writeCaptureProperty(
+            base,
+            userPrefs?.rawDemosaicAlgorithm ?: RawDemosaicAlgorithm.DEFAULT,
+        )
+    } else {
+        base
+    }
+}
 
 private fun resolveCaptureSharpening(
     isRawCapture: Boolean,
@@ -273,8 +284,8 @@ internal data class CaptureDenoiseStrengths(
 )
 
 /**
- * A merge bakes its configured strengths before writing the DNG and starts with zero editable
- * denoise. A single RAW starts with the fixed single-image strengths in the USER_ADJUSTMENT pass.
+ * Both single-frame and multi-frame RAW apply their configured denoise strengths at develop time
+ * and remain editable in the gallery without baking denoise into the DNG.
  */
 internal fun resolveCaptureDenoiseStrengths(
     isRawCapture: Boolean,
@@ -283,14 +294,6 @@ internal fun resolveCaptureDenoiseStrengths(
     isUltraHighResolution: Boolean = false,
 ): CaptureDenoiseStrengths {
     if (!isRawCapture) return CaptureDenoiseStrengths(0f, 0f, null, null)
-    if (!isMergedCapture) {
-        return CaptureDenoiseStrengths(
-            editableLuma = SingleImageDenoiseTuning.DEFAULT_LUMA_STRENGTH,
-            editableChroma = SingleImageDenoiseTuning.DEFAULT_CHROMA_STRENGTH,
-            bakedLuma = null,
-            bakedChroma = null,
-        )
-    }
     val configuredLuma = if (isUltraHighResolution) {
         tuning.ultraHighResolutionNoiseReduction
     } else {
@@ -302,10 +305,10 @@ internal fun resolveCaptureDenoiseStrengths(
         tuning.rawMaxChromaNoiseReduction
     }
     return CaptureDenoiseStrengths(
-        editableLuma = 0f,
-        editableChroma = 0f,
-        bakedLuma = RawDenoiseDefaults.normalize(configuredLuma),
-        bakedChroma = RawDenoiseDefaults.normalize(configuredChroma),
+        editableLuma = RawDenoiseDefaults.normalize(configuredLuma),
+        editableChroma = RawDenoiseDefaults.normalize(configuredChroma),
+        bakedLuma = null,
+        bakedChroma = null,
     )
 }
 
@@ -2058,6 +2061,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 cameraController.setRawTuningFrameCounts(it.rawTuningConfiguration)
+                if (currentCameraState.rawProcessingMode != it.rawProcessingMode) {
+                    cameraController.setRawProcessingMode(it.rawProcessingMode)
+                }
                 if (currentCameraState.useJpgMaxHdrComposition != it.useJpgMaxHdrComposition) {
                     cameraController.setUseJpgMaxHdrComposition(it.useJpgMaxHdrComposition)
                 }
@@ -2334,6 +2340,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraController.setHdrPlusBracketExposureEnabled(
                     prefs.hdrPlusBracketExposureEnabled
                 )
+                cameraController.setRawProcessingMode(prefs.rawProcessingMode)
                 cameraController.setUseLivePhoto(shouldEnableLivePhoto(prefs))
             } else {
                 // 如果没有任何偏好设置，使用配置文件中的默认 LUT（第一个）
@@ -3109,7 +3116,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawBlackBorderCrop = settings.blackBorderCrop,
             rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
             rawToneMappingParameters = rawToneMappingParameters,
-            rawOutputUpscaleMode = settings.rawTuningSettings.rawOutputUpscaleMode,
+            rawOutputUpscaleMode = RawOutputUpscaleMode.LANCZOS3,
             spectralFilmStock = spectralFilmSettings.stock,
             spectralFilmPrint = spectralFilmSettings.print,
             spectralFilmParameters = spectralFilmSettings.tuning.encodeParameters(),
@@ -4873,6 +4880,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setRawProcessingMode(mode: RawProcessingMode) {
+        cameraController.setRawProcessingMode(mode)
+        viewModelScope.launch {
+            userPreferencesRepository.update { rawProcessingMode = mode }
+        }
+    }
+
+    fun setRawDemosaicAlgorithm(algorithm: RawDemosaicAlgorithm) {
+        viewModelScope.launch {
+            userPreferencesRepository.update { rawDemosaicAlgorithm = algorithm }
+        }
+    }
+
     fun setRawMaxOutputScale(scale: Float) {
         userPreferencesRepository.updateAsync { rawMaxOutputScale = scale }
     }
@@ -5667,7 +5687,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
                 rawAutoExposure = effectiveRawAutoExposure,
                 customProperties = RawCaptureExposureCompensationMetadata.write(
-                    rawProcessingMetadataProperties(userPrefs),
+                    rawProcessingMetadataProperties(userPrefs, includeDemosaicAlgorithm = isRawCapture),
                     captureExposureCompensationEv,
                 ),
                 rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
@@ -5685,7 +5705,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawBlackBorderCrop = settings.blackBorderCrop,
                 rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
                 rawToneMappingParameters = rawToneMappingParameters,
-                rawOutputUpscaleMode = settings.rawTuningSettings.rawOutputUpscaleMode,
+                rawOutputUpscaleMode = RawOutputUpscaleMode.LANCZOS3,
                 spectralFilmStock = spectralFilmSettings.stock,
                 spectralFilmPrint = spectralFilmSettings.print,
                 spectralFilmParameters = spectralFilmSettings.tuning.encodeParameters(),
@@ -6418,7 +6438,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 ?: HncsFilmCurveMode.Standard,
             rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
             rawAutoExposure = effectiveRawAutoExposure,
-            customProperties = rawProcessingMetadataProperties(userPrefs),
+            customProperties = rawProcessingMetadataProperties(userPrefs, includeDemosaicAlgorithm = isRawCapture),
             rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
             rawShadowsAdjustment = userPrefs?.rawShadowsAdjustment ?: 0f,
             rawBlackPointCorrection = userPrefs?.rawBlackPointCorrection ?: 0f,
@@ -6434,7 +6454,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawBlackBorderCrop = settings.blackBorderCrop,
             rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
             rawToneMappingParameters = rawToneMappingParameters,
-            rawOutputUpscaleMode = settings.rawTuningSettings.rawOutputUpscaleMode,
+            rawOutputUpscaleMode = RawOutputUpscaleMode.LANCZOS3,
             spectralFilmStock = spectralFilmSettings.stock,
             spectralFilmPrint = spectralFilmSettings.print,
             spectralFilmParameters = spectralFilmSettings.tuning.encodeParameters(),

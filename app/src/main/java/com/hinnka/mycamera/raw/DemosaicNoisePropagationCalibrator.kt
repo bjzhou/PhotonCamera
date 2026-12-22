@@ -16,6 +16,7 @@ internal typealias DemosaicNoiseTransfer = MgcFullResolutionDenoise.PreparedYuvN
 
 internal data class DemosaicNoiseRenderRequest(
     val metadata: RawMetadata,
+    val demosaicAlgorithm: RawDemosaicAlgorithm,
     val rawTextureId: Int,
     val linearOutputTextureId: Int,
     val outputTextureId: Int,
@@ -191,7 +192,7 @@ internal object DemosaicNoiseSpectrum {
  * cache; [RawDemosaicProcessor] only supplies pipeline initialization and one demosaic dispatch.
  */
 internal class DemosaicNoisePropagationCalibrator(
-    private val initializePipeline: (cfaPattern: Int) -> Boolean,
+    private val initializePipeline: (cfaPattern: Int, algorithm: RawDemosaicAlgorithm) -> Boolean,
     private val renderDemosaic: (DemosaicNoiseRenderRequest) -> Unit,
 ) {
     private data class NoiseSample(
@@ -204,6 +205,7 @@ internal class DemosaicNoisePropagationCalibrator(
 
     private data class CacheKey(
         val cfaPattern: Int,
+        val demosaicAlgorithm: RawDemosaicAlgorithm,
         val normalizedRgbReadBits: List<Int>,
         val normalizedRgbShotBits: List<Int>,
         val inputCorrelationBits: List<Int>,
@@ -305,6 +307,7 @@ internal class DemosaicNoisePropagationCalibrator(
 
         fun render(
             metadata: RawMetadata,
+            demosaicAlgorithm: RawDemosaicAlgorithm,
             calculationWb: FloatArray,
             inputRead: FloatArray,
             inputShot: FloatArray,
@@ -331,6 +334,7 @@ internal class DemosaicNoisePropagationCalibrator(
             renderDemosaic(
                 DemosaicNoiseRenderRequest(
                     metadata = metadata,
+                    demosaicAlgorithm = demosaicAlgorithm,
                     rawTextureId = rawTextureId,
                     linearOutputTextureId = linearOutputTextureId,
                     outputTextureId = outputTextureId,
@@ -431,6 +435,7 @@ internal class DemosaicNoisePropagationCalibrator(
     fun prepareUserAdjustment(
         metadata: RawMetadata,
         calculationWb4: FloatArray,
+        demosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
     ): DemosaicNoiseTransfer? {
         val rgbNoise = MgcFullResolutionDenoise.resolveUserAdjustmentCameraRgbNoise(metadata)
             ?: return null
@@ -441,11 +446,11 @@ internal class DemosaicNoisePropagationCalibrator(
             mgcDenoiseCorrelation = FloatArray(SPECTRUM_BINS) { SingleImageDenoiseTuning.NOISE_SPECTRUM_SEED },
             mgcSpatialStrengthMap = null,
         )
-        return measure(propagationMetadata, calculationWb4)?.also { transfer ->
+        return measure(propagationMetadata, calculationWb4, demosaicAlgorithm)?.also { transfer ->
             PLog.i(
                 TAG,
                 "MGC USER_ADJUSTMENT noise propagation ready " +
-                    "pipeline=${pipelineLabel(metadata.cfaPattern)} " +
+                    "pipeline=${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)} " +
                     "lumaCorrelation=${transfer.lumaCorrelation.minOrNull()}.." +
                     "${transfer.lumaCorrelation.maxOrNull()}/${transfer.lumaCorrelation.average()} " +
                     "chromaCorrelation=${transfer.chromaCorrelation.minOrNull()}.." +
@@ -458,6 +463,7 @@ internal class DemosaicNoisePropagationCalibrator(
     fun measure(
         metadata: RawMetadata,
         calculationWb4: FloatArray,
+        demosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
     ): DemosaicNoiseTransfer? {
         val inputRead = metadata.mgcDenoiseReadNoise
         val inputShot = metadata.mgcDenoiseShotNoise
@@ -477,21 +483,25 @@ internal class DemosaicNoisePropagationCalibrator(
         )
         val cacheKey = CacheKey(
             cfaPattern = metadata.cfaPattern,
+            demosaicAlgorithm = demosaicAlgorithm,
             normalizedRgbReadBits = inputRead.map(Float::toBits),
             normalizedRgbShotBits = inputShot.map(Float::toBits),
             inputCorrelationBits = inputCorrelation.map(Float::toBits),
             calculationWbBits = calculationWb.map(Float::toBits),
         )
         if (cacheKey == cachedKey) {
-            PLog.i(TAG, "Demosaic noise propagation cache hit pipeline=${pipelineLabel(metadata.cfaPattern)}")
+            PLog.i(
+                TAG,
+                "Demosaic noise propagation cache hit pipeline=${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)}",
+            )
             return cachedTransfer
         }
 
         val totalStartNs = System.nanoTime()
         return try {
             val pipelineInitStartNs = System.nanoTime()
-            check(initializePipeline(metadata.cfaPattern)) {
-                "Unable to initialize ${pipelineLabel(metadata.cfaPattern)} noise propagation programs"
+            check(initializePipeline(metadata.cfaPattern, demosaicAlgorithm)) {
+                "Unable to initialize ${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)} noise propagation programs"
             }
             check(atlasGenerator.initialize()) {
                 "Unable to initialize synthetic demosaic noise atlas generator"
@@ -517,6 +527,7 @@ internal class DemosaicNoisePropagationCalibrator(
             )
             measureUncached(
                 metadata = calibrationMetadata,
+                demosaicAlgorithm = demosaicAlgorithm,
                 calculationWb = calculationWb,
                 inputRead = inputRead,
                 inputShot = inputShot,
@@ -530,7 +541,7 @@ internal class DemosaicNoisePropagationCalibrator(
         } catch (error: Exception) {
             PLog.e(
                 TAG,
-                "${pipelineLabel(metadata.cfaPattern)} noise propagation failed",
+                "${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)} noise propagation failed",
                 error,
             )
             null
@@ -539,6 +550,7 @@ internal class DemosaicNoisePropagationCalibrator(
 
     private fun measureUncached(
         metadata: RawMetadata,
+        demosaicAlgorithm: RawDemosaicAlgorithm,
         calculationWb: FloatArray,
         inputRead: FloatArray,
         inputShot: FloatArray,
@@ -574,6 +586,7 @@ internal class DemosaicNoisePropagationCalibrator(
         try {
             renderTiming = session.render(
                 metadata = metadata,
+                demosaicAlgorithm = demosaicAlgorithm,
                 calculationWb = calculationWb,
                 inputRead = inputRead,
                 inputShot = inputShot,
@@ -632,7 +645,7 @@ internal class DemosaicNoisePropagationCalibrator(
                 PLog.i(
                     TAG,
                     "Demosaic noise propagation sample " +
-                        "pipeline=${pipelineLabel(metadata.cfaPattern)} atlasSlot=$slotIndex " +
+                        "pipeline=${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)} atlasSlot=$slotIndex " +
                         "component=${spec.component} reference=${spec.referenceSignal} " +
                         "correlation=${spec.includeCorrelation} " +
                         "workingLumaMean=${analysis.workingLumaMean} " +
@@ -662,7 +675,7 @@ internal class DemosaicNoisePropagationCalibrator(
         PLog.i(
             TAG,
             "Demosaic noise calibration timing " +
-                "pipeline=${pipelineLabel(metadata.cfaPattern)} " +
+                "pipeline=${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)} " +
                 "totalMs=${elapsedMs(totalStartNs)} programInitMs=$pipelineInitMs " +
                 "cpuSetupMs=$cpuSetupMs resourceAllocMs=${session.allocationMs} " +
                 "atlas=${ATLAS_WIDTH}x$ATLAS_HEIGHT " +
@@ -860,8 +873,11 @@ internal class DemosaicNoisePropagationCalibrator(
         }
     }
 
-    private fun pipelineLabel(cfaPattern: Int): String =
-        if (RawMetadata.isQuadBayer(cfaPattern)) "QUAD_BAYER_SABRE" else "STANDARD_BAYER_VGN"
+    private fun pipelineLabel(cfaPattern: Int, algorithm: RawDemosaicAlgorithm): String = when {
+        RawMetadata.isQuadBayer(cfaPattern) -> "QUAD_BAYER_SABRE"
+        algorithm == RawDemosaicAlgorithm.VGN -> "STANDARD_BAYER_VGN"
+        else -> "STANDARD_BAYER_SABRE_RESOLVE"
+    }
 
     private fun elapsedMs(startNs: Long): Long =
         (System.nanoTime() - startNs) / 1_000_000L

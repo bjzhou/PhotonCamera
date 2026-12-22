@@ -95,6 +95,7 @@ import com.hinnka.mycamera.ml.HfModelState
 import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.SpectralFilmSelection
 import com.hinnka.mycamera.raw.DngEmbeddedProfile
+import com.hinnka.mycamera.raw.RawSharpeningDefaults
 import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.processor.BokehStyle
 import com.hinnka.mycamera.ui.camera.LutEditBottomSheet
@@ -2229,6 +2230,21 @@ fun GalleryEditScreen(
                                                     onStyleSelected = viewModel::setBokehStyle,
                                                 )
                                             }
+                                        }
+                                        if (isRaw) {
+                                            SliderSettingItem(
+                                                title = stringResource(R.string.settings_sharpening),
+                                                value = editSharpening,
+                                                valueRange = RawSharpeningDefaults.valueRange,
+                                                resetValue = RawSharpeningDefaults.DEFAULT_STRENGTH,
+                                                enabled = !editAiDenoiseEnabled,
+                                                onValueChange = { viewModel.setSharpening(it) },
+                                                onValueChangeFinished = {
+                                                    viewModel.persistCurrentRawEditMetadata(currentEditSourcePhoto) { success ->
+                                                        if (success) requestRawPreviewRefresh()
+                                                    }
+                                                }
+                                            )
                                         }
                                         SliderSettingItem(
                                             title = stringResource(R.string.settings_noise_reduction),

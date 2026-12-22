@@ -34,6 +34,7 @@ import com.hinnka.mycamera.processor.DepthBokehProcessor
 import com.hinnka.mycamera.processor.BokehStyle
 import com.hinnka.mycamera.raw.RawOutputScaling
 import com.hinnka.mycamera.raw.RawDigitalZoomResampling
+import com.hinnka.mycamera.raw.RawDemosaicAlgorithm
 import com.hinnka.mycamera.raw.RawDemosaicProcessor
 import com.hinnka.mycamera.raw.RawHdrRenderResult
 import com.hinnka.mycamera.raw.RawMetadata
@@ -943,6 +944,7 @@ class PhotoProcessor(
         rawBlackBorderCrop = metadata.rawBlackBorderCrop,
         rawOutputScale = RawOutputScaling.read(metadata.customProperties),
         rawOutputUpscaleMode = metadata.rawOutputUpscaleMode,
+        rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(metadata.customProperties),
         rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(metadata.customProperties),
         spectralFilmStock = metadata.spectralFilmStock,
         spectralFilmPrint = metadata.spectralFilmPrint,
@@ -999,6 +1001,7 @@ class PhotoProcessor(
             rawBlackBorderCrop = metadata.rawBlackBorderCrop,
             rawOutputScale = RawOutputScaling.read(metadata.customProperties),
             rawOutputUpscaleMode = metadata.rawOutputUpscaleMode,
+            rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(metadata.customProperties),
             rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(metadata.customProperties),
             spectralFilmStock = metadata.spectralFilmStock,
             spectralFilmPrint = metadata.spectralFilmPrint,

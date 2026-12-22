@@ -1411,9 +1411,9 @@
     <string name="settings_raw_group_capture_output">Sortie</string>
     <string name="settings_raw_group_sensor_correction">Correction du capteur</string>
     <string name="settings_raw_max_default_luma_denoise">Réduction du bruit de luminance</string>
-    <string name="settings_raw_max_default_luma_denoise_description">Règle l\'atténuation du grain. Le résultat est intégré au DNG.</string>
+    <string name="settings_raw_max_default_luma_denoise_description">Règle l\'atténuation du grain lors du développement RAW. Modifiable dans l\'éditeur et non enregistrée dans le DNG.</string>
     <string name="settings_raw_max_default_chroma_denoise">Réduction du bruit chromatique</string>
-    <string name="settings_raw_max_default_chroma_denoise_description">Atténue les taches colorées indésirables. Le résultat est intégré au DNG.</string>
+    <string name="settings_raw_max_default_chroma_denoise_description">Atténue les taches colorées lors du développement RAW. Modifiable dans l\'éditeur et non enregistrée dans le DNG.</string>
     <string name="eis_plus_unavailable_title">EIS+ indisponible</string>
     <string name="eis_plus_unavailable_message">Cet appareil ne peut pas désactiver sa stabilisation intégrée. EIS+ a été désactivé pour éviter une vidéo instable due à une double stabilisation.</string>
     <string name="settings_raw_color_engine_lumix">Lumix</string>
@@ -1606,4 +1606,14 @@
     <string name="settings_custom_session_mode_parsed_preview">Interprété : %1$d (%2$s)</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">L\'ID de session %1$s n\'est pas pris en charge sur l\'objectif %2$s ; retour au mode par défaut.</string>
+    <string name="settings_professional_group_capture_processing">Capture et traitement</string>
+    <string name="settings_professional_group_exposure_dr">Exposition et plage dynamique</string>
+    <string name="settings_raw_processing_mode">Mode de traitement</string>
+    <string name="settings_raw_processing_mode_description">Haute qualité fusionne plusieurs images RAW pour étendre la plage dynamique et réduire le bruit. Rapide traite une seule image RAW pour une capture plus réactive.</string>
+    <string name="settings_raw_processing_mode_high_quality">Haute qualité</string>
+    <string name="settings_raw_processing_mode_fast">Rapide</string>
+    <string name="settings_raw_demosaic_algorithm">Algorithme de dématriçage</string>
+    <string name="settings_raw_demosaic_algorithm_description">Choisit le dématriçage du RAW Bayer mono-image. Standard utilise Sabre Resolve pour plus de rapidité ; Fin utilise VGN pour mieux réduire les fausses couleurs et le moiré, au prix d\'un traitement plus long.</string>
+    <string name="settings_raw_demosaic_algorithm_standard">Standard</string>
+    <string name="settings_raw_demosaic_algorithm_fine">Fin</string>
 </resources>

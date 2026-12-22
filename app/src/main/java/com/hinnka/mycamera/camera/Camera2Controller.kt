@@ -33,6 +33,7 @@ import com.hinnka.mycamera.data.RawTuningOverride
 import com.hinnka.mycamera.raw.RawEnginePreviewSource
 import com.hinnka.mycamera.raw.RawCameraCalibration
 import com.hinnka.mycamera.raw.RawCfaCorrection
+import com.hinnka.mycamera.raw.RawProcessingMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawColorCalibrationPolicy
 import com.hinnka.mycamera.raw.RawMetadata
@@ -9163,6 +9164,10 @@ class Camera2Controller(private val context: Context) {
 
     fun setHdrPlusBracketExposureEnabled(enabled: Boolean) {
         _state.update { it.copy(hdrPlusBracketExposureEnabled = enabled) }
+    }
+
+    fun setRawProcessingMode(mode: RawProcessingMode) {
+        _state.update { it.copy(rawProcessingMode = mode) }
     }
 
 

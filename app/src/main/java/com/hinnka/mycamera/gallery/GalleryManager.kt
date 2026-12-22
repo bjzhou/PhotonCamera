@@ -61,6 +61,7 @@ import com.hinnka.mycamera.raw.DngCameraRawProfileXmp
 import com.hinnka.mycamera.raw.ColorSpace as RawColorSpace
 import com.hinnka.mycamera.raw.DngProfileGainTableMap
 import com.hinnka.mycamera.raw.GpuDemosaicedRawSource
+import com.hinnka.mycamera.raw.MgcDenoiseStrengthStore
 import com.hinnka.mycamera.raw.MgcSabreGpuDenoiseMode
 import com.hinnka.mycamera.raw.RawAdrcReplayCapture
 import com.hinnka.mycamera.raw.RawCfaCorrection
@@ -70,13 +71,13 @@ import com.hinnka.mycamera.raw.RawDngProfilePreparationOptions
 import com.hinnka.mycamera.raw.RawDngCaptureProfilePreparer
 import com.hinnka.mycamera.raw.RawOutputScaling
 import com.hinnka.mycamera.raw.RawDigitalZoomResampling
+import com.hinnka.mycamera.raw.RawDemosaicAlgorithm
 import com.hinnka.mycamera.raw.RawDemosaicProcessor
 import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.raw.RawCaptureCfaMeter
 import com.hinnka.mycamera.raw.RawFastMomentsCfaMeter
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
-import com.hinnka.mycamera.raw.SingleImageDenoiseTuning
 import com.hinnka.mycamera.raw.DngNoiseProfile
 import com.hinnka.mycamera.raw.RawMgcTuningSnr
 import com.hinnka.mycamera.raw.RawSharpeningDefaults
@@ -295,8 +296,10 @@ object GalleryManager {
         val tempDngFile = File(photoDir, "temp_mgc.dng")
         val rawSharpening = preferences?.rawMaxSharpening
             ?: RawSharpeningDefaults.DEFAULT_STRENGTH
-        val rawNoiseReduction = SingleImageDenoiseTuning.DEFAULT_LUMA_STRENGTH
-        val rawChromaNoiseReduction = SingleImageDenoiseTuning.DEFAULT_CHROMA_STRENGTH
+        val rawNoiseReduction = preferences?.rawMaxNoiseReduction
+            ?: RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH
+        val rawChromaNoiseReduction = preferences?.rawMaxChromaNoiseReduction
+            ?: RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH
 
         try {
             sourceDngFile.copyTo(tempDngFile, overwrite = true)
@@ -3363,6 +3366,7 @@ object GalleryManager {
                 rawBlackBorderCrop = updatedMetadata.rawBlackBorderCrop,
                 rawOutputScale = RawOutputScaling.read(updatedMetadata.customProperties),
                 rawOutputUpscaleMode = updatedMetadata.rawOutputUpscaleMode,
+                rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(updatedMetadata.customProperties),
                 rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(updatedMetadata.customProperties),
                 spectralFilmStock = updatedMetadata.spectralFilmStock,
                 spectralFilmPrint = updatedMetadata.spectralFilmPrint,
@@ -3455,6 +3459,7 @@ object GalleryManager {
                     rawBlackBorderCrop = updatedMetadata.rawBlackBorderCrop,
                     rawOutputScale = RawOutputScaling.read(updatedMetadata.customProperties),
                     rawOutputUpscaleMode = updatedMetadata.rawOutputUpscaleMode,
+                    rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(updatedMetadata.customProperties),
                     rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(updatedMetadata.customProperties),
                     spectralFilmStock = updatedMetadata.spectralFilmStock,
                     spectralFilmPrint = updatedMetadata.spectralFilmPrint,
@@ -4583,37 +4588,12 @@ object GalleryManager {
                     finalStackResult.mgcSharpenAttenuationScale,
                 captureCfaMeter = selectedCaptureCfaMeter,
             )
-            val rawMaxDenoiseTuning = mergeOutputMetadata.resolvedPhotonImagingTuning.denoise.rawMax
-            val configuredRawMaxLumaStrength = RawDenoiseDefaults.normalize(
-                metadata.rawDenoiseValue ?: RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH
-            )
-            val configuredRawMaxChromaStrength = RawDenoiseDefaults.normalize(
-                metadata.rawChromaDenoiseValue
-                    ?: RawDenoiseDefaults.RAW_MAX_CHROMA_STRENGTH
-            )
-            val defaultDenoiseRequested =
-                (configuredRawMaxLumaStrength * rawMaxDenoiseTuning.lumaStrengthScale > 0f ||
-                    configuredRawMaxChromaStrength * rawMaxDenoiseTuning.chromaStrengthScale > 0f)
-            val defaultDenoiseMode = if (defaultDenoiseRequested) {
-                MgcSabreGpuDenoiseMode.SABRE_DEFAULT
-            } else {
-                MgcSabreGpuDenoiseMode.BYPASS_DEFAULT_DENOISE
-            }
-            val defaultDenoiseModelAvailable = finalStackResult.mgcDenoiseCorrelation?.size == 128 &&
-                finalStackResult.mgcDenoiseReadNoise?.size == 3 &&
-                finalStackResult.mgcDenoiseShotNoise?.size == 3
-            if (defaultDenoiseRequested && !defaultDenoiseModelAvailable) {
-                PLog.e(
-                    TAG,
-                    "RAW stack aborted: configured RAWmax base denoise cannot be baked " +
-                        "without a complete Sabre noise model",
-                )
-                return@withContext
-            }
-            DngCaptureDiagnostics.put("denoise.mode", defaultDenoiseMode.name)
-            DngCaptureDiagnostics.put("denoise.requested", defaultDenoiseRequested)
-            DngCaptureDiagnostics.put("denoise.lumaStrength", configuredRawMaxLumaStrength)
-            DngCaptureDiagnostics.put("denoise.chromaStrength", configuredRawMaxChromaStrength)
+            // Never bake denoise into the LinearRaw DNG: hand off un-denoised normalized pixels
+            // and apply multi-frame MGC denoise non-destructively during RAW development and edit.
+            DngCaptureDiagnostics.put("denoise.mode", MgcSabreGpuDenoiseMode.BYPASS_DEFAULT_DENOISE.name)
+            DngCaptureDiagnostics.put("denoise.requested", false)
+            DngCaptureDiagnostics.put("denoise.lumaStrength", noiseReductionValue)
+            DngCaptureDiagnostics.put("denoise.chromaStrength", chromaNoiseReductionValue)
             val defaultDenoised = processor.processMgcSabreGpuLinearRgb(
                 rawData = finalStackResult.fusedBayerBuffer,
                 width = finalStackResult.width,
@@ -4625,17 +4605,9 @@ object GalleryManager {
                 sourcePixelsIncludeLensShadingCorrection =
                     finalStackResult.lensShadingCorrectionApplied,
                 applyLensShadingCorrection = applyRawLensShading,
-                mode = defaultDenoiseMode,
-                lumaStrengthScale = if (defaultDenoiseRequested) {
-                    configuredRawMaxLumaStrength
-                } else {
-                    0f
-                },
-                chromaStrengthScale = if (defaultDenoiseRequested) {
-                    configuredRawMaxChromaStrength
-                } else {
-                    0f
-                },
+                mode = MgcSabreGpuDenoiseMode.BYPASS_DEFAULT_DENOISE,
+                lumaStrengthScale = 0f,
+                chromaStrengthScale = 0f,
             )
             if (defaultDenoised == null) {
                 PLog.e(
@@ -4645,8 +4617,6 @@ object GalleryManager {
                 return@withContext
             }
             val defaultDenoisedGpuSource = defaultDenoised.gpuLinearRgbSource
-            // Merge storage and its process-local denoise model have both been
-            // consumed. Downstream consumers keep the normalized default-denoised result on GPU.
             releaseInitialFusedBuffer()
             gpuSourceToRelease = defaultDenoisedGpuSource
             if (finalStackResult.gpuLinearRgbSource?.textureId !=
@@ -4654,19 +4624,29 @@ object GalleryManager {
             ) {
                 processor.releaseGpuLinearRgbSource(finalStackResult.gpuLinearRgbSource)
             }
+            val lscForDenoise = mergeOutputMetadata.takeIf { defaultDenoised.pixelsIncludeLensShadingCorrection }
+            MgcDenoiseStrengthStore.write(
+                photoDir = photoDir,
+                strengthMap = finalStackResult.mgcSpatialStrengthMap,
+                lensShadingMap = lscForDenoise?.lensShadingMap,
+                lensShadingMapWidth = lscForDenoise?.lensShadingMapWidth ?: 0,
+                lensShadingMapHeight = lscForDenoise?.lensShadingMapHeight ?: 0,
+                lensShadingMapGrid = lscForDenoise?.lensShadingMapGrid,
+            )
             val stackedRawMetadata = mergeOutputMetadata.copy(
                 blackLevel = FloatArray(4),
                 whiteLevel = 65535f,
                 frameCount = 1,
-                mgcDenoiseCorrelation = null,
+                lensShadingMap = lscForDenoise?.lensShadingMap,
+                lensShadingMapWidth = lscForDenoise?.lensShadingMapWidth ?: 0,
+                lensShadingMapHeight = lscForDenoise?.lensShadingMapHeight ?: 0,
+                lensShadingMapGrid = lscForDenoise?.lensShadingMapGrid,
                 mgcDenoiseReadNoise = null,
                 mgcDenoiseShotNoise = null,
-                mgcSpatialStrengthMap = null,
-                mgcDenoiseTuningSnr = null,
             )
 
             val stackedMetadata = metadata
-                .withNormalizedRawLevelCorrectionsCleared("MGC default-denoised RAW stack")
+                .withNormalizedRawLevelCorrectionsCleared("MGC un-denoised RAW stack")
                 .copy(
                     cropRegion = null,
                     rawCfaCorrectionMode = if (reconstructedQuad) null else metadata.rawCfaCorrectionMode,
@@ -4677,18 +4657,9 @@ object GalleryManager {
                         rawStackOutputScale,
                         metadata.rawOutputUpscaleMode,
                     ),
-                    // These fields describe the processor-specific FinishRaw denoise already
-                    // baked into LinearRaw; the merge itself remains represented by the pixels.
-                    rawDenoiseValue = if (defaultDenoiseRequested) {
-                        configuredRawMaxLumaStrength
-                    } else {
-                        0f
-                    },
-                    rawChromaDenoiseValue = if (defaultDenoiseRequested) {
-                        configuredRawMaxChromaStrength
-                    } else {
-                        0f
-                    },
+                    // Denoise is applied non-destructively at RAW develop time, never baked into DNG.
+                    rawDenoiseValue = null,
+                    rawChromaDenoiseValue = null,
                 )
 
             var updatedMetadata: MediaMetadata = stackedMetadata
@@ -4870,6 +4841,7 @@ object GalleryManager {
                     rawBlackBorderCrop = updatedMetadata.rawBlackBorderCrop,
                     rawOutputScale = RawOutputScaling.read(updatedMetadata.customProperties),
                     rawOutputUpscaleMode = updatedMetadata.rawOutputUpscaleMode,
+                    rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(updatedMetadata.customProperties),
                     rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(updatedMetadata.customProperties),
                     spectralFilmStock = updatedMetadata.spectralFilmStock,
                     spectralFilmPrint = updatedMetadata.spectralFilmPrint,
@@ -5257,6 +5229,7 @@ object GalleryManager {
             rawBlackBorderCrop = updatedMetadata.rawBlackBorderCrop,
             rawOutputScale = RawOutputScaling.read(updatedMetadata.customProperties),
             rawOutputUpscaleMode = updatedMetadata.rawOutputUpscaleMode,
+            rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(updatedMetadata.customProperties),
             rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(updatedMetadata.customProperties),
             spectralFilmStock = updatedMetadata.spectralFilmStock,
             spectralFilmPrint = updatedMetadata.spectralFilmPrint,
@@ -5675,6 +5648,7 @@ object GalleryManager {
                     rawNoiseProfileId = resolveRawNoiseProfileId(context, metadata),
                     maxHdrRatio = mlAeMaxHdrRatio,
                     googleLtmDehazeOptions = googleLtmDehazeOptions,
+                    rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(metadata.customProperties),
                 )
             }
         } else {
@@ -6689,6 +6663,7 @@ object GalleryManager {
                             rawBlackBorderCrop = updatedMetadata.rawBlackBorderCrop,
                             rawOutputScale = RawOutputScaling.read(updatedMetadata.customProperties),
                             rawOutputUpscaleMode = updatedMetadata.rawOutputUpscaleMode,
+                            rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(updatedMetadata.customProperties),
                             rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(updatedMetadata.customProperties),
                             spectralFilmStock = updatedMetadata.spectralFilmStock,
                             spectralFilmPrint = updatedMetadata.spectralFilmPrint,
@@ -6879,6 +6854,7 @@ object GalleryManager {
                     rawBlackBorderCrop = rawMetadata.rawBlackBorderCrop,
                     rawOutputScale = RawOutputScaling.read(rawMetadata.customProperties),
                     rawOutputUpscaleMode = rawMetadata.rawOutputUpscaleMode,
+                    rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(rawMetadata.customProperties),
                     rawPhysicalOutputSize = RawDigitalZoomResampling.readPhysicalSize(rawMetadata.customProperties),
                     spectralFilmStock = updatedMetadata?.spectralFilmStock,
                     spectralFilmPrint = updatedMetadata?.spectralFilmPrint,

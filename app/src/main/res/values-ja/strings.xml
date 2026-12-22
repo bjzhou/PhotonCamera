@@ -339,7 +339,7 @@
     <string name="gallery">ギャラリー</string>
     <string name="settings_raw_max_default_sharpening">標準シャープネス</string>
     <string name="settings_raw_max_default_sharpening_description">写真の現像時に適用する輪郭強調の強さを調整します。</string>
-    <string name="settings_raw_max_default_chroma_denoise_description">保存する DNG に適用する色ノイズ低減の強さを調整します。</string>
+    <string name="settings_raw_max_default_chroma_denoise_description">RAW 現像時の色ノイズ低減の既定強度を調整します。後から編集画面でも変更でき、DNG には書き込まれません。</string>
     <string name="preset_import">プリセットをインポート</string>
     <string name="preset_export">プリセットをエクスポート</string>
     <string name="preset_import_success">%1$d 件のプリセットをインポートしました</string>
@@ -1073,7 +1073,7 @@
     <string name="settings_raw_group_capture_output">出力</string>
     <string name="settings_raw_group_sensor_correction">センサー補正</string>
     <string name="settings_raw_max_default_luma_denoise">輝度ノイズ低減</string>
-    <string name="settings_raw_max_default_luma_denoise_description">保存する DNG に適用する輝度ノイズ低減の強さを調整します。</string>
+    <string name="settings_raw_max_default_luma_denoise_description">RAW 現像時の輝度ノイズ低減の既定強度を調整します。後から編集画面でも変更でき、DNG には書き込まれません。</string>
     <string name="settings_raw_max_default_chroma_denoise">色ノイズ低減</string>
 
 
@@ -1468,4 +1468,14 @@
     <string name="settings_custom_session_mode_parsed_preview">解析値：%1$d（%2$s）</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">レンズ %2$s は Session ID %1$s に非対応のため、デフォルトモードに切り替えました。</string>
+    <string name="settings_professional_group_capture_processing">撮影と処理</string>
+    <string name="settings_professional_group_exposure_dr">露出とダイナミックレンジ</string>
+    <string name="settings_raw_processing_mode">処理モード</string>
+    <string name="settings_raw_processing_mode_description">高画質は複数フレームを合成してダイナミックレンジ向上とノイズ低減を行います。高速は単一フレームで処理し、より素早く撮影・書き出しできます。</string>
+    <string name="settings_raw_processing_mode_high_quality">高画質</string>
+    <string name="settings_raw_processing_mode_fast">高速</string>
+    <string name="settings_raw_demosaic_algorithm">デモザイクアルゴリズム</string>
+    <string name="settings_raw_demosaic_algorithm_description">単一フレーム Bayer RAW のデモザイク方式を選択します。標準は Sabre Resolve を使用して高速に処理し、精細は VGN を使用して偽色やモアレの抑制に優れますが処理時間が長くなります。</string>
+    <string name="settings_raw_demosaic_algorithm_standard">標準</string>
+    <string name="settings_raw_demosaic_algorithm_fine">精細</string>
 </resources>

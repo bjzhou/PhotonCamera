@@ -635,4 +635,14 @@
     <string name="settings_custom_session_mode_parsed_preview">Interpretado: %1$d (%2$s)</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">O Session ID %1$s não é compatível com a lente %2$s; revertido para o modo padrão.</string>
+    <string name="settings_professional_group_capture_processing">Captura e processamento</string>
+    <string name="settings_professional_group_exposure_dr">Exposição e alcance dinâmico</string>
+    <string name="settings_raw_processing_mode">Modo de processamento</string>
+    <string name="settings_raw_processing_mode_description">Alta qualidade combina vários quadros RAW para maior alcance dinâmico e menos ruído. Rápido processa um único quadro RAW para captura mais ágil.</string>
+    <string name="settings_raw_processing_mode_high_quality">Alta qualidade</string>
+    <string name="settings_raw_processing_mode_fast">Rápido</string>
+    <string name="settings_raw_demosaic_algorithm">Algoritmo de demosaic</string>
+    <string name="settings_raw_demosaic_algorithm_description">Escolha o demosaic do RAW Bayer de quadro único. Padrão usa Sabre Resolve para maior velocidade; Fino usa VGN para melhor redução de cores falsas e moiré, levando mais tempo.</string>
+    <string name="settings_raw_demosaic_algorithm_standard">Padrão</string>
+    <string name="settings_raw_demosaic_algorithm_fine">Fino</string>
 </resources>

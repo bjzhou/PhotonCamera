@@ -39,7 +39,10 @@ object PhotonCoreImagingTuning {
             sabreKernel = PhotonSabreKernelTuning(),
             sabreResolve = PhotonSabreResolveTuning(),
             noiseModel = PhotonNoiseModelTuning(stackDenoiseNoiseSource = PhotonStackDenoiseNoiseSource.PROPAGATED),
-            denoise = PhotonDenoiseTuning(rawMax = photonRawMaxDenoise()),
+            denoise = PhotonDenoiseTuning(
+                rawMax = photonRawMaxDenoise(),
+                singleFrame = photonSingleFrameDenoise(),
+            ),
             sharpen = photonV25SharpenTuning(),
         )
     }
@@ -140,19 +143,18 @@ data class PhotonDenoisePoint(
     }
 }
 
-/** Direct RAWmax denoise curves, each ordered by its own SNR knots. */
-data class PhotonRawMaxDenoiseTuning(
-    val sabreLuma: List<PhotonDenoisePoint>,
-    val spatialLuma: List<PhotonDenoisePoint>,
+/** Direct per-SNR, 5-level pyramid RAW denoise curves for either multi-frame or single-frame. */
+data class PhotonRawDenoiseTuning(
+    val luma: List<PhotonDenoisePoint>,
     val chroma: List<PhotonDenoisePoint>,
     /** Scales only FinishRaw filter variance, after the SNR used to select the curves. */
-    val filterNoiseVarianceScale: Float,
+    val filterNoiseVarianceScale: Float = 1f,
     val chromaMedianFilterType: Int = PhotonDenoiseTuning.CHROMA_MEDIAN_NONE,
     val lumaStrengthScale: Float = 1f,
     val chromaStrengthScale: Float = 1f,
 ) {
     init {
-        require(listOf(sabreLuma, spatialLuma, chroma).all { curve ->
+        require(listOf(luma, chroma).all { curve ->
             curve.isNotEmpty() && curve.zipWithNext().all { (low, high) -> low.snr < high.snr }
         })
         require(filterNoiseVarianceScale.isFinite() && filterNoiseVarianceScale > 0f)
@@ -161,45 +163,10 @@ data class PhotonRawMaxDenoiseTuning(
     }
 }
 
-/** Fixed five-level pyramid multiplier with structural equality. */
-data class PhotonPyramidScales(
-    val level1: Float = 1f,
-    val level2: Float = 1f,
-    val level3: Float = 1f,
-    val level4: Float = 1f,
-    val level5: Float = 1f,
-) {
-    fun toFloatArray(): FloatArray = floatArrayOf(level1, level2, level3, level4, level5)
-
-    fun normalized(): PhotonPyramidScales = map { value ->
-        value.takeIf(Float::isFinite)?.coerceIn(0f, MAX_SCALE) ?: 1f
-    }
-
-    private fun map(transform: (Float) -> Float): PhotonPyramidScales = PhotonPyramidScales(
-        transform(level1),
-        transform(level2),
-        transform(level3),
-        transform(level4),
-        transform(level5),
-    )
-
-    companion object {
-        private const val MAX_SCALE = 16f
-        val IDENTITY = PhotonPyramidScales()
-
-        fun uniform(value: Float): PhotonPyramidScales = PhotonPyramidScales(
-            level1 = value,
-            level2 = value,
-            level3 = value,
-            level4 = value,
-            level5 = value,
-        ).normalized()
-    }
-}
-
-/** Direct controls for the RAWmax full-resolution luma/chroma denoise stage. */
+/** Direct controls for the full-resolution luma/chroma RAW denoise stage. */
 data class PhotonDenoiseTuning(
-    val rawMax: PhotonRawMaxDenoiseTuning,
+    val rawMax: PhotonRawDenoiseTuning,
+    val singleFrame: PhotonRawDenoiseTuning = photonSingleFrameDenoise(),
     val frequencyResponse: PhotonDenoiseFrequencyResponse = PhotonDenoiseFrequencyResponse.DEFAULT,
 ) {
     companion object {

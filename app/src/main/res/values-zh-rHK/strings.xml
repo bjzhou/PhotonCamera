@@ -1220,9 +1220,9 @@
     <string name="settings_raw_group_capture_output">輸出</string>
     <string name="settings_raw_group_sensor_correction">感光元件校正</string>
     <string name="settings_raw_max_default_luma_denoise">亮度降噪</string>
-    <string name="settings_raw_max_default_luma_denoise_description">減少融合後的顆粒狀雜訊，降噪效果會寫入 DNG。</string>
+    <string name="settings_raw_max_default_luma_denoise_description">設定顯影時減少顆粒狀雜訊的預設強度，可在相簿後期調整（不寫入 DNG）。</string>
     <string name="settings_raw_max_default_chroma_denoise">色彩降噪</string>
-    <string name="settings_raw_max_default_chroma_denoise_description">減少融合後的彩色雜訊，降噪效果會寫入 DNG。</string>
+    <string name="settings_raw_max_default_chroma_denoise_description">設定顯影時減少彩色雜訊的預設強度，可在相簿後期調整（不寫入 DNG）。</string>
     <string name="preset_import">匯入預設</string>
     <string name="preset_export">匯出預設</string>
     <string name="preset_import_success">已成功匯入 %1$d 個預設</string>
@@ -1568,4 +1568,14 @@
     <string name="settings_custom_session_mode_parsed_preview">解析值：%1$d（%2$s）</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">鏡頭 %2$s 不支援 Session ID %1$s，已退回預設模式。</string>
+    <string name="settings_professional_group_capture_processing">拍攝與處理</string>
+    <string name="settings_professional_group_exposure_dr">曝光與動態範圍</string>
+    <string name="settings_raw_processing_mode">處理模式</string>
+    <string name="settings_raw_processing_mode_description">高品質使用多幀融合提升動態範圍並降低雜訊；快速使用單幀 RAW 處理，拍攝與成片更快。</string>
+    <string name="settings_raw_processing_mode_high_quality">高品質</string>
+    <string name="settings_raw_processing_mode_fast">快速</string>
+    <string name="settings_raw_demosaic_algorithm">解馬賽克演算法</string>
+    <string name="settings_raw_demosaic_algorithm_description">選擇單幀 Bayer RAW 的解馬賽克方式。標準使用 Sabre Resolve，速度更快；精細使用 VGN，對偽色與摩爾紋抑制更好，但耗時更長。</string>
+    <string name="settings_raw_demosaic_algorithm_standard">標準</string>
+    <string name="settings_raw_demosaic_algorithm_fine">精細</string>
 </resources>

@@ -19,13 +19,13 @@
     // "builtin_noise_pixel8_pro" (Pixel 8 Pro).
     // An unavailable custom profile falls back to the default calibration until installed.
     "raw_noise_profile_id": "builtin_noise_lgv50_imx363",
-    // RAWmax capture frame count, integer [1, 20]. A count of 1 uses single-frame development. Exposure bracketing requires at least 2 frames.
+    // High-quality (multi-frame RAW) capture frame count, integer [2, 20].
     "hdr_plus_frame_count": 20,
-    // RAWmax merged luma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    // RAW luma denoise multiplier for single-frame and multi-frame development, [0, 2]. 0 disables it and 1 uses baseline strength. Applied non-destructively (not written to DNG).
     "raw_max_noise_reduction": 1,
-    // RAWmax merged chroma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    // RAW chroma denoise multiplier for single-frame and multi-frame development, [0, 2]. 0 disables it and 1 uses baseline strength. Applied non-destructively (not written to DNG).
     "raw_max_chroma_noise_reduction": 1,
-    // Sharpening multiplier for regular RAW and RAWmax, [0, 2]. 0 disables it and 1 uses baseline strength.
+    // RAW sharpening multiplier for single-frame and multi-frame development, [0, 2]. 0 disables it and 1 uses baseline strength. Applied non-destructively (not written to DNG).
     "raw_max_sharpening": 1,
     // RAWmax output upscaling algorithm. "LANCZOS3" uses Lanczos-3 at the scale set by raw_max_output_scale.
     // "MGC_RAISR" uses RAISR and always outputs at 2×.
@@ -36,11 +36,11 @@
     "raw_adaptive_exposure_mode": "GOOGLE_LTM",
     // Ultra-high-resolution capture frame count, integer [1, 20]. A count of 1 uses single-frame development.
     "ultra_high_resolution_frame_count": 12,
-    // Ultra-high-resolution merged luma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    // Ultra-high-resolution luma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength. Applied non-destructively (not written to DNG).
     "ultra_high_resolution_noise_reduction": 1,
-    // Ultra-high-resolution merged chroma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    // Ultra-high-resolution chroma denoise multiplier, [0, 2]. 0 disables it and 1 uses baseline strength. Applied non-destructively (not written to DNG).
     "ultra_high_resolution_chroma_noise_reduction": 1,
-    // Ultra-high-resolution sharpening multiplier, [0, 2]. 0 disables it and 1 uses baseline strength.
+    // Ultra-high-resolution sharpening multiplier, [0, 2]. 0 disables it and 1 uses baseline strength. Applied non-destructively (not written to DNG).
     "ultra_high_resolution_sharpening": 1,
 
     // Image-processing settings. A camera or sensor group can override individual sections and fields.
@@ -183,14 +183,14 @@
         "sabre_merged_variance_lower_node_weight": 2
       },
 
-      // Multiscale denoise curves and filter settings for merged RAW.
+      // Multiscale denoise curves and filter settings for multi-frame and single-frame RAW development.
       "denoise": {
-        // Post-merge denoising for RAWmax and ultra-high resolution. Curves use FinishRaw SNR, measured from the merged image when available and propagated otherwise.
+        // Multi-frame denoising for High Quality (RAWmax) and ultra-high resolution. Curves use FinishRaw SNR, measured from the merged image when available and propagated otherwise.
         // Use unique numeric string keys in [0, Float.MAX_VALUE]. Curves interpolate linearly between nodes and hold the nearest endpoint outside the curve.
         // Arrays contain five entries, from finest to coarsest. You can override individual arrays at existing nodes or add new nodes.
         "raw_max": {
-          // Luma denoise curve for Sabre merges.
-          "sabre_luma": {
+          // Luma denoise curve for multi-frame RAW.
+          "luma": {
             // Node at FinishRaw SNR 5.
             "5": {
               // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
@@ -222,40 +222,7 @@
             }
           },
 
-          // Luma denoise curve for Spatial merges.
-          "spatial_luma": {
-            // Node at FinishRaw SNR 5.
-            "5": {
-              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
-              "strength": [0.375, 0.33, 0.12, 0.1, 0.16],
-              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
-              "revert_factor": [0.01, 0.01, 0.005, 0.005, 0],
-              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
-              "outlier_distance": [0.08, 0.03, 0.03, 0.03, 0.04]
-            },
-
-            // Node at FinishRaw SNR 20.
-            "20": {
-              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
-              "strength": [0.23, 0.2, 0.11, 0.08, 0.11],
-              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
-              "revert_factor": [0.01, 0.01, 0.01, 0.0075, 0],
-              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
-              "outlier_distance": [0.06, 0.05, 0.04, 0.06, 0.07]
-            },
-
-            // Node at FinishRaw SNR 40.
-            "40": {
-              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
-              "strength": [0.48, 0.3, 0.06, 0.07, 0.06],
-              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
-              "revert_factor": [0.015, 0.01, 0.01, 0.01, 0],
-              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
-              "outlier_distance": [0.08, 0.07, 0.06, 0.04, 0.01]
-            }
-          },
-
-          // Chroma denoise curve shared by Sabre and Spatial.
+          // Chroma denoise curve for multi-frame RAW.
           "chroma": {
             // Node at FinishRaw SNR 1.
             "1": {
@@ -301,6 +268,91 @@
           "filter_noise_variance_scale": 1,
           // Median filter for the low-frequency chroma branch. Integers are 0 (off), 1 (dual 5-point, axial and diagonal crosses), and 2 (dual 3-point, horizontal and vertical).
           "chroma_median_filter_type": 0
+        },
+
+        // Single-frame RAW denoising for Fast mode and single-frame DNG development. Curves use FinishRaw SNR.
+        // Use unique numeric string keys in [0, Float.MAX_VALUE]. Curves interpolate linearly between nodes and hold the nearest endpoint outside the curve.
+        // Arrays contain five entries, from finest to coarsest. You can override individual arrays at existing nodes or add new nodes.
+        "single_frame": {
+          // Luma denoise curve for single-frame RAW.
+          "luma": {
+            // Node at FinishRaw SNR 5.
+            "5": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [0.46875, 0.4125, 0.221875, 0.1875, 0.25],
+              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
+              "revert_factor": [0.0125, 0.0125, 0.00625, 0.00625, 0],
+              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
+              "outlier_distance": [0.51516, 0.18845, 0.19884, 0.19362, 0.28216]
+            },
+
+            // Node at FinishRaw SNR 20.
+            "20": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [0.2875, 0.2578125, 0.2125, 0.15, 0.175],
+              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
+              "revert_factor": [0.0125, 0.0125, 0.0125, 0.009375, 0],
+              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
+              "outlier_distance": [0.40935, 0.30119, 0.26164, 0.41273, 0.4729]
+            },
+
+            // Node at FinishRaw SNR 40.
+            "40": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [0.454375, 0.278125, 0.1125, 0.125, 0.0875],
+              // Luma detail blend-back per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Actual blend weights are clamped to [0, 1]. 0 gives no blend-back. The fifth entry is reserved.
+              "revert_factor": [0.01875, 0.0125, 0.0125, 0.0125, 0],
+              // Luma outlier distance per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. The effective range is [0, 4095.9375], with saturation beyond it. The fifth entry is reserved.
+              "outlier_distance": [0.52233, 0.50953, 0.38392, 0.29492, 0.06317]
+            }
+          },
+
+          // Chroma denoise curve for single-frame RAW.
+          "chroma": {
+            // Node at FinishRaw SNR 1.
+            "1": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [5, 5, 5, 4, 1.5],
+              // Per-level detail blend-back coefficients retained in the chroma curve. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Chroma filtering currently ignores this field.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Chroma outlier threshold per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Use integers in [0, 255]. Processing truncates fractions and keeps the low 8 bits.
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+
+            // Node at FinishRaw SNR 5.
+            "5": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [5, 5, 5, 1, 0.75],
+              // Per-level detail blend-back coefficients retained in the chroma curve. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Chroma filtering currently ignores this field.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Chroma outlier threshold per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Use integers in [0, 255]. Processing truncates fractions and keeps the low 8 bits.
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+
+            // Node at FinishRaw SNR 10.
+            "10": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [5, 2, 2, 0.5, 0.185],
+              // Per-level detail blend-back coefficients retained in the chroma curve. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Chroma filtering currently ignores this field.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Chroma outlier threshold per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Use integers in [0, 255]. Processing truncates fractions and keeps the low 8 bits.
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+
+            // Node at FinishRaw SNR 20.
+            "20": {
+              // Absolute filter strength per level, each in [0, Float.MAX_VALUE]. 0 gives zero strength. Larger values apply stronger filtering.
+              "strength": [5, 2, 2, 0, 0],
+              // Per-level detail blend-back coefficients retained in the chroma curve. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Chroma filtering currently ignores this field.
+              "revert_factor": [0, 0, 0, 0, 0],
+              // Chroma outlier threshold per level. Each entry accepts [-Float.MAX_VALUE, Float.MAX_VALUE]. Use integers in [0, 255]. Processing truncates fractions and keeps the low 8 bits.
+              "outlier_distance": [0, 5, 5, 4, 4]
+            }
+          },
+          // Noise variance multiplier for denoise filtering, (0, Float.MAX_VALUE]. 1 preserves the variance. Curve selection uses SNR from before this scaling.
+          "filter_noise_variance_scale": 1,
+          // Median filter for the low-frequency chroma branch. Integers are 0 (off), 1 (dual 5-point, axial and diagonal crosses), and 2 (dual 3-point, horizontal and vertical).
+          "chroma_median_filter_type": 2
         },
 
         // Pyramid frequency response shared by luma and chroma denoise, given by (response_offset − cos²) + (cos + cosine_offset)².
@@ -500,9 +552,9 @@
           "sabre_correlation_spectrum_scale": 1.125
         },
 
-        // Multiscale denoise curves and filter settings for merged RAW.
+        // Multiscale denoise curves and filter settings for multi-frame and single-frame RAW development.
         "denoise": {
-          // Post-merge denoising for RAWmax and ultra-high resolution. Curves use FinishRaw SNR, measured from the merged image when available and propagated otherwise.
+          // Multi-frame denoising for High Quality (RAWmax) and ultra-high resolution. Curves use FinishRaw SNR, measured from the merged image when available and propagated otherwise.
           // Use unique numeric string keys in [0, Float.MAX_VALUE]. Curves interpolate linearly between nodes and hold the nearest endpoint outside the curve.
           // Arrays contain five entries, from finest to coarsest. You can override individual arrays at existing nodes or add new nodes.
           "raw_max": {
@@ -530,9 +582,9 @@
           "sabre_correlation_spectrum_scale": 1
         },
 
-        // Multiscale denoise curves and filter settings for merged RAW.
+        // Multiscale denoise curves and filter settings for multi-frame and single-frame RAW development.
         "denoise": {
-          // Post-merge denoising for RAWmax and ultra-high resolution. Curves use FinishRaw SNR, measured from the merged image when available and propagated otherwise.
+          // Multi-frame denoising for High Quality (RAWmax) and ultra-high resolution. Curves use FinishRaw SNR, measured from the merged image when available and propagated otherwise.
           // Use unique numeric string keys in [0, Float.MAX_VALUE]. Curves interpolate linearly between nodes and hold the nearest endpoint outside the curve.
           // Arrays contain five entries, from finest to coarsest. You can override individual arrays at existing nodes or add new nodes.
           "raw_max": {

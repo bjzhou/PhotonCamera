@@ -8,6 +8,7 @@ import android.util.Base64
 import com.hinnka.mycamera.hdr.RawHdrSidecarEncoding
 import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
 import com.hinnka.mycamera.raw.RawCaptureExposureCompensationMetadata
+import com.hinnka.mycamera.raw.RawDemosaicAlgorithm
 import com.hinnka.mycamera.raw.RawDigitalZoomResampling
 import com.hinnka.mycamera.raw.RawMgcTuningSnr
 import com.hinnka.mycamera.raw.RawOutputScaling
@@ -278,6 +279,7 @@ internal object RawHdrSidecarStore {
             cropRegion?.left, cropRegion?.top, cropRegion?.right, cropRegion?.bottom,
             rawBlackBorderCrop.leftPx, rawBlackBorderCrop.topPx, rawBlackBorderCrop.rightPx, rawBlackBorderCrop.bottomPx,
             rawOutputUpscaleMode.name, RawOutputScaling.read(customProperties),
+            RawDemosaicAlgorithm.readCaptureProperty(customProperties).name,
             physicalOutputSize?.width, physicalOutputSize?.height,
             exposureBias, rawExposureCompensation, rawAutoExposure, rawHighlightsAdjustment,
             rawShadowsAdjustment, rawBlackPointCorrection, rawWhitePointCorrection,

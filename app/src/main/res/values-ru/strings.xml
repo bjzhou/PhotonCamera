@@ -1240,9 +1240,9 @@
     <string name="settings_raw_group_capture_output">Вывод</string>
     <string name="settings_raw_group_sensor_correction">Коррекция сенсора</string>
     <string name="settings_raw_max_default_luma_denoise">Подавление яркостного шума</string>
-    <string name="settings_raw_max_default_luma_denoise_description">Уменьшает зернистость после объединения кадров. Результат сохраняется в DNG.</string>
+    <string name="settings_raw_max_default_luma_denoise_description">Уменьшает зернистость при проявке RAW. Можно изменить в редакторе, в DNG не записывается.</string>
     <string name="settings_raw_max_default_chroma_denoise">Подавление цветового шума</string>
-    <string name="settings_raw_max_default_chroma_denoise_description">Уменьшает цветные пятна после объединения кадров. Результат сохраняется в DNG.</string>
+    <string name="settings_raw_max_default_chroma_denoise_description">Уменьшает цветные пятна при проявке RAW. Можно изменить в редакторе, в DNG не записывается.</string>
     <string name="preset_import">Импортировать пресет</string>
     <string name="preset_export">Экспортировать пресет</string>
     <string name="preset_import_success">Импортировано пресетов: %1$d</string>
@@ -1634,4 +1634,14 @@
     <string name="settings_custom_session_mode_parsed_preview">Значение: %1$d (%2$s)</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">Session ID %1$s не поддерживается объективом %2$s; выполнен возврат к стандартному режиму.</string>
+    <string name="settings_professional_group_capture_processing">Съёмка и обработка</string>
+    <string name="settings_professional_group_exposure_dr">Экспозиция и динамический диапазон</string>
+    <string name="settings_raw_processing_mode">Режим обработки</string>
+    <string name="settings_raw_processing_mode_description">Высокое качество объединяет несколько RAW-кадров для лучшего динамического диапазона и меньшего шума. Быстрый режим обрабатывает один RAW-кадр для более быстрой съёмки.</string>
+    <string name="settings_raw_processing_mode_high_quality">Высокое качество</string>
+    <string name="settings_raw_processing_mode_fast">Быстрый</string>
+    <string name="settings_raw_demosaic_algorithm">Алгоритм демозаики</string>
+    <string name="settings_raw_demosaic_algorithm_description">Выбирает алгоритм демозаики для однокадрового Bayer RAW. Стандартный (Sabre Resolve) работает быстрее; Точный (VGN) лучше подавляет ложные цвета и муар, но требует больше времени.</string>
+    <string name="settings_raw_demosaic_algorithm_standard">Стандартный</string>
+    <string name="settings_raw_demosaic_algorithm_fine">Точный</string>
 </resources>

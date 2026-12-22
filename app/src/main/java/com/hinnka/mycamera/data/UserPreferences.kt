@@ -43,6 +43,8 @@ import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
+import com.hinnka.mycamera.raw.RawDemosaicAlgorithm
+import com.hinnka.mycamera.raw.RawProcessingMode
 import com.hinnka.mycamera.raw.RawDenoiseDefaults
 import com.hinnka.mycamera.raw.RawGoogleLtmDehazeOptions
 import com.hinnka.mycamera.raw.RawNoiseProfileManager
@@ -523,6 +525,22 @@ class UserPreferences internal constructor(
         p[K.JPG_MULTI_FRAME_DENOISE_OUTPUT_SCALE] =
             MultiFrameConfig.normalizeOutputScale(outputScale = v, fallback = MultiFrameConfig.DEFAULT_SUPER_RESOLUTION_SCALE)
     }
+    /** 专业模式处理模式：高质量（多帧融合）或快速（单帧）。 */
+    var rawProcessingMode: RawProcessingMode by stored({ p ->
+        val storedMode = p[K.RAW_PROCESSING_MODE]
+        when {
+            storedMode != null -> RawProcessingMode.fromName(storedMode)
+            !hdrPlusBracketExposureEnabled && (
+                p[K.HDR_PLUS_FRAME_COUNT] == 1 ||
+                    RawTuningConfiguration.hasLegacySingleFrameHdrPlusCount(p[K.RAW_TUNING_CONFIGURATION])
+                ) -> RawProcessingMode.FAST
+            else -> RawProcessingMode.DEFAULT
+        }
+    }) { p, v -> p[K.RAW_PROCESSING_MODE] = v.name }
+    /** 专业模式单帧标准 Bayer 解马赛克算法。多帧固定使用 Sabre Resolve。 */
+    var rawDemosaicAlgorithm: RawDemosaicAlgorithm by stored({ p ->
+        RawDemosaicAlgorithm.fromName(p[K.RAW_DEMOSAIC_ALGORITHM])
+    }) { p, v -> p[K.RAW_DEMOSAIC_ALGORITHM] = v.name }
     /** 包围曝光限制应用于当前镜头的有效帧数。 */
     var hdrPlusBracketExposureEnabled: Boolean by stored({ p ->
         p[K.HDR_PLUS_BRACKET_EXPOSURE_ENABLED] ?: MultiFrameConfig.DEFAULT_HDR_PLUS_BRACKET_EXPOSURE
@@ -1053,6 +1071,8 @@ internal object PreferenceKeys {
     val LEGACY_USE_SUPER_RESOLUTION = booleanPreferencesKey("use_super_resolution")
     val RAW_MAX_OUTPUT_SCALE = floatPreferencesKey("raw_max_output_scale")
     val RAW_OUTPUT_UPSCALE_MODE = stringPreferencesKey("raw_output_upscale_mode")
+    val RAW_PROCESSING_MODE = stringPreferencesKey("raw_processing_mode")
+    val RAW_DEMOSAIC_ALGORITHM = stringPreferencesKey("raw_demosaic_algorithm")
     val RAW_COLOR_CALIBRATION_MODE = stringPreferencesKey("raw_color_calibration_mode")
     val LEGACY_RAW_SUPER_RESOLUTION_SCALE = floatPreferencesKey("raw_super_resolution_scale")
     val USE_HEIC_EXPORT = booleanPreferencesKey("use_heic_export")

@@ -46,6 +46,7 @@ data class RawMgcTuningSnr(
             "rawPhysicalOutputHeight",
             "rawDisplayOutputScale",
             "rawDisplayOutputUpscaleMode",
+            RawDemosaicAlgorithm.CAPTURE_PROPERTY_KEY,
             "rawJpegSource",
             "rawJpegLensShading",
             "rawJpegNoiseProfile",

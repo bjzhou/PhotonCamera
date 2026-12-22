@@ -1271,12 +1271,13 @@ class RawDemosaicProcessor {
     private val hdrSidecarPass = RawHdrSidecarPass(fullscreenQuad)
     private val quadBayerReconstruction = GlesMgcQuadBayerReconstruction()
     private val vgnDemosaicAlgorithm = VgnDemosaicAlgorithm()
+    private val sabreResolveDemosaicAlgorithm = SabreResolveDemosaicAlgorithm()
     private val demosaicNoisePropagationCalibrator = DemosaicNoisePropagationCalibrator(
-        initializePipeline = { cfaPattern ->
+        initializePipeline = { cfaPattern, algorithm ->
             if (RawMetadata.isQuadBayer(cfaPattern)) {
                 ensureQuadReconstructionPrograms()
             } else {
-                ensureVgnPrograms()
+                ensureStandardBayerDemosaicPrograms(algorithm)
             }
         },
         renderDemosaic = { request ->
@@ -1290,7 +1291,8 @@ class RawDemosaicProcessor {
                     outputTargetTextureId = request.outputTextureId,
                 )
             } else {
-                runStandardBayerVgnDemosaic(
+                runStandardBayerDemosaic(
+                    algorithm = request.demosaicAlgorithm,
                     metadata = request.metadata,
                     width = request.width,
                     height = request.height,
@@ -1396,6 +1398,8 @@ class RawDemosaicProcessor {
         val fullWidth: Int,
         val fullHeight: Int,
         val samplesPerPixel: Int,
+        val isMergedCapture: Boolean,
+        val rawDemosaicAlgorithm: RawDemosaicAlgorithm,
         val metadata: RawMetadata,
         val tiles: List<RawRenderTile>,
         val outputSourceBounds: Rect,
@@ -1609,6 +1613,7 @@ class RawDemosaicProcessor {
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
         rawOutputScale: Float = 1f,
         rawOutputUpscaleMode: RawOutputUpscaleMode = RawOutputUpscaleMode.DEFAULT,
+        rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
         rawPhysicalOutputSize: Size? = null,
         onMetadata: ((RawMetadata) -> Unit)? = null
     ): Bitmap? = withContext(glDispatcher) {
@@ -1661,6 +1666,7 @@ class RawDemosaicProcessor {
                 rawBlackBorderCrop = rawBlackBorderCrop,
                 rawOutputScale = rawOutputScale,
                 rawOutputUpscaleMode = rawOutputUpscaleMode,
+                rawDemosaicAlgorithm = rawDemosaicAlgorithm,
                 rawPhysicalOutputSize = rawPhysicalOutputSize,
                 dngFile = dngFile,
                 onMetadata = onMetadata
@@ -1710,6 +1716,7 @@ class RawDemosaicProcessor {
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
         rawOutputScale: Float = 1f,
         rawOutputUpscaleMode: RawOutputUpscaleMode = RawOutputUpscaleMode.DEFAULT,
+        rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
         rawPhysicalOutputSize: Size? = null,
     ): Bitmap? = withContext(glDispatcher) {
         try {
@@ -1756,6 +1763,7 @@ class RawDemosaicProcessor {
                 rawBlackBorderCrop = rawBlackBorderCrop,
                 rawOutputScale = rawOutputScale,
                 rawOutputUpscaleMode = rawOutputUpscaleMode,
+                rawDemosaicAlgorithm = rawDemosaicAlgorithm,
                 rawPhysicalOutputSize = rawPhysicalOutputSize,
             )?.sdrBitmap
         } catch (e: Exception) {
@@ -1780,6 +1788,7 @@ class RawDemosaicProcessor {
         applyLensShadingCorrection: Boolean = true,
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
         rawNoiseProfileId: String = RawNoiseProfileManager.DEFAULT_PROFILE_ID,
+        rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
     ): RawDngCaptureProfileResult? = withContext(glDispatcher) {
         var preparedResult: RawDngCaptureProfileResult? = null
         try {
@@ -1845,6 +1854,7 @@ class RawDemosaicProcessor {
                     RawProfileToneMapMode.Default
                 ).withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF),
                 rawBlackBorderCrop = rawBlackBorderCrop,
+                rawDemosaicAlgorithm = rawDemosaicAlgorithm,
                 captureHdrNetMaxRatio = hdrNetMaxRatio,
                 captureProfilePreparationRequested = true,
                 captureExposureMode = exposureMode,
@@ -1898,6 +1908,7 @@ class RawDemosaicProcessor {
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
         rawOutputScale: Float = 1f,
         rawOutputUpscaleMode: RawOutputUpscaleMode = RawOutputUpscaleMode.DEFAULT,
+        rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
         rawPhysicalOutputSize: Size? = null,
         includeHdrReference: Boolean,
         photonHdrRatio: Float? = null,
@@ -1955,6 +1966,7 @@ class RawDemosaicProcessor {
                 rawBlackBorderCrop = rawBlackBorderCrop,
                 rawOutputScale = rawOutputScale,
                 rawOutputUpscaleMode = rawOutputUpscaleMode,
+                rawDemosaicAlgorithm = rawDemosaicAlgorithm,
                 rawPhysicalOutputSize = rawPhysicalOutputSize,
                 dngFile = dngFile,
                 onMetadata = onMetadata,
@@ -2025,6 +2037,7 @@ class RawDemosaicProcessor {
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
         rawOutputScale: Float = 1f,
         rawOutputUpscaleMode: RawOutputUpscaleMode = RawOutputUpscaleMode.DEFAULT,
+        rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
         rawPhysicalOutputSize: Size? = null,
         includeHdrReference: Boolean,
         photonHdrRatio: Float? = null,
@@ -2126,6 +2139,7 @@ class RawDemosaicProcessor {
                 rawBlackBorderCrop = rawBlackBorderCrop,
                 rawOutputScale = rawOutputScale,
                 rawOutputUpscaleMode = rawOutputUpscaleMode,
+                rawDemosaicAlgorithm = rawDemosaicAlgorithm,
                 rawPhysicalOutputSize = rawPhysicalOutputSize,
                 includeHdrReference = includeHdrReference,
                 includeHdrSidecar = includeHdrSidecar,
@@ -2210,6 +2224,7 @@ class RawDemosaicProcessor {
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
         rawOutputScale: Float = 1f,
         rawOutputUpscaleMode: RawOutputUpscaleMode = RawOutputUpscaleMode.DEFAULT,
+        rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
         rawPhysicalOutputSize: Size? = null,
         dngFile: File? = null,
         onMetadata: ((RawMetadata) -> Unit)? = null,
@@ -2481,6 +2496,22 @@ class RawDemosaicProcessor {
                 "MGC capture tuning restored sharpenSnr=${mgcTuningSnr.sharpen} " +
                     "denoiseSnr=${mgcTuningSnr.denoise} imagingSnapshot=${actualMetadata?.photonImagingTuning != null}",
             )
+        }
+        if (dngFile != null && actualSamplesPerPixel in 3..4 && actualMetadata != null) {
+            MgcDenoiseStrengthStore.read(dngFile.parentFile, actualWidth, actualHeight)?.let { ctx ->
+                val base = actualMetadata
+                actualMetadata = base.copy(
+                    mgcSpatialStrengthMap = base.mgcSpatialStrengthMap ?: ctx.strengthMap,
+                    lensShadingMap = base.lensShadingMap ?: ctx.lensShadingMap,
+                    lensShadingMapWidth = if (base.lensShadingMap != null) {
+                        base.lensShadingMapWidth
+                    } else ctx.lensShadingMapWidth,
+                    lensShadingMapHeight = if (base.lensShadingMap != null) {
+                        base.lensShadingMapHeight
+                    } else ctx.lensShadingMapHeight,
+                    lensShadingMapGrid = base.lensShadingMapGrid ?: ctx.lensShadingMapGrid,
+                )
+            }
         }
         if (dngFile != null) onMetadata?.invoke(requireNotNull(actualMetadata))
 
@@ -3154,6 +3185,7 @@ class RawDemosaicProcessor {
                             demosaicNoisePropagationCalibrator.prepareUserAdjustment(
                                 actualMetadata,
                                 demosaicCalculationWbGains(actualMetadata),
+                                rawDemosaicAlgorithm,
                             )
                     }
                 } else if (
@@ -3187,6 +3219,7 @@ class RawDemosaicProcessor {
                             demosaicNoisePropagationCalibrator.prepareUserAdjustment(
                                 actualMetadata,
                                 demosaicCalculationWbGains(actualMetadata),
+                                rawDemosaicAlgorithm,
                             )
                     }
                     PLog.i(
@@ -3194,7 +3227,8 @@ class RawDemosaicProcessor {
                         "RAW fused input layout=CFA frameCount=${actualMetadata.frameCount} " +
                             "demosaic=${when {
                                 RawMetadata.isQuadBayer(actualMetadata.cfaPattern) -> "QUAD_BAYER_SABRE"
-                                else -> "STANDARD_BAYER_VGN"
+                                rawDemosaicAlgorithm == RawDemosaicAlgorithm.VGN -> "STANDARD_BAYER_VGN"
+                                else -> "STANDARD_BAYER_SABRE_RESOLVE"
                             }}",
                     )
                     if (RawMetadata.isQuadBayer(actualMetadata.cfaPattern)) {
@@ -3208,10 +3242,11 @@ class RawDemosaicProcessor {
                             highlightReconstructionEnabled = rawDomainHighlightReconstructionEnabled
                         )
                     } else {
-                        check(ensureVgnPrograms()) {
-                            "Unable to initialize Standard Bayer VGN demosaic programs"
+                        check(ensureStandardBayerDemosaicPrograms(rawDemosaicAlgorithm)) {
+                            "Unable to initialize Standard Bayer ${rawDemosaicAlgorithm.name} demosaic programs"
                         }
-                        runStandardBayerVgnDemosaic(
+                        runStandardBayerDemosaic(
+                            algorithm = rawDemosaicAlgorithm,
                             metadata = actualMetadata,
                             width = actualWidth,
                             height = actualHeight,
@@ -3490,6 +3525,9 @@ class RawDemosaicProcessor {
                         fullWidth = actualWidth,
                         fullHeight = actualHeight,
                         samplesPerPixel = actualSamplesPerPixel,
+                        isMergedCapture = mgcTuningSnr?.isMergedCapture == true ||
+                            actualMetadata.mgcSpatialStrengthMap != null,
+                        rawDemosaicAlgorithm = rawDemosaicAlgorithm,
                         metadata = actualMetadata,
                         tiles = rawRenderTiles,
                         outputSourceBounds = outputSourceBounds,
@@ -3547,6 +3585,8 @@ class RawDemosaicProcessor {
                 height = actualHeight,
                 metadata = actualMetadata,
                 sourceIsBayer = actualSamplesPerPixel == 1,
+                isMergedCapture = mgcTuningSnr?.isMergedCapture == true ||
+                    actualMetadata.mgcSpatialStrengthMap != null,
                 demosaicNoiseTransfer = userAdjustmentNoiseTransfer,
                 denoiseValue = denoiseValue,
                 chromaDenoiseValue = chromaDenoiseValue,
@@ -4127,13 +4167,18 @@ class RawDemosaicProcessor {
                 // The calibration atlas runs once. Do not retain its 1024x256 intermediates in
                 // the full-size tile pool for the remainder of this render.
                 vgnDemosaicAlgorithm.setTileTexturePoolingEnabled(false)
+                sabreResolveDemosaicAlgorithm.setTileTexturePoolingEnabled(false)
                 userAdjustmentNoiseTransfer =
                     demosaicNoisePropagationCalibrator.prepareUserAdjustment(
                         config.metadata,
                         demosaicCalculationWbGains(config.metadata),
+                        config.rawDemosaicAlgorithm,
                     )
             }
-            vgnDemosaicAlgorithm.setTileTexturePoolingEnabled(true)
+            vgnDemosaicAlgorithm.setTileTexturePoolingEnabled(config.rawDemosaicAlgorithm == RawDemosaicAlgorithm.VGN)
+            sabreResolveDemosaicAlgorithm.setTileTexturePoolingEnabled(
+                config.rawDemosaicAlgorithm == RawDemosaicAlgorithm.SABRE_RESOLVE,
+            )
             // The refine chain derives its strength from this rate, exactly like the
             // untiled path; the tiled path owns its own scope.
             val raisrResampleRate = if (config.outputGeometry.raisrUpsample) {
@@ -4181,10 +4226,11 @@ class RawDemosaicProcessor {
                     }
 
                     else -> {
-                        check(ensureVgnPrograms()) {
-                            "Unable to initialize Standard Bayer VGN tile programs"
+                        check(ensureStandardBayerDemosaicPrograms(config.rawDemosaicAlgorithm)) {
+                            "Unable to initialize Standard Bayer ${config.rawDemosaicAlgorithm.name} tile programs"
                         }
-                        runStandardBayerVgnDemosaic(
+                        runStandardBayerDemosaic(
+                            algorithm = config.rawDemosaicAlgorithm,
                             metadata = config.metadata,
                             width = workWidth,
                             height = workHeight,
@@ -4202,6 +4248,7 @@ class RawDemosaicProcessor {
                     height = workHeight,
                     metadata = config.metadata,
                     sourceIsBayer = config.samplesPerPixel == 1,
+                    isMergedCapture = config.isMergedCapture,
                     demosaicNoiseTransfer = userAdjustmentNoiseTransfer,
                     denoiseValue = config.denoiseValue,
                     chromaDenoiseValue = config.chromaDenoiseValue,
@@ -4302,7 +4349,12 @@ class RawDemosaicProcessor {
                     check(maximum.isFinite()) { "Invalid Spektrafilm frame maximum: $maximum" }
                     if (rawTileTextureWidth != firstWorking.width || rawTileTextureHeight != firstWorking.height) {
                         releaseTiledRenderFramebuffers()
-                        vgnDemosaicAlgorithm.setTileTexturePoolingEnabled(true)
+                        vgnDemosaicAlgorithm.setTileTexturePoolingEnabled(
+                            config.rawDemosaicAlgorithm == RawDemosaicAlgorithm.VGN,
+                        )
+                        sabreResolveDemosaicAlgorithm.setTileTexturePoolingEnabled(
+                            config.rawDemosaicAlgorithm == RawDemosaicAlgorithm.SABRE_RESOLVE,
+                        )
                     }
                     PLog.i(
                         TAG,
@@ -4781,6 +4833,7 @@ class RawDemosaicProcessor {
         mgcSharpen.releaseBuffers()
         raisrTransfer.releaseBuffers()
         vgnDemosaicAlgorithm.setTileTexturePoolingEnabled(false)
+        sabreResolveDemosaicAlgorithm.setTileTexturePoolingEnabled(false)
         if (rawTextureId != 0) {
             GLES30.glDeleteTextures(1, intArrayOf(rawTextureId), 0)
             rawTextureId = 0
@@ -5065,8 +5118,9 @@ class RawDemosaicProcessor {
         }
     }
 
-    private fun ensureVgnPrograms(): Boolean {
-        return vgnDemosaicAlgorithm.initialize()
+    private fun ensureStandardBayerDemosaicPrograms(algorithm: RawDemosaicAlgorithm): Boolean = when (algorithm) {
+        RawDemosaicAlgorithm.SABRE_RESOLVE -> sabreResolveDemosaicAlgorithm.initialize()
+        RawDemosaicAlgorithm.VGN -> vgnDemosaicAlgorithm.initialize()
     }
 
     private fun ensureQuadReconstructionPrograms(): Boolean {
@@ -5108,6 +5162,7 @@ class RawDemosaicProcessor {
         height: Int,
         metadata: RawMetadata,
         sourceIsBayer: Boolean,
+        isMergedCapture: Boolean = false,
         demosaicNoiseTransfer: DemosaicNoiseTransfer?,
         denoiseValue: Float?,
         chromaDenoiseValue: Float?,
@@ -5131,30 +5186,51 @@ class RawDemosaicProcessor {
         val tuningSnr = metadata.mgcDenoiseTuningSnr ?: run {
             PLog.w(
                 TAG,
-                "MGC USER_ADJUSTMENT has no tuning SNR: layout=${metadata.noiseProfileLayout} " +
+                "MGC RAW denoise has no tuning SNR: layout=${metadata.noiseProfileLayout} " +
                     "frames=${metadata.frameCount}",
             )
             return sourceTextureId
         }
+        val useSabreMultiFramePass = !sourceIsBayer && isMergedCapture
+        val denoisePass = if (useSabreMultiFramePass) {
+            MgcFullResolutionDenoise.Pass.SABRE_DEFAULT
+        } else {
+            MgcFullResolutionDenoise.Pass.USER_ADJUSTMENT
+        }
+        val observedStackNoise = if (
+            useSabreMultiFramePass &&
+            width == fullImageWidth &&
+            height == fullImageHeight &&
+            metadata.resolvedPhotonImagingTuning.noiseModel.stackDenoiseNoiseSource ==
+            PhotonStackDenoiseNoiseSource.OBSERVED
+        ) {
+            runCatching {
+                mgcDenoise.observeRawStackNoise(
+                    source = sourceTextureId,
+                    width = width,
+                    height = height,
+                    metadata = metadata,
+                    timing = MgcDenoiseTiming(false),
+                )
+            }.onFailure { error ->
+                PLog.w(TAG, "MGC multi-frame RAW denoise could not measure merged noise", error)
+            }.getOrNull()
+        } else null
         val useLscStrength = hasValidLensShadingMap(metadata)
         val denoiseStartNs = System.nanoTime()
-        val denoiseConfig = checkNotNull(
-            MgcFullResolutionDenoise.prepareRawGpuDenoiseConfig(
-                fullWidth = fullImageWidth,
-                fullHeight = fullImageHeight,
-                metadata = metadata,
-                sourceIsBayer = sourceIsBayer,
-                preparedYuvNoiseModel = demosaicNoiseTransfer,
-                applyLensShadingToDenoiseStrength = useLscStrength,
-                tuningSnr = tuningSnr,
-                pass = MgcFullResolutionDenoise.Pass.USER_ADJUSTMENT,
-                lumaStrengthScale = lumaStrength,
-                chromaStrengthScale = chromaStrength,
-            ),
-        ) {
-            "MGC USER_ADJUSTMENT GPU denoise config failed: size=${width}x$height " +
-                "origin=($globalOriginX,$globalOriginY)"
-        }
+        val denoiseConfig = MgcFullResolutionDenoise.prepareRawGpuDenoiseConfig(
+            fullWidth = fullImageWidth,
+            fullHeight = fullImageHeight,
+            metadata = metadata,
+            sourceIsBayer = sourceIsBayer,
+            preparedYuvNoiseModel = demosaicNoiseTransfer,
+            applyLensShadingToDenoiseStrength = useLscStrength,
+            tuningSnr = tuningSnr,
+            pass = denoisePass,
+            lumaStrengthScale = lumaStrength,
+            chromaStrengthScale = chromaStrength,
+            observedStackNoise = observedStackNoise,
+        ) ?: return sourceTextureId
         val targetTextureId = ensureMgcDenoiseTarget(width, height)
         mgcDenoise.render(
             source = sourceTextureId,
@@ -5174,16 +5250,17 @@ class RawDemosaicProcessor {
         PLog.d(
             TAG,
             "MGC GPU denoise timing size=${width}x$height " +
-                "pass=USER_ADJUSTMENT " +
+                "pass=${denoisePass.name} " +
                 "luma=$lumaEnabled($lumaStrength) " +
                 "chroma=$chromaEnabled($chromaStrength) " +
                 "noiseTransfer=${demosaicNoiseTransfer?.let {
                     if (RawMetadata.isQuadBayer(metadata.cfaPattern)) {
                         "QUAD_BAYER_SABRE"
                     } else {
-                        "STANDARD_BAYER_VGN"
+                        "STANDARD_BAYER"
                     }
                 } ?: "identity"} " +
+                "strengthMap=${metadata.mgcSpatialStrengthMap?.let { "${it.width}x${it.height}" } ?: "none"} " +
                 "lscStrength=${lensShadingLogString(metadata)} " +
                 "denoiseMs=$denoiseMs",
         )
@@ -5847,6 +5924,91 @@ class RawDemosaicProcessor {
                 "read=${read.contentToString()} shot=${shot.contentToString()}",
         )
         return metadata.copy(frameCount = 1)
+    }
+
+    private fun runStandardBayerDemosaic(
+        algorithm: RawDemosaicAlgorithm,
+        metadata: RawMetadata,
+        width: Int,
+        height: Int,
+        highlightReconstructionEnabled: Boolean,
+        globalOriginX: Int = 0,
+        globalOriginY: Int = 0,
+        rawInputTextureId: Int = rawTextureId,
+        linearOutputTargetTextureId: Int = linearOutputTextureId,
+        outputTargetTextureId: Int = demosaicTextureId,
+    ) {
+        when (algorithm) {
+            RawDemosaicAlgorithm.SABRE_RESOLVE -> runStandardBayerSabreResolveDemosaic(
+                metadata = metadata,
+                width = width,
+                height = height,
+                highlightReconstructionEnabled = highlightReconstructionEnabled,
+                globalOriginX = globalOriginX,
+                globalOriginY = globalOriginY,
+                rawInputTextureId = rawInputTextureId,
+                outputTargetTextureId = outputTargetTextureId,
+            )
+            RawDemosaicAlgorithm.VGN -> runStandardBayerVgnDemosaic(
+                metadata = metadata,
+                width = width,
+                height = height,
+                highlightReconstructionEnabled = highlightReconstructionEnabled,
+                globalOriginX = globalOriginX,
+                globalOriginY = globalOriginY,
+                rawInputTextureId = rawInputTextureId,
+                linearOutputTargetTextureId = linearOutputTargetTextureId,
+                outputTargetTextureId = outputTargetTextureId,
+            )
+        }
+    }
+
+    private fun runStandardBayerSabreResolveDemosaic(
+        metadata: RawMetadata,
+        width: Int,
+        height: Int,
+        highlightReconstructionEnabled: Boolean,
+        globalOriginX: Int = 0,
+        globalOriginY: Int = 0,
+        rawInputTextureId: Int = rawTextureId,
+        outputTargetTextureId: Int = demosaicTextureId,
+    ) {
+        val hotPixelNoise = resolveChromaDenoiseNoiseModel(metadata, 1f)
+        checkNotNull(
+            sabreResolveDemosaicAlgorithm.execute(
+                SabreResolveDemosaicAlgorithm.Input(
+                    metadata = metadata,
+                    rawTextureId = rawInputTextureId,
+                    outputTextureId = outputTargetTextureId,
+                    lensShadingTextureId = lensShadingTextureId,
+                    width = width,
+                    height = height,
+                    highlightReconstructionEnabled = highlightReconstructionEnabled,
+                    globalOriginX = globalOriginX,
+                    globalOriginY = globalOriginY,
+                    calculationWhiteBalanceGains = demosaicCalculationWbGains(metadata),
+                    hotPixelNoiseSlope = floatArrayOf(
+                        hotPixelNoise.redSlope,
+                        hotPixelNoise.greenSlope,
+                        hotPixelNoise.blueSlope,
+                    ),
+                    hotPixelNoiseOffset = floatArrayOf(
+                        hotPixelNoise.redOffset,
+                        hotPixelNoise.greenOffset,
+                        hotPixelNoise.blueOffset,
+                    ),
+                    lensShadingDescription = lensShadingLogString(metadata),
+                    bindLensShading = { program, originX, originY ->
+                        bindLensShadingForProgram(
+                            program = program,
+                            metadata = metadata,
+                            globalOriginX = originX,
+                            globalOriginY = originY,
+                        )
+                    },
+                ),
+            )
+        ) { "Standard Bayer Sabre Resolve demosaic programs are unavailable" }
     }
 
     private fun runStandardBayerVgnDemosaic(
@@ -8272,6 +8434,7 @@ class RawDemosaicProcessor {
 
         demosaicNoisePropagationCalibrator.release()
         vgnDemosaicAlgorithm.release()
+        sabreResolveDemosaicAlgorithm.release()
         quadBayerReconstruction.release()
         profileGainTableAlgorithm.release()
         linearRcdPass.release()

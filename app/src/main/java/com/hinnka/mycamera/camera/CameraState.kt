@@ -8,6 +8,7 @@ import android.util.Size
 import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawMetadata
+import com.hinnka.mycamera.raw.RawProcessingMode
 import com.hinnka.mycamera.video.CaptureMode
 import com.hinnka.mycamera.video.VideoCapabilities
 import com.hinnka.mycamera.video.VideoConfig
@@ -398,6 +399,7 @@ data class CameraState(
     val hdrPlusFrameCountsByCameraId: Map<String, Int> = emptyMap(),
     val useJpgMaxHdrComposition: Boolean = false,
     val hdrPlusBracketExposureEnabled: Boolean = MultiFrameConfig.DEFAULT_HDR_PLUS_BRACKET_EXPOSURE,
+    val rawProcessingMode: RawProcessingMode = RawProcessingMode.DEFAULT,
     val useRaw: Boolean = false,
     val useMultipleExposure: Boolean = false,
     val rawMinShutterSpeedNs: Long = 0L,
@@ -478,7 +480,12 @@ data class CameraState(
             normalizedUltraHighResolutionFrameCount > 1
         } else {
             multiFrameOutputScale != null &&
-                (!useRaw || (isRawSupported && isRawMultiFrameSupported && normalizedHdrPlusFrameCount > 1))
+                (!useRaw || (
+                    rawProcessingMode.isMultiFrame &&
+                        isRawSupported &&
+                        isRawMultiFrameSupported &&
+                        normalizedHdrPlusFrameCount > 1
+                    ))
         }
 
     private val currentSensorSizeKey: String?

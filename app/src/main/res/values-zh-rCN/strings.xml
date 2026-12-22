@@ -1275,9 +1275,9 @@
     <string name="settings_raw_group_capture_output">输出</string>
     <string name="settings_raw_group_sensor_correction">传感器校正</string>
     <string name="settings_raw_max_default_luma_denoise">亮度降噪</string>
-    <string name="settings_raw_max_default_luma_denoise_description">减少融合后的颗粒状噪点，降噪效果会写入 DNG。</string>
+    <string name="settings_raw_max_default_luma_denoise_description">设置显影时减少颗粒状噪点的默认强度，可在相册后期调节（不写入 DNG）。</string>
     <string name="settings_raw_max_default_chroma_denoise">色彩降噪</string>
-    <string name="settings_raw_max_default_chroma_denoise_description">减少融合后的彩色噪点，降噪效果会写入 DNG。</string>
+    <string name="settings_raw_max_default_chroma_denoise_description">设置显影时减少彩色噪点的默认强度，可在相册后期调节（不写入 DNG）。</string>
     <string name="preset_import">导入预设</string>
     <string name="preset_export">导出预设</string>
     <string name="preset_import_success">成功导入 %1$d 个预设</string>
@@ -1657,4 +1657,14 @@
     <string name="settings_custom_session_mode_parsed_preview">解析值：%1$d（%2$s）</string>
     <string name="settings_custom_session_mode_summary">%1$s · %2$s</string>
     <string name="camera_custom_session_mode_fallback">镜头 %2$s 不支持 Session ID %1$s，已回退至默认模式。</string>
+    <string name="settings_professional_group_capture_processing">拍摄与处理</string>
+    <string name="settings_professional_group_exposure_dr">曝光与动态范围</string>
+    <string name="settings_raw_processing_mode">处理模式</string>
+    <string name="settings_raw_processing_mode_description">高质量使用多帧融合提升动态范围并降低噪点；快速使用单帧 RAW 处理，拍摄与成片更快。</string>
+    <string name="settings_raw_processing_mode_high_quality">高质量</string>
+    <string name="settings_raw_processing_mode_fast">快速</string>
+    <string name="settings_raw_demosaic_algorithm">解马赛克算法</string>
+    <string name="settings_raw_demosaic_algorithm_description">选择单帧 Bayer RAW 的解马赛克方式。标准使用 Sabre Resolve，速度更快；精细使用 VGN，对伪色和摩尔纹抑制更好，但耗时更长。</string>
+    <string name="settings_raw_demosaic_algorithm_standard">标准</string>
+    <string name="settings_raw_demosaic_algorithm_fine">精细</string>
 </resources>
