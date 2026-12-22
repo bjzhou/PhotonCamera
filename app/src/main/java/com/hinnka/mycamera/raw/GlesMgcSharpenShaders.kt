@@ -10,20 +10,20 @@ import com.hinnka.mycamera.processor.photonSharpenContrastKnots
  *
  * The kernel sharpens luma only, on an undecimated binomial pyramid with dilations 1, 2 and 4:
  *
- * 1. `luma`: encoded RGB -> Y (R32F, image size).
- * 2. `level1`: L1 = blur(clamped Y, 1), stored over the image grown by [LEVEL1_PADDING] per side.
- * 3. `level2`: L2 = blur(L1, 2), stored over the image grown by [LEVEL2_PADDING] per side.
- * 4. `output`: L3 = blur(L2, 4), band curves, 5x5 overshoot clamp, and the luma change added to
- *    every channel, which is the original's Y -> RGB with the chroma of the source.
+ * 1. `luma`: encoded RGB -> Y (R16F, image size).
+ * 2. `fusedOutput` (compute 16x8): collaboratively loads a 30x22 tile of Y into shared memory,
+ *    computes separable binomial levels L1 (dilation 1), L2 (dilation 2), and L3 (dilation 4)
+ *    plus the 5x5 halo clamp entirely in shared memory, and writes the sharpened RGBA16F target.
  *
  * Only Y is clamped at the image border (repeat edge); L1 and L2 outside the image are their
- * natural extension, which is why they keep a halo instead of being clamped.
+ * natural extension, which is why the shared tile computes them over the full 7-pixel halo.
  *
- * [GlesMgcGuidedUpsampleShaders] runs the same pyramid and [kernel] on its guided luma.
+ * [GlesMgcGuidedUpsampleShaders] runs the same fused shared-memory pyramid and kernel on its
+ * guided luma.
  */
 internal object GlesMgcSharpenShaders {
-    const val LEVEL1_PADDING = 6
-    const val LEVEL2_PADDING = 4
+    const val FUSED_WORKGROUP_X = 16
+    const val FUSED_WORKGROUP_Y = 8
 
     val header = """
         #version 300 es
@@ -34,43 +34,37 @@ internal object GlesMgcSharpenShaders {
         precision highp usampler2D;
     """.trimIndent()
 
+    val computeHeader = """
+        #version 310 es
+        precision highp float;
+        precision highp int;
+        precision highp sampler2D;
+        precision highp isampler2D;
+        precision highp usampler2D;
+        precision highp image2D;
+
+        layout(local_size_x = $FUSED_WORKGROUP_X, local_size_y = $FUSED_WORKGROUP_Y) in;
+    """.trimIndent()
+
     /** BT.709 luma of the encoded RGB, the Y row of FinishRaw's YUV matrix. */
     val encodedLuma = """
         const vec3 ENCODED_LUMA = vec3(0.2126, 0.7152, 0.0722);
     """.trimIndent()
 
     /**
-     * Pyramid level: binomial [1, 2, 1] / 4 per axis at [dilation], drawn over the image grown by
-     * [padding] per side. [source] declares `float source(ivec2 p)` in image coordinates.
+     * Fused 16x8 compute sharpen shader.
+     * [lumaProvider] defines `float fetchLuma(ivec2 p)` in image coordinates.
+     * [outputComposer] defines `vec4 composeOutput(ivec2 p, float y0, float sharp)` returning
+     * the final RGBA color to store into `uTarget`.
      */
-    fun levelShader(source: String, dilation: Int, padding: Int) = join(header, source, """
-        layout(location = 0) out float oLevel;
-
-        float column(ivec2 p) {
-            return 0.25 * (source(p - ivec2(0, $dilation)) + source(p + ivec2(0, $dilation))) + 0.5 * source(p);
-        }
-
-        void main() {
-            ivec2 p = ivec2(gl_FragCoord.xy) - ivec2($padding);
-            oLevel = 0.25 * (column(p - ivec2($dilation, 0)) + column(p + ivec2($dilation, 0))) + 0.5 * column(p);
-        }
-    """.trimIndent())
-
-    /** Lookup of a level 1 plane drawn by [levelShader] with [LEVEL1_PADDING]. */
-    val level1Source = """
-        uniform highp sampler2D uLevel1;
-
-        float source(ivec2 p) { return texelFetch(uLevel1, p + ivec2($LEVEL1_PADDING), 0).r; }
-    """.trimIndent()
-
-    /**
-     * `float sharpenedLuma(ivec2 p)`: band curves on y0 - L1, L1 - L2 and L2 - L3 added to L3, then
-     * limited to the 5x5 neighbourhood of y0 widened by the overshoot scales and to [0, 1]. The
-     * includer declares `float luma(ivec2 p)`.
-     */
-    val kernel = """
-        uniform highp sampler2D uLevel1;
-        uniform highp sampler2D uLevel2;
+    fun fusedComputeShader(lumaProvider: String, outputComposer: String) = join(
+        computeHeader,
+        encodedLuma,
+        lumaProvider,
+        outputComposer,
+        """
+        layout(rgba16f, binding = 0) writeonly uniform highp image2D uTarget;
+        uniform ivec2 uImageSize;
         // One component per frequency band. The V25 breakpoints move with SNR.
         uniform highp vec3 uSharpenInput[${photonSharpenContrastKnots.size}];
         uniform highp vec3 uSharpenDelta[${photonSharpenContrastKnots.size}];
@@ -79,17 +73,10 @@ internal object GlesMgcSharpenShaders {
         uniform float uLowerScale;
         uniform float uUpperScale;
 
-        float level1(ivec2 p) { return texelFetch(uLevel1, p + ivec2($LEVEL1_PADDING), 0).r; }
-        float level2(ivec2 p) { return texelFetch(uLevel2, p + ivec2($LEVEL2_PADDING), 0).r; }
-
-        float level2Column(ivec2 p) {
-            return 0.25 * (level2(p - ivec2(0, 4)) + level2(p + ivec2(0, 4))) + 0.5 * level2(p);
-        }
-
-        float level3(ivec2 p) {
-            return 0.25 * (level2Column(p - ivec2(4, 0)) + level2Column(p + ivec2(4, 0)))
-                + 0.5 * level2Column(p);
-        }
+        shared float sLuma[22][30];
+        shared float sTmp[22][28];
+        shared float sL1[20][28];
+        shared float sL2[16][24];
 
         // Odd, piecewise linear correction. The response has unit slope beyond the last knot.
         float bandResponse(int band, float d) {
@@ -112,11 +99,66 @@ internal object GlesMgcSharpenShaders {
             return d + sign(d) * correction;
         }
 
-        float sharpenedLuma(ivec2 p) {
-            float y0 = luma(p);
-            float y1 = level1(p);
-            float y2 = level2(p);
-            float y3 = level3(p);
+        void main() {
+            ivec2 blockOrigin = ivec2(gl_WorkGroupID.xy) * ivec2($FUSED_WORKGROUP_X, $FUSED_WORKGROUP_Y);
+            ivec2 localPos = ivec2(gl_LocalInvocationID.xy);
+            int linearId = int(gl_LocalInvocationIndex);
+
+            // Stage 1: Load 30x22 luma tile (radius 7 around 16x8 block).
+            for (int idx = linearId; idx < 660; idx += 128) {
+                int sy = idx / 30;
+                int sx = idx - sy * 30;
+                sLuma[sy][sx] = fetchLuma(blockOrigin + ivec2(sx - 7, sy - 7));
+            }
+            barrier();
+
+            // Stage 2: Separable Level 1 binomial blur (dilation 1) -> 28x20.
+            for (int idx = linearId; idx < 616; idx += 128) {
+                int sy = idx / 28;
+                int tx = idx - sy * 28;
+                sTmp[sy][tx] = 0.25 * (sLuma[sy][tx] + sLuma[sy][tx + 2]) + 0.5 * sLuma[sy][tx + 1];
+            }
+            barrier();
+
+            for (int idx = linearId; idx < 560; idx += 128) {
+                int ty = idx / 28;
+                int tx = idx - ty * 28;
+                sL1[ty][tx] = 0.25 * (sTmp[ty][tx] + sTmp[ty + 2][tx]) + 0.5 * sTmp[ty + 1][tx];
+            }
+            barrier();
+
+            // Stage 3: Separable Level 2 binomial blur (dilation 2) -> 24x16.
+            for (int idx = linearId; idx < 480; idx += 128) {
+                int sy = idx / 24;
+                int tx = idx - sy * 24;
+                sTmp[sy][tx] = 0.25 * (sL1[sy][tx] + sL1[sy][tx + 4]) + 0.5 * sL1[sy][tx + 2];
+            }
+            barrier();
+
+            for (int idx = linearId; idx < 384; idx += 128) {
+                int ty = idx / 24;
+                int tx = idx - ty * 24;
+                sL2[ty][tx] = 0.25 * (sTmp[ty][tx] + sTmp[ty + 4][tx]) + 0.5 * sTmp[ty + 2][tx];
+            }
+            barrier();
+
+            // Stage 4: Separable Level 3 horizontal blur (dilation 4) -> 16x16.
+            for (int idx = linearId; idx < 256; idx += 128) {
+                int sy = idx / 16;
+                int tx = idx - sy * 16;
+                sTmp[sy][tx] = 0.25 * (sL2[sy][tx] + sL2[sy][tx + 8]) + 0.5 * sL2[sy][tx + 4];
+            }
+            barrier();
+
+            ivec2 outPos = blockOrigin + localPos;
+            if (any(greaterThanEqual(outPos, uImageSize))) return;
+
+            int lx = localPos.x;
+            int ly = localPos.y;
+            float y0 = sLuma[ly + 7][lx + 7];
+            float y1 = sL1[ly + 6][lx + 6];
+            float y2 = sL2[ly + 4][lx + 4];
+            float y3 = 0.25 * (sTmp[ly][lx] + sTmp[ly + 8][lx]) + 0.5 * sTmp[ly + 4][lx];
             float sharp = y3 + bandResponse(0, y0 - y1) + bandResponse(1, y1 - y2)
                 + bandResponse(2, y2 - y3);
             if (uLimitSharpenHalo != 0) {
@@ -124,28 +166,24 @@ internal object GlesMgcSharpenShaders {
                 float highest = y0;
                 for (int j = -2; j <= 2; ++j) {
                     for (int i = -2; i <= 2; ++i) {
-                        float neighbour = luma(p + ivec2(i, j));
+                        float neighbour = sLuma[ly + 7 + j][lx + 7 + i];
                         lowest = min(lowest, neighbour);
                         highest = max(highest, neighbour);
                     }
                 }
                 sharp = max(lowest * uLowerScale, min(highest * uUpperScale, sharp));
             }
-            return clamp(sharp, 0.0, 1.0);
+            sharp = clamp(sharp, 0.0, 1.0);
+            imageStore(uTarget, outPos, composeOutput(outPos, y0, sharp));
         }
-    """.trimIndent()
+        """.trimIndent(),
+    )
 
-    private val clampedLuma = """
+    private val clampedLumaProvider = """
         uniform highp sampler2D uLuma;
         uniform ivec2 uImageMax;
 
-        float luma(ivec2 p) { return texelFetch(uLuma, clamp(p, ivec2(0), uImageMax), 0).r; }
-    """.trimIndent()
-
-    private val clampedLumaSource = """
-        $clampedLuma
-
-        float source(ivec2 p) { return luma(p); }
+        float fetchLuma(ivec2 p) { return texelFetch(uLuma, clamp(p, ivec2(0), uImageMax), 0).r; }
     """.trimIndent()
 
     private val luma = """
@@ -158,21 +196,17 @@ internal object GlesMgcSharpenShaders {
         }
     """.trimIndent()
 
-    private val output = """
+    private val directOutputComposer = """
         uniform highp sampler2D uSource;
-        layout(location = 0) out vec4 oColor;
 
-        void main() {
-            ivec2 p = ivec2(gl_FragCoord.xy);
+        vec4 composeOutput(ivec2 p, float y0, float sharp) {
             vec3 rgb = clamp(texelFetch(uSource, p, 0).rgb, 0.0, 1.0);
-            oColor = vec4(clamp(rgb + (sharpenedLuma(p) - luma(p)), 0.0, 1.0), 1.0);
+            return vec4(clamp(rgb + (sharp - y0), 0.0, 1.0), 1.0);
         }
     """.trimIndent()
 
     val lumaShader = join(header, encodedLuma, luma)
-    val level1Shader = levelShader(clampedLumaSource, 1, LEVEL1_PADDING)
-    val level2Shader = levelShader(level1Source, 2, LEVEL2_PADDING)
-    val outputShader = join(header, clampedLuma, kernel, output)
+    val fusedOutputComputeShader = fusedComputeShader(clampedLumaProvider, directOutputComposer)
 
     fun join(vararg parts: String) = parts.joinToString("\n\n")
 }

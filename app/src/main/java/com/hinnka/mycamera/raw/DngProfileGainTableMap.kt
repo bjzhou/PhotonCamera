@@ -76,22 +76,28 @@ data class DngProfileGainTableMap(
 
     fun encodeProfileGainTableMap2(byteOrder: ByteOrder): ByteArray {
         require(isValid) { "Invalid ProfileGainTableMap2" }
-        val gainMin = gains.minOrNull()
-            ?.coerceIn(MIN_GAIN_VALUE, MAX_GAIN_VALUE)
-            ?: 1f
-        val gainMax = gains.maxOrNull()
-            ?.coerceIn(gainMin, MAX_GAIN_VALUE)
-            ?: gainMin
-        val buffer = ByteBuffer
-            .allocate(PROFILE_GAIN_TABLE_MAP2_HEADER_BYTES + gains.size * FLOAT_BYTES)
+        val bytes = ByteArray(PROFILE_GAIN_TABLE_MAP2_HEADER_BYTES + gains.size * FLOAT_BYTES)
+        val minMax = FloatArray(2)
+        check(
+            DngProfileGainTableValidation.encodeFloat32Gains(
+                gains = gains,
+                outBytes = bytes,
+                byteOffset = PROFILE_GAIN_TABLE_MAP2_HEADER_BYTES,
+                byteOrder = byteOrder,
+                minimum = MIN_GAIN_VALUE,
+                maximum = MAX_GAIN_VALUE,
+                outMinMax = minMax,
+            )
+        ) { "Failed to encode ProfileGainTableMap2 gains" }
+        val header = ByteBuffer
+            .wrap(bytes, 0, PROFILE_GAIN_TABLE_MAP2_HEADER_BYTES)
             .order(byteOrder)
-        putCommonHeader(buffer)
-        buffer.putInt(DATA_TYPE_FLOAT32)
-        buffer.putFloat(gamma)
-        buffer.putFloat(gainMin)
-        buffer.putFloat(gainMax)
-        gains.forEach { buffer.putFloat(it) }
-        return buffer.array()
+        putCommonHeader(header)
+        header.putInt(DATA_TYPE_FLOAT32)
+        header.putFloat(gamma)
+        header.putFloat(minMax[0])
+        header.putFloat(minMax[1])
+        return bytes
     }
 
     private fun putCommonHeader(buffer: ByteBuffer) {
@@ -343,24 +349,37 @@ data class DngProfileGainTableMap(
             }
             val expectedBytes = PROFILE_GAIN_TABLE_MAP2_HEADER_BYTES + count * bytesPerGain
             if (bytes.size < expectedBytes) return null
-            val gains = FloatArray(count) {
-                when (dataType) {
-                    DATA_TYPE_UINT8 -> {
-                        val value = buffer.get().toInt() and 0xFF
-                        gainMin + value.toFloat() / 255f * (gainMax - gainMin)
+            val gains = if (dataType == DATA_TYPE_FLOAT32) {
+                FloatArray(count).also { array ->
+                    buffer.asFloatBuffer().get(array)
+                    if (!DngProfileGainTableValidation.validate(array, MIN_GAIN_VALUE, MAX_GAIN_VALUE)) {
+                        for (index in array.indices) {
+                            val value = array[index]
+                            if (!value.isFinite() || value < MIN_GAIN_VALUE || value > MAX_GAIN_VALUE) {
+                                array[index] = 1f
+                            }
+                        }
                     }
+                }
+            } else {
+                FloatArray(count) {
+                    when (dataType) {
+                        DATA_TYPE_UINT8 -> {
+                            val value = buffer.get().toInt() and 0xFF
+                            gainMin + value.toFloat() / 255f * (gainMax - gainMin)
+                        }
 
-                    DATA_TYPE_UINT16 -> {
-                        val value = buffer.short.toInt() and 0xFFFF
-                        gainMin + value.toFloat() / 65535f * (gainMax - gainMin)
-                    }
+                        DATA_TYPE_UINT16 -> {
+                            val value = buffer.short.toInt() and 0xFFFF
+                            gainMin + value.toFloat() / 65535f * (gainMax - gainMin)
+                        }
 
-                    DATA_TYPE_FLOAT16 -> Half.toFloat(buffer.short)
-                    else -> buffer.float
-                }.takeIf { value ->
-                    value.isFinite() &&
-                        value >= MIN_GAIN_VALUE && value <= MAX_GAIN_VALUE
-                } ?: 1f
+                        else -> Half.toFloat(buffer.short)
+                    }.takeIf { value ->
+                        value.isFinite() &&
+                            value >= MIN_GAIN_VALUE && value <= MAX_GAIN_VALUE
+                    } ?: 1f
+                }
             }
             return DngProfileGainTableMap(
                 mapPointsV = mapPointsV,

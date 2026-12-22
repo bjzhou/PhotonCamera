@@ -4,10 +4,12 @@ import com.hinnka.mycamera.utils.PLog
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.Deflater
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -21,6 +23,7 @@ internal object MgcDenoiseStrengthStore {
     private const val FILE_NAME = "mgc_denoise_context.bin"
     private const val MAGIC = 0x4D474344 // "MGCD"
     private const val VERSION = 1
+    private const val IO_BUFFER_BYTES = 64 * 1024
 
     data class ContextData(
         val strengthMap: MgcSpatialStrengthMap?,
@@ -45,40 +48,59 @@ internal object MgcDenoiseStrengthStore {
             lensShadingMap.all { it.isFinite() && it > 0f }
         if (strengthMap == null && !validLsc) return
 
+        val startNs = System.nanoTime()
+        val grid = if (validLsc) {
+            lensShadingMapGrid?.takeIf { it.isNotEmpty() && it.all(Float::isFinite) }
+        } else {
+            null
+        }
+        val strengthCount = strengthMap?.q8?.size ?: 0
+        val lscCount = if (validLsc) lensShadingMap.size else 0
+        val gridCount = grid?.size ?: 0
+        val payloadBytes = Int.SIZE_BYTES * 7 +
+            strengthCount * Short.SIZE_BYTES +
+            lscCount * Float.SIZE_BYTES +
+            gridCount * Float.SIZE_BYTES
+
+        val payload = ByteArray(payloadBytes)
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        buffer.putInt(MAGIC)
+        buffer.putInt(VERSION)
+        if (strengthMap != null) {
+            buffer.putInt(strengthMap.width)
+            buffer.putInt(strengthMap.height)
+            buffer.asShortBuffer().put(strengthMap.q8)
+            buffer.position(buffer.position() + strengthCount * Short.SIZE_BYTES)
+        } else {
+            buffer.putInt(0)
+            buffer.putInt(0)
+        }
+        if (validLsc) {
+            buffer.putInt(lensShadingMapWidth)
+            buffer.putInt(lensShadingMapHeight)
+            buffer.asFloatBuffer().put(lensShadingMap)
+            buffer.position(buffer.position() + lscCount * Float.SIZE_BYTES)
+            buffer.putInt(gridCount)
+            if (grid != null) {
+                buffer.asFloatBuffer().put(grid)
+                buffer.position(buffer.position() + gridCount * Float.SIZE_BYTES)
+            }
+        } else {
+            buffer.putInt(0)
+            buffer.putInt(0)
+            buffer.putInt(0)
+        }
+
         val target = File(photoDir, FILE_NAME)
         val temp = File(photoDir, "$FILE_NAME.tmp")
         try {
-            DataOutputStream(GZIPOutputStream(BufferedOutputStream(FileOutputStream(temp)))).use { out ->
-                out.writeInt(MAGIC)
-                out.writeInt(VERSION)
-                if (strengthMap != null) {
-                    out.writeInt(strengthMap.width)
-                    out.writeInt(strengthMap.height)
-                    for (value in strengthMap.q8) {
-                        out.writeShort(value.toInt() and 0xFFFF)
-                    }
-                } else {
-                    out.writeInt(0)
-                    out.writeInt(0)
+            val fileOut = BufferedOutputStream(FileOutputStream(temp), IO_BUFFER_BYTES)
+            object : GZIPOutputStream(fileOut, IO_BUFFER_BYTES) {
+                init {
+                    def.setLevel(Deflater.BEST_SPEED)
                 }
-                if (validLsc) {
-                    out.writeInt(lensShadingMapWidth)
-                    out.writeInt(lensShadingMapHeight)
-                    for (value in lensShadingMap) {
-                        out.writeFloat(value)
-                    }
-                    val grid = lensShadingMapGrid?.takeIf { it.isNotEmpty() && it.all(Float::isFinite) }
-                    out.writeInt(grid?.size ?: 0)
-                    if (grid != null) {
-                        for (value in grid) {
-                            out.writeFloat(value)
-                        }
-                    }
-                } else {
-                    out.writeInt(0)
-                    out.writeInt(0)
-                    out.writeInt(0)
-                }
+            }.use { gzip ->
+                gzip.write(payload)
             }
             if (target.exists() && !target.delete()) {
                 PLog.w(TAG, "Unable to replace existing denoise context at ${target.absolutePath}")
@@ -87,6 +109,11 @@ internal object MgcDenoiseStrengthStore {
                 temp.copyTo(target, overwrite = true)
                 temp.delete()
             }
+            PLog.d(
+                TAG,
+                "Persisted multi-frame denoise context rawBytes=$payloadBytes " +
+                    "compressedBytes=${target.length()} tookMs=${(System.nanoTime() - startNs) / 1_000_000L}",
+            )
         } catch (error: Exception) {
             temp.delete()
             PLog.w(TAG, "Failed to persist multi-frame denoise context", error)
@@ -98,7 +125,11 @@ internal object MgcDenoiseStrengthStore {
         val file = File(photoDir, FILE_NAME)
         if (!file.exists() || !file.canRead()) return null
         return try {
-            DataInputStream(GZIPInputStream(BufferedInputStream(FileInputStream(file)))).use { input ->
+            val gzipIn = GZIPInputStream(
+                BufferedInputStream(FileInputStream(file), IO_BUFFER_BYTES),
+                IO_BUFFER_BYTES,
+            )
+            DataInputStream(BufferedInputStream(gzipIn, IO_BUFFER_BYTES)).use { input ->
                 if (input.readInt() != MAGIC || input.readInt() != VERSION) return null
                 val strengthWidth = input.readInt()
                 val strengthHeight = input.readInt()
@@ -107,8 +138,11 @@ internal object MgcDenoiseStrengthStore {
                 val strengthMap = if (strengthWidth > 0 && strengthHeight > 0) {
                     val count = strengthWidth.toLong() * strengthHeight.toLong()
                     if (count <= 0L || count > 64L * 1024L * 1024L) return null
-                    val q8 = ShortArray(count.toInt()) { input.readShort() }
+                    val rawBytes = ByteArray(count.toInt() * Short.SIZE_BYTES)
+                    input.readFully(rawBytes)
                     if (strengthWidth == expectedStrengthWidth && strengthHeight == expectedStrengthHeight) {
+                        val q8 = ShortArray(count.toInt())
+                        ByteBuffer.wrap(rawBytes).order(ByteOrder.BIG_ENDIAN).asShortBuffer().get(q8)
                         MgcSpatialStrengthMap(strengthWidth, strengthHeight, q8)
                     } else {
                         null
@@ -121,16 +155,22 @@ internal object MgcDenoiseStrengthStore {
                 val lscMap = if (lscWidth > 0 && lscHeight > 0) {
                     val count = lscWidth.toLong() * lscHeight.toLong() * 4L
                     if (count <= 0L || count > 1024L * 1024L) return null
-                    FloatArray(count.toInt()) { input.readFloat() }.takeIf { values ->
-                        values.all { it.isFinite() && it > 0f }
-                    }
+                    val rawBytes = ByteArray(count.toInt() * Float.SIZE_BYTES)
+                    input.readFully(rawBytes)
+                    val values = FloatArray(count.toInt())
+                    ByteBuffer.wrap(rawBytes).order(ByteOrder.BIG_ENDIAN).asFloatBuffer().get(values)
+                    values.takeIf { arr -> arr.all { it.isFinite() && it > 0f } }
                 } else {
                     null
                 }
                 val gridSize = input.readInt()
                 val lscGrid = if (gridSize > 0) {
                     if (gridSize > 64) return null
-                    FloatArray(gridSize) { input.readFloat() }.takeIf { it.all(Float::isFinite) }
+                    val rawBytes = ByteArray(gridSize * Float.SIZE_BYTES)
+                    input.readFully(rawBytes)
+                    val values = FloatArray(gridSize)
+                    ByteBuffer.wrap(rawBytes).order(ByteOrder.BIG_ENDIAN).asFloatBuffer().get(values)
+                    values.takeIf { it.all(Float::isFinite) }
                 } else {
                     null
                 }

@@ -37,6 +37,8 @@ class SafeImage private constructor(private val shared: SharedImage) : AutoClose
         get() = image.height
     val format: Int
         get() = if (shared.packedRaw) ImageFormat.RAW_SENSOR else sourceFormat
+    internal val isPackedRaw: Boolean
+        get() = shared.packedRaw
     val planes: Array<Plane>
         get() = synchronized(shared) {
             check(!closed) { "Image is already closed" }
@@ -55,6 +57,13 @@ class SafeImage private constructor(private val shared: SharedImage) : AutoClose
     internal fun validateBufferLayout() = synchronized(shared) {
         check(!closed) { "Image is already closed" }
         shared.validateBufferLayout()
+    }
+
+    /** Eagerly unpacks packed RAW10/RAW12 on a background worker; safe to call concurrently per frame. */
+    internal fun preUnpackRawIfNeeded(): Boolean = synchronized(shared) {
+        if (closed || !shared.packedRaw || shared.hasUnpackedPlanes) return false
+        shared.processingPlanes()
+        true
     }
 
     internal fun requireUltraHighResolutionRawReadout(blackLevel: Int) = synchronized(shared) {
@@ -89,6 +98,8 @@ class SafeImage private constructor(private val shared: SharedImage) : AutoClose
         var leaseCount = 1
         private var unpackedRawBuffer: ByteBuffer? = null
         private var processingPlanes: Array<Plane>? = null
+        val hasUnpackedPlanes: Boolean
+            get() = processingPlanes != null
         private var rawLayoutInspected = false
         private var rawByteCount: Long? = null
 

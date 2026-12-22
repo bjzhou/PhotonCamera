@@ -49,26 +49,21 @@ internal object SabreResolveDemosaicShaders {
     /**
      * Pass 1: Normalize packed RGBA16UI RAW, apply CFA-aware LSC, calculation WB, optional
      * opposed-color highlight reconstruction, neutral-white ceiling clamping, and quantize into
-     * the padded virtual-RGGB R32I plane.
+     * the padded virtual-RGGB R16I plane via framebuffer rendering.
      */
     val PREPARE_CONVERT = """
-        #version 310 es
+        #version 300 es
         precision highp float;
         precision highp int;
         precision highp sampler2D;
         precision highp usampler2D;
-        precision highp iimage2D;
 
-        layout(local_size_x = 8, local_size_y = 8) in;
-
-        layout(binding = 0) uniform highp usampler2D uRawTexture;
-        layout(binding = 1) uniform highp sampler2D uLensShadingMap;
-        layout(r32i, binding = 0) writeonly uniform highp iimage2D outConverted;
+        uniform highp usampler2D uRawTexture;
+        uniform highp sampler2D uLensShadingMap;
 
         uniform ivec2 uImageSize;
         uniform ivec2 uFullImageSize;
         uniform ivec2 uGlobalOrigin;
-        uniform ivec2 uPlaneSize;
         uniform ivec2 uPhaseOffset;
         uniform int uCfaPattern;
         uniform vec4 uBlackLevel;
@@ -85,6 +80,8 @@ internal object SabreResolveDemosaicShaders {
         uniform vec4 uLensShadingGrid;
         uniform vec2 uLensShadingBoundsOrigin;
         uniform vec2 uLensShadingBoundsSize;
+
+        layout(location = 0) out int oConverted;
 
         const int PLANE_PADDING = $PLANE_PADDING;
 
@@ -198,9 +195,7 @@ internal object SabreResolveDemosaicShaders {
         }
 
         void main() {
-            ivec2 planeCoord = ivec2(gl_GlobalInvocationID.xy);
-            if (any(greaterThanEqual(planeCoord, uPlaneSize))) return;
-
+            ivec2 planeCoord = ivec2(gl_FragCoord.xy);
             ivec2 virtualSite = planeCoord - ivec2(PLANE_PADDING);
             ivec2 source = safeCoord(virtualSite - uPhaseOffset);
             int channel = channelAt(uCfaPattern, source);
@@ -228,118 +223,29 @@ internal object SabreResolveDemosaicShaders {
             );
             float ceiling = min(neutralWhite, uMaxShadedValue);
             float scaled = clamp(value, 0.0, ceiling) * uQuantizationScale;
-            int quantized = int(clamp(roundEven(scaled), 0.0, 32767.0));
-            imageStore(outConverted, planeCoord, ivec4(quantized, 0, 0, 0));
+            oConverted = int(clamp(roundEven(scaled), 0.0, 32767.0));
         }
     """.trimIndent()
 
     /**
-     * Pass 2: Sabre continuous-weight directional green reconstruction at R/B sites.
+     * Fused Pass 2+3: Collaboratively loads a 14x14 tile of the R16I converted plane via
+     * cached isampler2D texelFetch into shared memory, reconstructs the 10x10 directional green
+     * tile in shared memory (eliminating the global green plane entirely), and resolves the 8x8
+     * Camera-RGB output tile from shared memory.
      */
-    val GREEN_AT_COLOR = """
-        #version 310 es
-        precision highp float;
-        precision highp int;
-        precision highp iimage2D;
-
-        layout(local_size_x = 8, local_size_y = 8) in;
-
-        layout(r32i, binding = 0) readonly uniform highp iimage2D inConverted;
-        layout(r32i, binding = 1) writeonly uniform highp iimage2D outGreen;
-
-        uniform ivec2 uPlaneSize;
-
-        ${commonOps.prependIndent("        ").trimStart()}
-
-        int at(int u, int v) {
-            ivec2 p = clamp(
-                ivec2(u + PLANE_PADDING, v + PLANE_PADDING),
-                ivec2(0),
-                uPlaneSize - ivec2(1)
-            );
-            return imageLoad(inConverted, p).r;
-        }
-
-        void main() {
-            ivec2 planeCoord = ivec2(gl_GlobalInvocationID.xy);
-            if (any(greaterThanEqual(planeCoord, uPlaneSize))) return;
-
-            ivec2 virtualSite = planeCoord - ivec2(PLANE_PADDING);
-            int u = virtualSite.x;
-            int v = virtualSite.y;
-            int c = at(u, v);
-            if (((u + v) & 1) != 0) {
-                imageStore(outGreen, planeCoord, ivec4(c, 0, 0, 0));
-                return;
-            }
-            int cL = at(u - 2, v);
-            int cR = at(u + 2, v);
-            int cU = at(u, v - 2);
-            int cD = at(u, v + 2);
-            int gl = at(u - 1, v);
-            int gr = at(u + 1, v);
-            int gu = at(u, v - 1);
-            int gd = at(u, v + 1);
-            int ul = at(u - 1, v - 1);
-            int ur = at(u + 1, v - 1);
-            int dl = at(u - 1, v + 1);
-            int dr = at(u + 1, v + 1);
-
-            int eH = srhadd(shadd(gl, gr), c);
-            int eR = srhadd(shadd(c, cR), gr);
-            int eL = srhadd(shadd(cL, c), gl);
-            int eV = srhadd(shadd(gu, gd), c);
-            int eD = srhadd(shadd(c, cD), gd);
-            int eU = srhadd(shadd(cU, c), gu);
-
-            int cH = shadd(srhadd(gl, gr), c);
-            int cV = shadd(srhadd(gu, gd), c);
-            int eHUpDown = srhadd(
-                shadd(srhadd(at(u - 1, v - 2), at(u + 1, v - 2)), cU),
-                shadd(srhadd(at(u - 1, v + 2), at(u + 1, v + 2)), cD)
-            );
-            int eVLeftRight = srhadd(
-                shadd(srhadd(at(u - 2, v - 1), at(u - 2, v + 1)), cL),
-                shadd(srhadd(at(u + 2, v - 1), at(u + 2, v + 1)), cR)
-            );
-            int pl = shadd(srhadd(ul, dl), gl);
-            int pr = shadd(srhadd(ur, dr), gr);
-            int pu = shadd(srhadd(ul, ur), gu);
-            int pd = shadd(srhadd(dl, dr), gd);
-            int costA = u16(
-                (u16((sabd(cV, eVLeftRight) >> 2) * 9) >> 3) +
-                    (sabd(cV, srhadd(pl, pr)) >> 3) + (sabd(pl, pr) >> 1)
-            );
-            int costB = u16(
-                (u16((sabd(cH, eHUpDown) >> 2) * 9) >> 3) +
-                    (sabd(cH, srhadd(pu, pd)) >> 3) + (sabd(pu, pd) >> 1)
-            );
-
-            int greenH = ratioCorrectPair(ivec2(sabd(eH, eR), sabd(eH, eL)), ivec2(gr, gl), eH, ivec2(eR, eL));
-            int greenV = ratioCorrectPair(ivec2(sabd(eV, eD), sabd(eV, eU)), ivec2(gd, gu), eV, ivec2(eD, eU));
-            imageStore(outGreen, planeCoord, ivec4(ig2(costB, costA, greenV, greenH), 0, 0, 0));
-        }
-    """.trimIndent()
-
-    /**
-     * Pass 3: Reconstruct missing R/B chroma using Sabre's ratio-corrected directional stencil,
-     * dequantize, clamp to the local neutral-white ceiling, and divide out calculation WB to
-     * restore the un-white-balanced Camera-RGB contract.
-     */
-    val RESOLVE_CAMERA_RGB = """
+    val RESOLVE_FUSED = """
         #version 310 es
         precision highp float;
         precision highp int;
         precision highp sampler2D;
-        precision highp iimage2D;
+        precision highp isampler2D;
         precision highp image2D;
 
         layout(local_size_x = 8, local_size_y = 8) in;
 
-        layout(r32i, binding = 0) readonly uniform highp iimage2D inConverted;
-        layout(r32i, binding = 1) readonly uniform highp iimage2D inGreen;
-        layout(rgba16f, binding = 2) writeonly uniform highp image2D outCameraRgb;
-        layout(binding = 1) uniform highp sampler2D uLensShadingMap;
+        uniform highp isampler2D uConverted;
+        uniform highp sampler2D uLensShadingMap;
+        layout(rgba16f, binding = 0) writeonly uniform highp image2D outCameraRgb;
 
         uniform ivec2 uImageSize;
         uniform ivec2 uFullImageSize;
@@ -356,24 +262,69 @@ internal object SabreResolveDemosaicShaders {
         uniform vec2 uLensShadingBoundsOrigin;
         uniform vec2 uLensShadingBoundsSize;
 
+        shared int sConv[14][14];
+        shared int sGreen[10][10];
+
+        ivec2 gConvOrigin;
+        ivec2 gGreenOrigin;
+
         ${commonOps.prependIndent("        ").trimStart()}
 
-        int converted(int u, int v) {
-            ivec2 p = clamp(
-                ivec2(u + PLANE_PADDING, v + PLANE_PADDING),
-                ivec2(0),
-                uPlaneSize - ivec2(1)
+        int reconstructGreen(int cx, int cy, int c) {
+            int cL = sConv[cy][cx - 2];
+            int cR = sConv[cy][cx + 2];
+            int cU = sConv[cy - 2][cx];
+            int cD = sConv[cy + 2][cx];
+            int gl = sConv[cy][cx - 1];
+            int gr = sConv[cy][cx + 1];
+            int gu = sConv[cy - 1][cx];
+            int gd = sConv[cy + 1][cx];
+            int ul = sConv[cy - 1][cx - 1];
+            int ur = sConv[cy - 1][cx + 1];
+            int dl = sConv[cy + 1][cx - 1];
+            int dr = sConv[cy + 1][cx + 1];
+
+            int eH = srhadd(shadd(gl, gr), c);
+            int eR = srhadd(shadd(c, cR), gr);
+            int eL = srhadd(shadd(cL, c), gl);
+            int eV = srhadd(shadd(gu, gd), c);
+            int eD = srhadd(shadd(c, cD), gd);
+            int eU = srhadd(shadd(cU, c), gu);
+
+            int cH = shadd(srhadd(gl, gr), c);
+            int cV = shadd(srhadd(gu, gd), c);
+            int eHUpDown = srhadd(
+                shadd(srhadd(sConv[cy - 2][cx - 1], sConv[cy - 2][cx + 1]), cU),
+                shadd(srhadd(sConv[cy + 2][cx - 1], sConv[cy + 2][cx + 1]), cD)
             );
-            return imageLoad(inConverted, p).r;
+            int eVLeftRight = srhadd(
+                shadd(srhadd(sConv[cy - 1][cx - 2], sConv[cy + 1][cx - 2]), cL),
+                shadd(srhadd(sConv[cy - 1][cx + 2], sConv[cy + 1][cx + 2]), cR)
+            );
+            int pl = shadd(srhadd(ul, dl), gl);
+            int pr = shadd(srhadd(ur, dr), gr);
+            int pu = shadd(srhadd(ul, ur), gu);
+            int pd = shadd(srhadd(dl, dr), gd);
+            int costA = u16(
+                (u16((sabd(cV, eVLeftRight) >> 2) * 9) >> 3) +
+                    (sabd(cV, srhadd(pl, pr)) >> 3) + (sabd(pl, pr) >> 1)
+            );
+            int costB = u16(
+                (u16((sabd(cH, eHUpDown) >> 2) * 9) >> 3) +
+                    (sabd(cH, srhadd(pu, pd)) >> 3) + (sabd(pu, pd) >> 1)
+            );
+
+            int greenH = ratioCorrectPair(ivec2(sabd(eH, eR), sabd(eH, eL)), ivec2(gr, gl), eH, ivec2(eR, eL));
+            int greenV = ratioCorrectPair(ivec2(sabd(eV, eD), sabd(eV, eU)), ivec2(gd, gu), eV, ivec2(eD, eU));
+            return ig2(costB, costA, greenV, greenH);
+        }
+
+        int converted(int u, int v) {
+            return sConv[v - gConvOrigin.y][u - gConvOrigin.x];
         }
 
         int green(int u, int v) {
-            ivec2 p = clamp(
-                ivec2(u + PLANE_PADDING, v + PLANE_PADDING),
-                ivec2(0),
-                uPlaneSize - ivec2(1)
-            );
-            return imageLoad(inGreen, p).r;
+            return sGreen[v - gGreenOrigin.y][u - gGreenOrigin.x];
         }
 
         ${GlesMgcGreenDemosaicShaders.chromaOps.prependIndent("        ").trimStart()}
@@ -394,6 +345,33 @@ internal object SabreResolveDemosaicShaders {
         }
 
         void main() {
+            ivec2 blockVirtualOrigin = ivec2(gl_WorkGroupID.xy) * 8 + uPhaseOffset;
+            gConvOrigin = blockVirtualOrigin - ivec2(3);
+            gGreenOrigin = blockVirtualOrigin - ivec2(1);
+            ivec2 maxPlaneCoord = uPlaneSize - ivec2(1);
+            int linearId = int(gl_LocalInvocationIndex);
+
+            for (int idx = linearId; idx < 196; idx += 64) {
+                int sy = idx / 14;
+                int sx = idx - sy * 14;
+                ivec2 p = clamp(gConvOrigin + ivec2(sx, sy) + ivec2(PLANE_PADDING), ivec2(0), maxPlaneCoord);
+                sConv[sy][sx] = texelFetch(uConverted, p, 0).r;
+            }
+            barrier();
+
+            for (int idx = linearId; idx < 100; idx += 64) {
+                int gy = idx / 10;
+                int gx = idx - gy * 10;
+                ivec2 virtualSite = gGreenOrigin + ivec2(gx, gy);
+                int cx = gx + 2;
+                int cy = gy + 2;
+                int c = sConv[cy][cx];
+                sGreen[gy][gx] = (((virtualSite.x + virtualSite.y) & 1) != 0)
+                    ? c
+                    : reconstructGreen(cx, cy, c);
+            }
+            barrier();
+
             ivec2 outputPos = ivec2(gl_GlobalInvocationID.xy);
             if (any(greaterThanEqual(outputPos, uImageSize))) return;
 
@@ -444,38 +422,49 @@ internal class SabreResolveDemosaicAlgorithm {
 
     data class Output(val textureId: Int, val width: Int, val height: Int)
 
+    private data class PoolBucketKey(
+        val packedWidth: Int,
+        val height: Int,
+        val planeWidth: Int,
+        val planeHeight: Int,
+    )
+
+    private class PooledSurfaces(
+        val key: PoolBucketKey,
+        val hotPixelMask: Int,
+        val repairedRaw: Int,
+        val converted: Int,
+        val convertedFbo: Int,
+    ) {
+        fun release() {
+            MgcGlesSurfaces.deleteFramebuffers(convertedFbo)
+            MgcGlesSurfaces.deleteTextures(hotPixelMask, repairedRaw, converted)
+        }
+    }
+
+    private val quad = RawFullscreenQuad()
     private var prepareProgram = 0
-    private var greenProgram = 0
     private var resolveProgram = 0
+    private val uniformCache = HashMap<Int, HashMap<String, Int>>()
     private val hotPixelCorrection = RawHotPixelCorrectionAlgorithm()
 
-    private data class TextureKey(val internalFormat: Int, val width: Int, val height: Int)
-
-    private var tileTexturePoolingEnabled = false
-    private val availableTextures = mutableMapOf<TextureKey, ArrayDeque<Int>>()
-    private val textureKeys = mutableMapOf<Int, TextureKey>()
+    private var largePool: PooledSurfaces? = null
+    private var smallPool: PooledSurfaces? = null
 
     fun initialize(): Boolean {
         if (prepareProgram == 0) {
-            prepareProgram = RawGlesProgram.compileCompute(
+            prepareProgram = quad.createProgram(
                 SabreResolveDemosaicShaders.PREPARE_CONVERT,
                 "SABRE_RESOLVE_PREPARE_CONVERT",
             )
         }
-        if (greenProgram == 0) {
-            greenProgram = RawGlesProgram.compileCompute(
-                SabreResolveDemosaicShaders.GREEN_AT_COLOR,
-                "SABRE_RESOLVE_GREEN_AT_COLOR",
-            )
-        }
         if (resolveProgram == 0) {
             resolveProgram = RawGlesProgram.compileCompute(
-                SabreResolveDemosaicShaders.RESOLVE_CAMERA_RGB,
-                "SABRE_RESOLVE_CAMERA_RGB",
+                SabreResolveDemosaicShaders.RESOLVE_FUSED,
+                "SABRE_RESOLVE_FUSED",
             )
         }
         return prepareProgram != 0 &&
-            greenProgram != 0 &&
             resolveProgram != 0 &&
             hotPixelCorrection.initialize()
     }
@@ -487,8 +476,14 @@ internal class SabreResolveDemosaicAlgorithm {
     }
 
     fun setTileTexturePoolingEnabled(enabled: Boolean) {
-        tileTexturePoolingEnabled = enabled
-        if (!enabled) releaseTileTexturePool()
+        if (!enabled) clearPool()
+    }
+
+    fun clearPool() {
+        largePool?.release()
+        largePool = null
+        smallPool?.release()
+        smallPool = null
     }
 
     fun release() {
@@ -496,61 +491,78 @@ internal class SabreResolveDemosaicAlgorithm {
             GLES31.glDeleteProgram(prepareProgram)
             prepareProgram = 0
         }
-        if (greenProgram != 0) {
-            GLES31.glDeleteProgram(greenProgram)
-            greenProgram = 0
-        }
         if (resolveProgram != 0) {
             GLES31.glDeleteProgram(resolveProgram)
             resolveProgram = 0
         }
+        uniformCache.clear()
         hotPixelCorrection.release()
-        releaseTileTexturePool()
+        clearPool()
     }
 
-    private fun obtainTexture(internalFormat: Int, width: Int, height: Int, label: String): Int {
-        val key = TextureKey(internalFormat, width, height)
-        if (tileTexturePoolingEnabled) {
-            availableTextures[key]?.removeLastOrNull()?.let { return it }
-        }
-        val ids = IntArray(1)
-        GLES30.glGenTextures(1, ids, 0)
-        check(ids[0] != 0) { "Failed to allocate Sabre Resolve texture for $label" }
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[0])
-        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, internalFormat, width, height)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
-        RawGlesProgram.logErrors("SabreResolve allocate $label ${width}x$height")
-        if (tileTexturePoolingEnabled) {
-            textureKeys[ids[0]] = key
-        }
-        return ids[0]
+    private fun uniformLocation(program: Int, name: String): Int {
+        val map = uniformCache.getOrPut(program, ::HashMap)
+        return map.getOrPut(name) { GLES31.glGetUniformLocation(program, name) }
     }
 
-    private fun recycleTexture(texture: Int) {
-        val key = textureKeys[texture]
-        if (tileTexturePoolingEnabled && key != null) {
-            availableTextures.getOrPut(key, ::ArrayDeque).addLast(texture)
-        } else {
-            GLES30.glDeleteTextures(1, intArrayOf(texture), 0)
-            textureKeys.remove(texture)
+    private fun acquireSurfaces(
+        width: Int,
+        height: Int,
+        planeWidth: Int,
+        planeHeight: Int,
+    ): Pair<PooledSurfaces, Boolean> {
+        val packedWidth = (width + 3) / 4
+        val key = PoolBucketKey(packedWidth, height, planeWidth, planeHeight)
+        val isSmall = width.toLong() * height.toLong() <= SMALL_BUCKET_MAX_PIXELS
+        val existing = if (isSmall) smallPool else largePool
+        if (existing != null && existing.key == key) {
+            return existing to true
         }
-    }
+        existing?.release()
+        if (isSmall) smallPool = null else largePool = null
 
-    private fun releaseTileTexturePool() {
-        if (textureKeys.isNotEmpty()) {
-            val textures = textureKeys.keys.toIntArray()
-            GLES30.glDeleteTextures(textures.size, textures, 0)
+        var hotPixelMask = 0
+        var repairedRaw = 0
+        var converted = 0
+        var convertedFbo = 0
+        try {
+            hotPixelMask = MgcGlesSurfaces.texture(
+                GLES30.GL_RGBA8UI,
+                packedWidth,
+                height,
+                "SabreResolve hot-pixel mask",
+            )
+            repairedRaw = MgcGlesSurfaces.texture(
+                GLES30.GL_RGBA16UI,
+                packedWidth,
+                height,
+                "SabreResolve repaired RAW",
+            )
+            converted = MgcGlesSurfaces.texture(
+                GLES30.GL_R16I,
+                planeWidth,
+                planeHeight,
+                "SabreResolve converted",
+            )
+            convertedFbo = MgcGlesSurfaces.framebuffer("SabreResolve converted", converted)
+            val created = PooledSurfaces(
+                key = key,
+                hotPixelMask = hotPixelMask,
+                repairedRaw = repairedRaw,
+                converted = converted,
+                convertedFbo = convertedFbo,
+            )
+            if (isSmall) smallPool = created else largePool = created
+            return created to false
+        } catch (error: Throwable) {
+            MgcGlesSurfaces.deleteFramebuffers(convertedFbo)
+            MgcGlesSurfaces.deleteTextures(hotPixelMask, repairedRaw, converted)
+            throw error
         }
-        textureKeys.clear()
-        availableTextures.clear()
     }
 
     private fun unbindImages() {
-        for (unit in 0..2) {
+        for (unit in 0..1) {
             GLES31.glBindImageTexture(
                 unit,
                 0,
@@ -595,8 +607,6 @@ internal class SabreResolveDemosaicAlgorithm {
         val padding = GlesMgcGreenDemosaicShaders.PLANE_PADDING
         val planeWidth = width + phaseX + 2 * padding
         val planeHeight = height + phaseY + 2 * padding
-        val groupsPlaneX = GlesComputeWorkGroup.imageGroupCount(planeWidth)
-        val groupsPlaneY = GlesComputeWorkGroup.imageGroupCount(planeHeight)
         val groupsOutputX = GlesComputeWorkGroup.imageGroupCount(width)
         val groupsOutputY = GlesComputeWorkGroup.imageGroupCount(height)
         val calculationGains = input.calculationWhiteBalanceGains
@@ -607,28 +617,17 @@ internal class SabreResolveDemosaicAlgorithm {
         val maxShadedValue = maxLensShadingGain(metadata)
         val quantizationScale = Short.MAX_VALUE.toFloat() / maxShadedValue
 
-        val liveTextures = linkedSetOf<Int>()
-        fun allocate(format: Int, w: Int, h: Int, label: String): Int =
-            obtainTexture(format, w, h, label).also(liveTextures::add)
-        fun releaseTex(texture: Int) {
-            if (liveTextures.remove(texture)) {
-                recycleTexture(texture)
-            }
-        }
-
+        val (surfaces, poolReused) = acquireSurfaces(width, height, planeWidth, planeHeight)
         val passWindow = GlesGpuScheduler.PassWindow(TAG, PASS_WINDOW_SIZE)
         try {
-            val sourcePackedWidth = (width + 3) / 4
-            val hotPixelMask = allocate(GLES30.GL_RGBA8UI, sourcePackedWidth, height, "hot-pixel mask")
-            val repairedRaw = allocate(GLES30.GL_RGBA16UI, sourcePackedWidth, height, "hot-pixel repaired RAW")
             unbindImages()
 
             checkNotNull(
                 hotPixelCorrection.execute(
                     RawHotPixelCorrectionAlgorithm.Input(
                         sourceTextureId = input.rawTextureId,
-                        maskTextureId = hotPixelMask,
-                        repairedTextureId = repairedRaw,
+                        maskTextureId = surfaces.hotPixelMask,
+                        repairedTextureId = surfaces.repairedRaw,
                         width = width,
                         height = height,
                         globalOriginX = globalOriginX,
@@ -643,120 +642,78 @@ internal class SabreResolveDemosaicAlgorithm {
                     ),
                 ),
             ) { "RAW hot-pixel correction programs are unavailable" }
-            passWindow.awaitResources(
-                "release RAW hot-pixel mask",
-                longArrayOf(GlesGpuScheduler.textureResource(hotPixelMask)),
-            )
-            releaseTex(hotPixelMask)
+            // Retire hot-pixel fences before queueing the dependent fragment + fused compute passes
+            // so Mali drivers never observe a consumer queued behind an unretired producer fence.
+            passWindow.drain("SabreResolve hot-pixel handoff")
 
-            val converted = allocate(GLES30.GL_R32I, planeWidth, planeHeight, "converted")
-            val green = allocate(GLES30.GL_R32I, planeWidth, planeHeight, "green")
-
-            passWindow.beginPass(
-                "prepare convert",
-                reads = longArrayOf(
-                    GlesGpuScheduler.textureResource(repairedRaw),
-                    GlesGpuScheduler.textureResource(input.lensShadingTextureId),
-                ),
-                writes = longArrayOf(GlesGpuScheduler.textureResource(converted)),
-            )
-            GLES31.glUseProgram(prepareProgram)
-            GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
-            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, repairedRaw)
-            GLES31.glUniform1i(GLES31.glGetUniformLocation(prepareProgram, "uRawTexture"), 0)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, surfaces.convertedFbo)
+            GLES30.glViewport(0, 0, planeWidth, planeHeight)
+            GLES30.glUseProgram(prepareProgram)
+            quad.bindIdentityTextureMatrix(prepareProgram)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, surfaces.repairedRaw)
+            GLES30.glUniform1i(uniformLocation(prepareProgram, "uRawTexture"), 0)
             input.bindLensShading(prepareProgram, globalOriginX, globalOriginY)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(prepareProgram, "uImageSize"), width, height)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(prepareProgram, "uFullImageSize"), metadata.width, metadata.height)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(prepareProgram, "uGlobalOrigin"), globalOriginX, globalOriginY)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(prepareProgram, "uPlaneSize"), planeWidth, planeHeight)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(prepareProgram, "uPhaseOffset"), phaseX, phaseY)
-            GLES31.glUniform1i(GLES31.glGetUniformLocation(prepareProgram, "uCfaPattern"), metadata.cfaPattern)
-            GLES31.glUniform4fv(GLES31.glGetUniformLocation(prepareProgram, "uBlackLevel"), 1, blackLevel4, 0)
-            GLES31.glUniform1f(GLES31.glGetUniformLocation(prepareProgram, "uWhiteLevel"), metadata.whiteLevel)
-            GLES31.glUniform4fv(GLES31.glGetUniformLocation(prepareProgram, "uCalculationGains"), 1, calculationGains, 0)
-            GLES31.glUniform1f(GLES31.glGetUniformLocation(prepareProgram, "uQuantizationScale"), quantizationScale)
-            GLES31.glUniform1f(GLES31.glGetUniformLocation(prepareProgram, "uMaxShadedValue"), maxShadedValue)
-            GLES31.glUniform1f(GLES31.glGetUniformLocation(prepareProgram, "uHighlightClipThreshold"), RcdShaders.HIGHLIGHT_RECONSTRUCTION_THRESHOLD)
-            GLES31.glUniform1f(GLES31.glGetUniformLocation(prepareProgram, "uHighlightCeiling"), RcdShaders.HIGHLIGHT_RECONSTRUCTION_CEILING)
-            GLES31.glUniform1i(
-                GLES31.glGetUniformLocation(prepareProgram, "uHighlightReconstructionEnabled"),
+            GLES30.glUniform2i(uniformLocation(prepareProgram, "uImageSize"), width, height)
+            GLES30.glUniform2i(uniformLocation(prepareProgram, "uFullImageSize"), metadata.width, metadata.height)
+            GLES30.glUniform2i(uniformLocation(prepareProgram, "uGlobalOrigin"), globalOriginX, globalOriginY)
+            GLES30.glUniform2i(uniformLocation(prepareProgram, "uPhaseOffset"), phaseX, phaseY)
+            GLES30.glUniform1i(uniformLocation(prepareProgram, "uCfaPattern"), metadata.cfaPattern)
+            GLES30.glUniform4fv(uniformLocation(prepareProgram, "uBlackLevel"), 1, blackLevel4, 0)
+            GLES30.glUniform1f(uniformLocation(prepareProgram, "uWhiteLevel"), metadata.whiteLevel)
+            GLES30.glUniform4fv(uniformLocation(prepareProgram, "uCalculationGains"), 1, calculationGains, 0)
+            GLES30.glUniform1f(uniformLocation(prepareProgram, "uQuantizationScale"), quantizationScale)
+            GLES30.glUniform1f(uniformLocation(prepareProgram, "uMaxShadedValue"), maxShadedValue)
+            GLES30.glUniform1f(uniformLocation(prepareProgram, "uHighlightClipThreshold"), RcdShaders.HIGHLIGHT_RECONSTRUCTION_THRESHOLD)
+            GLES30.glUniform1f(uniformLocation(prepareProgram, "uHighlightCeiling"), RcdShaders.HIGHLIGHT_RECONSTRUCTION_CEILING)
+            GLES30.glUniform1i(
+                uniformLocation(prepareProgram, "uHighlightReconstructionEnabled"),
                 if (input.highlightReconstructionEnabled) 1 else 0,
             )
-            GLES31.glBindImageTexture(0, converted, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_R32I)
-            GLES31.glDispatchCompute(groupsPlaneX, groupsPlaneY, 1)
-            GlesGpuScheduler.memoryBarrier()
+            quad.draw(prepareProgram)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES31.glMemoryBarrier(
+                GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
+            )
             RawGlesProgram.logErrors("SabreResolve prepare convert")
-            unbindImages()
-            passWindow.endPass()
-            passWindow.awaitResources(
-                "release RAW hot-pixel repaired texture",
-                longArrayOf(GlesGpuScheduler.textureResource(repairedRaw)),
-            )
-            releaseTex(repairedRaw)
 
-            passWindow.beginPass(
-                "green at color",
-                reads = longArrayOf(GlesGpuScheduler.textureResource(converted)),
-                writes = longArrayOf(GlesGpuScheduler.textureResource(green)),
-            )
-            GLES31.glUseProgram(greenProgram)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(greenProgram, "uPlaneSize"), planeWidth, planeHeight)
-            GLES31.glBindImageTexture(0, converted, 0, false, 0, GLES31.GL_READ_ONLY, GLES30.GL_R32I)
-            GLES31.glBindImageTexture(1, green, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_R32I)
-            GLES31.glDispatchCompute(groupsPlaneX, groupsPlaneY, 1)
-            GlesGpuScheduler.memoryBarrier()
-            RawGlesProgram.logErrors("SabreResolve green at color")
-            unbindImages()
-            passWindow.endPass()
-
-            passWindow.beginPass(
-                "resolve camera RGB",
-                reads = longArrayOf(
-                    GlesGpuScheduler.textureResource(converted),
-                    GlesGpuScheduler.textureResource(green),
-                    GlesGpuScheduler.textureResource(input.lensShadingTextureId),
-                ),
-                writes = longArrayOf(GlesGpuScheduler.textureResource(input.outputTextureId)),
-            )
             GLES31.glUseProgram(resolveProgram)
+            GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, surfaces.converted)
+            GLES31.glUniform1i(uniformLocation(resolveProgram, "uConverted"), 0)
             input.bindLensShading(resolveProgram, globalOriginX, globalOriginY)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(resolveProgram, "uImageSize"), width, height)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(resolveProgram, "uFullImageSize"), metadata.width, metadata.height)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(resolveProgram, "uGlobalOrigin"), globalOriginX, globalOriginY)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(resolveProgram, "uPlaneSize"), planeWidth, planeHeight)
-            GLES31.glUniform2i(GLES31.glGetUniformLocation(resolveProgram, "uPhaseOffset"), phaseX, phaseY)
-            GLES31.glUniform1f(GLES31.glGetUniformLocation(resolveProgram, "uInverseQuantizationScale"), 1f / quantizationScale)
-            GLES31.glUniform1f(GLES31.glGetUniformLocation(resolveProgram, "uMaxShadedValue"), maxShadedValue)
+            GLES31.glUniform2i(uniformLocation(resolveProgram, "uImageSize"), width, height)
+            GLES31.glUniform2i(uniformLocation(resolveProgram, "uFullImageSize"), metadata.width, metadata.height)
+            GLES31.glUniform2i(uniformLocation(resolveProgram, "uGlobalOrigin"), globalOriginX, globalOriginY)
+            GLES31.glUniform2i(uniformLocation(resolveProgram, "uPlaneSize"), planeWidth, planeHeight)
+            GLES31.glUniform2i(uniformLocation(resolveProgram, "uPhaseOffset"), phaseX, phaseY)
+            GLES31.glUniform1f(uniformLocation(resolveProgram, "uInverseQuantizationScale"), 1f / quantizationScale)
+            GLES31.glUniform1f(uniformLocation(resolveProgram, "uMaxShadedValue"), maxShadedValue)
             GLES31.glUniform3f(
-                GLES31.glGetUniformLocation(resolveProgram, "uCalculationGains"),
+                uniformLocation(resolveProgram, "uCalculationGains"),
                 calculationGains[0],
                 1f,
                 calculationGains[3],
             )
-            GLES31.glBindImageTexture(0, converted, 0, false, 0, GLES31.GL_READ_ONLY, GLES30.GL_R32I)
-            GLES31.glBindImageTexture(1, green, 0, false, 0, GLES31.GL_READ_ONLY, GLES30.GL_R32I)
-            GLES31.glBindImageTexture(2, input.outputTextureId, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+            GLES31.glBindImageTexture(0, input.outputTextureId, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
             GLES31.glDispatchCompute(groupsOutputX, groupsOutputY, 1)
             GlesGpuScheduler.memoryBarrier()
-            RawGlesProgram.logErrors("SabreResolve camera RGB")
+            RawGlesProgram.logErrors("SabreResolve fused green+camera RGB")
             unbindImages()
-            passWindow.endPass()
-            passWindow.drain("SabreResolve camera RGB handoff")
 
             PLog.d(
                 TAG,
                 "Standard Bayer SabreResolve complete: size=${width}x$height plane=${planeWidth}x$planeHeight " +
                     "cfa=${metadata.cfaPattern} maxShaded=$maxShadedValue " +
+                    "pool=${if (poolReused) "reused" else "allocated"} " +
                     "tookMs=${(System.nanoTime() - startNs) / 1_000_000} " +
                     "calculationWb=${calculationGains.contentToString()} lsc=${input.lensShadingDescription}",
             )
         } finally {
-            passWindow.drain("SabreResolve resource release")
+            passWindow.drain("SabreResolve cleanup")
             unbindImages()
-            if (liveTextures.isNotEmpty()) {
-                liveTextures.forEach(::recycleTexture)
-                liveTextures.clear()
-            }
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glUseProgram(0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -768,5 +725,6 @@ internal class SabreResolveDemosaicAlgorithm {
         const val TAG = "SabreResolveDemosaic"
         const val MAX_SHADED_HEADROOM = 4f
         const val PASS_WINDOW_SIZE = 2
+        const val SMALL_BUCKET_MAX_PIXELS = 512L * 1024L
     }
 }

@@ -263,6 +263,7 @@ add_library(my-native-lib SHARED
     gles_gpu_timer_query_jni.cpp
     gles_hardware_buffer_jni.cpp
     raw_signal_stats_jni.cpp
+    raw_cpu_kernels_jni.cpp
     raw_packed_unpack.cpp
     raw_packed_unpack_jni.cpp
     mgc_strength_map_scaler.cpp
@@ -320,6 +321,7 @@ set_source_files_properties(
 # reliably reject non-finite values. Keep these independent of fast-math.
 set_source_files_properties(
     raw_signal_stats_jni.cpp
+    raw_cpu_kernels_jni.cpp
     PROPERTIES
     COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off"
 )

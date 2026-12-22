@@ -1,6 +1,9 @@
 package com.hinnka.mycamera.raw
 
 import android.opengl.GLES30
+import android.opengl.GLES31
+import com.hinnka.mycamera.processor.GlesComputeWorkGroup
+import com.hinnka.mycamera.utils.PLog
 
 /**
  * MGC V25 guided finish on the GPU ([GlesMgcGuidedUpsampleShaders]).
@@ -8,8 +11,8 @@ import android.opengl.GLES30
  * [prepare] keeps the full-resolution guide and the box-downsampled guide, and renders the
  * low-resolution linear colour ([cameraTexture]) that the colour pipeline processes at
  * [lowWidth] x [lowHeight] into [profileTexture]. [render] then reconstructs and sharpens the
- * full-resolution result from that low-resolution output. The prepared inputs live until [render]
- * or [releaseBuffers]; the source textures must hold finite values.
+ * full-resolution result from that low-resolution output. Scratch textures and framebuffers are
+ * pooled across frames of equal size until dimensions change or [releaseBuffers]/[release].
  */
 internal class MgcGuidedUpsample {
     private var fullWidth = 0
@@ -23,50 +26,78 @@ internal class MgcGuidedUpsample {
     var profileTexture = 0; private set
     var profileFramebuffer = 0; private set
     private var guideTexture = 0
+    private var guideFramebuffer = 0
     private var lowGuideTexture = 0
-    val isPrepared get() = guideTexture != 0
+    private var lowFramebuffer = 0
+
+    // Pooled render-stage scratch surfaces for (fullWidth, fullHeight, log2Scale).
+    private var renderSurfacesReady = false
+    private var cell0Texture = 0
+    private var cell1Texture = 0
+    private var cellFramebuffer = 0
+    private var row0Texture = 0
+    private var row1Texture = 0
+    private var rowFramebuffer = 0
+    private var guidedTexture = 0
+    private var guidedFramebuffer = 0
+
+    private var prepared = false
+    val isPrepared get() = prepared
     val globalWidth get() = lowWidth shl log2Scale
     val globalHeight get() = lowHeight shl log2Scale
     private val quad = RawFullscreenQuad()
     private val programs = HashMap<String, Int>()
+    private var fusedOutputProgram = 0
+    private val uniformCache = HashMap<Int, HashMap<String, Int>>()
 
     fun prepare(texture: Int, width: Int, height: Int, gains: FloatArray,
                 resolution: MgcFinishResolution) {
         require(resolution.needsGuidedUpsample && width > 0 && height > 0 && texture != 0)
-        releaseBuffers()
+        val requestedLog2Scale = resolution.log2Downsample
+        val samePool = guideTexture != 0 &&
+            fullWidth == width &&
+            fullHeight == height &&
+            log2Scale == requestedLog2Scale
+        if (!samePool) {
+            releaseBuffers()
+            log2Scale = requestedLog2Scale
+            fullWidth = width; fullHeight = height
+            paddedWidth = (width + 127) and -128
+            paddedHeight = (height + 15) and -16
+            lowWidth = paddedWidth shr log2Scale
+            lowHeight = paddedHeight shr log2Scale
+            try {
+                guideTexture = MgcGlesSurfaces.texture(GLES30.GL_R16I, paddedWidth, paddedHeight, "MGC guide")
+                guideFramebuffer = MgcGlesSurfaces.framebuffer("MGC guide", guideTexture)
+                lowGuideTexture = MgcGlesSurfaces.texture(GLES30.GL_R16I, lowWidth, lowHeight, "MGC low guide")
+                cameraTexture = MgcGlesSurfaces.texture(GLES30.GL_RGBA16F, lowWidth, lowHeight,
+                    "MGC low colour", GLES30.GL_LINEAR)
+                lowFramebuffer = MgcGlesSurfaces.framebuffer("MGC low guide and colour", lowGuideTexture,
+                    cameraTexture)
+                profileTexture = MgcGlesSurfaces.texture(GLES30.GL_RGBA16F, lowWidth, lowHeight,
+                    "MGC low profile", GLES30.GL_LINEAR)
+                profileFramebuffer = MgcGlesSurfaces.framebuffer("MGC low profile", profileTexture)
+            } catch (error: Throwable) {
+                releaseBuffers()
+                throw error
+            }
+        }
+        prepared = false
         val whiteBalance = normalizedRgbWhiteBalance(gains)
-        log2Scale = resolution.log2Downsample
-        fullWidth = width; fullHeight = height
-        paddedWidth = (width + 127) and -128
-        paddedHeight = (height + 15) and -16
-        lowWidth = paddedWidth shr log2Scale
-        lowHeight = paddedHeight shr log2Scale
-        val framebuffers = IntArray(2)
         try {
-            guideTexture = MgcGlesSurfaces.texture(GLES30.GL_R16I, paddedWidth, paddedHeight, "MGC guide")
-            lowGuideTexture = MgcGlesSurfaces.texture(GLES30.GL_R16I, lowWidth, lowHeight, "MGC low guide")
-            cameraTexture = MgcGlesSurfaces.texture(GLES30.GL_RGBA16F, lowWidth, lowHeight,
-                "MGC low colour", GLES30.GL_LINEAR)
-            profileTexture = MgcGlesSurfaces.texture(GLES30.GL_RGBA16F, lowWidth, lowHeight,
-                "MGC low profile", GLES30.GL_LINEAR)
-            profileFramebuffer = MgcGlesSurfaces.framebuffer("MGC low profile", profileTexture)
             val sourceSetup: (Int) -> Unit = { program ->
                 bindTexture(program, "uSource", 0, texture)
                 GLES30.glUniform2i(location(program, "uSourceMax"), width - 1, height - 1)
                 GLES30.glUniform3fv(location(program, "uWhiteBalance"), 1, whiteBalance, 0)
                 GLES30.glUniform1i(location(program, "uLog2Scale"), log2Scale)
             }
-            framebuffers[0] = MgcGlesSurfaces.framebuffer("MGC guide", guideTexture)
-            draw("guide", framebuffers[0], paddedWidth, paddedHeight, sourceSetup)
-            framebuffers[1] = MgcGlesSurfaces.framebuffer("MGC low guide and colour", lowGuideTexture,
-                cameraTexture)
-            draw("low", framebuffers[1], lowWidth, lowHeight, sourceSetup)
+            draw("guide", guideFramebuffer, paddedWidth, paddedHeight, sourceSetup)
+            draw("low", lowFramebuffer, lowWidth, lowHeight, sourceSetup)
             finishPasses("prepare")
+            prepared = true
         } catch (error: Throwable) {
-            releaseBuffers()
+            prepared = false
             throw error
-        } finally {
-            MgcGlesSurfaces.deleteFramebuffers(*framebuffers)
         }
     }
 
@@ -82,8 +113,8 @@ internal class MgcGuidedUpsample {
         GLES30.glViewport(0, 0, lowWidth, lowHeight)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uInput"), 0)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uScale"), 1 shl log2Scale)
+        GLES30.glUniform1i(location(program, "uInput"), 0)
+        GLES30.glUniform1i(location(program, "uScale"), 1 shl log2Scale)
         quad.bindIdentityTextureMatrix(program)
         quad.draw(program)
         check(GLES30.glGetError() == GLES30.GL_NO_ERROR)
@@ -93,9 +124,8 @@ internal class MgcGuidedUpsample {
     fun render(source: Int, target: Int, width: Int, height: Int, kernel: GlesMgcSharpen.KernelUniforms) {
         check(isPrepared && width == fullWidth && height == fullHeight)
         require(source != 0 && target != 0)
+        val startNs = System.nanoTime()
         val padding = GlesMgcGuidedUpsampleShaders.GUIDED_PADDING
-        val level1Padding = 2 * GlesMgcSharpenShaders.LEVEL1_PADDING
-        val level2Padding = 2 * GlesMgcSharpenShaders.LEVEL2_PADDING
         val scale = 1 shl log2Scale
         val cellStep = 32768 / scale
         fun cellOf(x: Int) = ((2 * x + 1) * cellStep - 65536) shr 17
@@ -105,69 +135,84 @@ internal class MgcGuidedUpsample {
         val cellRows = cellOf(height - 1 + padding) + 1 - cellY0 + 1
         val guidedWidth = width + 2 * padding
         val guidedHeight = height + 2 * padding
-        val textures = IntArray(7)
-        val framebuffers = IntArray(6)
+
+        val poolReused = renderSurfacesReady
+        if (!renderSurfacesReady) {
+            try {
+                cell0Texture = MgcGlesSurfaces.texture(GLES30.GL_RGBA32UI, cellColumns, cellRows, "MGC cells 0")
+                cell1Texture = MgcGlesSurfaces.texture(GLES30.GL_RG32UI, cellColumns, cellRows, "MGC cells 1")
+                cellFramebuffer = MgcGlesSurfaces.framebuffer("MGC cells", cell0Texture, cell1Texture)
+                row0Texture = MgcGlesSurfaces.texture(GLES30.GL_RGBA32UI, guidedWidth, cellRows, "MGC rows 0")
+                row1Texture = MgcGlesSurfaces.texture(GLES30.GL_RG32UI, guidedWidth, cellRows, "MGC rows 1")
+                rowFramebuffer = MgcGlesSurfaces.framebuffer("MGC rows", row0Texture, row1Texture)
+                guidedTexture = MgcGlesSurfaces.texture(GLES30.GL_R16F, guidedWidth, guidedHeight, "MGC guided luma")
+                guidedFramebuffer = MgcGlesSurfaces.framebuffer("MGC guided luma", guidedTexture)
+                renderSurfacesReady = true
+            } catch (error: Throwable) {
+                releaseRenderSurfaces()
+                throw error
+            }
+        }
+
         try {
-            val cell0 = MgcGlesSurfaces.texture(GLES30.GL_RGBA32UI, cellColumns, cellRows, "MGC cells 0")
-                .also { textures[0] = it }
-            val cell1 = MgcGlesSurfaces.texture(GLES30.GL_RGBA32UI, cellColumns, cellRows, "MGC cells 1")
-                .also { textures[1] = it }
-            val row0 = MgcGlesSurfaces.texture(GLES30.GL_RGBA32UI, guidedWidth, cellRows, "MGC rows 0")
-                .also { textures[2] = it }
-            val row1 = MgcGlesSurfaces.texture(GLES30.GL_RGBA32UI, guidedWidth, cellRows, "MGC rows 1")
-                .also { textures[3] = it }
-            val guided = MgcGlesSurfaces.texture(GLES30.GL_R32F, guidedWidth, guidedHeight, "MGC guided luma")
-                .also { textures[4] = it }
-            val level1 = MgcGlesSurfaces.texture(GLES30.GL_R32F, width + level1Padding,
-                height + level1Padding, "MGC guided level1").also { textures[5] = it }
-            val level2 = MgcGlesSurfaces.texture(GLES30.GL_R32F, width + level2Padding,
-                height + level2Padding, "MGC guided level2").also { textures[6] = it }
-            framebuffers[0] = MgcGlesSurfaces.framebuffer("MGC cells", cell0, cell1)
-            draw("cellFit", framebuffers[0], cellColumns, cellRows) { program ->
+            draw("cellFit", cellFramebuffer, cellColumns, cellRows) { program ->
                 bindTexture(program, "uLowGuide", 0, lowGuideTexture)
                 bindTexture(program, "uLowSource", 1, source)
                 GLES30.glUniform2i(location(program, "uLowMax"), lowWidth - 1, lowHeight - 1)
                 GLES30.glUniform2i(location(program, "uCellOrigin"), cellX0, cellY0)
             }
-            framebuffers[1] = MgcGlesSurfaces.framebuffer("MGC rows", row0, row1)
-            draw("horizontal", framebuffers[1], guidedWidth, cellRows) { program ->
-                bindTexture(program, "uCell0", 0, cell0)
-                bindTexture(program, "uCell1", 1, cell1)
+            draw("horizontal", rowFramebuffer, guidedWidth, cellRows) { program ->
+                bindTexture(program, "uCell0", 0, cell0Texture)
+                bindTexture(program, "uCell1", 1, cell1Texture)
                 GLES30.glUniform2i(location(program, "uCellOrigin"), cellX0, cellY0)
                 GLES30.glUniform1i(location(program, "uCellStep"), cellStep)
             }
-            framebuffers[2] = MgcGlesSurfaces.framebuffer("MGC guided luma", guided)
-            draw("guidedY", framebuffers[2], guidedWidth, guidedHeight) { program ->
-                bindTexture(program, "uRow0", 0, row0)
-                bindTexture(program, "uRow1", 1, row1)
+            draw("guidedY", guidedFramebuffer, guidedWidth, guidedHeight) { program ->
+                bindTexture(program, "uRow0", 0, row0Texture)
+                bindTexture(program, "uRow1", 1, row1Texture)
                 bindTexture(program, "uGuide", 2, guideTexture)
                 GLES30.glUniform2i(location(program, "uGuideMax"), paddedWidth - 1, paddedHeight - 1)
                 GLES30.glUniform1i(location(program, "uCellOriginY"), cellY0)
                 GLES30.glUniform1i(location(program, "uCellStep"), cellStep)
             }
-            framebuffers[3] = MgcGlesSurfaces.framebuffer("MGC guided level1", level1)
-            draw("level1", framebuffers[3], width + level1Padding, height + level1Padding) { program ->
-                bindTexture(program, "uLuma", 0, guided)
-            }
-            framebuffers[4] = MgcGlesSurfaces.framebuffer("MGC guided level2", level2)
-            draw("level2", framebuffers[4], width + level2Padding, height + level2Padding) { program ->
-                bindTexture(program, "uLevel1", 0, level1)
-            }
-            framebuffers[5] = MgcGlesSurfaces.framebuffer("MGC guided output", target)
-            draw("output", framebuffers[5], width, height) { program ->
-                bindTexture(program, "uLuma", 0, guided)
-                bindTexture(program, "uLevel1", 1, level1)
-                bindTexture(program, "uLevel2", 2, level2)
-                bindTexture(program, "uLowSource", 3, source)
-                GLES30.glUniform2i(location(program, "uLowMax"), lowWidth - 1, lowHeight - 1)
-                GLES30.glUniform1i(location(program, "uCellStep"), cellStep)
-                kernel.bind(program)
-            }
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES31.glMemoryBarrier(
+                GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
+            )
+
+            val computeProgram = ensureFusedOutputProgram()
+            GLES31.glUseProgram(computeProgram)
+            bindTexture(computeProgram, "uLuma", 0, guidedTexture)
+            bindTexture(computeProgram, "uLowSource", 1, source)
+            GLES31.glUniform2i(location(computeProgram, "uImageSize"), width, height)
+            GLES31.glUniform2i(location(computeProgram, "uLumaMax"), guidedWidth - 1, guidedHeight - 1)
+            GLES31.glUniform2i(location(computeProgram, "uLowMax"), lowWidth - 1, lowHeight - 1)
+            GLES31.glUniform1i(location(computeProgram, "uCellStep"), cellStep)
+            kernel.bind(computeProgram) { name -> location(computeProgram, name) }
+            GLES31.glBindImageTexture(0, target, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+            GLES31.glDispatchCompute(
+                GlesComputeWorkGroup.groupCount(width, GlesMgcSharpenShaders.FUSED_WORKGROUP_X),
+                GlesComputeWorkGroup.groupCount(height, GlesMgcSharpenShaders.FUSED_WORKGROUP_Y),
+                1,
+            )
+            GLES31.glMemoryBarrier(
+                GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
+                    GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
+                    GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
+            )
+            GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_READ_ONLY, GLES30.GL_RGBA16F)
             finishPasses("render")
+            PLog.d(
+                TAG,
+                "MGC guided sharpen size=${width}x$height scale=$scale " +
+                    "pool=${if (poolReused) "reused" else "allocated"} " +
+                    "submitMs=${(System.nanoTime() - startNs) / 1_000_000}",
+            )
         } finally {
-            MgcGlesSurfaces.deleteFramebuffers(*framebuffers)
-            MgcGlesSurfaces.deleteTextures(*textures)
-            releaseBuffers()
+            GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_READ_ONLY, GLES30.GL_RGBA16F)
+            GLES30.glUseProgram(0)
+            prepared = false
         }
     }
 
@@ -199,16 +244,26 @@ internal class MgcGuidedUpsample {
                 "cellFit" -> cellFitShader
                 "horizontal" -> horizontalShader
                 "guidedY" -> guidedYShader
-                "level1" -> level1Shader
-                "level2" -> level2Shader
-                "output" -> outputShader
                 else -> error("Unknown MGC guided pass $pass")
             }
         }
         quad.createProgram(source, "MgcGuided_$pass").also { check(it != 0) { "Failed to link MGC guided $pass" } }
     }
 
-    private fun location(program: Int, name: String) = GLES30.glGetUniformLocation(program, name)
+    private fun ensureFusedOutputProgram(): Int {
+        if (fusedOutputProgram == 0) {
+            fusedOutputProgram = RawGlesProgram.compileCompute(
+                GlesMgcGuidedUpsampleShaders.fusedOutputComputeShader,
+                "MgcGuided_fusedOutput",
+            ).also { check(it != 0) { "Failed to link MGC guided fusedOutput" } }
+        }
+        return fusedOutputProgram
+    }
+
+    private fun location(program: Int, name: String): Int {
+        val cache = uniformCache.getOrPut(program, ::HashMap)
+        return cache.getOrPut(name) { GLES30.glGetUniformLocation(program, name) }
+    }
 
     private fun bindTexture(program: Int, name: String, unit: Int, texture: Int) {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
@@ -216,12 +271,27 @@ internal class MgcGuidedUpsample {
         GLES30.glUniform1i(location(program, name), unit)
     }
 
+    /** Marks the current prepared guides consumed while retaining pooled textures and FBOs. */
+    fun resetPrepared() {
+        prepared = false
+    }
 
-    /** Drops the prepared guides and low-resolution textures; programs are kept. */
+    private fun releaseRenderSurfaces() {
+        MgcGlesSurfaces.deleteFramebuffers(cellFramebuffer, rowFramebuffer, guidedFramebuffer)
+        MgcGlesSurfaces.deleteTextures(cell0Texture, cell1Texture, row0Texture, row1Texture, guidedTexture)
+        cellFramebuffer = 0; rowFramebuffer = 0; guidedFramebuffer = 0
+        cell0Texture = 0; cell1Texture = 0; row0Texture = 0; row1Texture = 0; guidedTexture = 0
+        renderSurfacesReady = false
+    }
+
+    /** Drops all pooled guides, low-resolution and render-stage surfaces; programs are kept. */
     fun releaseBuffers() {
-        MgcGlesSurfaces.deleteFramebuffers(profileFramebuffer)
+        prepared = false
+        releaseRenderSurfaces()
+        MgcGlesSurfaces.deleteFramebuffers(guideFramebuffer, lowFramebuffer, profileFramebuffer)
         MgcGlesSurfaces.deleteTextures(cameraTexture, profileTexture, guideTexture, lowGuideTexture)
-        profileFramebuffer = 0; cameraTexture = 0; profileTexture = 0
+        guideFramebuffer = 0; lowFramebuffer = 0; profileFramebuffer = 0
+        cameraTexture = 0; profileTexture = 0
         guideTexture = 0; lowGuideTexture = 0
         fullWidth = 0; fullHeight = 0; paddedWidth = 0; paddedHeight = 0
         lowWidth = 0; lowHeight = 0; log2Scale = 0
@@ -231,9 +301,16 @@ internal class MgcGuidedUpsample {
         releaseBuffers()
         programs.values.forEach { GLES30.glDeleteProgram(it) }
         programs.clear()
+        if (fusedOutputProgram != 0) {
+            GLES31.glDeleteProgram(fusedOutputProgram)
+            fusedOutputProgram = 0
+        }
+        uniformCache.clear()
     }
 
     private companion object {
+        const val TAG = "MgcGuidedUpsample"
+
         val BOX_COLOR = """
             #version 300 es
             precision highp float;

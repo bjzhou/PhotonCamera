@@ -698,6 +698,9 @@ class LutImageProcessor(context: Context? = null) {
      * @param lutConfig LUT 配置
      * @param colorRecipeParams 色彩配方参数
      */
+    private fun hasVisualAdjustments(params: ColorRecipeParams?): Boolean =
+        params != null && !params.copy(remarks = "").isDefault()
+
     suspend fun applyLut(
         bitmap: Bitmap,
         lutConfig: LutConfig?,
@@ -705,6 +708,9 @@ class LutImageProcessor(context: Context? = null) {
         lutMaskType: Int = 0,
         forDetailTiles: Boolean = false,
     ): Bitmap {
+        if (lutConfig == null && !hasVisualAdjustments(colorRecipeParams)) {
+            return bitmap
+        }
         var rendered: Bitmap? = null
         try {
             return withContext(glDispatcher) {
@@ -803,38 +809,43 @@ class LutImageProcessor(context: Context? = null) {
         creativeLayer: LutRenderLayer?,
         forDetailTiles: Boolean = false,
     ): Bitmap {
-        val hasBaseline = baselineLayer?.lutConfig != null || baselineLayer?.colorRecipeParams != null
-        val hasCreative = creativeLayer?.lutConfig != null || creativeLayer?.colorRecipeParams != null
+        val activeBaseline = baselineLayer?.takeIf {
+            it.lutConfig != null || hasVisualAdjustments(it.colorRecipeParams)
+        }
+        val activeCreative = creativeLayer?.takeIf {
+            it.lutConfig != null || hasVisualAdjustments(it.colorRecipeParams)
+        }
+        if (activeBaseline == null && activeCreative == null) return bitmap
         return when {
-            hasBaseline && hasCreative -> {
+            activeBaseline != null && activeCreative != null -> {
                 val baseBitmap = applyLut(
                     bitmap = bitmap,
-                    lutConfig = baselineLayer.lutConfig,
-                    colorRecipeParams = baselineLayer.colorRecipeParams,
+                    lutConfig = activeBaseline.lutConfig,
+                    colorRecipeParams = activeBaseline.colorRecipeParams,
                     forDetailTiles = forDetailTiles,
                 )
                 var result: Bitmap? = null
                 try {
                     applyLut(
                         bitmap = baseBitmap,
-                        lutConfig = creativeLayer.lutConfig,
-                        colorRecipeParams = creativeLayer.colorRecipeParams,
+                        lutConfig = activeCreative.lutConfig,
+                        colorRecipeParams = activeCreative.colorRecipeParams,
                         forDetailTiles = forDetailTiles,
                     ).also { result = it }
                 } finally {
                     if (forDetailTiles && baseBitmap !== bitmap && baseBitmap !== result) baseBitmap.recycle()
                 }
             }
-            hasBaseline -> applyLut(
+            activeBaseline != null -> applyLut(
                 bitmap = bitmap,
-                lutConfig = baselineLayer.lutConfig,
-                colorRecipeParams = baselineLayer.colorRecipeParams,
+                lutConfig = activeBaseline.lutConfig,
+                colorRecipeParams = activeBaseline.colorRecipeParams,
                 forDetailTiles = forDetailTiles,
             )
             else -> applyLut(
                 bitmap = bitmap,
-                lutConfig = creativeLayer?.lutConfig,
-                colorRecipeParams = creativeLayer?.colorRecipeParams,
+                lutConfig = activeCreative!!.lutConfig,
+                colorRecipeParams = activeCreative.colorRecipeParams,
                 forDetailTiles = forDetailTiles,
             )
         }

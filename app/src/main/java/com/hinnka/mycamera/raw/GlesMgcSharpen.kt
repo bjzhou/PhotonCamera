@@ -1,6 +1,8 @@
 package com.hinnka.mycamera.raw
 
 import android.opengl.GLES30
+import android.opengl.GLES31
+import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.processor.photonSharpenContrastKnots
 
 /**
@@ -10,59 +12,51 @@ import com.hinnka.mycamera.processor.photonSharpenContrastKnots
 internal class GlesMgcSharpen {
     private val quad = RawFullscreenQuad()
     private var lumaProgram = 0
-    private var level1Program = 0
-    private var level2Program = 0
-    private var outputProgram = 0
+    private var fusedOutputProgram = 0
+    private val uniformCache = HashMap<Int, HashMap<String, Int>>()
     private var width = 0
     private var height = 0
     private var lumaTexture = 0
-    private var level1Texture = 0
-    private var level2Texture = 0
     private var lumaFramebuffer = 0
-    private var level1Framebuffer = 0
-    private var level2Framebuffer = 0
-    private var outputFramebuffer = 0
 
     fun render(source: Int, target: Int, width: Int, height: Int, uniforms: KernelUniforms) {
         require(width > 0 && height > 0 && source != 0 && target != 0)
         ensurePrograms()
         ensurePlanes(width, height)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, outputFramebuffer)
-        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
-            GLES30.GL_TEXTURE_2D, target, 0)
-        check(GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE) {
-            "MGC sharpen target framebuffer is incomplete"
-        }
-        val level1Padding = GlesMgcSharpenShaders.LEVEL1_PADDING
-        val level2Padding = GlesMgcSharpenShaders.LEVEL2_PADDING
 
-        begin(lumaProgram, lumaFramebuffer, width, height)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, lumaFramebuffer)
+        GLES30.glViewport(0, 0, width, height)
+        GLES30.glUseProgram(lumaProgram)
+        quad.bindIdentityTextureMatrix(lumaProgram)
         bindTexture(lumaProgram, "uSource", 0, source)
         quad.draw(lumaProgram)
 
-        begin(level1Program, level1Framebuffer, width + 2 * level1Padding, height + 2 * level1Padding)
-        bindTexture(level1Program, "uLuma", 0, lumaTexture)
-        GLES30.glUniform2i(GLES30.glGetUniformLocation(level1Program, "uImageMax"), width - 1, height - 1)
-        quad.draw(level1Program)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES31.glMemoryBarrier(
+            GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
+        )
 
-        begin(level2Program, level2Framebuffer, width + 2 * level2Padding, height + 2 * level2Padding)
-        bindTexture(level2Program, "uLevel1", 0, level1Texture)
-        quad.draw(level2Program)
-
-        val program = outputProgram
-        begin(program, outputFramebuffer, width, height)
+        val program = fusedOutputProgram
+        GLES31.glUseProgram(program)
         bindTexture(program, "uSource", 0, source)
         bindTexture(program, "uLuma", 1, lumaTexture)
-        bindTexture(program, "uLevel1", 2, level1Texture)
-        bindTexture(program, "uLevel2", 3, level2Texture)
-        GLES30.glUniform2i(GLES30.glGetUniformLocation(program, "uImageMax"), width - 1, height - 1)
-        uniforms.bind(program)
-        quad.draw(program)
-
-        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
-            GLES30.GL_TEXTURE_2D, 0, 0)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        for (unit in 3 downTo 0) {
+        GLES31.glUniform2i(location(program, "uImageSize"), width, height)
+        GLES31.glUniform2i(location(program, "uImageMax"), width - 1, height - 1)
+        uniforms.bind(program) { name -> location(program, name) }
+        GLES31.glBindImageTexture(0, target, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+        GLES31.glDispatchCompute(
+            GlesComputeWorkGroup.groupCount(width, GlesMgcSharpenShaders.FUSED_WORKGROUP_X),
+            GlesComputeWorkGroup.groupCount(height, GlesMgcSharpenShaders.FUSED_WORKGROUP_Y),
+            1,
+        )
+        GLES31.glMemoryBarrier(
+            GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
+                GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or
+                GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
+        )
+        GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_READ_ONLY, GLES30.GL_RGBA16F)
+        GLES30.glUseProgram(0)
+        for (unit in 1 downTo 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         }
@@ -70,50 +64,38 @@ internal class GlesMgcSharpen {
         check(error == GLES30.GL_NO_ERROR) { "MGC sharpen GLES passes failed: 0x${Integer.toHexString(error)}" }
     }
 
-    private fun begin(program: Int, framebuffer: Int, viewportWidth: Int, viewportHeight: Int) {
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
-        GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
-        GLES30.glUseProgram(program)
-        quad.bindIdentityTextureMatrix(program)
+    private fun location(program: Int, name: String): Int {
+        val cache = uniformCache.getOrPut(program, ::HashMap)
+        return cache.getOrPut(name) { GLES30.glGetUniformLocation(program, name) }
     }
 
     private fun bindTexture(program: Int, name: String, unit: Int, texture: Int) {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, name), unit)
+        GLES30.glUniform1i(location(program, name), unit)
     }
 
     private fun ensurePrograms() {
-        if (outputProgram != 0) return
+        if (fusedOutputProgram != 0) return
         try {
-            lumaProgram = link(GlesMgcSharpenShaders.lumaShader, "MgcSharpenLuma")
-            level1Program = link(GlesMgcSharpenShaders.level1Shader, "MgcSharpenLevel1")
-            level2Program = link(GlesMgcSharpenShaders.level2Shader, "MgcSharpenLevel2")
-            outputProgram = link(GlesMgcSharpenShaders.outputShader, "MgcSharpenOutput")
+            lumaProgram = quad.createProgram(GlesMgcSharpenShaders.lumaShader, "MgcSharpenLuma")
+                .also { check(it != 0) { "Failed to link MgcSharpenLuma" } }
+            fusedOutputProgram = RawGlesProgram.compileCompute(
+                GlesMgcSharpenShaders.fusedOutputComputeShader,
+                "MgcSharpenFusedOutput",
+            ).also { check(it != 0) { "Failed to link MgcSharpenFusedOutput" } }
         } catch (error: Throwable) {
             releasePrograms()
             throw error
         }
     }
 
-    private fun link(source: String, name: String): Int =
-        quad.createProgram(source, name).also { check(it != 0) { "Failed to link $name" } }
-
     private fun ensurePlanes(width: Int, height: Int) {
         if (width == this.width && height == this.height && lumaTexture != 0) return
         releaseBuffers()
         try {
-            val level1Padding = 2 * GlesMgcSharpenShaders.LEVEL1_PADDING
-            val level2Padding = 2 * GlesMgcSharpenShaders.LEVEL2_PADDING
-            lumaTexture = MgcGlesSurfaces.texture(GLES30.GL_R32F, width, height, "MGC sharpen luma")
-            level1Texture = MgcGlesSurfaces.texture(GLES30.GL_R32F, width + level1Padding,
-                height + level1Padding, "MGC sharpen level1")
-            level2Texture = MgcGlesSurfaces.texture(GLES30.GL_R32F, width + level2Padding,
-                height + level2Padding, "MGC sharpen level2")
+            lumaTexture = MgcGlesSurfaces.texture(GLES30.GL_R16F, width, height, "MGC sharpen luma")
             lumaFramebuffer = MgcGlesSurfaces.framebuffer("MGC sharpen luma", lumaTexture)
-            level1Framebuffer = MgcGlesSurfaces.framebuffer("MGC sharpen level1", level1Texture)
-            level2Framebuffer = MgcGlesSurfaces.framebuffer("MGC sharpen level2", level2Texture)
-            outputFramebuffer = IntArray(1).also { GLES30.glGenFramebuffers(1, it, 0) }[0]
             this.width = width
             this.height = height
         } catch (error: Throwable) {
@@ -123,18 +105,18 @@ internal class GlesMgcSharpen {
     }
 
     fun releaseBuffers() {
-        MgcGlesSurfaces.deleteFramebuffers(lumaFramebuffer, level1Framebuffer, level2Framebuffer, outputFramebuffer)
-        MgcGlesSurfaces.deleteTextures(lumaTexture, level1Texture, level2Texture)
-        lumaFramebuffer = 0; level1Framebuffer = 0; level2Framebuffer = 0; outputFramebuffer = 0
-        lumaTexture = 0; level1Texture = 0; level2Texture = 0
+        MgcGlesSurfaces.deleteFramebuffers(lumaFramebuffer)
+        MgcGlesSurfaces.deleteTextures(lumaTexture)
+        lumaFramebuffer = 0
+        lumaTexture = 0
         width = 0; height = 0
     }
 
     private fun releasePrograms() {
-        for (program in intArrayOf(lumaProgram, level1Program, level2Program, outputProgram)) {
-            if (program != 0) GLES30.glDeleteProgram(program)
-        }
-        lumaProgram = 0; level1Program = 0; level2Program = 0; outputProgram = 0
+        if (lumaProgram != 0) GLES30.glDeleteProgram(lumaProgram)
+        if (fusedOutputProgram != 0) GLES31.glDeleteProgram(fusedOutputProgram)
+        lumaProgram = 0; fusedOutputProgram = 0
+        uniformCache.clear()
     }
 
     fun release() {
@@ -174,9 +156,11 @@ internal class GlesMgcSharpen {
             }
         }
 
-        /** Sets the [GlesMgcSharpenShaders.kernel] uniforms of the current [program]. */
-        fun bind(program: Int) {
-            fun location(name: String) = GLES30.glGetUniformLocation(program, name)
+        /** Sets the [GlesMgcSharpenShaders] kernel uniforms of the current [program]. */
+        fun bind(
+            program: Int,
+            location: (String) -> Int = { name -> GLES30.glGetUniformLocation(program, name) },
+        ) {
             GLES30.glUniform3fv(location("uSharpenInput[0]"), inputs.size / 3, inputs, 0)
             GLES30.glUniform3fv(location("uSharpenDelta[0]"), deltas.size / 3, deltas, 0)
             GLES30.glUniform3fv(location("uSharpenSlope[0]"), slopes.size / 3, slopes, 0)

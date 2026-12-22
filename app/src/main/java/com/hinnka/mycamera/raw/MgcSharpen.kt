@@ -27,6 +27,10 @@ internal class MgcSharpen {
         sharpen.render(sourceTexture, targetTexture, width, height, kernel)
     }
 
+    fun resetPrepared() {
+        guided.resetPrepared()
+    }
+
     fun releaseBuffers() {
         guided.releaseBuffers()
         sharpen.releaseBuffers()

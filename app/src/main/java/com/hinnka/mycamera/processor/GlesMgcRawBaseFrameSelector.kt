@@ -172,6 +172,10 @@ internal class GlesMgcRawBaseFrameSelector(
             createRawTexture()
         }
         val rawTextureFences = LongArray(rawTextures.size)
+        val preUnpacker = RawBurstPreUnpacker(
+            images = normalIndices.map { frames[it].image },
+            workerCount = 4,
+        )
 
         try {
             normalIndices.forEachIndexed { measurementIndex, frameIndex ->
@@ -289,6 +293,7 @@ internal class GlesMgcRawBaseFrameSelector(
                 totalSampleCount = Math.multiplyExact(sampleGridWidth, sampleGridHeight),
             )
         } finally {
+            preUnpacker.close()
             rawTextureFences.forEach { sync ->
                 if (sync != 0L) GLES30.glDeleteSync(sync)
             }

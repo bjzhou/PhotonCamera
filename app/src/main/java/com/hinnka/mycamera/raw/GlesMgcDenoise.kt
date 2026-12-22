@@ -3,6 +3,7 @@ package com.hinnka.mycamera.raw
 import android.opengl.GLES30
 import android.util.Half
 import com.hinnka.mycamera.processor.GlesGraphicsShaderSources
+import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -28,9 +29,15 @@ import java.nio.ShortBuffer
  * allocation once reconstruction has finished reading it.
  */
 internal class GlesMgcDenoise {
+    private data class PoolKey(val format: Int, val width: Int, val height: Int)
+
     private val programs = HashMap<String, Int>()
     private val uniformLocations = HashMap<Int, MutableMap<String, Int>>()
     private val validatedTargets = HashSet<Int>()
+    private val texturePool = HashMap<PoolKey, ArrayDeque<Int>>()
+    private val textureKeys = HashMap<Int, PoolKey>()
+    private var pooledExtentWidth = 0
+    private var pooledExtentHeight = 0
     private var renderFramebuffer = 0
     private var attachedTexture = 0
     private var placeholderU16Texture = 0
@@ -49,7 +56,7 @@ internal class GlesMgcDenoise {
         if (width < tileSize || height < tileSize) return null
         val gridWidth = minOf(64, width / tileSize)
         val gridHeight = minOf(64, height / tileSize)
-        val scratch = ScratchTextures()
+        val scratch = ScratchTextures(usePool = false)
         try {
             timing.measure("noiseTileSubmit") {
                 val destination = scratch.allocate(GLES30.GL_RGBA32UI, gridWidth, gridHeight, "MGC RAW noise tiles")
@@ -237,7 +244,21 @@ internal class GlesMgcDenoise {
             )
         }
 
-        val scratch = ScratchTextures()
+        if (textureKeys.isNotEmpty() &&
+            (paddedW != pooledExtentWidth || paddedH != pooledExtentHeight)
+        ) {
+            clearPool()
+        }
+        pooledExtentWidth = paddedW
+        pooledExtentHeight = paddedH
+        val scratch = ScratchTextures(usePool = true)
+        var renderFailed = false
+        val startNs = System.nanoTime()
+        var initEndNs = startNs
+        var lumaEndNs = startNs
+        var moireEndNs = startNs
+        var chromaEndNs = startNs
+        var lowFreqEndNs = startNs
         try {
             GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -312,6 +333,7 @@ internal class GlesMgcDenoise {
                 scratch.discard(baseTex)
                 scratch.discard(lscTex)
             }
+            initEndNs = System.nanoTime()
 
             // 3. Optional Pecan 4-level luma pyramid (uses pre-MeasureMoire strengthTex).
             // When chroma is also enabled, level 0 writes RGBA16I [denoisedY, initCb, initCr, 0]
@@ -331,6 +353,8 @@ internal class GlesMgcDenoise {
                     params = lumaParams,
                 )
             }
+            lumaEndNs = System.nanoTime()
+            moireEndNs = lumaEndNs
 
             // 4. Optional chroma denoise (+ MeasureMoire on raw initYuv.r, + low-frequency branch)
             var finalYuvTex = lumaOutTex
@@ -346,6 +370,7 @@ internal class GlesMgcDenoise {
                     scratch.discard(strengthTex)
                     strengthTex = moireStrength
                 }
+                moireEndNs = System.nanoTime()
 
                 val chromaInputTex = if (lumaOutTex != 0) lumaOutTex else initYuv
                 runChromaPyramid(
@@ -364,6 +389,8 @@ internal class GlesMgcDenoise {
                     reconstructionScratch = if (lumaOutTex != 0) initYuv else 0,
                 )
                 finalYuvTex = chromaInputTex
+                chromaEndNs = System.nanoTime()
+                lowFreqEndNs = chromaEndNs
 
                 if (chromaLowParams != null) {
                     lowW = paddedW shr lowFreqLog2
@@ -404,9 +431,12 @@ internal class GlesMgcDenoise {
                     )
                     scratch.discard(medianTex)
                     scratch.discard(lowInput)
+                    lowFreqEndNs = System.nanoTime()
                 }
             } else {
                 scratch.discard(initYuv)
+                chromaEndNs = lumaEndNs
+                lowFreqEndNs = lumaEndNs
             }
             scratch.discard(strengthTex)
 
@@ -430,9 +460,25 @@ internal class GlesMgcDenoise {
             }
 
             checkGlError("passes")
+            val endNs = System.nanoTime()
+            PLog.d(
+                TAG,
+                "MGC denoise phases size=${width}x$height padded=${paddedW}x$paddedH " +
+                    "poolReused=${scratch.reusedCount} poolAllocated=${scratch.allocatedCount} " +
+                    "initMs=${(initEndNs - startNs) / 1_000_000L} " +
+                    "lumaMs=${(lumaEndNs - initEndNs) / 1_000_000L} " +
+                    "moireMs=${(moireEndNs - lumaEndNs) / 1_000_000L} " +
+                    "chromaMs=${(chromaEndNs - moireEndNs) / 1_000_000L} " +
+                    "lowFreqMs=${(lowFreqEndNs - chromaEndNs) / 1_000_000L} " +
+                    "applyMs=${(endNs - lowFreqEndNs) / 1_000_000L}",
+            )
+        } catch (error: Throwable) {
+            renderFailed = true
+            throw error
         } finally {
             resetBindings()
             scratch.close()
+            if (renderFailed) clearPool()
         }
     }
 
@@ -821,7 +867,8 @@ internal class GlesMgcDenoise {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, renderFramebuffer)
         }
         if (attachedTexture != target) attachTarget(target)
-        if (validatedTargets.add(target)) {
+        val isPooledTarget = target in textureKeys
+        if (!isPooledTarget || validatedTargets.add(target)) {
             val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
             check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) {
                 "MGC denoise $pass framebuffer incomplete: 0x${status.toString(16)}"
@@ -840,23 +887,84 @@ internal class GlesMgcDenoise {
         attachedTexture = texture
     }
 
-    private inner class ScratchTextures {
+    private inner class ScratchTextures(private val usePool: Boolean) {
         private val textures = LinkedHashSet<Int>()
+        var reusedCount = 0
+            private set
+        var allocatedCount = 0
+            private set
 
-        fun allocate(format: Int, width: Int, height: Int, label: String): Int =
-            MgcGlesSurfaces.texture(format, width, height, label).also { textures += it }
+        fun allocate(format: Int, width: Int, height: Int, label: String): Int {
+            if (usePool) {
+                val key = PoolKey(format, width, height)
+                val pooled = texturePool[key]?.removeFirstOrNull()
+                if (pooled != null) {
+                    reusedCount++
+                    textures += pooled
+                    return pooled
+                }
+                val created = MgcGlesSurfaces.texture(format, width, height, label)
+                allocatedCount++
+                textureKeys[created] = key
+                textures += created
+                return created
+            }
+            val created = MgcGlesSurfaces.texture(format, width, height, label)
+            allocatedCount++
+            textures += created
+            return created
+        }
 
         fun discard(texture: Int) {
             if (texture == 0) return
             check(textures.remove(texture)) { "MGC denoise scratch texture $texture is not owned" }
             if (attachedTexture == texture) attachTarget(0)
+            if (usePool) {
+                val key = textureKeys[texture]
+                if (key != null) {
+                    texturePool.getOrPut(key) { ArrayDeque() }.addLast(texture)
+                    return
+                }
+            }
             validatedTargets.remove(texture)
             MgcGlesSurfaces.deleteTextures(texture)
         }
 
         fun close() {
-            MgcGlesSurfaces.deleteTextures(*textures.toIntArray())
+            if (usePool) {
+                for (texture in textures) {
+                    if (attachedTexture == texture) attachTarget(0)
+                    val key = textureKeys[texture]
+                    if (key != null) {
+                        texturePool.getOrPut(key) { ArrayDeque() }.addLast(texture)
+                    } else {
+                        validatedTargets.remove(texture)
+                        MgcGlesSurfaces.deleteTextures(texture)
+                    }
+                }
+                textures.clear()
+            } else {
+                for (texture in textures) {
+                    validatedTargets.remove(texture)
+                }
+                MgcGlesSurfaces.deleteTextures(*textures.toIntArray())
+                textures.clear()
+            }
         }
+    }
+
+    fun clearPool() {
+        if (textureKeys.isEmpty() && texturePool.isEmpty()) return
+        val allPooled = textureKeys.keys.toIntArray()
+        for (texture in allPooled) {
+            if (attachedTexture == texture) attachTarget(0)
+            validatedTargets.remove(texture)
+        }
+        MgcGlesSurfaces.deleteTextures(*allPooled)
+        texturePool.clear()
+        textureKeys.clear()
+        pooledExtentWidth = 0
+        pooledExtentHeight = 0
     }
 
     private fun program(pass: String): Int = programs.getOrPut(pass) {
@@ -948,7 +1056,6 @@ internal class GlesMgcDenoise {
     private fun resetBindings() {
         if (attachedTexture != 0) attachTarget(0)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        validatedTargets.clear()
         GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
         for (unit in 5 downTo 0) {
@@ -965,6 +1072,7 @@ internal class GlesMgcDenoise {
     }
 
     fun release() {
+        clearPool()
         programs.values.forEach { if (it != 0) GLES30.glDeleteProgram(it) }
         programs.clear()
         uniformLocations.clear()
@@ -979,6 +1087,7 @@ internal class GlesMgcDenoise {
     }
 
     companion object {
+        private const val TAG = "GlesMgcDenoise"
         private fun roundUp(value: Int, multiple: Int): Int =
             ((value + multiple - 1) / multiple) * multiple
     }

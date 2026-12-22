@@ -36,9 +36,21 @@ internal object DemosaicNoiseSpectrum {
         if (inputCorrelation.size != SIZE ||
             inputCorrelation.any { !it.isFinite() || it < 0f }
         ) return null
+        if (inputCorrelation.average() == 0.0) return FloatArray(SIZE)
+        val demosaicPower = halfBinDirectionalPower(residuals, channels)
+        return composeCorrelation(demosaicPower, inputCorrelation)
+    }
+
+    internal fun composeCorrelation(
+        demosaicPower: DoubleArray,
+        inputCorrelation: FloatArray,
+    ): FloatArray? {
+        if (demosaicPower.size != SIZE ||
+            inputCorrelation.size != SIZE ||
+            inputCorrelation.any { !it.isFinite() || it < 0f }
+        ) return null
         val inputMean = inputCorrelation.average()
         if (inputMean == 0.0) return FloatArray(SIZE)
-        val demosaicPower = halfBinDirectionalPower(residuals, channels)
         val demosaicPowerMean = demosaicPower.average()
         if (!demosaicPowerMean.isFinite() || demosaicPowerMean <= 0.0) return null
         val composed = DoubleArray(SIZE) { index ->
@@ -564,7 +576,6 @@ internal class DemosaicNoisePropagationCalibrator(
             calibrationPixels.toLong() * 4 * Short.SIZE_BYTES,
             "Demosaic noise propagation RGBA16F atlas",
         )?.order(ByteOrder.nativeOrder()) ?: return null
-        val workspace = AnalysisWorkspace()
         val cpuSetupMs = elapsedMs(cpuSetupStartNs)
         val session = try {
             GlCalibrationSession()
@@ -582,6 +593,7 @@ internal class DemosaicNoisePropagationCalibrator(
         )
         var totalAnalysisMs = 0L
         var totalCorrelationMs = 0L
+        var analysisPath = "KOTLIN"
         val resourceReleaseStartNs: Long
         try {
             renderTiming = session.render(
@@ -593,67 +605,148 @@ internal class DemosaicNoisePropagationCalibrator(
                 rgbaOutput = rgba,
             )
 
-            SAMPLE_SPECS.forEachIndexed { slotIndex, spec ->
-                val analysisStartNs = System.nanoTime()
-                val analysis = analyzeOutput(
-                    rgba = rgba,
-                    atlasSlot = slotIndex,
-                    calculationWb = calculationWb,
-                    spec = spec,
-                    inputRead = inputRead,
-                    inputShot = inputShot,
-                    workspace = workspace,
-                    preserveResidual = spec.includeCorrelation,
-                ) ?: return null
-                val analysisMs = elapsedMs(analysisStartNs)
+            val nativeAnalyzed = if (nativeAvailable && CORRELATION_SLOT >= 0) {
+                val workingLumaMeans = FloatArray(SAMPLE_SPECS.size)
+                val outputVariances = DoubleArray(SAMPLE_SPECS.size * 3)
+                val yuvVariances = DoubleArray(SAMPLE_SPECS.size * 3)
+                val lumaPower = DoubleArray(SPECTRUM_BINS)
+                val chromaPower = DoubleArray(SPECTRUM_BINS)
+                val timingsNs = LongArray(2)
+                val nativeOk = runCatching {
+                    analyzeAtlasNative(
+                        rgbaBuffer = rgba,
+                        atlasWidth = ATLAS_WIDTH,
+                        atlasHeight = ATLAS_HEIGHT,
+                        calibrationSize = CALIBRATION_SIZE,
+                        analysisSize = ANALYSIS_SIZE,
+                        analysisOrigin = ANALYSIS_ORIGIN,
+                        slotCount = SAMPLE_SPECS.size,
+                        correlationSlot = CORRELATION_SLOT,
+                        calculationWb = calculationWb,
+                        rgbToYuv = RGB_TO_YUV,
+                        outWorkingLumaMeans = workingLumaMeans,
+                        outOutputVariances = outputVariances,
+                        outYuvVariances = yuvVariances,
+                        outLumaPower = lumaPower,
+                        outChromaPower = chromaPower,
+                        outTimingsNs = timingsNs,
+                    )
+                }.getOrDefault(false)
+                if (nativeOk) {
+                    analysisPath = "NATIVE_OMP"
+                    totalAnalysisMs = timingsNs[0] / 1_000_000L
+                    totalCorrelationMs = timingsNs[1] / 1_000_000L
+                    val lumaCorrelation = DemosaicNoiseSpectrum.composeCorrelation(lumaPower, inputCorrelation)
+                        ?: return null
+                    val chromaCorrelation = DemosaicNoiseSpectrum.composeCorrelation(chromaPower, inputCorrelation)
+                        ?: return null
+                    SAMPLE_SPECS.forEachIndexed { slotIndex, spec ->
+                        val analysis = buildOutputAnalysis(
+                            workingLumaMean = workingLumaMeans[slotIndex],
+                            outputVariance = DoubleArray(3) { ch -> outputVariances[slotIndex * 3 + ch] },
+                            yuvVariance = DoubleArray(3) { ch -> yuvVariances[slotIndex * 3 + ch] },
+                            calculationWb = calculationWb,
+                            spec = spec,
+                            inputRead = inputRead,
+                            inputShot = inputShot,
+                        ) ?: return null
+                        val sample = NoiseSample(
+                            referenceSignal = spec.referenceSignal,
+                            workingLumaMean = analysis.workingLumaMean,
+                            normalizedYuvVariance = analysis.normalizedYuvVariance,
+                            lumaCorrelation = if (spec.includeCorrelation) lumaCorrelation else null,
+                            chromaCorrelation = if (spec.includeCorrelation) chromaCorrelation else null,
+                        )
+                        if (spec.component == NoiseComponent.READ_ONLY) {
+                            readSample = sample
+                        } else {
+                            samples += sample
+                        }
+                        PLog.i(
+                            TAG,
+                            "Demosaic noise propagation sample " +
+                                "pipeline=${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)} atlasSlot=$slotIndex " +
+                                "component=${spec.component} reference=${spec.referenceSignal} " +
+                                "correlation=${spec.includeCorrelation} " +
+                                "workingLumaMean=${analysis.workingLumaMean} " +
+                                "normalizedYuvVariance=${analysis.normalizedYuvVariance.contentToString()} " +
+                                "outputToTheoreticalInputVarianceRatio=" +
+                                "${analysis.outputToTheoreticalInputVarianceRatio.contentToString()} " +
+                                "path=NATIVE_OMP",
+                        )
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
 
-                val correlationStartNs = System.nanoTime()
-                val lumaCorrelation = if (spec.includeCorrelation) {
-                    DemosaicNoiseSpectrum.propagatedCorrelation(
-                        residuals = workspace.yuvResidual,
-                        channels = intArrayOf(0),
-                        inputCorrelation = inputCorrelation,
+            if (!nativeAnalyzed) {
+                val workspace = AnalysisWorkspace()
+                SAMPLE_SPECS.forEachIndexed { slotIndex, spec ->
+                    val analysisStartNs = System.nanoTime()
+                    val analysis = analyzeOutput(
+                        rgba = rgba,
+                        atlasSlot = slotIndex,
+                        calculationWb = calculationWb,
+                        spec = spec,
+                        inputRead = inputRead,
+                        inputShot = inputShot,
+                        workspace = workspace,
+                        preserveResidual = spec.includeCorrelation,
                     ) ?: return null
-                } else {
-                    null
-                }
-                val chromaCorrelation = if (spec.includeCorrelation) {
-                    DemosaicNoiseSpectrum.propagatedCorrelation(
-                        residuals = workspace.yuvResidual,
-                        channels = intArrayOf(1, 2),
-                        inputCorrelation = inputCorrelation,
-                    ) ?: return null
-                } else {
-                    null
-                }
-                val correlationMs = elapsedMs(correlationStartNs)
-                totalAnalysisMs += analysisMs
-                totalCorrelationMs += correlationMs
+                    val analysisMs = elapsedMs(analysisStartNs)
 
-                val sample = NoiseSample(
-                    referenceSignal = spec.referenceSignal,
-                    workingLumaMean = analysis.workingLumaMean,
-                    normalizedYuvVariance = analysis.normalizedYuvVariance,
-                    lumaCorrelation = lumaCorrelation,
-                    chromaCorrelation = chromaCorrelation,
-                )
-                if (spec.component == NoiseComponent.READ_ONLY) {
-                    readSample = sample
-                } else {
-                    samples += sample
+                    val correlationStartNs = System.nanoTime()
+                    val lumaCorrelation = if (spec.includeCorrelation) {
+                        DemosaicNoiseSpectrum.propagatedCorrelation(
+                            residuals = workspace.yuvResidual,
+                            channels = intArrayOf(0),
+                            inputCorrelation = inputCorrelation,
+                        ) ?: return null
+                    } else {
+                        null
+                    }
+                    val chromaCorrelation = if (spec.includeCorrelation) {
+                        DemosaicNoiseSpectrum.propagatedCorrelation(
+                            residuals = workspace.yuvResidual,
+                            channels = intArrayOf(1, 2),
+                            inputCorrelation = inputCorrelation,
+                        ) ?: return null
+                    } else {
+                        null
+                    }
+                    val correlationMs = elapsedMs(correlationStartNs)
+                    totalAnalysisMs += analysisMs
+                    totalCorrelationMs += correlationMs
+
+                    val sample = NoiseSample(
+                        referenceSignal = spec.referenceSignal,
+                        workingLumaMean = analysis.workingLumaMean,
+                        normalizedYuvVariance = analysis.normalizedYuvVariance,
+                        lumaCorrelation = lumaCorrelation,
+                        chromaCorrelation = chromaCorrelation,
+                    )
+                    if (spec.component == NoiseComponent.READ_ONLY) {
+                        readSample = sample
+                    } else {
+                        samples += sample
+                    }
+                    PLog.i(
+                        TAG,
+                        "Demosaic noise propagation sample " +
+                            "pipeline=${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)} atlasSlot=$slotIndex " +
+                            "component=${spec.component} reference=${spec.referenceSignal} " +
+                            "correlation=${spec.includeCorrelation} " +
+                            "workingLumaMean=${analysis.workingLumaMean} " +
+                            "normalizedYuvVariance=${analysis.normalizedYuvVariance.contentToString()} " +
+                            "outputToTheoreticalInputVarianceRatio=" +
+                            "${analysis.outputToTheoreticalInputVarianceRatio.contentToString()} " +
+                            "analysisMs=$analysisMs correlationMs=$correlationMs",
+                    )
                 }
-                PLog.i(
-                    TAG,
-                    "Demosaic noise propagation sample " +
-                        "pipeline=${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)} atlasSlot=$slotIndex " +
-                        "component=${spec.component} reference=${spec.referenceSignal} " +
-                        "correlation=${spec.includeCorrelation} " +
-                        "workingLumaMean=${analysis.workingLumaMean} " +
-                        "normalizedYuvVariance=${analysis.normalizedYuvVariance.contentToString()} " +
-                        "outputToTheoreticalInputVarianceRatio=" +
-                        "${analysis.outputToTheoreticalInputVarianceRatio.contentToString()} " +
-                        "analysisMs=$analysisMs correlationMs=$correlationMs",
-                )
             }
         } finally {
             resourceReleaseStartNs = System.nanoTime()
@@ -676,6 +769,7 @@ internal class DemosaicNoisePropagationCalibrator(
             TAG,
             "Demosaic noise calibration timing " +
                 "pipeline=${pipelineLabel(metadata.cfaPattern, demosaicAlgorithm)} " +
+                "path=$analysisPath " +
                 "totalMs=${elapsedMs(totalStartNs)} programInitMs=$pipelineInitMs " +
                 "cpuSetupMs=$cpuSetupMs resourceAllocMs=${session.allocationMs} " +
                 "atlas=${ATLAS_WIDTH}x$ATLAS_HEIGHT " +
@@ -747,9 +841,32 @@ internal class DemosaicNoisePropagationCalibrator(
                 if (preserveResidual) workspace.yuvResidual[outputChannel][index] = residual
             }
         }
-        val outputToTheoreticalInputVarianceRatio = FloatArray(3)
         for (channel in 0 until 3) {
             outputVariance[channel] /= ANALYSIS_PIXELS.toDouble()
+            yuvVariance[channel] /= ANALYSIS_PIXELS.toDouble()
+        }
+        return buildOutputAnalysis(
+            workingLumaMean = workingLumaMean.toFloat(),
+            outputVariance = outputVariance,
+            yuvVariance = yuvVariance,
+            calculationWb = calculationWb,
+            spec = spec,
+            inputRead = inputRead,
+            inputShot = inputShot,
+        )
+    }
+
+    private fun buildOutputAnalysis(
+        workingLumaMean: Float,
+        outputVariance: DoubleArray,
+        yuvVariance: DoubleArray,
+        calculationWb: FloatArray,
+        spec: NoiseSampleSpec,
+        inputRead: FloatArray,
+        inputShot: FloatArray,
+    ): OutputAnalysis? {
+        val outputToTheoreticalInputVarianceRatio = FloatArray(3)
+        for (channel in 0 until 3) {
             val wb = calculationWb[channel].coerceAtLeast(1e-6f).toDouble()
             val rawSignal = spec.referenceSignal.toDouble() / wb
             val rawVariance = when (spec.component) {
@@ -767,19 +884,38 @@ internal class DemosaicNoisePropagationCalibrator(
                 (outputVariance[channel] / theoreticalWorkingVariance).toFloat()
         }
         val normalizedYuvVariance = FloatArray(3) { channel ->
-            (yuvVariance[channel] / ANALYSIS_PIXELS.toDouble()).toFloat()
+            yuvVariance[channel].toFloat()
         }
-        if (!workingLumaMean.isFinite() || workingLumaMean <= 0.0 ||
+        if (!workingLumaMean.isFinite() || workingLumaMean <= 0f ||
             normalizedYuvVariance.any { !it.isFinite() || it <= 0f }
         ) {
             return null
         }
         return OutputAnalysis(
-            workingLumaMean = workingLumaMean.toFloat(),
+            workingLumaMean = workingLumaMean,
             normalizedYuvVariance = normalizedYuvVariance,
             outputToTheoreticalInputVarianceRatio = outputToTheoreticalInputVarianceRatio,
         )
     }
+
+    private external fun analyzeAtlasNative(
+        rgbaBuffer: ByteBuffer,
+        atlasWidth: Int,
+        atlasHeight: Int,
+        calibrationSize: Int,
+        analysisSize: Int,
+        analysisOrigin: Int,
+        slotCount: Int,
+        correlationSlot: Int,
+        calculationWb: FloatArray,
+        rgbToYuv: FloatArray,
+        outWorkingLumaMeans: FloatArray,
+        outOutputVariances: DoubleArray,
+        outYuvVariances: DoubleArray,
+        outLumaPower: DoubleArray,
+        outChromaPower: DoubleArray,
+        outTimingsNs: LongArray,
+    ): Boolean
 
     private fun fitTransfer(
         samples: List<NoiseSample>,
@@ -884,6 +1020,9 @@ internal class DemosaicNoisePropagationCalibrator(
 
     private companion object {
         private const val TAG = "DemosaicNoiseCalibrator"
+        private val nativeAvailable = runCatching {
+            System.loadLibrary("my-native-lib")
+        }.isSuccess
         private const val CALIBRATION_SIZE = 256
         private const val ATLAS_HEIGHT = CALIBRATION_SIZE
         private const val ANALYSIS_SIZE = 128
@@ -897,6 +1036,7 @@ internal class DemosaicNoisePropagationCalibrator(
             NoiseSampleSpec(0.50f, NoiseComponent.TOTAL, includeCorrelation = false),
             NoiseSampleSpec(REFERENCE_SIGNAL, NoiseComponent.READ_ONLY, includeCorrelation = false),
         )
+        private val CORRELATION_SLOT = SAMPLE_SPECS.indexOfFirst { it.includeCorrelation }
         private val REFERENCE_SIGNALS =
             FloatArray(SAMPLE_SPECS.size) { SAMPLE_SPECS[it].referenceSignal }
         private val READ_ONLY_SLOT =

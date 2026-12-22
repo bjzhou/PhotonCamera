@@ -5779,7 +5779,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     imagingTuningJson = if (isRawCapture) settings.rawTuningImaging.json else null,
                 )
             }
-            if (isRawCapture && GalleryManager.getPhotoFile(context, photoId).length() == 0L) return
+            if (isRawCapture && !GalleryManager.hasPublishedOrPendingInternalPhoto(context, photoId)) return
             PLog.d(TAG, "Image saved: $photoId, LUT: $lutIdToSave, Frame: $frameIdToSave")
             markCapturedThumbnailSaved(settings, photoId)
             _imageSavedEvent.emit(photoId)
@@ -6204,7 +6204,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     imagingTuningJson = settings.rawTuningImaging.json,
                 )
             }
-            if (isRawStack && GalleryManager.getPhotoFile(context, photoId).length() == 0L) {
+            if (isRawStack && !GalleryManager.hasPublishedOrPendingInternalPhoto(context, photoId)) {
                 if (captureInfo.isUltraHighResolutionRaw) {
                     PLog.e(TAG, "Ultra-high-resolution RAW burst did not publish a JPEG: $photoId")
                     GalleryManager.deletePhotoOnly(context, photoId)

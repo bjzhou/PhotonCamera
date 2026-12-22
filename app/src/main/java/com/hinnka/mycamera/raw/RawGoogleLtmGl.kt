@@ -79,20 +79,26 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
         samplingArea: PhotonPgtmSamplingArea,
         dehazeOptions: RawGoogleLtmDehazeOptions,
     ): Baked? {
+        val calculateStartNs = System.nanoTime()
         val grid = calculate(context, sourceTexture, bounds, toLinearSrgb, exposureTexture, baselineGain, dehazeOptions)
             ?: return null
+        val calculateMs = (System.nanoTime() - calculateStartNs) / 1_000_000.0
         val transfer = exportTransfer ?: RawFloatTextureTransfer().also { exportTransfer = it }
-        var shortGain = 0f
-        var ratio = 0f
-        var values: FloatArray? = null
+        val header = FloatArray(4)
+        val values = FloatArray(grid.width * grid.height)
         // Only the completed DNG tags cross to the CPU. Their texture is also handed off to the renderer.
-        transfer.read(grid.texture, grid.width, grid.height, label = "Google LTM PGTM", writable = false) { bytes ->
-            val floats = bytes.asFloatBuffer()
-            if (floats[3] != 1f) return@read
-            shortGain = floats[1]
-            ratio = floats[2]
-            values = FloatArray(grid.width * grid.height) { index -> floats[index * 4] }
-        }
+        val valid = transfer.readRedWithOriginHeader(
+            texture = grid.texture,
+            width = grid.width,
+            height = grid.height,
+            label = "Google LTM PGTM",
+            outHeader = header,
+            outValues = values,
+        )
+        PLog.i("RawGoogleLtmGl", "Google LTM bake size=${grid.width}x${grid.height} calculateMs=$calculateMs valid=$valid")
+        if (!valid) return null
+        val shortGain = header[1]
+        val ratio = header[2]
         val spacingH = samplingArea.extentH / grid.width
         val spacingV = samplingArea.extentV / grid.height
         val map = DngProfileGainTableMap(
@@ -101,7 +107,7 @@ internal class RawGoogleLtmGl(private val timing: VideoRenderTiming? = null) {
             mapOriginV = samplingArea.originV + spacingV * 0.5,
             mapOriginH = samplingArea.originH + spacingH * 0.5,
             mapPointsN = 1, mapInputWeights = floatArrayOf(0f, 1f, 0f, 0f, 0f),
-            gamma = 1f, gains = values ?: return null,
+            gamma = 1f, gains = values,
         )
         if (!map.isValid) return null
         return Baked(map, gain.detach(), shortGain, ratio)

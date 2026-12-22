@@ -39,15 +39,15 @@ internal data class RawRenderTile(
  * consumer. Their origins preserve both the CFA and downstream reconstruction grid.
  */
 internal object RawTilePlanner {
-    /** Ordinary 12 MP 4:3 captures stay on the full-frame path in either orientation. */
-    const val FULL_FRAME_MAX_SHORT_EDGE_PX = 3_072
-    const val FULL_FRAME_MAX_LONG_EDGE_PX = 4_096
+    /** Captures below 48 MP stay on the full-frame path; 48 MP+ (and extreme edges) use tiled rendering. */
+    const val TILE_THRESHOLD_PIXELS = 48_000_000L
+    const val FULL_FRAME_MAX_EDGE_PX = 8_000
 
     fun shouldTile(outputWidth: Int, outputHeight: Int): Boolean {
-        val shortEdge = minOf(outputWidth, outputHeight)
+        if (outputWidth <= 0 || outputHeight <= 0) return false
+        val pixels = outputWidth.toLong() * outputHeight.toLong()
         val longEdge = maxOf(outputWidth, outputHeight)
-        return shortEdge > FULL_FRAME_MAX_SHORT_EDGE_PX ||
-            longEdge > FULL_FRAME_MAX_LONG_EDGE_PX
+        return pixels >= TILE_THRESHOLD_PIXELS || longEdge > FULL_FRAME_MAX_EDGE_PX
     }
 
     fun plan(

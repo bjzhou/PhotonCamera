@@ -13,13 +13,13 @@ package com.hinnka.mycamera.raw
  *    guide value (R16I) and the colour with the white balance removed again (RGBA16F).
  *
  * Render (low-resolution encoded RGBA16F):
- * 1. `cellFit`: two-level weighted ridge fit Y = a G + b per grid cell (2 x RGBA32UI holding
+ * 1. `cellFit`: two-level weighted ridge fit Y = a G + b per grid cell (RGBA32UI + RG32UI holding
  *    binary32 bits, cell grid).
- * 2. `horizontal`: cell models interpolated to output columns (2 x RGBA32UI).
- * 3. `guidedY`: vertical interpolation and the two-level blend (R32F, output grown by
+ * 2. `horizontal`: cell models interpolated to output columns (RGBA32UI + RG32UI).
+ * 3. `guidedY`: vertical interpolation and the two-level blend (R16F, output grown by
  *    [GUIDED_PADDING] per side; the guided luma outside the image is its natural extension).
- * 4. `level1`, `level2`, `output`: the [GlesMgcSharpenShaders] pyramid and kernel on the guided
- *    luma; the chroma is the bilinear upsampling of the low-resolution colour.
+ * 4. `fusedOutput` (compute 16x8): runs [GlesMgcSharpenShaders]'s shared-memory pyramid and kernel
+ *    on the guided luma and recombines it with the bilinearly upsampled low-resolution chroma.
  */
 internal object GlesMgcGuidedUpsampleShaders {
     const val GUIDED_PADDING = 7
@@ -110,7 +110,7 @@ internal object GlesMgcGuidedUpsampleShaders {
         uniform ivec2 uLowMax;
         uniform ivec2 uCellOrigin;
         layout(location = 0) out uvec4 oCell0;
-        layout(location = 1) out uvec4 oCell1;
+        layout(location = 1) out uvec2 oCell1;
 
         const float EPSILON = 1.0e-4;
 
@@ -163,7 +163,7 @@ internal object GlesMgcGuidedUpsampleShaders {
                 model[level] = vec2(a, centred - a * lo);
             }
             oCell0 = floatBitsToUint(vec4(lo, hi, model[0]));
-            oCell1 = floatBitsToUint(vec4(model[1], 0.0, 0.0));
+            oCell1 = floatBitsToUint(model[1]);
         }
     """.trimIndent()
 
@@ -173,7 +173,7 @@ internal object GlesMgcGuidedUpsampleShaders {
         uniform highp usampler2D uCell1;
         uniform ivec2 uCellOrigin;
         layout(location = 0) out uvec4 oRow0;
-        layout(location = 1) out uvec4 oRow1;
+        layout(location = 1) out uvec2 oRow1;
 
         void main() {
             ivec2 p = ivec2(gl_FragCoord.xy);
@@ -183,10 +183,10 @@ internal object GlesMgcGuidedUpsampleShaders {
             float f = tapFraction(tap.y);
             vec4 row0 = mix(uintBitsToFloat(texelFetch(uCell0, left, 0)),
                 uintBitsToFloat(texelFetch(uCell0, right, 0)), f);
-            vec2 row1 = mix(uintBitsToFloat(texelFetch(uCell1, left, 0)).xy,
-                uintBitsToFloat(texelFetch(uCell1, right, 0)).xy, f);
+            vec2 row1 = mix(uintBitsToFloat(texelFetch(uCell1, left, 0).xy),
+                uintBitsToFloat(texelFetch(uCell1, right, 0).xy), f);
             oRow0 = floatBitsToUint(row0);
-            oRow1 = floatBitsToUint(vec4(row1, 0.0, 0.0));
+            oRow1 = floatBitsToUint(row1);
         }
     """.trimIndent()
 
@@ -212,8 +212,8 @@ internal object GlesMgcGuidedUpsampleShaders {
             // (lo, hi, a0, b0) and (a1, b1)
             vec4 row0 = mix(uintBitsToFloat(texelFetch(uRow0, top, 0)),
                 uintBitsToFloat(texelFetch(uRow0, bottom, 0)), f);
-            vec2 row1 = mix(uintBitsToFloat(texelFetch(uRow1, top, 0)).xy,
-                uintBitsToFloat(texelFetch(uRow1, bottom, 0)).xy, f);
+            vec2 row1 = mix(uintBitsToFloat(texelFetch(uRow1, top, 0).xy),
+                uintBitsToFloat(texelFetch(uRow1, bottom, 0).xy), f);
 
             float guide = float(texelFetch(uGuide, clamp(image, ivec2(0), uGuideMax), 0).r);
             float t = clamp((guide - row0.x) / (row0.y - row0.x), 0.0, 1.0);
@@ -221,24 +221,20 @@ internal object GlesMgcGuidedUpsampleShaders {
         }
     """.trimIndent()
 
-    private val guidedLuma = """
+    private val guidedLumaProvider = """
         uniform highp sampler2D uLuma;
+        uniform ivec2 uLumaMax;
 
-        float luma(ivec2 p) { return texelFetch(uLuma, p + ivec2(GUIDED_PADDING), 0).r; }
-    """.trimIndent()
-
-    private val guidedLumaSource = """
-        $guidedLuma
-
-        float source(ivec2 p) { return luma(p); }
+        float fetchLuma(ivec2 p) {
+            return texelFetch(uLuma, clamp(p + ivec2(GUIDED_PADDING), ivec2(0), uLumaMax), 0).r;
+        }
     """.trimIndent()
 
     // The original adds the sharpened Y to the bilinearly upsampled U and V of the clamped low
     // colour; by linearity that is the upsampled colour with its luma replaced.
-    private val output = """
+    private val guidedOutputComposer = """
         uniform highp sampler2D uLowSource;
         uniform ivec2 uLowMax;
-        layout(location = 0) out vec4 oColor;
 
         vec3 lowColor(int x, int y) {
             return clamp(texelFetch(uLowSource, clamp(ivec2(x, y), ivec2(0), uLowMax), 0).rgb, 0.0, 1.0);
@@ -253,10 +249,9 @@ internal object GlesMgcGuidedUpsampleShaders {
             return mix(top, bottom, tapFraction(ty.y));
         }
 
-        void main() {
-            ivec2 p = ivec2(gl_FragCoord.xy);
+        vec4 composeOutput(ivec2 p, float y0, float sharp) {
             vec3 rgb = upsampled(p);
-            oColor = vec4(clamp(rgb + (sharpenedLuma(p) - dot(rgb, ENCODED_LUMA)), 0.0, 1.0), 1.0);
+            return vec4(clamp(rgb + (sharp - dot(rgb, ENCODED_LUMA)), 0.0, 1.0), 1.0);
         }
     """.trimIndent()
 
@@ -265,12 +260,10 @@ internal object GlesMgcGuidedUpsampleShaders {
     val cellFitShader = join(header, GlesMgcSharpenShaders.encodedLuma, cellFit)
     val horizontalShader = join(header, padding, gridOps, horizontal)
     val guidedYShader = join(header, padding, gridOps, guidedY)
-    val level1Shader = GlesMgcSharpenShaders.levelShader(join(padding, guidedLumaSource), 1,
-        GlesMgcSharpenShaders.LEVEL1_PADDING)
-    val level2Shader = GlesMgcSharpenShaders.levelShader(GlesMgcSharpenShaders.level1Source, 2,
-        GlesMgcSharpenShaders.LEVEL2_PADDING)
-    val outputShader = join(header, padding, gridOps, GlesMgcSharpenShaders.encodedLuma, guidedLuma,
-        GlesMgcSharpenShaders.kernel, output)
+    val fusedOutputComputeShader = GlesMgcSharpenShaders.fusedComputeShader(
+        lumaProvider = join(padding, guidedLumaProvider),
+        outputComposer = join(gridOps, guidedOutputComposer),
+    )
 
     private fun join(vararg parts: String) = GlesMgcSharpenShaders.join(*parts)
 }

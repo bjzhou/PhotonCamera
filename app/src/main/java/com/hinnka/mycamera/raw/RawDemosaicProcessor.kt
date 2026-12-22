@@ -987,6 +987,32 @@ class RawDemosaicProcessor {
         val sourceTimeline = gpuLinearRgbSource?.stackCompletionTimeline
         val totalStartNs = System.nanoTime()
         try {
+            if (!applyDefaultDenoise &&
+                gpuLinearRgbSource != null &&
+                gpuLinearRgbSource.storage == GpuLinearRgbStorage.RGBA16UI
+            ) {
+                exportedTexture = gpuLinearRgbSource.textureId
+                exportedStackTextureIds += exportedTexture
+                completed = true
+                PLog.i(
+                    TAG,
+                    "MGC Sabre GPU LinearRaw ready: source=SABRE_RGB16UI_GPU " +
+                        "size=${width}x$height " +
+                        "pass=${MgcSabreGpuDenoiseMode.BYPASS_DEFAULT_DENOISE.name} " +
+                        "luma=$resolvedLumaStrength chroma=$resolvedChromaStrength " +
+                        "noiseModel=not-applied frames=${metadata.frameCount} " +
+                        "readNoise=${metadata.mgcDenoiseReadNoise?.contentToString()} " +
+                        "shotNoise=${metadata.mgcDenoiseShotNoise?.contentToString()} " +
+                        "strengthMap=${metadata.mgcSpatialStrengthMap?.let { "${it.width}x${it.height}" } ?: "none"} " +
+                        "lsc=$sourcePixelsIncludeLensShadingCorrection " +
+                        "directHandoff=true textureReuse=true result=RGBA16UI_GPU " +
+                        "totalMs=${(System.nanoTime() - totalStartNs) / 1_000_000L}",
+                )
+                return@withContext MgcSabreGpuDenoiseResult(
+                    gpuLinearRgbSource = gpuLinearRgbSource,
+                    pixelsIncludeLensShadingCorrection = sourcePixelsIncludeLensShadingCorrection,
+                )
+            }
             val hasDirectFloatSource =
                 gpuLinearRgbSource?.storage == GpuLinearRgbStorage.RGBA16F
             if (!hasDirectFloatSource) {
@@ -1256,7 +1282,10 @@ class RawDemosaicProcessor {
     private val mgcDenoise = GlesMgcDenoise()
     /** Final SDR/HDR pixels keep the RGBA16F layout all the way into the Bitmap. */
     private val outputTransfer = RawFloatTextureTransfer(RawFloatTextureTransfer.Layout.HALF)
+    private val outputRgba8Transfer = RawFloatTextureTransfer(RawFloatTextureTransfer.Layout.RGBA8)
     private var outputTransferAvailable = false
+    private var outputRgba8TransferAvailable = false
+    private var outputTextureIsRgba8 = false
     /** RAISR reads the finalized tile as float RGBA, so it needs its own transfer layout. */
     private val raisrTransfer = RawFloatTextureTransfer(RawFloatTextureTransfer.Layout.FLOAT)
     /** Lifted MGC RAISR finish-stage magnification; only used at the 2x output scale. */
@@ -1805,7 +1834,7 @@ class RawDemosaicProcessor {
                     requested, input.width, input.height, phasePeriod = phasePeriod,
                 )
                     ?: return@withContext null
-                val source = input.rawData?.duplicate()?.order(ByteOrder.nativeOrder())?.asShortBuffer()
+                val source = input.rawData?.duplicate()?.order(ByteOrder.nativeOrder())
                     ?: return@withContext null
                 val metadataForMeter = if (applyLensShadingCorrection) captureMetadata
                     else captureMetadata.copy(lensShadingMap = null)
@@ -1820,8 +1849,13 @@ class RawDemosaicProcessor {
                     activeSensorHeight = input.height,
                 ).rebase(metadataForMeter)
                 RawFastMomentsCfaMeter.prepare(
-                    source, input.width, input.height, bounds, croppedMetadata,
-                    frameNumber = input.captureFrameNumber, rowStride = input.rowStride / Short.SIZE_BYTES,
+                    samples = source,
+                    width = input.width,
+                    height = input.height,
+                    sourceBounds = bounds,
+                    metadata = croppedMetadata,
+                    frameNumber = input.captureFrameNumber,
+                    rowStrideBytes = input.rowStride,
                 ) ?: return@withContext null
             } else {
                 captureMetadata.captureCfaMeter
@@ -3825,7 +3859,8 @@ class RawDemosaicProcessor {
             val sourceTextureForOutput = sharpenTextureId
 
             // 7. 第四步：输出旋转 (Output Pass)
-            setupOutputFramebuffer(finalWidth, finalHeight)
+            val useRgba8SdrOutput = !renderHdrReference
+            setupOutputFramebuffer(finalWidth, finalHeight, useRgba8 = useRgba8SdrOutput)
             // MGC RAISR magnifies on its own, so this path finalizes the frame on
             // its native grid and lifts it in one RAISR step instead of letting
             // RawOutputPass resample it with Lanczos-3.
@@ -3875,7 +3910,7 @@ class RawDemosaicProcessor {
             fun readSdrPixels(width: Int, height: Int, label: String = "SDR"): Bitmap? {
                 val startNs = System.nanoTime()
                 return try {
-                    readPixels(width, height, workingColorSpace, label)
+                    readPixels(width, height, workingColorSpace, label, useRgba8 = useRgba8SdrOutput)
                 } finally {
                     pixelTransferAndBitmapNs += System.nanoTime() - startNs
                 }
@@ -4104,11 +4139,12 @@ class RawDemosaicProcessor {
         // Evict full-frame intermediates retained by a previous render before either tiled
         // destination is allocated.
         releaseTiledRenderFramebuffers()
+        val useRgba8SdrOutput = !config.includeHdrReference
         val sdrBitmap = try {
             createBitmap(
                 outputWidth,
                 outputHeight,
-                Bitmap.Config.RGBA_F16,
+                if (useRgba8SdrOutput) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGBA_F16,
                 colorSpace = workingColorSpace,
             ).apply { density = Bitmap.DENSITY_NONE }
         } catch (error: OutOfMemoryError) {
@@ -4556,7 +4592,7 @@ class RawDemosaicProcessor {
             var lastDevelopedWorking: RawTileRect? = null
             var developedWorkingTiles = 0
             val tileRenderingStartNs = System.nanoTime()
-            setupOutputFramebuffer(maximumOutputWidth, maximumOutputHeight)
+            setupOutputFramebuffer(maximumOutputWidth, maximumOutputHeight, useRgba8 = useRgba8SdrOutput)
             for (tile in outputTiles) {
                 currentCoroutineContext().ensureActive()
                 val tileStartNs = System.nanoTime()
@@ -4701,6 +4737,7 @@ class RawDemosaicProcessor {
                     width = scaledCore.width,
                     height = scaledCore.height,
                     colorSpace = workingColorSpace,
+                    useRgba8 = useRgba8SdrOutput,
                 ) ?: return null
                 try {
                     sdrCanvas.drawBitmap(
@@ -4825,11 +4862,13 @@ class RawDemosaicProcessor {
         height: Int,
         colorSpace: android.graphics.ColorSpace,
         label: String = "SDR tile",
-    ): Bitmap? = readPixels(width, height, colorSpace, label)?.apply {
+        useRgba8: Boolean = false,
+    ): Bitmap? = readPixels(width, height, colorSpace, label, useRgba8 = useRgba8)?.apply {
         density = Bitmap.DENSITY_NONE
     }
 
     private fun releaseTiledRenderFramebuffers() {
+        mgcDenoise.clearPool()
         mgcSharpen.releaseBuffers()
         raisrTransfer.releaseBuffers()
         vgnDemosaicAlgorithm.setTileTexturePoolingEnabled(false)
@@ -4907,7 +4946,10 @@ class RawDemosaicProcessor {
         outputTextureId = 0
         outputFramebufferId = 0
         outputTransfer.releaseBuffers()
+        outputRgba8Transfer.releaseBuffers()
         outputTransferAvailable = false
+        outputRgba8TransferAvailable = false
+        outputTextureIsRgba8 = false
         checkGlError("releaseTiledRenderFramebuffers")
     }
 
@@ -6664,11 +6706,12 @@ class RawDemosaicProcessor {
         checkGlError("setupSharpenFramebuffer")
     }
 
-    private fun setupOutputFramebuffer(width: Int, height: Int) {
+    private fun setupOutputFramebuffer(width: Int, height: Int, useRgba8: Boolean = false) {
         require(width in 1..maxTextureSize && height in 1..maxTextureSize) {
             "RAW output ${width}x$height exceeds GL_MAX_TEXTURE_SIZE=$maxTextureSize"
         }
         releaseOutputFramebuffer()
+        outputTextureIsRgba8 = useRgba8
 
         val textures = IntArray(1)
         GLES30.glGenTextures(1, textures, 0)
@@ -6677,12 +6720,12 @@ class RawDemosaicProcessor {
         GLES30.glTexImage2D(
             GLES30.GL_TEXTURE_2D,
             0,
-            GLES30.GL_RGBA16F,
+            if (useRgba8) GLES30.GL_RGBA8 else GLES30.GL_RGBA16F,
             width,
             height,
             0,
             GLES30.GL_RGBA,
-            GLES30.GL_HALF_FLOAT,
+            if (useRgba8) GLES30.GL_UNSIGNED_BYTE else GLES30.GL_HALF_FLOAT,
             null
         )
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
@@ -6707,22 +6750,37 @@ class RawDemosaicProcessor {
             textureId = outputTextureId,
             width = width,
             height = height,
-            internalFormat = "RGBA16F",
+            internalFormat = if (useRgba8) "RGBA8" else "RGBA16F",
         )
         checkGlError("setupOutputFramebuffer")
         // Allocate/compile before rendering; SDR, HDR and smaller edge tiles reuse this storage.
         val transferPrepareStartNs = System.nanoTime()
-        outputTransferAvailable = try {
-            outputTransfer.prepare(width, height)
-            true
-        } catch (error: RawFloatTextureTransfer.BufferUnavailableException) {
+        if (useRgba8) {
             outputTransfer.releaseBuffers()
-            PLog.w(TAG, "RAW output transfer allocation unavailable; using direct readback: ${error.message}")
-            false
+            outputTransferAvailable = false
+            outputRgba8TransferAvailable = try {
+                outputRgba8Transfer.prepare(width, height)
+                true
+            } catch (error: RawFloatTextureTransfer.BufferUnavailableException) {
+                outputRgba8Transfer.releaseBuffers()
+                PLog.w(TAG, "RAW RGBA8 output transfer allocation unavailable; using direct readback: ${error.message}")
+                false
+            }
+        } else {
+            outputRgba8Transfer.releaseBuffers()
+            outputRgba8TransferAvailable = false
+            outputTransferAvailable = try {
+                outputTransfer.prepare(width, height)
+                true
+            } catch (error: RawFloatTextureTransfer.BufferUnavailableException) {
+                outputTransfer.releaseBuffers()
+                PLog.w(TAG, "RAW output transfer allocation unavailable; using direct readback: ${error.message}")
+                false
+            }
         }
         PLog.i(
             TAG,
-            "RAW output transfer preparation size=${width}x$height " +
+            "RAW output transfer preparation size=${width}x$height format=${if (useRgba8) "RGBA8" else "RGBA16F"} " +
                 "prepareMs=${(System.nanoTime() - transferPrepareStartNs) / 1_000_000.0}",
         )
     }
@@ -8239,7 +8297,7 @@ class RawDemosaicProcessor {
     }
 
     private fun releaseSharpenFramebuffer() {
-        mgcSharpen.releaseBuffers()
+        mgcSharpen.resetPrepared()
         if (sharpenTextureId != 0) {
             GLES30.glDeleteTextures(1, intArrayOf(sharpenTextureId), 0)
             sharpenTextureId = 0
@@ -8262,15 +8320,22 @@ class RawDemosaicProcessor {
         height: Int,
         colorSpace: android.graphics.ColorSpace,
         label: String = "SDR",
+        useRgba8: Boolean = false,
     ): Bitmap? {
         var bitmap: Bitmap? = null
         var completed = false
         var bitmapAllocationMs = 0.0
         var bitmapCopyMs = 0.0
+        val effectiveRgba8 = useRgba8 && outputTextureIsRgba8
         fun allocateBitmap() {
             if (bitmap != null) return
             val startNs = System.nanoTime()
-            bitmap = createBitmap(width, height, Bitmap.Config.RGBA_F16, colorSpace = colorSpace)
+            bitmap = createBitmap(
+                width,
+                height,
+                if (effectiveRgba8) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGBA_F16,
+                colorSpace = colorSpace,
+            )
             bitmapAllocationMs = (System.nanoTime() - startNs) / 1_000_000.0
         }
         fun copyPixels(pixels: ByteBuffer) {
@@ -8279,9 +8344,11 @@ class RawDemosaicProcessor {
             bitmapCopyMs = (System.nanoTime() - startNs) / 1_000_000.0
         }
         try {
-            if (outputTransferAvailable) {
+            val activeTransfer = if (effectiveRgba8) outputRgba8Transfer else outputTransfer
+            var transferReady = if (effectiveRgba8) outputRgba8TransferAvailable else outputTransferAvailable
+            if (transferReady) {
                 try {
-                    outputTransfer.read(
+                    activeTransfer.read(
                         texture = outputTextureId,
                         width = width,
                         height = height,
@@ -8293,16 +8360,18 @@ class RawDemosaicProcessor {
                         consume = ::copyPixels,
                     )
                 } catch (error: RawFloatTextureTransfer.BufferUnavailableException) {
-                    outputTransfer.releaseBuffers()
-                    outputTransferAvailable = false
+                    activeTransfer.releaseBuffers()
+                    transferReady = false
+                    if (effectiveRgba8) outputRgba8TransferAvailable = false else outputTransferAvailable = false
                     PLog.w(TAG, "RAW output $label transfer unavailable; using direct readback: ${error.message}")
                 }
             }
-            if (!outputTransferAvailable) {
+            if (!transferReady) {
                 // Preserve the existing native-memory fallback specifically for buffer exhaustion.
                 // Shader, dispatch and unmap errors still propagate instead of being hidden.
                 val startNs = System.nanoTime()
-                val byteCount = width.toLong() * height * 8
+                val bytesPerPixel = if (effectiveRgba8) 4L else 8L
+                val byteCount = width.toLong() * height * bytesPerPixel
                 require(byteCount in 1..Int.MAX_VALUE.toLong())
                 val pixels = LargeDirectBuffer.allocate(byteCount, "RAW output $label readback")
                     ?: throw OutOfMemoryError("Unable to allocate $byteCount output readback bytes")
@@ -8312,10 +8381,18 @@ class RawDemosaicProcessor {
                     GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
                     GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1)
                     GLES30.glPixelStorei(GLES30.GL_PACK_ROW_LENGTH, 0)
-                    GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, pixels)
+                    GLES30.glReadPixels(
+                        0,
+                        0,
+                        width,
+                        height,
+                        GLES30.GL_RGBA,
+                        if (effectiveRgba8) GLES30.GL_UNSIGNED_BYTE else GLES30.GL_HALF_FLOAT,
+                        pixels,
+                    )
                     checkGlError("RAW output $label direct readback")
-                    PLog.i(TAG, "RAW output $label transfer=DIRECT allocationAndReadMs=" +
-                        (System.nanoTime() - startNs) / 1_000_000.0)
+                    PLog.i(TAG, "RAW output $label transfer=DIRECT format=${if (effectiveRgba8) "RGBA8" else "RGBA16F"} " +
+                        "allocationAndReadMs=${(System.nanoTime() - startNs) / 1_000_000.0}")
                     allocateBitmap()
                     pixels.position(0)
                     copyPixels(pixels)
@@ -8327,6 +8404,7 @@ class RawDemosaicProcessor {
             PLog.i(
                 TAG,
                 "RAW output bitmap timing target=$label size=${width}x$height " +
+                    "config=${if (effectiveRgba8) "ARGB_8888" else "RGBA_F16"} " +
                     "bitmapAllocationMs=$bitmapAllocationMs bitmapCopyMs=$bitmapCopyMs",
             )
             completed = true
@@ -8515,6 +8593,7 @@ class RawDemosaicProcessor {
             0
         )
         outputTransfer.release()
+        outputRgba8Transfer.release()
 
         if (lensShadingTextureId != 0) GLES30.glDeleteTextures(
             1,

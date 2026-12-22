@@ -13,6 +13,7 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
     enum class Layout(val bytesPerPixel: Int, val pixelType: Int) {
         FLOAT(16, GLES30.GL_FLOAT),
         HALF(8, GLES30.GL_HALF_FLOAT),
+        RGBA8(4, GLES30.GL_UNSIGNED_BYTE),
     }
 
     data class ReadTiming(val submitMs: Double, val mapMs: Double)
@@ -24,9 +25,16 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
     private var capacity = 0
     private var framebuffer = 0
     private var program = 0
+    private var packRedWithOriginProgram = 0
     private var uploadProgram = 0
     private var uploadU12Program = 0
     private var initialized = false
+    private var supportsCompute = false
+    private var supportsComputeImageUpload = false
+    private var packProgramAttempted = false
+    private var packRedWithOriginAttempted = false
+    private var uploadProgramAttempted = false
+    private var uploadU12ProgramAttempted = false
     private var maxSsboBytes = 0L
     private var ssboOffsetAlignment = 1
     /**
@@ -40,7 +48,13 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
     /** Allocate before producing the input so allocation/compilation cannot drain that work. */
     fun prepare(width: Int, height: Int, capacityPixels: Long = width.toLong() * height) {
         val bytes = byteCount(width, height, capacityPixels)
-        initialize()
+        initializeCapabilities()
+        ensurePackProgram()
+        prepareBytes(bytes)
+    }
+
+    private fun prepareBytes(bytes: Int) {
+        require(bytes > 0)
         if (buffer == 0) {
             val names = IntArray(1)
             GLES30.glGenBuffers(1, names, 0)
@@ -64,6 +78,126 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
         } finally {
             GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
         }
+    }
+
+    /**
+     * Compactly reads back only the R channel of an RGBA32F texture together with the full RGBA
+     * value at texel (0, 0) as a 4-float header. Cuts SSBO and CPU mapped readback traffic by 4×
+     * compared to reading RGBA32F and extracting stride-4 in Kotlin.
+     */
+    fun readRedWithOriginHeader(
+        texture: Int,
+        width: Int,
+        height: Int,
+        label: String,
+        outHeader: FloatArray,
+        outValues: FloatArray,
+        logTag: String = TAG,
+    ): Boolean {
+        val pixelCountLong = width.toLong() * height
+        require(width > 0 && height > 0 && pixelCountLong in 1L..Int.MAX_VALUE.toLong())
+        val pixelCount = pixelCountLong.toInt()
+        require(outHeader.size >= 4 && outValues.size >= pixelCount)
+
+        val packedBytesLong = (pixelCountLong + 4L) * Float.SIZE_BYTES
+        initializeCapabilities()
+        ensurePackRedWithOriginProgram()
+        if (packRedWithOriginProgram != 0 && packedBytesLong <= maxSsboBytes && packedBytesLong <= Int.MAX_VALUE) {
+            val packedBytes = packedBytesLong.toInt()
+            val start = System.nanoTime()
+            prepareBytes(packedBytes)
+            val allocationMs = elapsedMs(start)
+            val transferStart = System.nanoTime()
+            try {
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, buffer)
+                GLES31.glUseProgram(packRedWithOriginProgram)
+                GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+                GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, texture)
+                GLES31.glUniform1i(GLES31.glGetUniformLocation(packRedWithOriginProgram, "uInput"), 0)
+                GLES31.glUniform2i(GLES31.glGetUniformLocation(packRedWithOriginProgram, "uSize"), width, height)
+                GLES31.glBindBufferRange(GLES31.GL_SHADER_STORAGE_BUFFER, 0, buffer, 0, packedBytes)
+                GLES31.glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1)
+                GLES31.glMemoryBarrier(GLES31.GL_SHADER_STORAGE_BARRIER_BIT or GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
+                GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
+                checkGl("read compact red float texture")
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                val submitMs = elapsedMs(transferStart)
+
+                val mapStart = System.nanoTime()
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, buffer)
+                val mapped = GLES30.glMapBufferRange(
+                    GLES30.GL_PIXEL_PACK_BUFFER, 0, packedBytes, GLES30.GL_MAP_READ_BIT,
+                ) as? ByteBuffer
+                if (mapped == null) {
+                    val error = GLES30.glGetError()
+                    check(error == GLES30.GL_NO_ERROR || error == GLES30.GL_OUT_OF_MEMORY) {
+                        "map compact red transfer: GL error 0x${error.toString(16)}"
+                    }
+                    throw BufferUnavailableException("Unable to map $packedBytes compact red transfer bytes")
+                }
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                val mapMs = elapsedMs(mapStart)
+
+                val nativeStart = System.nanoTime()
+                var nativeMs = 0.0
+                var unmapMs = 0.0
+                val valid = try {
+                    val ordered = mapped.order(ByteOrder.nativeOrder())
+                    if (nativeAvailable) {
+                        copyPackedRedWithOriginHeaderNative(ordered, pixelCount, outHeader, outValues)
+                    } else {
+                        val floats = ordered.asFloatBuffer()
+                        for (i in 0 until 4) outHeader[i] = floats[pixelCount + i]
+                        if (outHeader[3] == 1f) {
+                            floats.position(0)
+                            floats.get(outValues, 0, pixelCount)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                } finally {
+                    nativeMs = elapsedMs(nativeStart)
+                    val unmapStart = System.nanoTime()
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, buffer)
+                    check(GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)) {
+                        "Invalid compact red transfer mapping"
+                    }
+                    unmapMs = elapsedMs(unmapStart)
+                }
+                PLog.i(
+                    logTag,
+                    "$label layout=RED_FLOAT size=${width}x$height inputBytes=$packedBytes capacityBytes=$capacity " +
+                        "transfer=SSBO_RED stripeRows=$height maxSsboBytes=$maxSsboBytes " +
+                        "allocationMs=$allocationMs upstreamGpuWaitMs=0 transferSubmitMs=$submitMs " +
+                        "mapMs=$mapMs nativeMs=$nativeMs unmapMs=$unmapMs totalCpuMs=${elapsedMs(start)}",
+                )
+                return valid
+            } finally {
+                GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+            }
+        }
+
+        // GLES 3.0 or block-size fallback: read full RGBA32F and extract R channel in native C++.
+        var valid = false
+        read(texture, width, height, label = label, writable = false, logTag = logTag) { bytes ->
+            valid = if (nativeAvailable) {
+                extractRgbaRedWithOriginHeaderNative(bytes, pixelCount, outHeader, outValues)
+            } else {
+                val floats = bytes.asFloatBuffer()
+                for (i in 0 until 4) outHeader[i] = floats[i]
+                if (outHeader[3] == 1f) {
+                    for (i in 0 until pixelCount) outValues[i] = floats[i * 4]
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        return valid
     }
 
     fun read(texture: Int, width: Int, height: Int, capacityPixels: Long = width.toLong() * height,
@@ -174,6 +308,8 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
     fun upload(texture: Int, width: Int, height: Int) {
         require(width > 0 && height > 0 && width.toLong() * height * layout.bytesPerPixel <= capacity)
         val start = System.nanoTime()
+        initializeCapabilities()
+        ensureUploadProgram()
         val stripeRows = if (uploadProgram != 0) {
             RawFloatTransferLayout.stripeRows(width, height, maxSsboBytes, ssboOffsetAlignment,
                 layout.bytesPerPixel)
@@ -201,6 +337,7 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
             val uploaded = when (layout) {
                 Layout.FLOAT -> nativeUpload(buffer, texture, width, height)
                 Layout.HALF -> GlesPixelBufferTransfer.uploadRgba16fPboToTexture(buffer, texture, width, height)
+                Layout.RGBA8 -> error("RGBA8 upload is unsupported by RawFloatTextureTransfer")
             }
             check(uploaded) { "Float PBO upload failed" }
         }
@@ -213,7 +350,8 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
 
     /** Whether [uploadU12Rgb] can expand the mapped buffer's interleaved U12 RGB on the GPU. */
     fun supportsU12RgbUpload(width: Int, height: Int): Boolean {
-        initialize()
+        initializeCapabilities()
+        ensureUploadU12Program()
         return uploadU12Program != 0 &&
             RawFloatTransferLayout.stripeRows(width, height, maxSsboBytes, ssboOffsetAlignment,
                 U12_RGB_BYTES_PER_PIXEL) > 0
@@ -226,6 +364,8 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
      */
     fun uploadU12Rgb(texture: Int, width: Int, height: Int) {
         require(width > 0 && height > 0 && width.toLong() * height * U12_RGB_BYTES_PER_PIXEL <= capacity)
+        initializeCapabilities()
+        ensureUploadU12Program()
         val stripeRows = RawFloatTransferLayout.stripeRows(width, height, maxSsboBytes, ssboOffsetAlignment,
             U12_RGB_BYTES_PER_PIXEL)
         check(uploadU12Program != 0 && stripeRows > 0) { "U12 RGB upload requires compute image store" }
@@ -296,19 +436,24 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
     fun release() {
         releaseBuffers()
         if (program != 0) GLES30.glDeleteProgram(program)
+        if (packRedWithOriginProgram != 0) GLES30.glDeleteProgram(packRedWithOriginProgram)
         if (uploadProgram != 0) GLES30.glDeleteProgram(uploadProgram)
         if (uploadU12Program != 0) GLES30.glDeleteProgram(uploadU12Program)
-        program = 0; uploadProgram = 0; uploadU12Program = 0
-        initialized = false; maxSsboBytes = 0L; ssboOffsetAlignment = 1
+        program = 0; packRedWithOriginProgram = 0; uploadProgram = 0; uploadU12Program = 0
+        initialized = false; supportsCompute = false; supportsComputeImageUpload = false
+        packProgramAttempted = false; packRedWithOriginAttempted = false
+        uploadProgramAttempted = false; uploadU12ProgramAttempted = false
+        maxSsboBytes = 0L; ssboOffsetAlignment = 1
     }
 
-    private fun initialize() {
+    private fun initializeCapabilities() {
         if (initialized) return
         initialized = true
         val major = IntArray(1); val minor = IntArray(1)
         GLES30.glGetIntegerv(GLES30.GL_MAJOR_VERSION, major, 0)
         GLES30.glGetIntegerv(GLES30.GL_MINOR_VERSION, minor, 0)
         if (major[0] > 3 || major[0] == 3 && minor[0] >= 1) {
+            supportsCompute = true
             val limit = LongArray(1)
             GLES31.glGetInteger64v(GLES31.GL_MAX_SHADER_STORAGE_BLOCK_SIZE, limit, 0)
             maxSsboBytes = limit[0]
@@ -316,31 +461,92 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
             GLES31.glGetIntegerv(GLES31.GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, alignment, 0)
             check(alignment[0] > 0) { "Invalid SSBO offset alignment: ${alignment[0]}" }
             ssboOffsetAlignment = alignment[0]
-            program = RawGlesProgram.compileCompute(
-                if (layout == Layout.HALF) PACK_HALF else PACK, "Mgc${layout}Transfer")
             val imageUnits = IntArray(1)
             val computeImages = IntArray(1)
             GLES31.glGetIntegerv(GLES31.GL_MAX_IMAGE_UNITS, imageUnits, 0)
             GLES31.glGetIntegerv(GLES31.GL_MAX_COMPUTE_IMAGE_UNIFORMS, computeImages, 0)
-            if (imageUnits[0] > 0 && computeImages[0] > 0) {
-                uploadProgram = RawGlesProgram.compileCompute(
-                    if (layout == Layout.HALF) UNPACK_HALF else UNPACK, "Mgc${layout}Upload")
-                uploadU12Program = RawGlesProgram.compileCompute(UNPACK_U12_RGB, "MgcU12RgbUpload")
-            }
+            supportsComputeImageUpload = imageUnits[0] > 0 && computeImages[0] > 0
         }
     }
 
+    private fun ensurePackProgram() {
+        if (!supportsCompute || packProgramAttempted) return
+        packProgramAttempted = true
+        val shader = when (layout) {
+            Layout.HALF -> PACK_HALF
+            Layout.FLOAT -> PACK
+            Layout.RGBA8 -> PACK_RGBA8
+        }
+        program = RawGlesProgram.compileCompute(shader, "Mgc${layout}Transfer")
+    }
+
+    private fun ensurePackRedWithOriginProgram() {
+        if (!supportsCompute || packRedWithOriginAttempted) return
+        packRedWithOriginAttempted = true
+        packRedWithOriginProgram = RawGlesProgram.compileCompute(
+            PACK_RED_WITH_ORIGIN, "MgcRedFloatTransfer")
+    }
+
+    private fun ensureUploadProgram() {
+        if (!supportsComputeImageUpload || uploadProgramAttempted || layout == Layout.RGBA8) return
+        uploadProgramAttempted = true
+        uploadProgram = RawGlesProgram.compileCompute(
+            if (layout == Layout.HALF) UNPACK_HALF else UNPACK, "Mgc${layout}Upload")
+    }
+
+    private fun ensureUploadU12Program() {
+        if (!supportsComputeImageUpload || uploadU12ProgramAttempted) return
+        uploadU12ProgramAttempted = true
+        uploadU12Program = RawGlesProgram.compileCompute(UNPACK_U12_RGB, "MgcU12RgbUpload")
+    }
+
     private external fun nativeUpload(pbo: Int, texture: Int, width: Int, height: Int): Boolean
+    private external fun copyPackedRedWithOriginHeaderNative(
+        mappedBuffer: ByteBuffer,
+        pixelCount: Int,
+        outHeader: FloatArray,
+        outValues: FloatArray,
+    ): Boolean
+    private external fun extractRgbaRedWithOriginHeaderNative(
+        mappedBuffer: ByteBuffer,
+        pixelCount: Int,
+        outHeader: FloatArray,
+        outValues: FloatArray,
+    ): Boolean
 
     companion object {
         private const val TAG = "RawFloatTextureTransfer"
         private const val U12_RGB_BYTES_PER_PIXEL = 6
-        init { System.loadLibrary("my-native-lib") }
+        private val nativeAvailable = runCatching {
+            System.loadLibrary("my-native-lib")
+        }.isSuccess
         private fun elapsedMs(start: Long) = (System.nanoTime() - start) / 1_000_000.0
         private fun checkGl(label: String) {
             val error = GLES30.glGetError()
             check(error == GLES30.GL_NO_ERROR) { "$label: GL error 0x${error.toString(16)}" }
         }
+        internal val PACK_RED_WITH_ORIGIN = """
+            #version 310 es
+            precision highp float;
+            precision highp int;
+            layout(local_size_x = 8, local_size_y = 8) in;
+            uniform highp sampler2D uInput;
+            uniform ivec2 uSize;
+            layout(std430, binding = 0) writeonly buffer Pixels { float values[]; };
+            void main() {
+                ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+                if (p.x >= uSize.x || p.y >= uSize.y) return;
+                vec4 texel = texelFetch(uInput, p, 0);
+                values[p.y * uSize.x + p.x] = texel.r;
+                if (p.x == 0 && p.y == 0) {
+                    int base = uSize.x * uSize.y;
+                    values[base] = texel.r;
+                    values[base + 1] = texel.g;
+                    values[base + 2] = texel.b;
+                    values[base + 3] = texel.a;
+                }
+            }
+        """.trimIndent()
         internal val PACK = """
             #version 310 es
             precision highp float;
@@ -417,6 +623,25 @@ internal class RawFloatTextureTransfer(private val layout: Layout = Layout.FLOAT
                 if (p.x >= uSize.x || p.y >= uRows) return;
                 vec4 value = texelFetch(uInput, p + ivec2(0, uRowOffset), 0);
                 pixels[p.y * uSize.x + p.x] = uvec2(packHalf2x16(value.rg), packHalf2x16(value.ba));
+            }
+        """.trimIndent()
+
+        // One little-endian uint32 per pixel matching Bitmap.Config.ARGB_8888 / GL_RGBA + GL_UNSIGNED_BYTE.
+        internal val PACK_RGBA8 = """
+            #version 310 es
+            precision highp float;
+            precision highp int;
+            layout(local_size_x = 8, local_size_y = 8) in;
+            uniform highp sampler2D uInput;
+            uniform ivec2 uSize;
+            uniform int uRowOffset;
+            uniform int uRows;
+            layout(std430, binding = 0) writeonly buffer Pixels { uint pixels[]; };
+            void main() {
+                ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+                if (p.x >= uSize.x || p.y >= uRows) return;
+                vec4 value = clamp(texelFetch(uInput, p + ivec2(0, uRowOffset), 0), 0.0, 1.0);
+                pixels[p.y * uSize.x + p.x] = packUnorm4x8(value);
             }
         """.trimIndent()
 

@@ -798,7 +798,13 @@ object SuperResolutionDngWriter {
         entries: List<TiffEntry>,
         dataBaseOffset: Int,
     ): Pair<List<EncodedEntry>, ByteArray> {
-        val dataArea = ByteArrayOutputStream()
+        var expectedBytes = 0
+        for (entry in entries) {
+            if (entry.value.size > 4) {
+                expectedBytes += entry.value.size + (entry.value.size and 1)
+            }
+        }
+        val dataArea = ByteArrayOutputStream(expectedBytes.coerceAtLeast(32))
         val encodedEntries = entries.map { entry ->
             if (entry.value.size <= 4) {
                 EncodedEntry(entry, inlineValue(entry.value))
