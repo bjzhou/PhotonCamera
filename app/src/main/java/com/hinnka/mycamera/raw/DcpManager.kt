@@ -95,21 +95,35 @@ class DcpManager(private val context: Context) {
         val calibrationFiles = runCatching {
             context.assets.list(BUILT_IN_DCP_CALIBRATION_DIR)?.toList().orEmpty()
         }.getOrDefault(emptyList())
-        val calibrationDcps = calibrationFiles
-            .filter { it.endsWith(".dcp", ignoreCase = true) }
-            .sorted()
-            .map { fileName ->
-                val displayName = fileName.substringBeforeLast('.')
+        val calibrationDcps = buildList {
+            val hncsName = context.getString(R.string.raw_camera_calibration_hncs)
+            add(
                 DcpInfo(
-                    id = "builtin_dcp_$displayName",
-                    nameMap = mapOf("en" to displayName, "zh" to displayName),
-                    filePath = "$BUILT_IN_DCP_CALIBRATION_DIR/$fileName",
+                    id = BUILTIN_CALIBRATION_HNCS,
+                    nameMap = mapOf("en" to hncsName, "zh" to hncsName),
+                    filePath = "",
                     isBuiltIn = true,
                     group = DcpProfileGroup.BUILT_IN_LEGACY,
                     role = DcpRole.CAMERA_CALIBRATION,
                     takesOverCameraCalibration = false,
                 )
-            }
+            )
+            calibrationFiles
+                .filter { it.endsWith(".dcp", ignoreCase = true) }
+                .sorted()
+                .mapTo(this) { fileName ->
+                    val displayName = fileName.substringBeforeLast('.')
+                    DcpInfo(
+                        id = "builtin_dcp_$displayName",
+                        nameMap = mapOf("en" to displayName, "zh" to displayName),
+                        filePath = "$BUILT_IN_DCP_CALIBRATION_DIR/$fileName",
+                        isBuiltIn = true,
+                        group = DcpProfileGroup.BUILT_IN_LEGACY,
+                        role = DcpRole.CAMERA_CALIBRATION,
+                        takesOverCameraCalibration = false,
+                    )
+                }
+        }
         val profileFiles = runCatching {
             context.assets.list(BUILT_IN_DCP_PROFILE_DIR)?.toList().orEmpty()
         }.getOrDefault(emptyList())
@@ -153,6 +167,7 @@ class DcpManager(private val context: Context) {
         internal const val BUILTIN_FILM_PROFILE_ASSET_PATH = "$BUILT_IN_PROFILES_DIR/Photon Film.xmp"
         internal const val BUILTIN_FILM2_PROFILE_ASSET_PATH = "$BUILT_IN_PROFILES_DIR/Photon Film2.xmp"
 
+        const val BUILTIN_CALIBRATION_HNCS = "builtin_calibration_hncs"
         const val BUILTIN_PROFILE_STANDARD = "builtin_profile_standard"
         const val BUILTIN_PROFILE_COLOR = "builtin_profile_color"
         const val BUILTIN_PROFILE_MONOCHROME = "builtin_profile_monochrome"

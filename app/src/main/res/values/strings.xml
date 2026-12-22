@@ -1670,6 +1670,7 @@
     <string name="settings_classic_viewfinder_rounded_corners_description">Apply rounded corners to the viewfinder in Classic UI</string>
     <string name="raw_camera_calibration_title">Camera Color Calibration</string>
     <string name="raw_camera_calibration_default">Default (RAW Metadata)</string>
+    <string name="raw_camera_calibration_hncs" translatable="false">Hasselblad X2D II 100C HNCS</string>
     <string name="raw_camera_calibration_group_built_in">Built-in Calibrations</string>
     <string name="raw_camera_calibration_taken_over_hint">Overridden by selected camera profile</string>
     <string name="raw_calibration_unified_title">Unified Calibration</string>

@@ -28,6 +28,14 @@ internal object AdobeCurveToneShader {
         uniform ivec3 uDcpLookTableDivisions;
         uniform int uDcpHueSatEncoding;
         uniform int uDcpLookTableEncoding;
+        uniform sampler2D uDcpHncsColorMapTexture;
+        uniform int uDcpHncsColorMapEnabled;
+        uniform ivec2 uDcpHncsColorMapSize;
+        uniform vec3 uDcpHncsColorMapGrid;
+        uniform mat3 uDcpHncsRgbToYcc;
+        uniform mat3 uDcpHncsYccToRgb;
+        uniform vec2 uDcpHncsGrayThresholds;
+        uniform vec4 uDcpHncsLowLightDesaturation;
         ${RawEngineTonePass.PROFILE_EXPOSURE_COMBINED_UNIFORMS}
         uniform bool uProfileExposureRampEnabled;
         uniform float uProfileExposureRampSlope;
@@ -340,12 +348,84 @@ internal object AdobeCurveToneShader {
                 uProfileExposureToneC;
         }
 
+        const float DCP_HNCS_EPSILON = 0.000001;
+
+        vec2 dcpHncsFetchColorMap(ivec2 point) {
+            return texelFetch(uDcpHncsColorMapTexture, point, 0).rg;
+        }
+
+        vec2 dcpHncsSampleColorMap(vec2 grid) {
+            vec2 maximum = vec2(uDcpHncsColorMapSize - ivec2(1));
+            grid = clamp(grid, vec2(0.0), maximum);
+            ivec2 lower = ivec2(floor(grid));
+            lower = clamp(lower, ivec2(0), uDcpHncsColorMapSize - ivec2(2));
+            vec2 fraction = grid - vec2(lower);
+            ivec2 upper = lower + ivec2(1);
+            vec2 row0 = mix(
+                dcpHncsFetchColorMap(ivec2(lower.x, lower.y)),
+                dcpHncsFetchColorMap(ivec2(upper.x, lower.y)),
+                fraction.x
+            );
+            vec2 row1 = mix(
+                dcpHncsFetchColorMap(ivec2(lower.x, upper.y)),
+                dcpHncsFetchColorMap(ivec2(upper.x, upper.y)),
+                fraction.x
+            );
+            return mix(row0, row1, fraction.y);
+        }
+
+        float dcpHncsColorMapWeight(vec3 source, float luma) {
+            float grayWeight = 1.0;
+            float grayRange = uDcpHncsGrayThresholds.y - uDcpHncsGrayThresholds.x;
+            float average = (source.r + source.g + source.b) / 3.0;
+            if (grayRange > DCP_HNCS_EPSILON && abs(average) > DCP_HNCS_EPSILON) {
+                vec3 distanceFromAverage = abs(source - vec3(average));
+                float relativeDistance =
+                    max(distanceFromAverage.r, max(distanceFromAverage.g, distanceFromAverage.b)) /
+                    abs(average);
+                grayWeight = clamp(
+                    (relativeDistance - uDcpHncsGrayThresholds.x) / grayRange,
+                    0.0,
+                    1.0
+                );
+            }
+
+            float luma16 = luma * 65535.0;
+            if (luma16 < uDcpHncsLowLightDesaturation.x) {
+                float lowLightWeight =
+                    uDcpHncsLowLightDesaturation.y * luma16 * luma16 +
+                    uDcpHncsLowLightDesaturation.z * luma16 +
+                    uDcpHncsLowLightDesaturation.w;
+                grayWeight = min(grayWeight, lowLightWeight);
+            }
+            return clamp(grayWeight, 0.0, 1.0);
+        }
+
+        vec3 applyDcpHncsColorMap(vec3 color) {
+            vec3 source = color;
+            vec3 ycc = uDcpHncsRgbToYcc * source;
+            if (!(ycc.x > DCP_HNCS_EPSILON)) {
+                return source;
+            }
+            vec2 position =
+                uDcpHncsColorMapGrid.z * ycc.yz / ycc.x -
+                uDcpHncsColorMapGrid.xy;
+            vec2 mapped = dcpHncsSampleColorMap(position);
+            float colorMapWeight = dcpHncsColorMapWeight(source, ycc.x);
+            vec2 normalizedChroma =
+                mapped * ycc.x * colorMapWeight / uDcpHncsColorMapGrid.z;
+            return uDcpHncsYccToRgb * vec3(ycc.x, normalizedChroma);
+        }
+
         vec3 applyDcpHueSatMap(vec3 color, bool preserveHighlights) {
             if (uDcpHueSatEnabled) {
                 color = applyDcpHsvMap(
                     color, uDcpHueSatTexture, uDcpHueSatDivisions, uDcpHueSatEncoding,
                     preserveHighlights
                 );
+            }
+            if (uDcpHncsColorMapEnabled != 0) {
+                color = applyDcpHncsColorMap(color);
             }
             return color;
         }
@@ -534,6 +614,7 @@ internal class AdobeCurveToneAlgorithm(
         )
         bindRgbTable(program, input.dcpRenderPlan?.rgbTable?.takeIf { it.isValid })
         bindRgbToneCurves(program, input.dcpRenderPlan?.rgbToneCurves?.takeIf { it.isValid })
+        bindHncsColorCalibration(program, input.dcpRenderPlan?.hncsColorCalibration?.takeIf { it.isValid })
         GLES30.glUniform1i(
             GLES30.glGetUniformLocation(program, "uConvertToGrayscale"),
             if (input.dcpRenderPlan?.convertToGrayscale == true) 1 else 0,
@@ -595,9 +676,66 @@ internal class AdobeCurveToneAlgorithm(
         )
     }
 
+    private fun bindHncsColorCalibration(program: Int, calibration: DcpHncsColorCalibration?) {
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(program, "uDcpHncsColorMapTexture"),
+            HNCS_COLOR_MAP_TEXTURE_UNIT,
+        )
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(program, "uDcpHncsColorMapEnabled"),
+            if (calibration != null) 1 else 0,
+        )
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + HNCS_COLOR_MAP_TEXTURE_UNIT)
+        val textureId = calibration?.let(dcpTextures::ensureHncsColorMapTexture)
+            ?: dcpTextures.ensureDummy2DTexture()
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+        if (calibration == null) {
+            return
+        }
+        val colorMap = calibration.colorMap
+        GLES30.glUniform2i(
+            GLES30.glGetUniformLocation(program, "uDcpHncsColorMapSize"),
+            colorMap.width,
+            colorMap.height,
+        )
+        GLES30.glUniform3f(
+            GLES30.glGetUniformLocation(program, "uDcpHncsColorMapGrid"),
+            colorMap.cbStart,
+            colorMap.crStart,
+            colorMap.divFactor,
+        )
+        GLES30.glUniformMatrix3fv(
+            GLES30.glGetUniformLocation(program, "uDcpHncsRgbToYcc"),
+            1,
+            false,
+            RawToneMappingGl.transposeMatrix3x3(calibration.rgbToYccMatrix),
+            0,
+        )
+        GLES30.glUniformMatrix3fv(
+            GLES30.glGetUniformLocation(program, "uDcpHncsYccToRgb"),
+            1,
+            false,
+            RawToneMappingGl.transposeMatrix3x3(calibration.yccToRgbMatrix),
+            0,
+        )
+        GLES30.glUniform2fv(
+            GLES30.glGetUniformLocation(program, "uDcpHncsGrayThresholds"),
+            1,
+            calibration.grayThresholds,
+            0,
+        )
+        GLES30.glUniform4fv(
+            GLES30.glGetUniformLocation(program, "uDcpHncsLowLightDesaturation"),
+            1,
+            calibration.lowLightDesaturation,
+            0,
+        )
+    }
+
     companion object {
         private const val RGB_TABLE_TEXTURE_UNIT = 5
         private const val RGB_CURVE_TEXTURE_UNIT = 6
+        private const val HNCS_COLOR_MAP_TEXTURE_UNIT = 8
     }
 
     private fun bindDcpTable(

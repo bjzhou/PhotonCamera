@@ -7648,6 +7648,7 @@ class RawDemosaicProcessor {
         }
         val hueSatEnabled = dcpRenderPlan?.hueSatMap?.isValid == true
         val hueSatMap = dcpRenderPlan?.hueSatMap?.takeIf { it.isValid }
+        val hncsColorMap = dcpRenderPlan?.hncsColorCalibration?.takeIf { it.isValid }?.colorMap
         val lookEnabled = dcpRenderPlan?.lookTable?.isValid == true
         val profileToneCurveEnabled = useAdobeProfilePipeline && dcpRenderPlan?.toneCurveLut != null
         val dcpBaselineExposureOffset = if (applyDcpBaselineExposureOffset) {
@@ -7669,6 +7670,7 @@ class RawDemosaicProcessor {
                 "hueSat=$hueSatEnabled " +
                 "hueSatDims=${hueSatMap?.let { "${it.hueDivisions}x${it.satDivisions}x${it.valueDivisions}" } ?: "none"} " +
                 "hueSatEncoding=${hueSatMap?.encoding ?: DcpHueSatMap.ENCODING_LINEAR} " +
+                "hncsColorMap=${hncsColorMap?.let { "${it.width}x${it.height}" } ?: "none"} " +
                 "look=$lookEnabled " +
                 "profileToneCurve=$profileToneCurveEnabled " +
                 "profileExposureRamp=$useProfileExposureRamp " +

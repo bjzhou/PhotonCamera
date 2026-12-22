@@ -14,6 +14,8 @@ internal class DcpTextureResources {
     private var rgbTableSource: DcpRgbTable? = null
     private var rgbCurveTextureId = 0
     private var rgbCurveSource: DcpRgbToneCurves? = null
+    private var hncsColorMapTextureId = 0
+    private var hncsColorMapKey: String? = null
     private var dummyTextureId = 0
     private var dummy2DTextureId = 0
 
@@ -43,6 +45,15 @@ internal class DcpTextureResources {
         rgbCurveTextureId = uploadRgbCurveTexture(rgbCurveTextureId, curves)
         rgbCurveSource = curves
         return rgbCurveTextureId
+    }
+
+    fun ensureHncsColorMapTexture(calibration: DcpHncsColorCalibration): Int {
+        if (hncsColorMapTextureId != 0 && hncsColorMapKey == calibration.sourceKey) {
+            return hncsColorMapTextureId
+        }
+        hncsColorMapTextureId = uploadHncsColorMapTexture(hncsColorMapTextureId, calibration.colorMap)
+        hncsColorMapKey = calibration.sourceKey
+        return hncsColorMapTextureId
     }
 
     fun ensureDummyTexture(): Int {
@@ -106,6 +117,7 @@ internal class DcpTextureResources {
             lookTableTextureId,
             rgbTableTextureId,
             rgbCurveTextureId,
+            hncsColorMapTextureId,
             dummyTextureId,
             dummy2DTextureId,
         )
@@ -123,6 +135,8 @@ internal class DcpTextureResources {
         rgbTableSource = null
         rgbCurveTextureId = 0
         rgbCurveSource = null
+        hncsColorMapTextureId = 0
+        hncsColorMapKey = null
         dummyTextureId = 0
         dummy2DTextureId = 0
     }
@@ -240,6 +254,48 @@ internal class DcpTextureResources {
             buffer,
         )
         RawGlesProgram.logErrors("DcpTextureResources.uploadRgbCurveTexture")
+        return textureId
+    }
+
+    private fun uploadHncsColorMapTexture(existingTextureId: Int, colorMap: HncsColorMap): Int {
+        require(colorMap.isValid) {
+            "Invalid HNCS color map: ${colorMap.width}x${colorMap.height}"
+        }
+        val textureId = existingTextureId.takeIf { it != 0 }
+            ?: IntArray(1).also { GLES30.glGenTextures(1, it, 0) }[0]
+        val rgbaValues = FloatArray(colorMap.width * colorMap.height * 4)
+        var sourceIndex = 0
+        var targetIndex = 0
+        while (sourceIndex < colorMap.values.size) {
+            rgbaValues[targetIndex++] = colorMap.values[sourceIndex++]
+            rgbaValues[targetIndex++] = colorMap.values[sourceIndex++]
+            rgbaValues[targetIndex++] = 0f
+            rgbaValues[targetIndex++] = 1f
+        }
+        val buffer = ByteBuffer.allocateDirect(rgbaValues.size * Float.SIZE_BYTES)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(rgbaValues)
+                position(0)
+            }
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D,
+            0,
+            GLES30.GL_RGBA16F,
+            colorMap.width,
+            colorMap.height,
+            0,
+            GLES30.GL_RGBA,
+            GLES30.GL_FLOAT,
+            buffer,
+        )
+        RawGlesProgram.logErrors("DcpTextureResources.uploadHncsColorMapTexture")
         return textureId
     }
 

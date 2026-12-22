@@ -150,6 +150,68 @@ enum class DcpDefaultBlackRender(val tagValue: Int) {
     }
 }
 
+internal data class ResolvedHncsCalibration(
+    val colorCorrectionMatrix: FloatArray,
+    val cameraWhite: FloatArray,
+    val hncsColorCalibration: DcpHncsColorCalibration,
+)
+
+class HncsCalibrationSource internal constructor(context: Context) {
+    private val appContext = context.applicationContext
+    private val profileManager = HncsProfileManager(appContext)
+    private val targetCalibration = EquivalentCameraTarget.HasselbladX2DII100C.calibration
+
+    internal fun prewarm() {
+        targetCalibration.prewarm(appContext)
+        profileManager.prewarmCalibration()
+    }
+
+    /**
+     * Direct X2D II 100C sensor calibration semantics: interprets the RAW sensor with
+     * Hasselblad's Phocus CCT matrix and 2D Cb/Cr LUT into linear HNCS/ProPhoto RGB.
+     */
+    internal fun resolve(
+        metadata: RawMetadata,
+        workingColorSpace: ColorSpace,
+    ): ResolvedHncsCalibration? {
+        val whiteXy = runCatching {
+            targetCalibration.directCameraWhiteXy(appContext, metadata)
+        }.getOrNull()
+        val cct = whiteXy?.let(DngSdkColorSpec::colorTemperatureForXy)
+            ?: metadata.colorTemperature?.takeIf { it.isFinite() && it > 0f }
+            ?: return null
+        val resolved = profileManager.resolveColorCalibration(cct) ?: return null
+        val neutral = DngSdkColorSpec.cameraNeutralFromWb(metadata.whiteBalanceGains)
+        val maxNeutral = neutral.maxOrNull()?.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val cameraWhite = FloatArray(3) { channel ->
+            (neutral[channel] / maxNeutral).coerceIn(0.001f, 1f)
+        }
+        val wbCameraToWorking = if (
+            workingColorSpace == ColorSpace.ProPhoto || workingColorSpace == ColorSpace.HNCS
+        ) {
+            resolved.cameraToHncsMatrix
+        } else {
+            DngSdkColorSpec.multiplyMatrix3x3(
+                RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.HNCS, workingColorSpace),
+                resolved.cameraToHncsMatrix,
+            )
+        }
+        val sensorToWorking = wbCameraToWorking.copyOf().also { matrix ->
+            for (row in 0..2) {
+                for (column in 0..2) {
+                    matrix[row * 3 + column] /= cameraWhite[column]
+                }
+            }
+        }
+        if (sensorToWorking.any { !it.isFinite() }) return null
+        return ResolvedHncsCalibration(
+            colorCorrectionMatrix = sensorToWorking,
+            cameraWhite = cameraWhite,
+            hncsColorCalibration = resolved.colorCalibration,
+        )
+    }
+}
+
 data class DcpProfile(
     val profileName: String,
     val calibrationIlluminant1: Int,
@@ -176,9 +238,11 @@ data class DcpProfile(
     val convertToGrayscale: Boolean = false,
     val profileGainTableMap: DngProfileGainTableMap? = null,
     val prebuiltToneCurveLut: FloatArray? = null,
+    internal val hncsCalibrationSource: HncsCalibrationSource? = null,
 ) {
     val hasCameraCalibration: Boolean
-        get() = colorMatrix1 != null ||
+        get() = hncsCalibrationSource != null ||
+            colorMatrix1 != null ||
             colorMatrix2 != null ||
             forwardMatrix1 != null ||
             forwardMatrix2 != null
@@ -245,6 +309,7 @@ data class DcpRenderPlan(
     val rgbToneCurves: DcpRgbToneCurves? = null,
     val convertToGrayscale: Boolean = false,
     val profileGainTableMap: DngProfileGainTableMap? = null,
+    val hncsColorCalibration: DcpHncsColorCalibration? = null,
 )
 
 object DcpProfileParser {
@@ -261,6 +326,8 @@ object DcpProfileParser {
     private data class FileHash(val stamp: FileStamp, val sha256: String)
     private val fileHashes = mutableMapOf<String, FileHash>()
     private val verifiedAssets = mutableMapOf<String, FileStamp>()
+    @Volatile
+    private var builtInHncsCalibrationProfile: DcpProfile? = null
     private fun File.stamp() = FileStamp(lastModified(), length())
 
     fun parse(filePath: String): DcpProfile? {
@@ -299,13 +366,13 @@ object DcpProfileParser {
     /** Resolves a DCP/XMP/built-in profile, materializing assets and parsing its current content. */
     fun resolveProfile(context: Context, dcpInfo: DcpInfo?): DcpProfile? {
         if (dcpInfo == null) return null
-        resolveProgrammaticBuiltInProfile(dcpInfo.id)?.let { return it }
+        resolveProgrammaticBuiltInProfile(context, dcpInfo.id)?.let { return it }
         return resolveFilePath(context, dcpInfo)?.let(::parse)
     }
 
     /** Resolves a built-in profile ID (programmatic or asset-backed) without requiring a [DcpInfo] lookup. */
     internal fun resolveBuiltInProfile(context: Context, profileId: String?): DcpProfile? {
-        resolveProgrammaticBuiltInProfile(profileId)?.let { return it }
+        resolveProgrammaticBuiltInProfile(context, profileId)?.let { return it }
         val assetPath = when (profileId) {
             DcpManager.BUILTIN_PROFILE_COLOR -> DcpManager.BUILTIN_COLOR_PROFILE_ASSET_PATH
             DcpManager.BUILTIN_PROFILE_MONOCHROME -> DcpManager.BUILTIN_MONOCHROME_PROFILE_ASSET_PATH
@@ -373,6 +440,7 @@ object DcpProfileParser {
             convertToGrayscale = profile.convertToGrayscale,
             profileGainTableMap = profile.profileGainTableMap,
             prebuiltToneCurveLut = profile.prebuiltToneCurveLut,
+            hncsCalibrationSource = baseCalibration.hncsCalibrationSource,
         )
     }
 
@@ -400,13 +468,13 @@ object DcpProfileParser {
     ): DcpRenderPlan? {
         if (profileInfo == null && calibrationInfo == null) return null
         if (calibrationInfo == null && profileInfo != null) {
-            resolveProgrammaticBuiltInProfile(profileInfo.id)?.let { programmatic ->
+            resolveProgrammaticBuiltInProfile(context, profileInfo.id)?.let { programmatic ->
                 return resolveRenderPlan(programmatic, metadata, workingColorSpace)
             }
         }
-        val profileFilePath = profileInfo?.takeIf { resolveProgrammaticBuiltInProfile(it.id) == null }
+        val profileFilePath = profileInfo?.takeIf { !isProgrammaticBuiltInId(it.id) }
             ?.let { resolveFilePath(context, it) }
-        val calibrationFilePath = calibrationInfo?.takeIf { resolveProgrammaticBuiltInProfile(it.id) == null }
+        val calibrationFilePath = calibrationInfo?.takeIf { !isProgrammaticBuiltInId(it.id) }
             ?.let { resolveFilePath(context, it) }
         val profileSha = profileFilePath?.let { path ->
             runCatching { sha256(File(path)) }.getOrElse {
@@ -442,16 +510,21 @@ object DcpProfileParser {
         metadata: RawMetadata,
         workingColorSpace: ColorSpace = ColorSpace.ProPhoto
     ): DcpRenderPlan? {
-        val selectedHueSat = interpolateHueSatMap(profile, metadata)
-        val selectedMatrix = DngSdkColorSpec.computeCameraToWorkingMatrix(
-            profile = profile,
-            metadata = metadata,
-            workingColorSpace = workingColorSpace
-        ) ?: metadata.colorCorrectionMatrix
-        val selectedCameraWhite = DngSdkColorSpec.computeCameraWhite(
-            profile = profile,
-            metadata = metadata
-        ) ?: metadata.cameraWhite
+        val hncsResolved = profile.hncsCalibrationSource?.resolve(metadata, workingColorSpace)
+        val selectedHueSat = if (hncsResolved != null) null else interpolateHueSatMap(profile, metadata)
+        val selectedMatrix = hncsResolved?.colorCorrectionMatrix
+            ?: DngSdkColorSpec.computeCameraToWorkingMatrix(
+                profile = profile,
+                metadata = metadata,
+                workingColorSpace = workingColorSpace
+            )
+            ?: metadata.colorCorrectionMatrix
+        val selectedCameraWhite = hncsResolved?.cameraWhite
+            ?: DngSdkColorSpec.computeCameraWhite(
+                profile = profile,
+                metadata = metadata
+            )
+            ?: metadata.cameraWhite
         return DcpRenderPlan(
             profileName = profile.profileName,
             workingColorSpace = workingColorSpace,
@@ -467,12 +540,17 @@ object DcpProfileParser {
             rgbToneCurves = profile.rgbToneCurvesLut?.takeIf { it.isValid },
             convertToGrayscale = profile.convertToGrayscale,
             profileGainTableMap = profile.profileGainTableMap?.takeIf { it.isValid },
+            hncsColorCalibration = hncsResolved?.hncsColorCalibration?.takeIf { it.isValid },
         )
     }
 
     fun prewarm(context: Context, dcpInfo: DcpInfo?) {
         if (dcpInfo == null) return
-        if (resolveProgrammaticBuiltInProfile(dcpInfo.id) != null) return
+        if (dcpInfo.id == DcpManager.BUILTIN_CALIBRATION_HNCS) {
+            resolveBuiltInHncsCalibrationProfile(context).hncsCalibrationSource?.prewarm()
+            return
+        }
+        if (isProgrammaticBuiltInId(dcpInfo.id)) return
         val start = System.currentTimeMillis()
         val filePath = resolveFilePath(context, dcpInfo) ?: return
         parse(filePath)
@@ -498,8 +576,39 @@ object DcpProfileParser {
         )
     }
 
-    internal fun resolveProgrammaticBuiltInProfile(profileId: String?): DcpProfile? = when (profileId) {
+    private fun isProgrammaticBuiltInId(profileId: String?): Boolean =
+        profileId == DcpManager.BUILTIN_PROFILE_STANDARD ||
+            profileId == DcpManager.BUILTIN_CALIBRATION_HNCS
+
+    private fun resolveBuiltInHncsCalibrationProfile(context: Context): DcpProfile {
+        builtInHncsCalibrationProfile?.let { return it }
+        return synchronized(this) {
+            builtInHncsCalibrationProfile ?: DcpProfile(
+                profileName = "Hasselblad X2D II 100C HNCS",
+                calibrationIlluminant1 = 0,
+                calibrationIlluminant2 = 0,
+                baselineExposureOffset = 0f,
+                defaultBlackRender = DcpDefaultBlackRender.Auto,
+                supportsOverrange = false,
+                colorMatrix1 = null,
+                colorMatrix2 = null,
+                forwardMatrix1 = null,
+                forwardMatrix2 = null,
+                hueSatDeltas1 = null,
+                hueSatDeltas2 = null,
+                lookTable = null,
+                toneCurve = null,
+                hncsCalibrationSource = HncsCalibrationSource(context.applicationContext),
+            ).also { builtInHncsCalibrationProfile = it }
+        }
+    }
+
+    internal fun resolveProgrammaticBuiltInProfile(
+        context: Context,
+        profileId: String?,
+    ): DcpProfile? = when (profileId) {
         DcpManager.BUILTIN_PROFILE_STANDARD -> builtInStandardProfile
+        DcpManager.BUILTIN_CALIBRATION_HNCS -> resolveBuiltInHncsCalibrationProfile(context)
         else -> null
     }
 

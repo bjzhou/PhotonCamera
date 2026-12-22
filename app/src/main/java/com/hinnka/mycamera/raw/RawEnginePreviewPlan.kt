@@ -104,6 +104,7 @@ internal class RawEnginePreviewAssets(private val context: Context, val settings
     fun prewarmForward() {
         target?.calibration?.prewarm(context)
         hncsManager?.prewarm(settings.hncsFilmCurve)
+        dcp?.hncsCalibrationSource?.prewarm()
         if (engine.isLumix) LumixProfile.createRenderPlan(context, tone.lumixPhotoStyle, null)
     }
 

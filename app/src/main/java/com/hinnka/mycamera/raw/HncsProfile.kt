@@ -60,7 +60,7 @@ enum class HncsFilmCurveMode(val persistedValue: String) {
     }
 }
 
-internal data class HncsColorMap(
+data class HncsColorMap(
     val width: Int,
     val height: Int,
     val cbStart: Float,
@@ -92,6 +92,28 @@ internal data class HncsColorMap(
             crEnd == other.crEnd &&
             divFactor == other.divFactor
 }
+
+data class DcpHncsColorCalibration(
+    val sourceKey: String,
+    val colorMap: HncsColorMap,
+    val rgbToYccMatrix: FloatArray,
+    val yccToRgbMatrix: FloatArray,
+    val grayThresholds: FloatArray,
+    val lowLightDesaturation: FloatArray,
+) {
+    val isValid: Boolean
+        get() = colorMap.isValid &&
+            rgbToYccMatrix.size == 9 &&
+            yccToRgbMatrix.size == 9 &&
+            grayThresholds.size == 2 &&
+            lowLightDesaturation.size == 4
+}
+
+internal data class HncsColorCalibrationResult(
+    val colorTemperature: Float,
+    val cameraToHncsMatrix: FloatArray,
+    val colorCalibration: DcpHncsColorCalibration,
+)
 
 internal data class HncsGammaParameters(
     /**
@@ -205,8 +227,98 @@ class HncsProfileManager(private val context: Context) {
     fun getAvailableProfiles(): List<HncsProfileInfo> = manifestProfiles()
 
     internal fun prewarm(filmCurveMode: HncsFilmCurveMode) {
-        manifestProfiles().firstOrNull { it.id == DEFAULT_PROFILE_ID }?.let(::parseProfile)
+        prewarmCalibration()
         resolveFilmCurve(filmCurveMode)
+    }
+
+    internal fun prewarmCalibration() {
+        manifestProfiles().firstOrNull { it.id == DEFAULT_PROFILE_ID }?.let(::parseProfile)
+    }
+
+    internal fun resolveColorCalibration(colorTemperature: Float?): HncsColorCalibrationResult? {
+        val profileId = DEFAULT_PROFILE_ID
+        val renderIntent = HncsRenderIntent.Standard
+        val measuredTemperature = colorTemperature?.takeIf { it.isFinite() && it > 0f } ?: run {
+            PLog.e(TAG, "HNCS calibration requires a measured RAW white-point color temperature")
+            return null
+        }
+        val temperature = measuredTemperature.toInt().toFloat()
+        val info = manifestProfiles().firstOrNull { it.id == profileId } ?: run {
+            PLog.e(TAG, "Unknown HNCS camera profile id=$profileId")
+            return null
+        }
+        if (renderIntent !in info.intents) {
+            PLog.e(TAG, "HNCS profile id=$profileId has no ${renderIntent.assetValue} tables")
+            return null
+        }
+        val profile = parseProfile(info) ?: return null
+        val cacheKey = "$profileId|${temperature.toInt()}|calibration"
+        synchronized(calibrationCache) {
+            calibrationCache[cacheKey]?.let { return it }
+        }
+
+        val matrixTemperature = temperature.coerceIn(
+            MATRIX_MIN_TEMPERATURE,
+            if (profile.version3) VERSION_3_MAX_TEMPERATURE else MATRIX_MAX_TEMPERATURE
+        )
+        val tableTemperature = temperature.coerceIn(
+            TABLE_MIN_TEMPERATURE,
+            if (profile.version3) VERSION_3_MAX_TEMPERATURE else TABLE_MAX_TEMPERATURE
+        )
+        val cameraToXyzD50 = interpolateAnchors(
+            profile.matrices,
+            matrixTemperature,
+            HncsMatrixAnchor::temperature,
+            HncsMatrixAnchor::values
+        ) ?: run {
+            PLog.e(TAG, "HNCS profile id=$profileId has no valid camera matrices")
+            return null
+        }
+        val cameraMatrix = profileMatrixToHncs(
+            whiteBalancedCameraToXyzD50 = cameraToXyzD50,
+        ) ?: run {
+            PLog.e(TAG, "HNCS profile id=$profileId produced an invalid camera-to-HNCS matrix")
+            return null
+        }
+        val tableValues = interpolateAnchors(
+            profile.tables.filter { it.intent == renderIntent },
+            tableTemperature,
+            HncsTableAnchor::temperature,
+            HncsTableAnchor::values
+        ) ?: run {
+            PLog.e(TAG, "HNCS profile id=$profileId has no valid ${renderIntent.assetValue} LUT")
+            return null
+        }
+        val colorMap = HncsColorMap(
+            width = profile.width,
+            height = profile.height,
+            cbStart = profile.cbStart,
+            crStart = profile.crStart,
+            cbEnd = profile.cbEnd,
+            crEnd = profile.crEnd,
+            divFactor = profile.divFactor,
+            values = tableValues
+        )
+        if (!colorMap.isValid) {
+            PLog.e(TAG, "HNCS profile id=$profileId produced an invalid color map")
+            return null
+        }
+        val result = HncsColorCalibrationResult(
+            colorTemperature = temperature,
+            cameraToHncsMatrix = cameraMatrix,
+            colorCalibration = DcpHncsColorCalibration(
+                sourceKey = cacheKey,
+                colorMap = colorMap,
+                rgbToYccMatrix = HNCS_RGB_TO_YCC.copyOf(),
+                yccToRgbMatrix = HNCS_YCC_TO_RGB.copyOf(),
+                grayThresholds = FULL_SUPPORT_COLOR_CORRECTION.grayThresholds.copyOf(),
+                lowLightDesaturation = FULL_SUPPORT_COLOR_CORRECTION.lowLightDesaturation.copyOf(),
+            ),
+        )
+        synchronized(calibrationCache) {
+            calibrationCache[cacheKey] = result
+        }
+        return result
     }
 
     internal fun resolveLutRenderPlan(
@@ -742,6 +854,15 @@ class HncsProfileManager(private val context: Context) {
         ) {
             override fun removeEldestEntry(
                 eldest: MutableMap.MutableEntry<String, HncsRenderPlan>?
+            ): Boolean = size > 8
+        }
+        private val calibrationCache = object : LinkedHashMap<String, HncsColorCalibrationResult>(
+            8,
+            0.75f,
+            true
+        ) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, HncsColorCalibrationResult>?
             ): Boolean = size > 8
         }
     }
