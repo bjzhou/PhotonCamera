@@ -306,10 +306,6 @@
     <string name="settings_hdr_plus_frame_count_description">Con el horquillado activo, una toma de 2 fotogramas usa una exposición normal y, si es posible, una más larga. A partir de 3 fotogramas, también se captura una exposición más corta.</string>
     <string name="settings_hdr_plus_bracket_exposure">Horquillado de exposición</string>
     <string name="settings_hdr_plus_bracket_exposure_description">Captura fotogramas con distintas exposiciones para conservar más detalles en luces y sombras.</string>
-    <string name="settings_hdr_plus_long_frame_ev">Exposición larga</string>
-    <string name="settings_hdr_plus_long_frame_ev_description">Ajuste con respecto a la exposición normal. Se aplican los límites de velocidad de obturación y de ISO del sensor.</string>
-    <string name="settings_hdr_plus_short_frame_ev">Exposición corta</string>
-    <string name="settings_hdr_plus_short_frame_ev_description">Ajuste con respecto a la exposición normal para conservar las altas luces.</string>
     <string name="settings_ml_ae_max_hdr_ratio">Límite de la relación HDR</string>
     <string name="settings_ml_ae_max_hdr_ratio_description">Limita la relación entre la exposición larga y la corta al equilibrar las exposiciones objetivo calculadas por el modelo.</string>
     <string name="settings_use_live_photo">Foto en movimiento</string>

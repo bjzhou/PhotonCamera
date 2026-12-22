@@ -334,10 +334,6 @@
     <string name="settings_hdr_plus_frame_count_description">With bracketing on, a 2-frame shot uses a standard exposure and a longer exposure when possible. At 3 frames or more, a shorter exposure is also captured.</string>
     <string name="settings_hdr_plus_bracket_exposure">Exposure bracketing</string>
     <string name="settings_hdr_plus_bracket_exposure_description">Capture frames at different exposures to preserve more detail in highlights and shadows.</string>
-    <string name="settings_hdr_plus_long_frame_ev">Long frame exposure</string>
-    <string name="settings_hdr_plus_long_frame_ev_description">Exposure offset from the normal frame. The sensor shutter and ISO limits still apply.</string>
-    <string name="settings_hdr_plus_short_frame_ev">Short frame exposure</string>
-    <string name="settings_hdr_plus_short_frame_ev_description">Exposure offset from the normal frame for preserving highlights.</string>
     <string name="settings_ml_ae_max_hdr_ratio">HDR Ratio limit</string>
     <string name="settings_ml_ae_max_hdr_ratio_description">Limits the long-to-short exposure ratio when balancing the exposure targets calculated by the model.</string>
     <string name="settings_use_live_photo">Live Photo</string>

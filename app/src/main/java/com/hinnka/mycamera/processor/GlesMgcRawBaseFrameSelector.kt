@@ -28,6 +28,8 @@ internal data class GlesMgcRawBaseFrameSelection(
     val prunedLatestIndex: Int?,
     val measurements: Map<Int, GlesMgcRawSharpnessMeasurement>,
     val prunedOldestIndex: Int? = null,
+    val selectionPolicy: String = "sharpness",
+    val shortFrameDeltaMs: Double? = null,
 )
 
 /**
@@ -80,15 +82,26 @@ internal class GlesMgcRawBaseFrameSelector(
             return null
         }
 
+        val shortFrameTimestampNs = frames
+            .singleOrNull { it.role == RawBurstFrameRole.HIGHLIGHT_SHORT }
+            ?.sensorTimestampNs
+            ?.takeIf { it > 0L }
         return try {
             if (useCurrentGlContext) attachCurrentEgl() else initEgl()
             ensureGles31()
             val selection = if (referenceIndices.size == 1) {
+                val singleIndex = referenceIndices.single()
+                val singleTs = frames[singleIndex].sensorTimestampNs
+                val deltaMs = shortFrameTimestampNs?.takeIf { singleTs > 0L }?.let {
+                    kotlin.math.abs(singleTs - it) / 1_000_000.0
+                }
                 GlesMgcRawBaseFrameSelection(
-                    referenceIndex = referenceIndices.single(),
+                    referenceIndex = singleIndex,
                     candidateIndices = referenceIndices.toIntArray(),
                     prunedLatestIndex = null,
                     measurements = emptyMap(),
+                    selectionPolicy = "single_normal",
+                    shortFrameDeltaMs = deltaMs,
                 )
             } else {
                 val measurements = measureFrames(frames, referenceIndices)
@@ -97,6 +110,7 @@ internal class GlesMgcRawBaseFrameSelector(
                     timestampsNs = LongArray(frames.size) { frames[it].sensorTimestampNs },
                     measurements = measurements,
                     preferNewest = cachedIndices.isNotEmpty(),
+                    shortFrameTimestampNs = shortFrameTimestampNs,
                 ) ?: return null
             }
             if (referenceIndices.size > 1) logSelection(frames, referenceIndices, selection)
@@ -597,6 +611,8 @@ internal class GlesMgcRawBaseFrameSelector(
                 " prunedLatest=" +
                 (selection.prunedLatestIndex?.let { frames[it].frameNumber } ?: "none") +
                 (selection.prunedOldestIndex?.let { " prunedOldest=${frames[it].frameNumber}" } ?: "") +
+                " policy=${selection.selectionPolicy}" +
+                (selection.shortFrameDeltaMs?.let { " shortDeltaMs=${format(it)}" } ?: "") +
                 " reference=${frames[selection.referenceIndex].frameNumber}",
         )
     }
@@ -800,12 +816,20 @@ internal class GlesMgcRawBaseFrameSelector(
         private const val RAW_TEXTURE_RING_SIZE = 2
         private const val PRUNE_AT_CANDIDATE_COUNT = 8
         private const val NO_MOTION_NOISE_CORRECTION_SCALE = 0.95
+        // 有超短帧时优先在距超短帧 120ms 内的邻近普通帧中选基准帧，以减少 Bento 高光融合运动空洞；
+        // 仅当邻近帧锐度不低于全局最清晰帧的 90% 时生效，防止为了贴近短帧而牺牲主画面清晰度。
+        private const val SHORT_PROXIMITY_WINDOW_NS = 120_000_000L
+        private const val SHORT_PROXIMITY_MIN_CANDIDATES = 2
+        private const val SHORT_PROXIMITY_FALLBACK_NEIGHBORS = 4
+        private const val SHORT_PROXIMITY_MIN_SHARPNESS_RATIO = 0.90
+        private const val SHORT_PROXIMITY_TIME_PENALTY_PER_100MS = 0.03
 
         internal fun selectFromMeasurements(
             normalIndices: IntArray,
             timestampsNs: LongArray,
             measurements: Map<Int, GlesMgcRawSharpnessMeasurement>,
             preferNewest: Boolean = false,
+            shortFrameTimestampNs: Long? = null,
         ): GlesMgcRawBaseFrameSelection? {
             if (normalIndices.isEmpty()) return null
             val missingTimestamp = if (preferNewest) Long.MIN_VALUE else Long.MAX_VALUE
@@ -818,22 +842,75 @@ internal class GlesMgcRawBaseFrameSelector(
             val candidateIndices = priorityOrder
                 .filter { it != prunedIndex }
                 .toIntArray()
-            var referenceIndex = -1
-            var bestScore = Double.NEGATIVE_INFINITY
+            var globalBestIndex = -1
+            var globalBestScore = Double.NEGATIVE_INFINITY
             candidateIndices.forEach { index ->
                 val score = measurements[index]?.sharpnessScore ?: return@forEach
-                if (score.isFinite() && score > bestScore) {
-                    bestScore = score
-                    referenceIndex = index
+                if (score.isFinite() && score > globalBestScore) {
+                    globalBestScore = score
+                    globalBestIndex = index
                 }
             }
-            if (referenceIndex < 0) return null
+            if (globalBestIndex < 0) return null
+
+            var referenceIndex = globalBestIndex
+            var selectionPolicy = "sharpness"
+            val validShortTimestampNs = shortFrameTimestampNs?.takeIf { it > 0L && !preferNewest }
+            if (validShortTimestampNs != null && candidateIndices.size > 1) {
+                val timedCandidates = buildList<Triple<Int, Long, Double>>(candidateIndices.size) {
+                    for (index in candidateIndices) {
+                        val ts = timestampsNs.getOrElse(index) { 0L }
+                        val score = measurements[index]?.sharpnessScore ?: continue
+                        if (ts > 0L && score.isFinite()) {
+                            add(Triple(index, kotlin.math.abs(ts - validShortTimestampNs), score))
+                        }
+                    }
+                }
+                if (timedCandidates.size >= SHORT_PROXIMITY_MIN_CANDIDATES) {
+                    val windowCandidates = timedCandidates.filter { it.second <= SHORT_PROXIMITY_WINDOW_NS }
+                    val nearCandidates = if (windowCandidates.size >= SHORT_PROXIMITY_MIN_CANDIDATES) {
+                        windowCandidates
+                    } else {
+                        timedCandidates
+                            .sortedBy { it.second }
+                            .take(minOf(SHORT_PROXIMITY_FALLBACK_NEIGHBORS, timedCandidates.size))
+                    }
+                    val nearBestScore = nearCandidates.maxOfOrNull { it.third } ?: Double.NEGATIVE_INFINITY
+                    if (globalBestScore > 0.0 && nearBestScore >= globalBestScore * SHORT_PROXIMITY_MIN_SHARPNESS_RATIO) {
+                        var bestNearIndex = -1
+                        var bestNearWeighted = Double.NEGATIVE_INFINITY
+                        nearCandidates.forEach { (index, deltaNs, score) ->
+                            val delta100Ms = deltaNs.toDouble() / 100_000_000.0
+                            val weighted = score / (1.0 + SHORT_PROXIMITY_TIME_PENALTY_PER_100MS * delta100Ms)
+                            if (weighted > bestNearWeighted) {
+                                bestNearWeighted = weighted
+                                bestNearIndex = index
+                            }
+                        }
+                        if (bestNearIndex >= 0) {
+                            referenceIndex = bestNearIndex
+                            selectionPolicy = "short_proximity"
+                        }
+                    } else {
+                        selectionPolicy = "sharpness_fallback"
+                    }
+                }
+            }
+
+            val shortFrameDeltaMs = shortFrameTimestampNs?.takeIf { it > 0L }?.let { shortTs ->
+                timestampsNs.getOrElse(referenceIndex) { 0L }
+                    .takeIf { it > 0L }
+                    ?.let { kotlin.math.abs(it - shortTs) / 1_000_000.0 }
+            }
+
             return GlesMgcRawBaseFrameSelection(
                 referenceIndex = referenceIndex,
                 candidateIndices = candidateIndices,
                 prunedLatestIndex = prunedIndex.takeUnless { preferNewest },
                 measurements = measurements,
                 prunedOldestIndex = prunedIndex.takeIf { preferNewest },
+                selectionPolicy = selectionPolicy,
+                shortFrameDeltaMs = shortFrameDeltaMs,
             )
         }
 

@@ -540,16 +540,6 @@ class UserPreferences internal constructor(
     var ultraHighResolutionFrameCount: Int by commonRawTuning(RawTuningSettings::ultraHighResolutionFrameCount) { value ->
         copy(ultraHighResolutionFrameCount = MultiFrameConfig.normalizeUltraHighResolutionFrameCount(value))
     }
-    var hdrPlusLongFrameExposureEv: Float by stored({ p ->
-        MultiFrameConfig.normalizeLongFrameExposureEv(
-            p[K.HDR_PLUS_LONG_FRAME_EXPOSURE_EV] ?: MultiFrameConfig.LONG_FRAME_EXPOSURE_EV.toFloat(),
-        )
-    }) { p, v -> p[K.HDR_PLUS_LONG_FRAME_EXPOSURE_EV] = MultiFrameConfig.normalizeLongFrameExposureEv(v) }
-    var hdrPlusShortFrameExposureEv: Float by stored({ p ->
-        MultiFrameConfig.normalizeShortFrameExposureEv(
-            p[K.HDR_PLUS_SHORT_FRAME_EXPOSURE_EV] ?: MultiFrameConfig.DEFAULT_SHORT_FRAME_EXPOSURE_EV,
-        )
-    }) { p, v -> p[K.HDR_PLUS_SHORT_FRAME_EXPOSURE_EV] = MultiFrameConfig.normalizeShortFrameExposureEv(v) }
     var mlAeMaxHdrRatio: Float by stored({ p ->
         RawSceneExposureMath.normalizeConfiguredMaxHdrRatio(
             p[K.ML_AE_MAX_HDR_RATIO] ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
@@ -1059,8 +1049,6 @@ internal object PreferenceKeys {
     val HDR_PLUS_FRAME_COUNT = intPreferencesKey("hdr_plus_frame_count")
     val ULTRA_HIGH_RESOLUTION_FRAME_COUNT = intPreferencesKey("ultra_high_resolution_frame_count")
     val HDR_PLUS_BRACKET_EXPOSURE_ENABLED = booleanPreferencesKey("hdr_plus_bracket_exposure_enabled")
-    val HDR_PLUS_LONG_FRAME_EXPOSURE_EV = floatPreferencesKey("hdr_plus_long_frame_exposure_ev")
-    val HDR_PLUS_SHORT_FRAME_EXPOSURE_EV = floatPreferencesKey("hdr_plus_short_frame_exposure_ev")
     val ML_AE_MAX_HDR_RATIO = floatPreferencesKey("ml_ae_max_hdr_ratio")
     val LEGACY_USE_SUPER_RESOLUTION = booleanPreferencesKey("use_super_resolution")
     val RAW_MAX_OUTPUT_SCALE = floatPreferencesKey("raw_max_output_scale")

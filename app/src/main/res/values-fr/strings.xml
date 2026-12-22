@@ -695,10 +695,6 @@
     <string name="settings_hdr_plus_frame_count_description">Avec le bracketing, le réglage à 2 images combine une exposition normale et, si possible, une exposition longue. À partir de 3 images, une exposition courte s\'ajoute.</string>
     <string name="settings_hdr_plus_bracket_exposure">Bracketing d\'exposition</string>
     <string name="settings_hdr_plus_bracket_exposure_description">Combine plusieurs expositions pour préserver les détails dans les hautes lumières et les ombres.</string>
-    <string name="settings_hdr_plus_long_frame_ev">Exposition de l\'image longue</string>
-    <string name="settings_hdr_plus_long_frame_ev_description">Décalage d\'exposition par rapport à l\'image normale. Les limites d\'obturation et d\'ISO du capteur s\'appliquent toujours.</string>
-    <string name="settings_hdr_plus_short_frame_ev">Exposition de l\'image courte</string>
-    <string name="settings_hdr_plus_short_frame_ev_description">Décalage d\'exposition par rapport à l\'image normale, pour préserver les hautes lumières.</string>
     <string name="settings_ml_ae_max_hdr_ratio">Limite du ratio HDR</string>
     <string name="settings_ml_ae_max_hdr_ratio_description">Limite le rapport entre exposition longue et exposition courte lors de l\'équilibrage des expositions cibles calculées par le modèle.</string>
     <string name="settings_develop_animation">Animation de développement</string>

@@ -384,8 +384,6 @@ fun SettingsScreen(
     val jpgMultiFrameDenoiseFrameCount by preferenceValue { it.jpgMultiFrameDenoiseFrameCount }
     val jpgMultiFrameDenoiseOutputScale by viewModel.jpgMultiFrameDenoiseOutputScale.collectAsState()
     val hdrPlusBracketExposureEnabled by preferenceValue { it.hdrPlusBracketExposureEnabled }
-    val hdrPlusLongFrameExposureEv by preferenceValue { it.hdrPlusLongFrameExposureEv }
-    val hdrPlusShortFrameExposureEv by preferenceValue { it.hdrPlusShortFrameExposureEv }
     val mlAeMaxHdrRatio by preferenceValue { it.mlAeMaxHdrRatio }
     var multipleExposureCount by rememberPreference(UserPreferences::multipleExposureCount)
     var enableDevelopAnimation by rememberPreference(UserPreferences::enableDevelopAnimation)
@@ -834,12 +832,6 @@ fun SettingsScreen(
     }
     var jpgMultiFrameDenoiseOutputScaleUi by remember(jpgMultiFrameDenoiseOutputScale) {
         mutableStateOf(MultiFrameConfig.normalizeOutputScale(jpgMultiFrameDenoiseOutputScale))
-    }
-    var hdrPlusLongFrameExposureEvUi by remember(hdrPlusLongFrameExposureEv) {
-        mutableStateOf(hdrPlusLongFrameExposureEv)
-    }
-    var hdrPlusShortFrameExposureEvUi by remember(hdrPlusShortFrameExposureEv) {
-        mutableStateOf(hdrPlusShortFrameExposureEv)
     }
     var mlAeMaxHdrRatioUi by remember(mlAeMaxHdrRatio) {
         mutableStateOf(mlAeMaxHdrRatio)
@@ -2272,43 +2264,6 @@ fun SettingsScreen(
                             checked = hdrPlusBracketExposureEnabled,
                             onCheckedChange = viewModel::setHdrPlusBracketExposureEnabled,
                         )
-
-                        if (hdrPlusBracketExposureEnabled) {
-                            HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.1f),
-                                modifier = Modifier.padding(vertical = 12.dp)
-                            )
-                            SliderSettingItem(
-                                title = stringResource(R.string.settings_hdr_plus_long_frame_ev),
-                                description = stringResource(R.string.settings_hdr_plus_long_frame_ev_description),
-                                value = hdrPlusLongFrameExposureEvUi,
-                                valueRange = MultiFrameConfig.MIN_LONG_FRAME_EXPOSURE_EV..
-                                    MultiFrameConfig.MAX_LONG_FRAME_EXPOSURE_EV,
-                                onValueChange = { hdrPlusLongFrameExposureEvUi = (it * 10f).roundToInt() / 10f },
-                                onValueChangeFinished = {
-                                    viewModel.setHdrPlusLongFrameExposureEv(hdrPlusLongFrameExposureEvUi)
-                                },
-                                resetValue = MultiFrameConfig.LONG_FRAME_EXPOSURE_EV.toFloat(),
-                                valueTextFormatter = { String.format(Locale.getDefault(), "+%.1f EV", it) },
-                            )
-                            HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.1f),
-                                modifier = Modifier.padding(vertical = 12.dp)
-                            )
-                            SliderSettingItem(
-                                title = stringResource(R.string.settings_hdr_plus_short_frame_ev),
-                                description = stringResource(R.string.settings_hdr_plus_short_frame_ev_description),
-                                value = hdrPlusShortFrameExposureEvUi,
-                                valueRange = MultiFrameConfig.MIN_SHORT_FRAME_EXPOSURE_EV..
-                                    MultiFrameConfig.MAX_SHORT_FRAME_EXPOSURE_EV,
-                                onValueChange = { hdrPlusShortFrameExposureEvUi = (it * 10f).roundToInt() / 10f },
-                                onValueChangeFinished = {
-                                    viewModel.setHdrPlusShortFrameExposureEv(hdrPlusShortFrameExposureEvUi)
-                                },
-                                resetValue = MultiFrameConfig.DEFAULT_SHORT_FRAME_EXPOSURE_EV,
-                                valueTextFormatter = { String.format(Locale.getDefault(), "%.1f EV", it) },
-                            )
-                        }
 
                         HorizontalDivider(
                             color = Color.White.copy(alpha = 0.1f),

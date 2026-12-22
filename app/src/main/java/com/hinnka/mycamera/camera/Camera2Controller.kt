@@ -146,6 +146,8 @@ class Camera2Controller(private val context: Context) {
         private const val MAX_PENDING_RAW_PREVIEW_IMAGES = 2
         private const val RAW_ZSL_FALLBACK_FRAME_DURATION_NS = 1_000_000_000L / 30
         private const val RAW_ZSL_MAX_HISTORY_NS = 1_000_000_000L
+        private const val RAW_BRACKET_SCENE_SAMPLE_INTERVAL_NS = 120_000_000L
+        private const val MIN_EFFECTIVE_SHORT_REDUCTION_FACTOR = 1.35
         private const val RAW_PREVIEW_FIRST_IMAGE_TIMEOUT_MS = 3_000L
         private const val RAW_PREVIEW_FIRST_RENDER_TIMEOUT_MS = 15_000L
         private const val RAW_PREVIEW_STALL_TIMEOUT_MS = 3_000L
@@ -365,6 +367,10 @@ class Camera2Controller(private val context: Context) {
     private var rawPreviewWatchdog: Runnable? = null
     private var pendingRawPreviewFallback: Runnable? = null
     private val rawZslCache = RawZslFrameCache()
+    private var latestRawBracketSceneStats: BracketSceneStats? = null
+    private var lastRawBracketSceneSampleElapsedNs = 0L
+    @Volatile
+    private var latestHistogramBracketSceneStats: BracketSceneStats? = null
     private var rawZslRepeatingRequest: CaptureRequest? = null
     private var rawZslCameraId: String? = null
     private var rawZslExpiryScheduled = false
@@ -505,6 +511,7 @@ class Camera2Controller(private val context: Context) {
             olderImages.remove()
             staleImage.close()
         }
+        sampleRawPreviewBracketSceneStats(image, frame)
         if (previewRawChannel.renderProgress?.isBenchmarkPending != true) {
             cacheRawZslFrame(image, frame)
         }
@@ -523,6 +530,28 @@ class Camera2Controller(private val context: Context) {
                 lensShadingCorrectionEnabled = rawPreviewLensShadingCorrectionEnabled,
             )
         )
+    }
+
+    private fun sampleRawPreviewBracketSceneStats(image: SafeImage, frame: RawPreviewResult) {
+        val state = _state.value
+        if (state.isCapturing || !state.isProfessionalMode) return
+        val nowElapsedNs = SystemClock.elapsedRealtimeNanos()
+        val sameCamera = latestRawBracketSceneStats?.cameraId == frame.cameraId
+        if (sameCamera && nowElapsedNs - lastRawBracketSceneSampleElapsedNs < RAW_BRACKET_SCENE_SAMPLE_INTERVAL_NS) {
+            return
+        }
+        val stats = MultiFrameBracketExposureEstimator.analyzeRawImage(
+            image = image,
+            result = frame.result,
+            characteristics = frame.characteristics,
+            cameraId = frame.cameraId,
+            source = BracketSceneStats.Source.RAW_PREVIEW,
+            capturedElapsedNs = nowElapsedNs,
+            levelOverrides = frame.levelOverrides,
+            blackBorderCrop = rawPreviewBlackBorderCrop,
+        ) ?: return
+        latestRawBracketSceneStats = stats
+        lastRawBracketSceneSampleElapsedNs = nowElapsedNs
     }
 
     private fun cacheRawZslFrame(image: SafeImage, frame: RawPreviewResult) {
@@ -2720,6 +2749,9 @@ class Camera2Controller(private val context: Context) {
         safeCloseCaptureSession(captureSession, reason)
         captureSession = null
         clearRawPreview()
+        latestRawBracketSceneStats = null
+        lastRawBracketSceneSampleElapsedNs = 0L
+        latestHistogramBracketSceneStats = null
         clearEnginePreviewSession()
         previewRequestBuilder = null
         previewRawMeteringRequest = null
@@ -3676,7 +3708,20 @@ class Camera2Controller(private val context: Context) {
     }
 
     fun updateHistogram(histogram: IntArray) {
-        _state.value = _state.value.copy(histogram = histogram)
+        val currentState = _state.value
+        _state.value = currentState.copy(histogram = histogram)
+        val cameraId = activeOutputPhysicalCameraId
+            ?: getActiveOpenCameraId().takeIf { it.isNotEmpty() }
+            ?: currentState.currentCameraId
+        if (cameraId.isNotEmpty() && !currentState.isCapturing) {
+            latestHistogramBracketSceneStats = MultiFrameBracketExposureEstimator.analyzePreviewHistogram(
+                histogram = histogram,
+                cameraId = cameraId,
+                capturedElapsedNs = SystemClock.elapsedRealtimeNanos(),
+                exposureTimeNs = currentState.shutterSpeed,
+                sensitivityIso = currentState.iso,
+            )
+        }
     }
 
     private fun attachPhotoImageListener(reader: ImageReader, ultraHighResolutionStill: Boolean = false) {
@@ -9120,18 +9165,6 @@ class Camera2Controller(private val context: Context) {
         _state.update { it.copy(hdrPlusBracketExposureEnabled = enabled) }
     }
 
-    fun setHdrPlusLongFrameExposureEv(value: Float) {
-        _state.value = _state.value.copy(
-            hdrPlusLongFrameExposureEv = MultiFrameConfig.normalizeLongFrameExposureEv(value),
-        )
-    }
-
-    fun setHdrPlusShortFrameExposureEv(value: Float) {
-        _state.value = _state.value.copy(
-            hdrPlusShortFrameExposureEv = MultiFrameConfig.normalizeShortFrameExposureEv(value),
-        )
-    }
-
 
     fun setCapturingLivePhoto(enabled: Boolean) {
         _state.value = _state.value.copy(isCapturingLivePhoto = enabled)
@@ -9397,6 +9430,21 @@ class Camera2Controller(private val context: Context) {
 
             val anchor = cachedFrames.peekLast()
             if (anchor != null) {
+                getCameraCharacteristicsOrNull(anchor.cameraId, "ZSL bracket scene stats")
+                    ?.let { anchorCharacteristics ->
+                        MultiFrameBracketExposureEstimator.analyzeRawImage(
+                            image = anchor.image,
+                            result = anchor.sourceResult,
+                            characteristics = anchorCharacteristics,
+                            cameraId = anchor.cameraId,
+                            source = BracketSceneStats.Source.RAW_ZSL_CACHE,
+                            capturedElapsedNs = SystemClock.elapsedRealtimeNanos(),
+                            blackBorderCrop = rawPreviewBlackBorderCrop,
+                        )?.let { stats ->
+                            latestRawBracketSceneStats = stats
+                            lastRawBracketSceneSampleElapsedNs = stats.capturedElapsedNs
+                        }
+                    }
                 rawZslCache.discardThrough(anchor.timestampNs)
                 shot.rawZslAnchorTimestampNs = anchor.timestampNs
                 while (!shot.failed) {
@@ -9758,6 +9806,47 @@ class Camera2Controller(private val context: Context) {
         }
     }
 
+    private fun resolveDynamicBracketExposurePlan(
+        state: CameraState,
+        baseResult: CaptureResult?,
+        baseRequest: CaptureRequest,
+    ): DynamicBracketExposurePlan {
+        val nowElapsedNs = SystemClock.elapsedRealtimeNanos()
+        val activeCameraId = activeOutputPhysicalCameraId
+            ?: getActiveOpenCameraId().takeIf { it.isNotEmpty() }
+            ?: state.currentCameraId
+        val rawStats = latestRawBracketSceneStats?.takeIf { stats ->
+            stats.cameraId == activeCameraId &&
+                nowElapsedNs - stats.capturedElapsedNs in 0L..MultiFrameBracketExposureEstimator.MAX_STATS_AGE_NS
+        }
+        val histogramStats = latestHistogramBracketSceneStats?.takeIf { stats ->
+            (stats.cameraId == activeCameraId || stats.cameraId == state.currentCameraId) &&
+                nowElapsedNs - stats.capturedElapsedNs in 0L..MultiFrameBracketExposureEstimator.MAX_STATS_AGE_NS
+        }
+        val selectedStats = rawStats ?: histogramStats
+        val baseIso = baseRequest.get(CaptureRequest.SENSOR_SENSITIVITY)
+            ?: baseResult?.get(CaptureResult.SENSOR_SENSITIVITY)
+            ?: state.iso.takeIf { it > 0 }
+        val baseShutter = baseRequest.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+            ?: baseResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+            ?: state.shutterSpeed.takeIf { it > 0L }
+        val aperture = baseResult?.get(CaptureResult.LENS_APERTURE)
+            ?.takeIf { it.isFinite() && it > 0f }
+            ?: state.physicalAperture?.takeIf { it.isFinite() && it > 0f }
+            ?: state.availableApertures.firstOrNull()?.takeIf { it.isFinite() && it > 0f }
+            ?: getActiveOpenCameraCharacteristics()
+                ?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+                ?.firstOrNull()
+                ?.takeIf { it.isFinite() && it > 0f }
+        return MultiFrameBracketExposureEstimator.estimate(
+            stats = selectedStats,
+            baseIso = baseIso,
+            baseExposureTimeNs = baseShutter,
+            aperture = aperture,
+            meteringMode = state.effectiveMeteringMode,
+        )
+    }
+
     private fun buildMultiFrameShortCaptureRequest(
         device: CameraDevice,
         reader: ImageReader,
@@ -9765,7 +9854,8 @@ class Camera2Controller(private val context: Context) {
         baseResult: CaptureResult?,
         baseRequest: CaptureRequest,
         isRawCapture: Boolean,
-    ): CaptureRequest {
+        targetExposureEv: Float,
+    ): CaptureRequest? {
         val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(reader.surface)
             applyBaseCameraSettings(this, isCapture = true, isRawCapture = isRawCapture, currentState = state)
@@ -9783,12 +9873,9 @@ class Camera2Controller(private val context: Context) {
                 isRawCapture = isRawCapture,
                 preferManualExposureLock = true,
             )
-            applyMultiFrameShortExposure(
-                builder = this,
-                state = state,
-                baseResult = baseResult,
-                baseRequest = baseRequest,
-            )
+        }
+        if (!applyMultiFrameShortExposure(builder, state, baseResult, baseRequest, targetExposureEv)) {
+            return null
         }
         return buildRawMeteredRequest(builder, MultiFrameCaptureRole.SHORT, baseRequest.rawMeteringRequest)
     }
@@ -9798,7 +9885,12 @@ class Camera2Controller(private val context: Context) {
         state: CameraState,
         baseResult: CaptureResult?,
         baseRequest: CaptureRequest,
-    ) {
+        targetExposureEv: Float,
+    ): Boolean {
+        val normalizedTargetEv = MultiFrameConfig.normalizeShortFrameExposureEv(targetExposureEv)
+        if (normalizedTargetEv > -DynamicBracketExposurePlan.MIN_EFFECTIVE_SHORT_EV) {
+            return false
+        }
         val baseIso = baseRequest.get(CaptureRequest.SENSOR_SENSITIVITY)
             ?: baseResult?.get(CaptureResult.SENSOR_SENSITIVITY)
         val baseShutter = baseRequest.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
@@ -9814,42 +9906,63 @@ class Camera2Controller(private val context: Context) {
                 baseIso = manualBaseIso,
                 baseShutter = manualBaseShutter,
                 state = state,
+                targetExposureEv = normalizedTargetEv,
             )
+            val baseProduct = manualBaseIso.toDouble() * manualBaseShutter.toDouble()
+            val shortProduct = shortIso.toDouble() * shortShutter.toDouble()
+            val reductionFactor = if (shortProduct > 0.0) baseProduct / shortProduct else 1.0
+            if (reductionFactor < MIN_EFFECTIVE_SHORT_REDUCTION_FACTOR) {
+                PLog.i(
+                    TAG,
+                    "Multi-frame short request skipped: sensor lower limit reached " +
+                        "(base=ISO$manualBaseIso/${manualBaseShutter}ns " +
+                        "short=ISO$shortIso/${shortShutter}ns factor=$reductionFactor)",
+                )
+                return false
+            }
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, shortIso)
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, shortShutter)
-            val achievedRatio = shortIso.toDouble() * shortShutter.toDouble() /
-                (manualBaseIso.toDouble() * manualBaseShutter.toDouble())
+            val achievedRatio = shortProduct / baseProduct
             PLog.i(
                 TAG,
                 "Multi-frame short request: base=ISO$manualBaseIso/${manualBaseShutter}ns " +
                     "short=ISO$shortIso/${shortShutter}ns " +
-                    "targetEv=${state.hdrPlusShortFrameExposureEv} exposureRatio=$achievedRatio",
+                    "targetEv=$normalizedTargetEv exposureRatio=$achievedRatio",
             )
-            return
+            return true
         }
 
-        val shortEv = state.hdrPlusShortFrameExposureEv
-        val compensation = calculateHdrBracketExposureCompensation(state, shortEv)
+        val compensation = calculateHdrBracketExposureCompensation(state, normalizedTargetEv)
+        if (compensation >= state.exposureCompensation) {
+            PLog.i(
+                TAG,
+                "Multi-frame short request skipped: AE compensation floor reached " +
+                    "(targetEv=$normalizedTargetEv comp=$compensation)",
+            )
+            return false
+        }
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
         builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensation)
         PLog.w(
             TAG,
             "Manual sensor exposure unavailable for multi-frame short request; " +
-                "using AE compensation=$compensation for ${shortEv}EV",
+                "using AE compensation=$compensation for ${normalizedTargetEv}EV",
         )
+        return true
     }
 
     private fun calculateMultiFrameShortExposure(
         baseIso: Int,
         baseShutter: Long,
         state: CameraState,
+        targetExposureEv: Float,
     ): Pair<Int, Long> {
         val isoRange = state.getIsoRange()
         val shutterRange = state.getShutterSpeedRange()
-        val exposureMultiplier = 2.0.pow(state.hdrPlusShortFrameExposureEv.toDouble())
+        val exposureMultiplier = 2.0.pow(targetExposureEv.toDouble())
         val targetProduct = baseIso.toDouble() * baseShutter.toDouble() * exposureMultiplier
         val initialShutter = (baseShutter.toDouble() * exposureMultiplier)
             .roundToLong()
@@ -9870,6 +9983,7 @@ class Camera2Controller(private val context: Context) {
         baseResult: CaptureResult?,
         baseRequest: CaptureRequest,
         isRawCapture: Boolean,
+        targetExposureEv: Float,
     ): CaptureRequest? {
         val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(reader.surface)
@@ -9889,7 +10003,7 @@ class Camera2Controller(private val context: Context) {
                 preferManualExposureLock = true,
             )
         }
-        if (!applyMultiFrameLongExposure(builder, state, baseResult, baseRequest)) return null
+        if (!applyMultiFrameLongExposure(builder, state, baseResult, baseRequest, targetExposureEv)) return null
         return buildRawMeteredRequest(builder, MultiFrameCaptureRole.LONG, baseRequest.rawMeteringRequest)
     }
 
@@ -9898,7 +10012,12 @@ class Camera2Controller(private val context: Context) {
         state: CameraState,
         baseResult: CaptureResult?,
         baseRequest: CaptureRequest,
+        targetExposureEv: Float,
     ): Boolean {
+        val normalizedTargetEv = MultiFrameConfig.normalizeLongFrameExposureEv(targetExposureEv)
+        if (normalizedTargetEv < DynamicBracketExposurePlan.MIN_EFFECTIVE_LONG_EV) {
+            return false
+        }
         val baseIso = baseRequest.get(CaptureRequest.SENSOR_SENSITIVITY)
             ?: baseResult?.get(CaptureResult.SENSOR_SENSITIVITY)
         val baseShutter = baseRequest.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
@@ -9939,19 +10058,22 @@ class Camera2Controller(private val context: Context) {
                     isoUpper = longFrameIsoUpper,
                     exposureTimeLowerNs = shutterRange.lower,
                     exposureTimeUpperNs = shutterRange.upper,
-                    targetExposureEv = state.hdrPlusLongFrameExposureEv,
+                    targetExposureEv = normalizedTargetEv,
                 )
             }.onFailure { error ->
                 PLog.e(TAG, "Unable to plan bounded multi-frame long exposure", error)
             }.getOrNull()
             if (plan != null) {
-                if (plan.upperLimitsProduceLowerExposureThanBase) {
-                    PLog.w(
+                if (plan.upperLimitsProduceLowerExposureThanBase ||
+                    plan.plannedDeltaEv < DynamicBracketExposurePlan.MIN_EFFECTIVE_LONG_EV
+                ) {
+                    PLog.i(
                         TAG,
-                        "Multi-frame long exposure cannot reach the normal frame after both " +
-                            "limits: base=ISO$manualBaseIso/${manualBaseShutter}ns " +
+                        "Multi-frame long exposure skipped under hardware limits: " +
+                            "base=ISO$manualBaseIso/${manualBaseShutter}ns " +
                             "bounded=ISO${plan.sensitivityIso}/${plan.exposureTimeNs}ns " +
-                            "maxAnalogIso=$longFrameIsoUpper; long slots will remain normal",
+                            "plannedEv=${plan.plannedDeltaEv} maxAnalogIso=$longFrameIsoUpper; " +
+                            "long slots will remain normal",
                     )
                     return false
                 }
@@ -9963,7 +10085,7 @@ class Camera2Controller(private val context: Context) {
                     TAG,
                     "Multi-frame long request: base=ISO$manualBaseIso/${manualBaseShutter}ns " +
                         "long=ISO${plan.sensitivityIso}/${plan.exposureTimeNs}ns " +
-                        "targetEv=${state.hdrPlusLongFrameExposureEv} " +
+                        "targetEv=$normalizedTargetEv " +
                         "plannedEv=${plan.plannedDeltaEv} isoUpperLimited=${plan.isoUpperLimited} " +
                         "shutterUpperLimited=${plan.shutterUpperLimited} " +
                         "maxAnalogIso=$longFrameIsoUpper " +
@@ -10174,10 +10296,22 @@ class Camera2Controller(private val context: Context) {
                 val requests = if (!useHdrPlusBracketExposurePlan) {
                     List(shot.freshFrameCount) { baseRequest }
                 } else {
-                    val normalFrameCount = MultiFrameConfig.hdrPlusNormalFrameCount(frameCount)
-                    val shortFrameCount = MultiFrameConfig.hdrPlusShortFrameCount(frameCount)
-                    val longFrameCount = MultiFrameConfig.hdrPlusLongFrameCount(frameCount)
-                    val shortRequest = if (shortFrameCount > 0) {
+                    val dynamicPlan = resolveDynamicBracketExposurePlan(
+                        state = currentState,
+                        baseResult = baseExposureResult,
+                        baseRequest = baseRequest,
+                    )
+                    val requestedShortFrameCount = if (dynamicPlan.needsShortFrame) {
+                        MultiFrameConfig.hdrPlusShortFrameCount(frameCount)
+                    } else {
+                        0
+                    }
+                    val requestedLongFrameCount = if (dynamicPlan.needsLongFrame) {
+                        MultiFrameConfig.hdrPlusLongFrameCount(frameCount)
+                    } else {
+                        0
+                    }
+                    val shortRequest = if (requestedShortFrameCount > 0) {
                         buildMultiFrameShortCaptureRequest(
                             device = device,
                             reader = reader,
@@ -10185,11 +10319,12 @@ class Camera2Controller(private val context: Context) {
                             baseResult = baseExposureResult,
                             baseRequest = baseRequest,
                             isRawCapture = isRawCapture,
+                            targetExposureEv = dynamicPlan.shortTargetEv,
                         )
                     } else {
                         null
                     }
-                    val longRequest = if (longFrameCount > 0) {
+                    val longRequest = if (requestedLongFrameCount > 0) {
                         buildMultiFrameLongCaptureRequest(
                             device = device,
                             reader = reader,
@@ -10197,38 +10332,58 @@ class Camera2Controller(private val context: Context) {
                             baseResult = baseExposureResult,
                             baseRequest = baseRequest,
                             isRawCapture = isRawCapture,
+                            targetExposureEv = dynamicPlan.longTargetEv,
                         )
                     } else {
                         null
                     }
-                    val leadingNormalFrameCount = if (normalFrameCount >= 2) 1 else 0
-                    val trailingNormalFrameCount = (normalFrameCount - leadingNormalFrameCount).coerceAtLeast(0)
-                    val radianceRequests = buildList(
-                        MultiFrameConfig.hdrPlusCaptureFrameCount(frameCount)
-                    ) {
-                        // Place short/long bracket frames before trailing 0EV base frames so the
-                        // sensor exposure pipeline settles back to normal exposure before preview resumes.
-                        repeat(leadingNormalFrameCount) {
+                    val totalTargetFrames = MultiFrameConfig.hdrPlusCaptureFrameCount(frameCount)
+                    val scheduledShortFrameCount = if (shortRequest != null) requestedShortFrameCount else 0
+                    val scheduledLongFrameCount = if (longRequest != null) requestedLongFrameCount else 0
+                    val scheduledNormalFrameCount = (totalTargetFrames - scheduledShortFrameCount - scheduledLongFrameCount)
+                        .coerceAtLeast(0)
+                    // 仅在存在长曝光帧且至少有 2 帧普通帧时，末尾保留 1 帧 0EV 普通帧用于让传感器曝光管线平稳切回预览；
+                    // 其余核心普通帧与超短帧紧凑连续排布在最前面，避免长曝光帧插在超短帧与基准帧之间造成几百毫秒位移错位。
+                    val trailingSettlementNormalCount = if (scheduledLongFrameCount > 0 && scheduledNormalFrameCount >= 2) {
+                        1
+                    } else {
+                        0
+                    }
+                    val coreNormalCount = (scheduledNormalFrameCount - trailingSettlementNormalCount).coerceAtLeast(0)
+                    val preShortNormalCount = if (scheduledShortFrameCount > 0 && coreNormalCount > 0) {
+                        if (coreNormalCount == 1) 1 else (coreNormalCount / 3).coerceIn(1, 3)
+                    } else {
+                        coreNormalCount
+                    }
+                    val postShortNormalCount = (coreNormalCount - preShortNormalCount).coerceAtLeast(0)
+                    val radianceRequests = buildList(totalTargetFrames) {
+                        repeat(preShortNormalCount) {
                             add(baseRequest)
                         }
                         shortRequest?.let(::add)
-                        repeat(longFrameCount) {
-                            add(longRequest ?: baseRequest)
+                        repeat(postShortNormalCount) {
+                            add(baseRequest)
                         }
-                        repeat(trailingNormalFrameCount) {
+                        repeat(scheduledLongFrameCount) {
+                            add(checkNotNull(longRequest))
+                        }
+                        repeat(trailingSettlementNormalCount) {
                             add(baseRequest)
                         }
                     }
-                    val scheduledLongFrameCount = if (longRequest != null) longFrameCount else 0
                     PLog.i(
                         TAG,
-                        "HDR+ burst plan: normalFrames=$normalFrameCount " +
-                            "(leading=$leadingNormalFrameCount, trailing=$trailingNormalFrameCount) " +
-                            "shortFrames=$shortFrameCount " +
+                        "HDR+ dynamic burst plan: source=${dynamicPlan.source} " +
+                            "reason=${dynamicPlan.reason} baseEv100=${dynamicPlan.baseEv100} " +
+                            "clipped=${dynamicPlan.clippedFraction} shadow=${dynamicPlan.shadowFraction} " +
+                            "p10=${dynamicPlan.p10Linear} p50=${dynamicPlan.p50Linear} p99=${dynamicPlan.p99Linear} " +
+                            "normalFrames=$scheduledNormalFrameCount " +
+                            "(preShort=$preShortNormalCount, postShort=$postShortNormalCount, " +
+                            "trailing=$trailingSettlementNormalCount) " +
+                            "shortFrames=$scheduledShortFrameCount " +
                             "longFrames=$scheduledLongFrameCount " +
-                            "fallbackNormalFrames=${longFrameCount - scheduledLongFrameCount} " +
-                            "shortTargetEv=${currentState.hdrPlusShortFrameExposureEv} " +
-                            "longTargetEv=${currentState.hdrPlusLongFrameExposureEv} " +
+                            "shortTargetEv=${dynamicPlan.shortTargetEv} " +
+                            "longTargetEv=${dynamicPlan.longTargetEv} " +
                             "longNominalMaxShutterNs=" +
                             "${MultiFrameConfig.LONG_FRAME_MAX_EXPOSURE_TIME_NS} " +
                             "total=${radianceRequests.size}",

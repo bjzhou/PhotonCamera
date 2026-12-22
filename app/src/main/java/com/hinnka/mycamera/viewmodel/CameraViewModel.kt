@@ -2069,12 +2069,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         it.hdrPlusBracketExposureEnabled
                     )
                 }
-                if (currentCameraState.hdrPlusLongFrameExposureEv != it.hdrPlusLongFrameExposureEv) {
-                    cameraController.setHdrPlusLongFrameExposureEv(it.hdrPlusLongFrameExposureEv)
-                }
-                if (currentCameraState.hdrPlusShortFrameExposureEv != it.hdrPlusShortFrameExposureEv) {
-                    cameraController.setHdrPlusShortFrameExposureEv(it.hdrPlusShortFrameExposureEv)
-                }
                 if (multipleExposureEnabled && (it.useRaw || it.useJpgMax || it.useRawMax)) {
                     viewModelScope.launch {
                         userPreferencesRepository.update {
@@ -2340,8 +2334,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraController.setHdrPlusBracketExposureEnabled(
                     prefs.hdrPlusBracketExposureEnabled
                 )
-                cameraController.setHdrPlusLongFrameExposureEv(prefs.hdrPlusLongFrameExposureEv)
-                cameraController.setHdrPlusShortFrameExposureEv(prefs.hdrPlusShortFrameExposureEv)
                 cameraController.setUseLivePhoto(shouldEnableLivePhoto(prefs))
             } else {
                 // 如果没有任何偏好设置，使用配置文件中的默认 LUT（第一个）
@@ -4879,18 +4871,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             userPreferencesRepository.update { hdrPlusBracketExposureEnabled = enabled }
         }
-    }
-
-    fun setHdrPlusLongFrameExposureEv(value: Float) {
-        val normalized = MultiFrameConfig.normalizeLongFrameExposureEv(value)
-        cameraController.setHdrPlusLongFrameExposureEv(normalized)
-        viewModelScope.launch { userPreferencesRepository.update { hdrPlusLongFrameExposureEv = normalized } }
-    }
-
-    fun setHdrPlusShortFrameExposureEv(value: Float) {
-        val normalized = MultiFrameConfig.normalizeShortFrameExposureEv(value)
-        cameraController.setHdrPlusShortFrameExposureEv(normalized)
-        viewModelScope.launch { userPreferencesRepository.update { hdrPlusShortFrameExposureEv = normalized } }
     }
 
     fun setRawMaxOutputScale(scale: Float) {

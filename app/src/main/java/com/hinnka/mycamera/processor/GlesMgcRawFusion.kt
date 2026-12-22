@@ -91,11 +91,15 @@ internal class GlesMgcRawFusion(
             TAG,
             "MGC Sabre baseFrame=" +
                 "${selectedBaseFrame.frameNumber} inputIndex=$selectedBaseIndex source=" +
-                if (normalFrameCount == 1) {
+                (if (normalFrameCount == 1) {
                     "single_normal"
                 } else {
                     "gles_raw_sharpness"
-                },
+                }) +
+                " policy=${baseFrameSelection.selectionPolicy}" +
+                (baseFrameSelection.shortFrameDeltaMs?.let {
+                    " shortDeltaMs=${String.format(java.util.Locale.US, "%.1f", it)}"
+                } ?: ""),
         )
         if (!prepareSelectedBase(frames, selectedBaseFrame)) return null
         val baseIndex = referenceFirstFrames.indexOfFirst { it.role == RawBurstFrameRole.NORMAL }
