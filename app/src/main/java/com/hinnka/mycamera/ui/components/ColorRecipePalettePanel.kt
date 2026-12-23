@@ -54,10 +54,12 @@ private enum class PaletteQuickParam(
     val accent: Color,
 ) {
     EXPOSURE(R.string.recipe_param_exposure, RecipeParam.EXPOSURE, null, Color(0xFFFFD45C)),
+    VIGNETTE(R.string.recipe_param_vignette, RecipeParam.VIGNETTE, EffectType.VIGNETTE, Color(0xFFC18CFF)),
+    FILM_GRAIN(R.string.recipe_param_film_grain, RecipeParam.FILM_GRAIN, EffectType.FILM_GRAIN, Color(0xFFB7B7B7)),
+    BLOOM(R.string.recipe_param_bloom, RecipeParam.BLOOM, EffectType.BLOOM, Color(0xFFFFB86C)),
     CONTRAST(R.string.recipe_param_contrast, RecipeParam.CONTRAST, null, Color(0xFFC18CFF)),
     TEMPERATURE(R.string.recipe_param_temperature, RecipeParam.TEMPERATURE, null, Color(0xFFFF9D57)),
     HIGHLIGHTS(R.string.recipe_param_highlights, RecipeParam.HIGHLIGHTS, null, Color(0xFFFF8D74)),
-    FILM_GRAIN(R.string.recipe_param_film_grain, RecipeParam.FILM_GRAIN, EffectType.FILM_GRAIN, Color(0xFFB7B7B7)),
 }
 
 @Composable
@@ -84,9 +86,9 @@ fun ColorRecipePalettePanel(
         if (showEffects) {
             listOf(
                 PaletteQuickParam.EXPOSURE,
-                PaletteQuickParam.CONTRAST,
-                PaletteQuickParam.TEMPERATURE,
+                PaletteQuickParam.VIGNETTE,
                 PaletteQuickParam.FILM_GRAIN,
+                PaletteQuickParam.BLOOM,
             )
         } else {
             listOf(
@@ -301,7 +303,7 @@ fun ColorRecipePalettePanel(
             }
         }
 
-        // 一屏出片快捷微调条（曝光 / 对比 / 色温 / 颗粒）
+        // 一屏出片快捷微调条（曝光 / 晕影 / 颗粒 / 泛光）
         val activeQuickParam = selectedQuick.recipeParam
         val activeQuickInt = activeQuickParam.toDisplayInt(quickRawValue(selectedQuick))
         val activeQuickDefault = activeQuickParam.displayDefaultInt()
