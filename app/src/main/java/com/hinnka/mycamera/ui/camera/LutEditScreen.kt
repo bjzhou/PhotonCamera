@@ -51,9 +51,11 @@ fun LutEditBottomSheet(
     modifier: Modifier = Modifier,
     backdrop: LiquidGlassBackdrop? = null,
     onSheetHeightChanged: ((Int) -> Unit)? = null,
+    onScrubbingChange: ((Boolean) -> Unit)? = null,
 ) {
     val lutEditViewModel: LutEditViewModel = viewModel()
     val coroutineScope = rememberCoroutineScope()
+    val currentOnScrubbingChange by rememberUpdatedState(onScrubbingChange)
 
     val openingInitialParams = remember(lutId) { initialParams }
     var editingParams by remember(lutId) { mutableStateOf(openingInitialParams ?: ColorRecipeParams.DEFAULT) }
@@ -102,6 +104,7 @@ fun LutEditBottomSheet(
 
     DisposableEffect(lutId, editorTarget) {
         onDispose {
+            currentOnScrubbingChange?.invoke(false)
             flushLutSave()
         }
     }
@@ -139,7 +142,10 @@ fun LutEditBottomSheet(
                 null
             },
             containerColor = if (backdrop != null) Color.Transparent else DefaultColorRecipePanelContainerColor,
-            onScrubbingChange = { isScrubbing = it },
+            onScrubbingChange = {
+                isScrubbing = it
+                currentOnScrubbingChange?.invoke(it)
+            },
             modifier = contentModifier
         )
     }

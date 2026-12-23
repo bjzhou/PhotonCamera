@@ -57,9 +57,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -68,6 +70,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,9 +82,10 @@ import coil.request.ImageRequest
 import com.hinnka.mycamera.ui.theme.PremiumGold
 import com.hinnka.mycamera.ui.theme.OnAccentColor
 import com.hinnka.mycamera.R
-import me.saket.telephoto.zoomable.coil.ZoomableAsyncImage
-import me.saket.telephoto.zoomable.rememberZoomableImageState
+import me.saket.telephoto.zoomable.DynamicZoomSpec
+import me.saket.telephoto.zoomable.ZoomableContentLocation
 import me.saket.telephoto.zoomable.rememberZoomableState
+import me.saket.telephoto.zoomable.zoomable
 import com.hinnka.mycamera.gallery.MediaData
 import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.gallery.PostEditGeometry
@@ -159,6 +165,7 @@ private const val EDIT_TAB_CROP = 5
 private const val DEFAULT_COMPUTATIONAL_APERTURE = 1.4f
 private const val EDIT_PREVIEW_MIN_ZOOM = 0.25f
 private const val EDIT_PREVIEW_DOUBLE_TAP_ZOOM = 3f
+private const val EDIT_CONTENT_LONG_EDGE = 4096f
 private val EditPanelMaxHeight = 544.dp
 private val EditPanelCornerRadius = 24.dp
 private val EditPanelShape = RoundedCornerShape(topStart = EditPanelCornerRadius, topEnd = EditPanelCornerRadius)
@@ -183,6 +190,11 @@ private data class PendingDepthModelDownload(
     val apertureToEnable: Float?,
 )
 
+private data class PreviewViewportBounds(
+    val contentBounds: androidx.compose.ui.geometry.Rect,
+    val viewportSize: androidx.compose.ui.geometry.Size,
+)
+
 private data class LiveGpuRenderState(
     val lutId: String?,
     val recipe: ColorRecipeParams,
@@ -192,8 +204,7 @@ private data class LiveGpuRenderState(
     val straightenDegrees: Float,
     val mirrorHorizontal: Boolean,
     val cropRect: android.graphics.RectF?,
-    val showOrigin: Boolean,
-    val viewportBounds: androidx.compose.ui.geometry.Rect?,
+    val viewportBounds: PreviewViewportBounds?,
 )
 
 private data class PreviewRenderSignature(
@@ -236,7 +247,7 @@ private data class PreviewRenderSignature(
     val editStraightenDegrees: Float,
     val editMirrorHorizontal: Boolean,
     val showOrigin: Boolean,
-    val editTab: Int,
+    val isCropTab: Boolean,
 )
 
 /**
@@ -387,14 +398,22 @@ fun GalleryEditScreen(
     var presetThumbnailBitmap by remember(editSourcePhoto?.id) { mutableStateOf<Bitmap?>(null) }
     var imageHistogram by remember { mutableStateOf<ImageHistogram?>(null) }
     var isRecipeScrubbing by remember { mutableStateOf(false) }
+    var isLutIntensityScrubbing by remember { mutableStateOf(false) }
+    var isCreativeLutSheetScrubbing by remember { mutableStateOf(false) }
+    val isLiveAdjusting by remember {
+        derivedStateOf {
+            isRecipeScrubbing || isLutIntensityScrubbing || isCreativeLutSheetScrubbing
+        }
+    }
 
-    // 编辑页 GPU 实时直出预览状态
+    // 编辑页 GPU 实时直出预览状态（仅在实时编辑调整会话期间按需挂载与渲染）
     var liveSurfaceTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
     var liveSurfaceSize by remember { mutableStateOf(IntSize.Zero) }
     var liveSourceKey by remember(editSourcePhoto?.id) { mutableStateOf<String?>(null) }
     var hasRenderedLiveFrame by remember(editSourcePhoto?.id) { mutableStateOf(false) }
+    var keepLiveGpuUntilSettled by remember(editSourcePhoto?.id) { mutableStateOf(false) }
     var previewContentBounds by remember(editSourcePhoto?.id) {
-        mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+        mutableStateOf<PreviewViewportBounds?>(null)
     }
     var settledFullSignature by remember(editSourcePhoto?.id) {
         mutableStateOf<PreviewRenderSignature?>(null)
@@ -559,7 +578,7 @@ fun GalleryEditScreen(
             isCreativeLutEditSheetVisible ||
             isBaselineLutEditSheetVisible
 
-    fun currentPreviewSignature(fast: Boolean = false): PreviewRenderSignature? {
+    fun currentPreviewSignature(): PreviewRenderSignature? {
         val photo = editSourcePhoto ?: return null
         val rawDevelopIsBaked = isRaw
         val look = editLook
@@ -574,36 +593,36 @@ fun GalleryEditScreen(
             // 降噪烘焙在底图里（RAW 开发 / JPG 降噪基底），松手后通过 refreshKey 刷新。
             editNoiseReduction = 0f,
             editChromaNoiseReduction = 0f,
-            editRawExposureCompensation = if (fast || rawDevelopIsBaked) 0f else editRawExposureCompensation,
-            editRawHighlightsAdjustment = if (fast || rawDevelopIsBaked) 0f else editRawHighlightsAdjustment,
-            editRawShadowsAdjustment = if (fast || rawDevelopIsBaked) 0f else editRawShadowsAdjustment,
-            editRawBlackPointCorrection = if (fast || rawDevelopIsBaked) 0f else editRawBlackPointCorrection,
-            editRawWhitePointCorrection = if (fast || rawDevelopIsBaked) 0f else editRawWhitePointCorrection,
-            editRawLensShadingCorrectionEnabled = if (fast || rawDevelopIsBaked) false else editRawLensShadingCorrectionEnabled,
-            editRawDROMode = if (fast || rawDevelopIsBaked) "" else editRawDROMode,
-            editRawBlackLevelMode = if (fast || rawDevelopIsBaked) "" else editRawBlackLevelMode,
-            editRawCustomBlackLevel = if (fast || rawDevelopIsBaked) 0f else editRawCustomBlackLevel,
-            editRawWhiteLevelMode = if (fast || rawDevelopIsBaked) "" else editRawWhiteLevelMode,
-            editRawCustomWhiteLevel = if (fast || rawDevelopIsBaked) 0f else editRawCustomWhiteLevel,
-            editRawCfaCorrectionMode = if (fast || rawDevelopIsBaked) "" else editRawCfaCorrectionMode,
-            editRawDcpId = if (fast || rawDevelopIsBaked) null else editRawDcpId,
-            editRawCalibrationDcpId = if (fast || rawDevelopIsBaked) null else editRawCalibrationDcpId,
+            editRawExposureCompensation = if (rawDevelopIsBaked) 0f else editRawExposureCompensation,
+            editRawHighlightsAdjustment = if (rawDevelopIsBaked) 0f else editRawHighlightsAdjustment,
+            editRawShadowsAdjustment = if (rawDevelopIsBaked) 0f else editRawShadowsAdjustment,
+            editRawBlackPointCorrection = if (rawDevelopIsBaked) 0f else editRawBlackPointCorrection,
+            editRawWhitePointCorrection = if (rawDevelopIsBaked) 0f else editRawWhitePointCorrection,
+            editRawLensShadingCorrectionEnabled = if (rawDevelopIsBaked) false else editRawLensShadingCorrectionEnabled,
+            editRawDROMode = if (rawDevelopIsBaked) "" else editRawDROMode,
+            editRawBlackLevelMode = if (rawDevelopIsBaked) "" else editRawBlackLevelMode,
+            editRawCustomBlackLevel = if (rawDevelopIsBaked) 0f else editRawCustomBlackLevel,
+            editRawWhiteLevelMode = if (rawDevelopIsBaked) "" else editRawWhiteLevelMode,
+            editRawCustomWhiteLevel = if (rawDevelopIsBaked) 0f else editRawCustomWhiteLevel,
+            editRawCfaCorrectionMode = if (rawDevelopIsBaked) "" else editRawCfaCorrectionMode,
+            editRawDcpId = if (rawDevelopIsBaked) null else editRawDcpId,
+            editRawCalibrationDcpId = if (rawDevelopIsBaked) null else editRawCalibrationDcpId,
             editRawEmbeddedDngProfileId =
-                if (fast || rawDevelopIsBaked) null else editRawEmbeddedDngProfileId,
+                if (rawDevelopIsBaked) null else editRawEmbeddedDngProfileId,
             editRawHncsProfileId =
-                if (fast || rawDevelopIsBaked) null else editRawHncsProfileId,
+                if (rawDevelopIsBaked) null else editRawHncsProfileId,
             editRawHncsRenderIntent =
-                if (fast || rawDevelopIsBaked) "" else editRawHncsRenderIntent.assetValue,
+                if (rawDevelopIsBaked) "" else editRawHncsRenderIntent.assetValue,
             editRawHncsFilmCurveMode =
-                if (fast || rawDevelopIsBaked) "" else editRawHncsFilmCurveMode.persistedValue,
-            editRawRenderingEngine = if (fast || rawDevelopIsBaked) "" else editRawColorEngine.name,
+                if (rawDevelopIsBaked) "" else editRawHncsFilmCurveMode.persistedValue,
+            editRawRenderingEngine = if (rawDevelopIsBaked) "" else editRawColorEngine.name,
             // RAW develop controls above are baked into original.jpg, while baseline color
             // correction is still applied by PhotoProcessor to that bitmap preview.
             editRawBaselineLutId = editRawBaselineLutId,
             editRawBaselineRecipeParams = editRawBaselineRecipeParams,
-            editComputationalAperture = if (fast) 0f else editComputationalAperture,
+            editComputationalAperture = editComputationalAperture,
             editBokehStyle = editBokehStyle,
-            editDepthModel = editDepthModel.takeIf { !fast && !showOrigin && (editComputationalAperture ?: 0f) > 0f },
+            editDepthModel = editDepthModel.takeIf { !showOrigin && (editComputationalAperture ?: 0f) > 0f },
             editFocusX = editFocusX,
             editFocusY = editFocusY,
             editRotationDegrees = editRotationDegrees,
@@ -611,15 +630,11 @@ fun GalleryEditScreen(
             editStraightenDegrees = if (editTab == EDIT_TAB_CROP) 0f else editStraightenDegrees,
             editMirrorHorizontal = editMirrorHorizontal,
             showOrigin = showOrigin,
-            editTab = editTab
+            isCropTab = editTab == EDIT_TAB_CROP
         )
     }
 
-    suspend fun renderPreview(
-        photo: MediaData,
-        maxEdge: Int,
-        cancelStaleResult: Boolean
-    ) {
+    suspend fun renderPreview(photo: MediaData) {
         val requestId = ++previewRenderRequestId
         val renderRefreshKey = viewModel.photoRefreshKeys[photo.id]
         val renderOrigin = showOrigin
@@ -636,22 +651,25 @@ fun GalleryEditScreen(
                 ignoreCrop = isCropPreview,
                 ignoreStraighten = isCropPreview,
                 ignoreFrame = isCropPreview,
-                maxEdge = maxEdge
+                maxEdge = 4096
             )
         }
         if (renderRefreshKey != viewModel.photoRefreshKeys[photo.id] || renderOrigin != showOrigin ||
             (renderDepthModel != null && renderDepthModel != viewModel.editDepthModel.value)
         ) return
-        if ((!cancelStaleResult || requestId == previewRenderRequestId) && bitmap != null) {
+        if (requestId == previewRenderRequestId && bitmap != null) {
             if (isCropPreview) {
                 if (editTab == EDIT_TAB_CROP) {
                     cropPreviewBitmap = bitmap
                 }
             } else {
                 previewBitmap = bitmap
-                if (maxEdge >= 4096) {
-                    settledFullSignature = renderSignature
-                }
+                settledFullSignature = renderSignature
+            }
+            isLoadingPreview = false
+        } else if (requestId == previewRenderRequestId) {
+            if (!isLiveAdjusting) {
+                keepLiveGpuUntilSettled = false
             }
             isLoadingPreview = false
         }
@@ -703,23 +721,45 @@ fun GalleryEditScreen(
         }
     }
 
-    val canRenderOriginOnLiveGpu = (editComputationalAperture ?: 0f) <= 0f &&
-        !viewModel.hasAppliedAiDenoise() &&
-        editNoiseReduction <= 0.001f &&
-        editChromaNoiseReduction <= 0.001f
-    val isLiveGpuPreviewSupported = editSourcePhoto?.isVideo == false &&
-        editTab != EDIT_TAB_CROP &&
-        editFrameId == null &&
-        (!showOrigin || canRenderOriginOnLiveGpu)
-    val isLiveGpuPreviewActive = isLiveGpuPreviewSupported &&
-        liveSourceKey != null &&
-        liveSurfaceTexture != null &&
-        liveSurfaceSize.width > 0 &&
-        liveSurfaceSize.height > 0
-    val isZoomedInForDetail = previewZoom.floatValue > 1.02f
-    val isSettledPreviewUpToDate = !isRecipeScrubbing &&
+    val isEditPhotoStatic by rememberUpdatedState(editSourcePhoto?.isVideo == false)
+    val isLiveGpuPreviewSupported by remember {
+        derivedStateOf {
+            isEditPhotoStatic &&
+                editTab != EDIT_TAB_CROP &&
+                editFrameId == null &&
+                !showOrigin
+        }
+    }
+    val currentFullSignature = currentPreviewSignature()
+    val isSettledPreviewUpToDate = !isLiveAdjusting &&
         settledFullSignature != null &&
-        settledFullSignature == currentPreviewSignature()
+        settledFullSignature == currentFullSignature
+
+    // 除实时编辑调整外（如刷新 RAW / 切换 LUT / 切换相框 / 长按原图等），不切换至 GPU 渲染图
+    LaunchedEffect(
+        isLiveAdjusting,
+        isLiveGpuPreviewSupported,
+        isSettledPreviewUpToDate,
+        editSourcePhoto?.id,
+    ) {
+        if (!isLiveGpuPreviewSupported) {
+            keepLiveGpuUntilSettled = false
+        } else if (isLiveAdjusting) {
+            keepLiveGpuUntilSettled = true
+        } else if (isSettledPreviewUpToDate) {
+            keepLiveGpuUntilSettled = false
+        }
+    }
+    LaunchedEffect(refreshKey, editLutId) {
+        if (!isLiveAdjusting) {
+            keepLiveGpuUntilSettled = false
+        }
+    }
+    val isLiveGpuSessionActive by remember {
+        derivedStateOf {
+            isLiveGpuPreviewSupported && (isLiveAdjusting || keepLiveGpuUntilSettled)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -727,7 +767,7 @@ fun GalleryEditScreen(
         }
     }
 
-    // 底图常驻 GPU 纹理（仅在切图、RAW 刷新、虚化或降噪基底变更时重新上传一次）
+    // 底图常驻 GPU 纹理（仅在切图、RAW 刷新、虚化或降噪基底变更时静默预热上传，不触发切换 GPU 渲染）
     LaunchedEffect(
         editSourcePhoto?.id,
         refreshKey,
@@ -740,24 +780,25 @@ fun GalleryEditScreen(
     ) {
         val photo = editSourcePhoto ?: return@LaunchedEffect
         if (photo.isVideo) return@LaunchedEffect
+        liveSourceKey = null
         val uploadedKey = viewModel.prepareLivePreviewSource(photo, maxEdge = 1440)
         if (uploadedKey != null) {
             liveSourceKey = uploadedKey
         }
     }
 
-    // 60fps 零回读 GPU 直出渲染循环
+    // 仅在实时编辑调整会话期间执行 60fps 零回读 GPU 直出渲染
     LaunchedEffect(
         editSourcePhoto?.id,
         liveSourceKey,
         liveSurfaceTexture,
         liveSurfaceSize,
-        isLiveGpuPreviewSupported,
+        isLiveGpuSessionActive,
     ) {
         val photo = editSourcePhoto ?: return@LaunchedEffect
         val sourceKey = liveSourceKey ?: return@LaunchedEffect
         val surfaceTexture = liveSurfaceTexture ?: return@LaunchedEffect
-        if (!isLiveGpuPreviewSupported || liveSurfaceSize.width <= 0 || liveSurfaceSize.height <= 0) {
+        if (!isLiveGpuSessionActive || liveSurfaceSize.width <= 0 || liveSurfaceSize.height <= 0) {
             return@LaunchedEffect
         }
         snapshotFlow {
@@ -770,36 +811,29 @@ fun GalleryEditScreen(
                 straightenDegrees = editStraightenDegrees,
                 mirrorHorizontal = editMirrorHorizontal,
                 cropRect = editCropRect?.let { android.graphics.RectF(it) },
-                showOrigin = showOrigin,
                 viewportBounds = previewContentBounds,
             )
         }
             .conflate()
             .collect { state ->
-                val bounds = state.viewportBounds
-                val geometry = if (state.showOrigin) {
-                    LivePreviewGeometry(
-                        viewportLeft = bounds?.left ?: Float.NaN,
-                        viewportTop = bounds?.top ?: Float.NaN,
-                        viewportRight = bounds?.right ?: Float.NaN,
-                        viewportBottom = bounds?.bottom ?: Float.NaN,
-                    )
-                } else {
-                    val crop = state.cropRect
-                    LivePreviewGeometry(
-                        rotationDegrees = state.rotationDegrees,
-                        straightenDegrees = state.straightenDegrees,
-                        mirrorHorizontal = state.mirrorHorizontal,
-                        cropLeft = crop?.left ?: 0f,
-                        cropTop = crop?.top ?: 0f,
-                        cropRight = crop?.right ?: 1f,
-                        cropBottom = crop?.bottom ?: 1f,
-                        viewportLeft = bounds?.left ?: Float.NaN,
-                        viewportTop = bounds?.top ?: Float.NaN,
-                        viewportRight = bounds?.right ?: Float.NaN,
-                        viewportBottom = bounds?.bottom ?: Float.NaN,
-                    )
-                }
+                val bounds = state.viewportBounds?.contentBounds
+                val refSize = state.viewportBounds?.viewportSize
+                val crop = state.cropRect
+                val geometry = LivePreviewGeometry(
+                    rotationDegrees = state.rotationDegrees,
+                    straightenDegrees = state.straightenDegrees,
+                    mirrorHorizontal = state.mirrorHorizontal,
+                    cropLeft = crop?.left ?: 0f,
+                    cropTop = crop?.top ?: 0f,
+                    cropRight = crop?.right ?: 1f,
+                    cropBottom = crop?.bottom ?: 1f,
+                    viewportLeft = bounds?.left ?: Float.NaN,
+                    viewportTop = bounds?.top ?: Float.NaN,
+                    viewportRight = bounds?.right ?: Float.NaN,
+                    viewportBottom = bounds?.bottom ?: Float.NaN,
+                    viewportWidth = refSize?.width ?: Float.NaN,
+                    viewportHeight = refSize?.height ?: Float.NaN,
+                )
                 val rendered = viewModel.renderLivePreviewFrame(
                     photo = photo,
                     surfaceTexture = surfaceTexture,
@@ -807,7 +841,7 @@ fun GalleryEditScreen(
                     surfaceHeight = liveSurfaceSize.height,
                     sourceKey = sourceKey,
                     geometry = geometry,
-                    showOrigin = state.showOrigin,
+                    showOrigin = false,
                 )
                 if (rendered) {
                     hasRenderedLiveFrame = true
@@ -816,36 +850,24 @@ fun GalleryEditScreen(
             }
     }
 
-    // 非 GPU 直出场景（如启用相框、双指放大、裁剪页）保留 1440px 快渲染，且 JPG 与已显影 RAW 均可用（复用内存底图缓存）
-    LaunchedEffect(editSourcePhoto?.id, refreshKey) {
-        val photo = editSourcePhoto ?: return@LaunchedEffect
-        if (photo.isVideo) return@LaunchedEffect
-        snapshotFlow {
-            if (isLiveGpuPreviewActive && hasRenderedLiveFrame) null else currentPreviewSignature(true)
-        }
-            .filter { it != null }
-            .conflate()
-            .collect {
-                renderPreview(photo, maxEdge = 1440, cancelStaleResult = false)
-            }
-    }
-
     LaunchedEffect(editSourcePhoto?.id, refreshKey) {
         cropPreviewBitmap = null
     }
 
-    // 松手静置后生成 4096px 高清静态预览，支撑 1:1 放大检视、毛玻璃取样与直方图
+    // 非实时拖动状态下直接生成 4096px 高清静态预览，支撑 1:1 放大检视、毛玻璃取样与直方图
     LaunchedEffect(editSourcePhoto?.id, refreshKey) {
         val photo = editSourcePhoto ?: return@LaunchedEffect
         if (photo.isVideo) return@LaunchedEffect
         snapshotFlow {
-            if (isRecipeScrubbing) null else currentPreviewSignature()
+            if (isLiveAdjusting) null else currentPreviewSignature()
         }
             .filter { it != null }
             .conflate()
-            .debounce(250)
+            .debounce {
+                if (keepLiveGpuUntilSettled) 180L else 0L
+            }
             .collectLatest {
-                renderPreview(photo, maxEdge = 4096, cancelStaleResult = true)
+                renderPreview(photo)
             }
     }
 
@@ -863,8 +885,8 @@ fun GalleryEditScreen(
         }
     }
 
-    LaunchedEffect(shouldCalculateImageHistogram, previewBitmap, isRecipeScrubbing) {
-        if (isRecipeScrubbing) return@LaunchedEffect
+    LaunchedEffect(shouldCalculateImageHistogram, previewBitmap, isLiveAdjusting) {
+        if (isLiveAdjusting) return@LaunchedEffect
         val bitmap = previewBitmap
         if (!shouldCalculateImageHistogram || bitmap == null || bitmap.isRecycled) {
             imageHistogram = null
@@ -1465,60 +1487,68 @@ fun GalleryEditScreen(
                         modifier = previewMediaModifier
                     )
 
-                    // 60fps GPU 直出实时层：同步 ZoomableEditImage 视口包围盒，任意缩放/平移均像素级对齐；
-                    // 放大且松手后 4096px 离线精修图就绪时自动让位以呈现完整细节。
-                    val showLiveOverlay = isLiveGpuPreviewSupported &&
-                        hasRenderedLiveFrame &&
-                        (!isZoomedInForDetail || !isSettledPreviewUpToDate)
-                    AndroidView(
-                        factory = { ctx ->
-                            TextureView(ctx).apply {
-                                isOpaque = true
-                                isClickable = false
-                                isFocusable = false
-                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                    override fun onSurfaceTextureAvailable(
-                                        surface: SurfaceTexture,
-                                        width: Int,
-                                        height: Int
-                                    ) {
-                                        liveSurfaceTexture = surface
-                                        liveSurfaceSize = IntSize(width, height)
-                                    }
-
-                                    override fun onSurfaceTextureSizeChanged(
-                                        surface: SurfaceTexture,
-                                        width: Int,
-                                        height: Int
-                                    ) {
-                                        liveSurfaceTexture = surface
-                                        liveSurfaceSize = IntSize(width, height)
-                                    }
-
-                                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                                        if (liveSurfaceTexture === surface) {
-                                            liveSurfaceTexture = null
-                                            liveSurfaceSize = IntSize.Zero
+                    // 60fps GPU 直出实时层：仅在实时编辑调整会话期间按需挂载；
+                    // 每次挂载均使用全新的空 SurfaceTexture 队列，待当前视口包围盒首帧渲染完成后再显示，
+                    // 确保任意放大与平移状态下与 Bitmap 像素级对齐且绝不残留旧缩放帧。
+                    if (isLiveGpuSessionActive) {
+                        AndroidView(
+                            factory = { ctx ->
+                                TextureView(ctx).apply {
+                                    isOpaque = true
+                                    isClickable = false
+                                    isFocusable = false
+                                    alpha = 0f
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(
+                                            surface: SurfaceTexture,
+                                            width: Int,
+                                            height: Int
+                                        ) {
+                                            hasRenderedLiveFrame = false
+                                            liveSurfaceTexture = surface
+                                            liveSurfaceSize = IntSize(width, height)
                                         }
-                                        hasRenderedLiveFrame = false
-                                        viewModel.detachLivePreviewSurfaceAsync(
-                                            surfaceTexture = surface,
-                                            releaseAfterDetach = true,
-                                        )
-                                        return false
-                                    }
 
-                                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                                        override fun onSurfaceTextureSizeChanged(
+                                            surface: SurfaceTexture,
+                                            width: Int,
+                                            height: Int
+                                        ) {
+                                            liveSurfaceTexture = surface
+                                            liveSurfaceSize = IntSize(width, height)
+                                        }
+
+                                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                            if (liveSurfaceTexture === surface) {
+                                                liveSurfaceTexture = null
+                                                liveSurfaceSize = IntSize.Zero
+                                            }
+                                            hasRenderedLiveFrame = false
+                                            viewModel.detachLivePreviewSurfaceAsync(
+                                                surfaceTexture = surface,
+                                                releaseAfterDetach = true,
+                                            )
+                                            return false
+                                        }
+
+                                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                                    }
                                 }
-                            }
-                        },
-                        update = { view ->
-                            view.alpha = if (showLiveOverlay) 1f else 0f
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(previewOffsetModifier)
-                    )
+                            },
+                            update = { view ->
+                                val targetAlpha = if (hasRenderedLiveFrame) 1f else 0f
+                                if (view.alpha != targetAlpha) {
+                                    view.alpha = targetAlpha
+                                    if (targetAlpha > 0f) {
+                                        view.invalidate()
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(previewOffsetModifier)
+                        )
+                    }
                 }
 
                 // 加载指示器
@@ -1934,6 +1964,13 @@ fun GalleryEditScreen(
 
             LaunchedEffect(editTab) {
                 if (editTab != EDIT_TAB_ADJUSTMENTS) isRecipeScrubbing = false
+                if (editTab != EDIT_TAB_LOOK) isLutIntensityScrubbing = false
+            }
+            LaunchedEffect(editLookMode) {
+                if (editLookMode != LutSelectorMode.Style) isLutIntensityScrubbing = false
+            }
+            LaunchedEffect(isCreativeLutEditSheetVisible) {
+                if (!isCreativeLutEditSheetVisible) isCreativeLutSheetScrubbing = false
             }
             val editPanelBgAlpha by animateFloatAsState(
                 targetValue = if (isRecipeScrubbing) 0f else 1f,
@@ -2118,6 +2155,7 @@ fun GalleryEditScreen(
                                                             RecipeParam.LUT_INTENSITY.setValue(current, intensity)
                                                         }
                                                     },
+                                                    onScrubbingChange = { isLutIntensityScrubbing = it },
                                                     enabled = editLutId != null,
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
@@ -2737,6 +2775,7 @@ fun GalleryEditScreen(
                 showEffects = true,
                 containerColor = if (isM3) colorScheme.surfaceContainerLow else Color.Transparent,
                 onSheetHeightChanged = { activeBottomSheetHeightPx = it },
+                onScrubbingChange = { isCreativeLutSheetScrubbing = it },
                 onDismiss = {
                     showCreativeLutEditSheet = false
                     creativeLutEditId = null
@@ -3756,6 +3795,7 @@ private fun FrameOption(
  * 用于编辑界面的可缩放图片组件
  * 使用 Telephoto 库支持大尺寸图片查看和缩放
  */
+@OptIn(me.saket.telephoto.ExperimentalTelephotoApi::class)
 @Composable
 private fun ZoomableEditImage(
     previewBitmap: Bitmap?,
@@ -3765,21 +3805,49 @@ private fun ZoomableEditImage(
     allowZoomOutBelowFit: Boolean,
     contentDescription: String,
     onZoomChange: (Float) -> Unit,
-    onContentBoundsChange: (androidx.compose.ui.geometry.Rect?) -> Unit,
+    onContentBoundsChange: (PreviewViewportBounds?) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val effectiveMaxEdge = stableMaxEdge.takeIf { it > 0 }
         ?: previewBitmap?.let { max(it.width, it.height) }
         ?: 0
     val maxZoom = if (effectiveMaxEdge > 0) (effectiveMaxEdge / 500f).coerceAtLeast(1f) else 1f
+    val zoomSpec = remember(maxZoom, allowZoomOutBelowFit) {
+        DynamicZoomSpec { inputs ->
+            val fitScale = minOf(
+                inputs.paddedViewportBounds.width / inputs.unscaledContentSize.width,
+                inputs.paddedViewportBounds.height / inputs.unscaledContentSize.height,
+            ).coerceAtLeast(0.001f)
+            ZoomSpec(
+                maxZoomFactor = fitScale * maxZoom,
+                minZoomFactor = if (allowZoomOutBelowFit) EDIT_PREVIEW_MIN_ZOOM else 1f,
+            )
+        }
+    }
     val zoomState = rememberZoomableState(
-        zoomSpec = ZoomSpec(
-            maxZoomFactor = maxZoom,
-            minZoomFactor = if (allowZoomOutBelowFit) EDIT_PREVIEW_MIN_ZOOM else 1f,
-        )
+        zoomSpec = zoomSpec,
+        autoApplyTransformations = false,
     )
-    val imageState = rememberZoomableImageState(zoomableState = zoomState)
+    zoomState.contentScale = ContentScale.Fit
+    zoomState.contentAlignment = Alignment.Center
+
+    val imageBitmap = remember(previewBitmap) {
+        previewBitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
+    }
+    if (imageBitmap != null) {
+        // 统一归一化手势内容坐标系，确保预览位图更新时 Telephoto baseZoom 与位置严格稳定
+        val contentSize = remember(imageBitmap.width, imageBitmap.height) {
+            val scale = EDIT_CONTENT_LONG_EDGE / maxOf(imageBitmap.width, imageBitmap.height)
+            androidx.compose.ui.geometry.Size(
+                imageBitmap.width * scale,
+                imageBitmap.height * scale,
+            )
+        }
+        zoomState.setContentLocation(ZoomableContentLocation.unscaledAndTopLeftAligned(contentSize))
+    } else {
+        zoomState.setContentLocation(ZoomableContentLocation.Unspecified)
+    }
+
     val currentOnZoomChange by rememberUpdatedState(onZoomChange)
     val currentOnContentBoundsChange by rememberUpdatedState(onContentBoundsChange)
     var appliedInitialZoom by remember(initialZoomSnapshot) { mutableStateOf(false) }
@@ -3787,8 +3855,12 @@ private fun ZoomableEditImage(
     LaunchedEffect(zoomState) {
         snapshotFlow {
             val transformation = zoomState.contentTransformation
-            if (transformation.isSpecified) {
-                transformation.scaleMetadata.userZoom to zoomState.detailImageBounds()
+            val vpSize = zoomState.coordinateSystem.viewportSize
+            if (transformation.isSpecified && vpSize.width > 0f && vpSize.height > 0f) {
+                transformation.scaleMetadata.userZoom to PreviewViewportBounds(
+                    contentBounds = zoomState.detailImageBounds(),
+                    viewportSize = vpSize,
+                )
             } else {
                 1f to null
             }
@@ -3831,22 +3903,36 @@ private fun ZoomableEditImage(
         }
     }
 
-    val model = ImageRequest.Builder(context)
-        .data(previewBitmap)
-        .crossfade(false)
-        .build()
-
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        ZoomableAsyncImage(
-            model = model,
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Fit,
-            state = imageState,
-            onDoubleClick = EditPreviewDoubleClick,
-            modifier = Modifier.fillMaxSize()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zoomable(
+                    state = zoomState,
+                    onDoubleClick = EditPreviewDoubleClick,
+                )
+                .semantics {
+                    this.contentDescription = contentDescription
+                    role = Role.Image
+                }
+                .drawBehind {
+                    val bitmap = imageBitmap ?: return@drawBehind
+                    val bounds = zoomState.detailImageBounds()
+                    if (bounds.isEmpty) return@drawBehind
+                    withTransform({
+                        translate(bounds.left, bounds.top)
+                        scale(
+                            scaleX = bounds.width / bitmap.width,
+                            scaleY = bounds.height / bitmap.height,
+                            pivot = androidx.compose.ui.geometry.Offset.Zero,
+                        )
+                    }) {
+                        drawImage(bitmap)
+                    }
+                }
         )
     }
 }
@@ -3859,8 +3945,11 @@ private val EditPreviewDoubleClick = DoubleClickToZoomListener { state, centroid
     if (transformation.isSpecified) {
         val scale = transformation.scaleMetadata
         val fitScale = scale.initialScale.scaleX
-        val zoomedScale = minOf(EDIT_PREVIEW_DOUBLE_TAP_ZOOM, state.zoomSpec.maximum.factor).coerceAtLeast(fitScale)
-        if (scale.userZoom < 1f || transformation.scale.scaleX >= zoomedScale - 0.05f) {
+        val zoomedScale = minOf(
+            fitScale * EDIT_PREVIEW_DOUBLE_TAP_ZOOM,
+            state.zoomSpec.maximum.factor,
+        ).coerceAtLeast(fitScale)
+        if (scale.userZoom < 1f || transformation.scale.scaleX >= zoomedScale - 0.05f * fitScale) {
             state.zoomTo(fitScale)
         } else {
             state.zoomTo(zoomedScale, centroid)

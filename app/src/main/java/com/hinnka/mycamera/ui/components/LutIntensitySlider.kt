@@ -25,6 +25,7 @@ import kotlin.math.roundToInt
 fun LutIntensitySlider(
     intensity: Float,
     onIntensityChange: (Float) -> Unit,
+    onScrubbingChange: (Boolean) -> Unit = {},
     enabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -63,6 +64,7 @@ fun LutIntensitySlider(
             onDoubleTap = {
                 if (enabled) onIntensityChange(param.defaultValue)
             },
+            onDragStateChange = onScrubbingChange,
             enabled = enabled,
             valueRange = param.minValue..param.maxValue,
             activeTrackColor = Color.White,
