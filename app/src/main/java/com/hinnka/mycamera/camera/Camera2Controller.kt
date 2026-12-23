@@ -3709,8 +3709,8 @@ class Camera2Controller(private val context: Context) {
     }
 
     fun updateHistogram(histogram: IntArray) {
+        _state.update { it.copy(histogram = histogram) }
         val currentState = _state.value
-        _state.value = currentState.copy(histogram = histogram)
         val cameraId = activeOutputPhysicalCameraId
             ?: getActiveOpenCameraId().takeIf { it.isNotEmpty() }
             ?: currentState.currentCameraId

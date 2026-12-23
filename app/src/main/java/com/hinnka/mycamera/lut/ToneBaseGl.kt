@@ -36,6 +36,9 @@ internal class ToneBaseGl(private val tag: String) {
     private var placeholderTexture = 0
     private val uniformLocations = mutableMapOf<Int, Int>()
 
+    val isReady: Boolean
+        get() = levels.all { it.texture != 0 } && statsTexture != 0
+
     /** Size of level 0. Returns false when the target cannot be allocated. */
     fun prepare(width: Int, height: Int): Boolean {
         val levelWidth = max(1, width / BASE_DIVISOR)

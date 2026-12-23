@@ -42,6 +42,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * LUT 渲染器
@@ -126,8 +127,10 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     private var indexBufferId: Int = 0
     private var pboId: Int = 0
     private val meteringPboIds = IntArray(2)
+    private val histogramPboIds = IntArray(2)
     private val meteringPboFences = LongArray(2)
     private val meteringPboSettings = arrayOfNulls<PreviewMeteringSettings>(meteringPboIds.size)
+    private val meteringPboHasSeparateHistogram = BooleanArray(meteringPboIds.size)
     private var meteringPboIndex = 0
 
     // 测光相关纹理和 FBO
@@ -722,7 +725,9 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         pboId = 0
         eyeFocusReadback.resetAfterContextLoss()
         resetPixelPackState(meteringPboIds, meteringPboFences)
+        histogramPboIds.fill(0)
         meteringPboSettings.fill(null)
+        meteringPboHasSeparateHistogram.fill(false)
         meteringPboIndex = 0
         meteringFboId = 0
         meteringTextureId = 0
@@ -1035,13 +1040,16 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         curveEnabled: Boolean,
         enableVideoLog: Boolean,
         toneBaseOnly: Boolean = false,
+        reusePreparedToneBase: Boolean = false,
         sceneLinearInput: Boolean = false,
         sourceWidth: Int = if (sourceTextureTarget == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) previewWidth else width,
         sourceHeight: Int = if (sourceTextureTarget == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) previewHeight else height,
     ) {
         val shadowsHighlightsActive =
             ShadowsHighlightsShader.isActive(params.highlights, params.shadows)
-        if (!toneBaseOnly && shadowsHighlightsActive &&
+        val shouldBuildToneBase = !toneBaseOnly && shadowsHighlightsActive &&
+            !(reusePreparedToneBase && toneBase.isReady)
+        if (shouldBuildToneBase &&
             toneBase.prepare(width, height) && toneBase.bindLevel0()
         ) {
             drawColorPass(
@@ -1689,8 +1697,9 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             )
             if (meteringEnabled) {
                 runMeteringInternal(
-                    sourceTextureId = finalDisplayTextureId,
-                    compositeWithHdf = needsHdfCompositeForSampling
+                    histogramSourceTextureId = outputTexId,
+                    compositeWithHdf = needsHdfCompositeForSampling,
+                    suppressBaselineLayerForHistogram = suppressBaselineLayerForVideoLog,
                 )
             }
         } else {
@@ -1709,6 +1718,13 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 finalDisplayHeight = viewportHeight,
                 compositeFinalDisplay = false
             )
+            if (meteringEnabled) {
+                runMeteringInternal(
+                    histogramSourceTextureId = null,
+                    compositeWithHdf = false,
+                    suppressBaselineLayerForHistogram = suppressBaselineLayerForVideoLog,
+                )
+            }
         }
         val magnifierTopInset = focusMagnifierTopInsetPx
         if (magnifierTopInset != null && currentFrameTimestampNs > 0L && copyProgramId != 0) {
@@ -2069,6 +2085,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         suppressBaselineLayer: Boolean = false,
         suppressCreativeLayer: Boolean = false,
         suppressCameraEngine: Boolean = false,
+        reusePreparedToneBase: Boolean = false,
         rawOutputChannel: PreviewRawFrameChannel? = null,
     ): Boolean {
         val sceneLinearInput = currentTextureIsRaw
@@ -2140,18 +2157,15 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             curveTextureId = layerCurveTextureId,
             curveEnabled = layerCurveEnabled,
             enableVideoLog = enableVideoLog,
+            reusePreparedToneBase = reusePreparedToneBase,
             sceneLinearInput = sceneLinearInput,
-            sourceWidth = currentCameraTextureWidth.takeIf { sceneLinearInput && it > 0 }
+            sourceWidth = currentCameraTextureWidth.takeIf { it > 0 }
                 ?: if (currentCameraTextureSource == PreviewColorTextureSource.EXTERNAL_OES) previewWidth else width,
-            sourceHeight = currentCameraTextureHeight.takeIf { sceneLinearInput && it > 0 }
+            sourceHeight = currentCameraTextureHeight.takeIf { it > 0 }
                 ?: if (currentCameraTextureSource == PreviewColorTextureSource.EXTERNAL_OES) previewHeight else height,
         )
 
         val colorDrawn = rawOutputChannel == null || checkRawPreviewDraw("color")
-        // 测光和直方图（按需）
-        if (fboId == 0 && meteringEnabled) {
-            runMeteringInternal()
-        }
 
         if (rawOutputChannel == null) GlUtils.checkGlError("onDrawFrame")
         return colorDrawn
@@ -3649,68 +3663,140 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     private var lastRunMeteringTime = 0L
 
     private fun runMeteringInternal(
-        sourceTextureId: Int? = null,
-        compositeWithHdf: Boolean = false
+        histogramSourceTextureId: Int? = null,
+        compositeWithHdf: Boolean = false,
+        suppressBaselineLayerForHistogram: Boolean = false,
     ) {
+        if (meteringFboId == 0) return
         val pixelSize = METERING_SIZE * METERING_SIZE * 4
         if (!ensurePixelPackPbos(meteringPboIds, pixelSize)) return
 
         val writeIndex = meteringPboIndex % 2
         val readIndex = (meteringPboIndex + 1) % 2
-        val completedBytes = if (meteringPboIndex > 0) {
-            readReadyPixelPackBuffer(meteringPboIds, meteringPboFences, readIndex, pixelSize)
-        } else {
-            null
-        }
+        var completedMeteringBytes: ByteArray? = null
+        var completedHistogramBytes: ByteArray? = null
         val completedSettings = meteringPboSettings[readIndex]
+        if (meteringPboIndex > 0 && isPixelPackFenceReady(meteringPboFences, readIndex)) {
+            completedMeteringBytes = mapPixelPackBufferBytes(meteringPboIds[readIndex], pixelSize)
+            completedHistogramBytes = if (meteringPboHasSeparateHistogram[readIndex]) {
+                mapPixelPackBufferBytes(histogramPboIds[readIndex], pixelSize) ?: completedMeteringBytes
+            } else {
+                completedMeteringBytes
+            }
+            deletePixelPackFence(meteringPboFences, readIndex)
+            meteringPboHasSeparateHistogram[readIndex] = false
+        }
         val currentSettings = previewMetering
 
         val now = System.currentTimeMillis()
         if (now - lastRunMeteringTime < 100) {
-            dispatchMeteringCalculation(completedBytes, completedSettings)
+            dispatchMeteringCalculation(completedMeteringBytes, completedHistogramBytes, completedSettings)
             return
         }
         if (!isPixelPackBufferWritable(meteringPboFences, writeIndex)) {
-            dispatchMeteringCalculation(completedBytes, completedSettings)
+            dispatchMeteringCalculation(completedMeteringBytes, completedHistogramBytes, completedSettings)
             return
         }
         lastRunMeteringTime = now
 
-        try {
-            // Downsample the full displayed viewport so normalized eye and touch points keep their coordinates.
-            if (sourceTextureId != null && sourceTextureId != 0) {
-                if (compositeWithHdf) {
-                    drawPostProcessEffects(meteringFboId, METERING_SIZE, METERING_SIZE, sourceTextureId)
-                } else {
-                    drawFboToScreen(
-                        fboId = meteringFboId,
-                        width = METERING_SIZE,
-                        height = METERING_SIZE,
-                        sourceTextureId = sourceTextureId,
-                    )
-                }
-            } else {
-                drawInternal(
-                    fboId = meteringFboId,
-                    width = METERING_SIZE,
-                    height = METERING_SIZE,
-                    targetMvpMatrix = mvpMatrix,
-                    suppressBaselineLayer = true,
-                    suppressCreativeLayer = true,
-                    suppressCameraEngine = true,
-                )
-            }
+        val hasSeparateHistogram = onHistogramUpdated != null && (
+            (histogramSourceTextureId != null && histogramSourceTextureId != 0) ||
+                (!currentTextureIsRaw && yuvEnginePreviewPlan != null) ||
+                (hasBaselineLayer() && !suppressBaselineLayerForHistogram) ||
+                hasCreativeLayer() ||
+                (!currentTextureIsRaw && videoLogProfile.isEnabled)
+            )
 
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, meteringPboIds[writeIndex])
-            GLES30.glReadPixels(0, 0, METERING_SIZE, METERING_SIZE, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, 0)
-            meteringPboFences[writeIndex] = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
-            meteringPboSettings[writeIndex] = currentSettings
-            meteringPboIndex++
+        try {
+            // 半自动测光与高光点始终基于未套用创意调色/YUV 引擎预览的画面，避免滤镜或眼控切 FBO 导致测光波动。
+            val meteringDrawn = drawInternal(
+                fboId = meteringFboId,
+                width = METERING_SIZE,
+                height = METERING_SIZE,
+                targetMvpMatrix = mvpMatrix,
+                suppressBaselineLayer = true,
+                suppressCreativeLayer = true,
+                suppressCameraEngine = true,
+            )
+            if (meteringDrawn) {
+                readMeteringFboToPbo(meteringPboIds[writeIndex])
+                var separateHistogramWritten = false
+                if (hasSeparateHistogram && ensurePixelPackPbos(histogramPboIds, pixelSize)) {
+                    // 实时直方图始终反映最终预览画面（不含峰值对焦描边），保证 RAW / YUV 预览流与双层 FBO 口径一致。
+                    val histogramDrawn = if (histogramSourceTextureId != null && histogramSourceTextureId != 0) {
+                        if (compositeWithHdf) {
+                            drawPostProcessEffects(
+                                meteringFboId,
+                                METERING_SIZE,
+                                METERING_SIZE,
+                                histogramSourceTextureId,
+                            )
+                        } else {
+                            drawFboToScreen(
+                                fboId = meteringFboId,
+                                width = METERING_SIZE,
+                                height = METERING_SIZE,
+                                sourceTextureId = histogramSourceTextureId,
+                            )
+                        }
+                    } else {
+                        drawInternal(
+                            fboId = meteringFboId,
+                            width = METERING_SIZE,
+                            height = METERING_SIZE,
+                            targetMvpMatrix = mvpMatrix,
+                            suppressBaselineLayer = suppressBaselineLayerForHistogram,
+                            reusePreparedToneBase = true,
+                        )
+                    }
+                    if (histogramDrawn) {
+                        readMeteringFboToPbo(histogramPboIds[writeIndex])
+                        separateHistogramWritten = true
+                    }
+                }
+                meteringPboFences[writeIndex] = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+                meteringPboSettings[writeIndex] = currentSettings
+                meteringPboHasSeparateHistogram[writeIndex] = separateHistogramWritten
+                meteringPboIndex++
+            }
         } finally {
             restorePixelReadbackState()
         }
 
-        dispatchMeteringCalculation(completedBytes, completedSettings)
+        dispatchMeteringCalculation(completedMeteringBytes, completedHistogramBytes, completedSettings)
+    }
+
+    private fun readMeteringFboToPbo(pboId: Int) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, meteringFboId)
+        GLES30.glViewport(0, 0, METERING_SIZE, METERING_SIZE)
+        GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
+        GLES30.glPixelStorei(GLES30.GL_PACK_ROW_LENGTH, 0)
+        GLES30.glPixelStorei(GLES30.GL_PACK_SKIP_PIXELS, 0)
+        GLES30.glPixelStorei(GLES30.GL_PACK_SKIP_ROWS, 0)
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, pboId)
+        GLES30.glReadPixels(0, 0, METERING_SIZE, METERING_SIZE, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, 0)
+    }
+
+    private fun mapPixelPackBufferBytes(pboId: Int, pixelSize: Int): ByteArray? {
+        if (pboId == 0) return null
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, pboId)
+        val mappedBuffer = GLES30.glMapBufferRange(
+            GLES30.GL_PIXEL_PACK_BUFFER,
+            0,
+            pixelSize,
+            GLES30.GL_MAP_READ_BIT
+        ) as? ByteBuffer
+        val bytes = if (mappedBuffer != null) {
+            ByteArray(pixelSize).also {
+                mappedBuffer.rewind()
+                mappedBuffer.get(it)
+                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
+            }
+        } else {
+            null
+        }
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+        return bytes
     }
 
     private fun ensurePixelPackPbos(pboIds: IntArray, pixelSize: Int): Boolean {
@@ -3740,35 +3826,6 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             }
         }
         return success
-    }
-
-    private fun readReadyPixelPackBuffer(
-        pboIds: IntArray,
-        fences: LongArray,
-        index: Int,
-        pixelSize: Int,
-    ): ByteArray? {
-        if (pboIds[index] == 0 || !isPixelPackFenceReady(fences, index)) return null
-
-        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, pboIds[index])
-        val mappedBuffer = GLES30.glMapBufferRange(
-            GLES30.GL_PIXEL_PACK_BUFFER,
-            0,
-            pixelSize,
-            GLES30.GL_MAP_READ_BIT
-        ) as? ByteBuffer
-        val bytes = if (mappedBuffer != null) {
-            ByteArray(pixelSize).also {
-                mappedBuffer.rewind()
-                mappedBuffer.get(it)
-                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
-            }
-        } else {
-            null
-        }
-        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
-        deletePixelPackFence(fences, index)
-        return bytes
     }
 
     private fun isPixelPackBufferWritable(fences: LongArray, index: Int): Boolean {
@@ -3817,8 +3874,12 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
     }
 
-    private fun dispatchMeteringCalculation(bytesCopy: ByteArray?, settings: PreviewMeteringSettings?) {
-        if (bytesCopy == null || settings == null) return
+    private fun dispatchMeteringCalculation(
+        meteringBytesCopy: ByteArray?,
+        histogramBytesCopy: ByteArray?,
+        settings: PreviewMeteringSettings?,
+    ) {
+        if (meteringBytesCopy == null || settings == null) return
         if (!meteringDispatchInFlight.compareAndSet(false, true)) return
 
         try {
@@ -3828,7 +3889,11 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             }
             meteringExecutor.execute {
                 try {
-                    calculateMeteringResults(bytesCopy, settings)
+                    calculateMeteringResults(
+                        meteringBytes = meteringBytesCopy,
+                        histogramBytes = histogramBytesCopy ?: meteringBytesCopy,
+                        settings = settings,
+                    )
                 } catch (e: Exception) {
                     PLog.e(TAG, "Failed to calculate metering results", e)
                 } finally {
@@ -3851,7 +3916,11 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
     }
 
-    private fun calculateMeteringResults(meteringBytes: ByteArray, settings: PreviewMeteringSettings) {
+    private fun calculateMeteringResults(
+        meteringBytes: ByteArray,
+        histogramBytes: ByteArray,
+        settings: PreviewMeteringSettings,
+    ) {
         val focus = settings.point
         val mode = settings.mode
         val focusX = (focus?.first ?: 0.5f) * METERING_SIZE
@@ -3859,7 +3928,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         val followsEye = settings.followsEye
         val halfFrame = METERING_SIZE / 2.0
         val radialScale = kotlin.math.sqrt(2.0) / METERING_SIZE
-        val histogram = IntArray(256)
+        val meteringHistogram = IntArray(256)
         var weightedSumLuminance = 0.0
         var totalWeight = 0.0
         val lumaGrid = IntArray(METERING_SIZE * METERING_SIZE)
@@ -3879,9 +3948,9 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 val g = meteringBytes[idx + 1].toInt() and 0xFF
                 val b = meteringBytes[idx + 2].toInt() and 0xFF
 
-                // 计算亮度 (Rec.709)
-                val luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).toInt().coerceIn(0, 255)
-                histogram[luma]++
+                // 计算亮度 (Rec.709)，四舍五入避免 < 1.0 暗像素向下截断堆积到 bin 0
+                val luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).roundToInt().coerceIn(0, 255)
+                meteringHistogram[luma]++
                 lumaGrid[y * METERING_SIZE + x] = luma
 
                 val dx = x + 0.5 - focusX
@@ -3907,7 +3976,12 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             }
         }
 
-        onHistogramUpdated?.invoke(histogram)
+        val displayHistogram = if (histogramBytes === meteringBytes) {
+            meteringHistogram
+        } else {
+            calculateLuminanceHistogram(histogramBytes)
+        }
+        onHistogramUpdated?.invoke(displayHistogram)
         if (settings != previewMetering) return
         onMeteringUpdated?.invoke(totalWeight, weightedSumLuminance)
 
@@ -3917,7 +3991,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             var countP98 = 0
             var dynamicThreshold = 128
             for (i in 255 downTo 0) {
-                countP98 += histogram[i]
+                countP98 += meteringHistogram[i]
                 if (countP98 >= 20) { // 1024 * 0.02 ≈ 20 pixels
                     dynamicThreshold = i.coerceAtLeast(128)
                     break
@@ -3979,6 +4053,20 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 onHighlightPointUpdated?.invoke(hx, hy)
             }
         }
+    }
+
+    private fun calculateLuminanceHistogram(rgbaBytes: ByteArray): IntArray {
+        val histogram = IntArray(256)
+        val pixelCount = METERING_SIZE * METERING_SIZE
+        for (i in 0 until pixelCount) {
+            val idx = i * 4
+            val r = rgbaBytes[idx].toInt() and 0xFF
+            val g = rgbaBytes[idx + 1].toInt() and 0xFF
+            val b = rgbaBytes[idx + 2].toInt() and 0xFF
+            val luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).roundToInt().coerceIn(0, 255)
+            histogram[luma]++
+        }
+        return histogram
     }
 
     /**
@@ -4118,6 +4206,11 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
         eyeFocusReadback.release()
         releasePixelPackPbos(meteringPboIds, meteringPboFences)
+        if (histogramPboIds.any { it != 0 }) {
+            GLES30.glDeleteBuffers(histogramPboIds.size, histogramPboIds, 0)
+        }
+        histogramPboIds.fill(0)
+        meteringPboHasSeparateHistogram.fill(false)
 
         if (meteringFboId != 0) {
             GLES30.glDeleteFramebuffers(1, intArrayOf(meteringFboId), 0)
