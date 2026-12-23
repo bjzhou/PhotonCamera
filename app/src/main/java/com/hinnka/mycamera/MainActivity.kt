@@ -931,6 +931,12 @@ fun NavigationHost(
                     },
                     onCreatePresetClick = {
                         navController.navigate(Routes.presetEditor(null))
+                    },
+                    onEditPresetClick = { presetId ->
+                        navController.navigate(Routes.presetEditor(presetId))
+                    },
+                    onPresetManagementClick = {
+                        navController.navigate(Routes.PRESET_MANAGEMENT)
                     }
                 )
             }

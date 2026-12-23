@@ -316,10 +316,7 @@ private data class PresetMatchSnapshot(
     val lutId: String?,
     val colorRecipe: ColorRecipeParams,
     val effects: EffectParams,
-    val captureMode: CaptureMode,
-    val aspectRatio: String,
     val isProfessionalMode: Boolean,
-    val ultraHdrGainMapEnabled: Boolean,
     val frameId: String?,
     val rawDcpId: String?,
     val rawDcpIdsByLens: Map<String, String?>,
@@ -351,7 +348,6 @@ private data class PresetMatchSnapshot(
     val rawSpectralFilmStock: String?,
     val rawSpectralFilmPrint: String?,
     val rawFotufilmDocument: FotufilmDocument?,
-    val rawDROMode: String,
     val rawBaselineLutId: String?
 ) {
     fun matches(preset: com.hinnka.mycamera.model.CameraPreset): Boolean {
@@ -365,13 +361,9 @@ private data class PresetMatchSnapshot(
             frameId == preset.frameId
         if (!sharedSettingsMatch) return false
 
-        if (captureMode.isPhoto && aspectRatio != preset.aspectRatio) {
-            return false
-        }
         if (!isProfessionalMode) return true
 
-        return ultraHdrGainMapEnabled == preset.ultraHdrGainMapEnabled &&
-            rawDcpId == preset.rawDcpId &&
+        return rawDcpId == preset.rawDcpId &&
             rawDcpIdsByLens == preset.rawDcpIdsByLens &&
             rawCalibrationDcpId == preset.rawCalibrationDcpId &&
             rawCalibrationDcpIdsByLens == preset.rawCalibrationDcpIdsByLens &&
@@ -400,7 +392,6 @@ private data class PresetMatchSnapshot(
             rawSpectralFilmStock == preset.rawSpectralFilmStock &&
             rawSpectralFilmPrint == preset.rawSpectralFilmPrint &&
             rawFotufilmDocument == FotufilmDocumentStorage.decode(preset.rawFotufilmDocument, "preset ${preset.id}") &&
-            rawDROMode == preset.rawDROMode &&
             rawBaselineLutId == preset.rawBaselineLutId
     }
 
@@ -417,16 +408,7 @@ private data class PresetMatchSnapshot(
             }
             if (effects != preset.effects) add("effects current=$effects preset=${preset.effects}")
             if (frameId != preset.frameId) add("frameId current=$frameId preset=${preset.frameId}")
-            if (captureMode.isPhoto && aspectRatio != preset.aspectRatio) {
-                add("aspectRatio current=$aspectRatio preset=${preset.aspectRatio}")
-            }
             if (isProfessionalMode) {
-                if (ultraHdrGainMapEnabled != preset.ultraHdrGainMapEnabled) {
-                    add(
-                        "ultraHdrGainMapEnabled current=$ultraHdrGainMapEnabled " +
-                            "preset=${preset.ultraHdrGainMapEnabled}"
-                    )
-                }
                 if (rawDcpId != preset.rawDcpId) add("rawDcpId current=$rawDcpId preset=${preset.rawDcpId}")
                 if (rawDcpIdsByLens != preset.rawDcpIdsByLens) {
                     add("rawDcpIdsByLens current=$rawDcpIdsByLens preset=${preset.rawDcpIdsByLens}")
@@ -549,9 +531,6 @@ private data class PresetMatchSnapshot(
                 if (rawFotufilmDocument != presetFotufilmDocument) {
                     add("rawFotufilmDocument current=$rawFotufilmDocument preset=$presetFotufilmDocument")
                 }
-                if (rawDROMode != preset.rawDROMode) {
-                    add("rawDROMode current=$rawDROMode preset=${preset.rawDROMode}")
-                }
                 if (rawBaselineLutId != preset.rawBaselineLutId) {
                     add("rawBaselineLutId current=$rawBaselineLutId preset=${preset.rawBaselineLutId}")
                 }
@@ -565,7 +544,6 @@ private data class ActivePresetMatchState(
     val prefs: UserPreferences,
     val presets: List<com.hinnka.mycamera.model.CameraPreset>,
     val isProfessionalMode: Boolean,
-    val aspectRatio: String,
     val lutId: String,
     val recipe: ColorRecipeParams,
     val effects: EffectParams
@@ -794,15 +772,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         ) { prefs, presets, initialized ->
             if (initialized) prefs to presets else null
         },
-        state.map { it.aspectRatio.name to it.isProfessionalMode }.distinctUntilChanged(),
+        state.map { it.isProfessionalMode }.distinctUntilChanged(),
         currentLutLook
-    ) { inputs, (aspectRatio, isProfessionalMode), look ->
+    ) { inputs, isProfessionalMode, look ->
         inputs?.let { (prefs, presets) ->
             ActivePresetMatchState(
                 prefs = prefs,
                 presets = presets,
                 isProfessionalMode = isProfessionalMode,
-                aspectRatio = aspectRatio,
                 lutId = look.id,
                 recipe = look.recipe,
                 effects = look.recipe.toEffectParams()
@@ -863,8 +840,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             lutId = CameraPreset.normalizeLutId(look.id),
             colorRecipe = look.recipe.withoutIndependentEffects(),
             effects = look.recipe.toEffectParams(),
-            aspectRatio = state.value.aspectRatio.name,
-            ultraHdrGainMapEnabled = userPreferencesRepository.current.ultraHdrGainMapEnabled,
             frameId = currentFrameId,
             rawDcpId = userPreferencesRepository.current.rawDcpId,
             rawDcpIdsByLens = userPreferences.value.rawDcpIdsByLens,
@@ -900,7 +875,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawSpectralFilmStock = userPreferencesRepository.current.rawSpectralFilmStock,
             rawSpectralFilmPrint = userPreferencesRepository.current.rawSpectralFilmPrint,
             rawFotufilmDocument = FotufilmDocumentStorage.encode(rawFotufilmDocument.value),
-            rawDROMode = userPreferencesRepository.current.droMode,
             rawBaselineLutId = userPreferencesRepository.current.rawBaselineLutId,
             isBuiltIn = isBuiltIn
         )
@@ -916,7 +890,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         return@withLock
                     }
                     val currentState = state.value
-                    val includePhotoSettings = currentState.captureMode.isPhoto
                     val includeProfessionalSettings = currentState.isProfessionalMode
                     if (preset != null && !preset.isAvailableInMode(includeProfessionalSettings)) return@withLock
                     PLog.d(
@@ -926,7 +899,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     applyCameraFeatureUpdate(
                         preset.toCameraFeatureUpdate(
-                            includePhotoSettings = includePhotoSettings,
                             includeProfessionalSettings = includeProfessionalSettings
                         )
                     )
@@ -940,28 +912,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun com.hinnka.mycamera.model.CameraPreset?.toCameraFeatureUpdate(
-        includePhotoSettings: Boolean,
         includeProfessionalSettings: Boolean
     ): CameraFeatureUpdate {
-        val ratio = if (includePhotoSettings) {
-            try {
-                AspectRatio.valueOf(this?.aspectRatio ?: AspectRatio.RATIO_4_3.name)
-            } catch (e: Exception) {
-                PLog.e(TAG, "Failed to apply preset aspectRatio: ${this?.aspectRatio}", e)
-                AspectRatio.RATIO_4_3
-            }
-        } else {
-            null
-        }
         val sharedUpdate = CameraFeatureUpdate(
             preset = SettingValue(this),
-            aspectRatio = ratio?.let(::SettingValue),
             frameId = SettingValue(this?.frameId)
         )
         if (!includeProfessionalSettings) return sharedUpdate
 
         return sharedUpdate.copy(
-            ultraHdrGainMapEnabled = SettingValue(this?.ultraHdrGainMapEnabled ?: false),
             rawDcpId = SettingValue(this?.rawDcpId),
             rawDcpIdsByLens = SettingValue(this?.rawDcpIdsByLens ?: emptyMap()),
             rawCalibrationDcpId = SettingValue(this?.rawCalibrationDcpId),
@@ -1006,9 +965,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawSpectralFilmPrint = SettingValue(this?.rawSpectralFilmPrint),
             rawFotufilmDocument = SettingValue(
                 FotufilmDocumentStorage.decode(this?.rawFotufilmDocument, "preset ${this?.id}")
-            ),
-            droMode = SettingValue(
-                this?.rawDROMode ?: RawProcessingPreferences.DROMode.OFF.name
             ),
             rawBaselineLutId = SettingValue(this?.rawBaselineLutId)
         )
@@ -1348,7 +1304,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             colorRecipe = snapshot.colorRecipe.withoutIndependentEffects(),
             effects = snapshot.effects,
             frameId = snapshot.frameId,
-            aspectRatio = if (snapshot.captureMode.isPhoto) snapshot.aspectRatio else preset.aspectRatio
         )
     }
 
@@ -1444,10 +1399,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             lutId = CameraPreset.normalizeLutId(lutId),
             colorRecipe = recipe,
             effects = effects,
-            captureMode = prefs.captureMode,
-            aspectRatio = aspectRatio,
             isProfessionalMode = isProfessionalMode,
-            ultraHdrGainMapEnabled = prefs.ultraHdrGainMapEnabled,
             frameId = prefs.frameId,
             rawDcpId = prefs.rawDcpId,
             rawDcpIdsByLens = prefs.rawDcpIdsByLens,
@@ -1478,7 +1430,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             rawSpectralFilmStock = prefs.rawSpectralFilmStock,
             rawSpectralFilmPrint = prefs.rawSpectralFilmPrint,
             rawFotufilmDocument = FotufilmDocumentStorage.decode(prefs.rawFotufilmDocument, "preferences"),
-            rawDROMode = prefs.droMode,
             rawBaselineLutId = prefs.rawBaselineLutId
         )
     }

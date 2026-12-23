@@ -3,7 +3,6 @@ package com.hinnka.mycamera.model
 import androidx.annotation.Keep
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
-import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.HncsProfileManager
@@ -24,8 +23,6 @@ data class CameraPreset(
     val lutId: String?,
     val colorRecipe: ColorRecipeParams, // 仅保留可烘焙色彩微调
     val effects: EffectParams,          // 独立物理效果
-    val aspectRatio: String = AspectRatio.RATIO_4_3.name,
-    val ultraHdrGainMapEnabled: Boolean = false,
     val frameId: String? = null,
     // 专业模式参数
     val rawDcpId: String? = null,
@@ -63,7 +60,6 @@ data class CameraPreset(
     val rawSpectralFilmStock: String? = null,
     val rawSpectralFilmPrint: String? = null,
     val rawFotufilmDocument: String? = null,
-    val rawDROMode: String = "OFF",
     // 专业模式基准色彩校正
     val rawBaselineLutId: String? = null,
     // 是否为内置预设
@@ -261,13 +257,38 @@ data class CameraPreset(
                 isBuiltIn = true
             ),
             CameraPreset(
+                id = "builtin_fuji_classic_neg",
+                name = "builtin_fuji_classic_neg",
+                lutId = "nc",
+                colorRecipe = ColorRecipeParams.DEFAULT,
+                effects = EffectParams.DEFAULT,
+                frameId = "time",
+                isBuiltIn = true
+            ),
+            CameraPreset(
+                id = "builtin_ricoh_gr_street",
+                name = "builtin_ricoh_gr_street",
+                lutId = "ricoh_negative",
+                colorRecipe = ColorRecipeParams.DEFAULT.copy(
+                    masterCurvePoints = floatArrayOf(
+                        0.0f, 0.02f, 0.28f, 0.25f, 0.72f, 0.76f, 1.0f, 0.98f
+                    )
+                ),
+                effects = EffectParams.DEFAULT.copy(
+                    clarity = 0.14f,
+                    vignette = -0.18f,
+                ),
+                isBuiltIn = true
+            ),
+            CameraPreset(
                 id = "builtin_cinematic",
                 name = "builtin_cinematic",
                 lutId = "film_kodak_5207",
                 colorRecipe = ColorRecipeParams.DEFAULT,
-                effects = EffectParams.DEFAULT,
-                frameId = "xpan",
-                aspectRatio = AspectRatio.XPAN.name,
+                effects = EffectParams.DEFAULT.copy(
+                    filmGrain = 0.20f,
+                    vignette = -0.2f,
+                ),
                 isBuiltIn = true
             ),
             CameraPreset(
@@ -276,9 +297,15 @@ data class CameraPreset(
                 lutId = "monochrome",
                 colorRecipe = ColorRecipeParams.DEFAULT.copy(
                     contrast = 1.2f,
-                    masterCurvePoints = floatArrayOf(0.1f, 0f, 0.9f, 1f),
+                    masterCurvePoints = floatArrayOf(
+                        0.06f, 0.0f, 0.30f, 0.26f, 0.72f, 0.78f, 0.94f, 1.0f
+                    ),
                 ),
-                effects = EffectParams.DEFAULT,
+                effects = EffectParams.DEFAULT.copy(
+                    clarity = 0.16f,
+                    filmGrain = 0.18f,
+                    vignette = -0.20f,
+                ),
                 frameId = "black_border",
                 isBuiltIn = true
             ),
@@ -297,6 +324,23 @@ data class CameraPreset(
                 isBuiltIn = true
             ),
             CameraPreset(
+                id = "builtin_leica_m9_raw",
+                name = "builtin_leica_m9_raw",
+                lutId = null,
+                colorRecipe = ColorRecipeParams.DEFAULT.copy(
+                    color = 0.08f,
+                ),
+                effects = EffectParams.DEFAULT.copy(
+                    vignette = -0.18f,
+                ),
+                frameId = "leica",
+                rawRenderingEngine = RawRenderingEngine.Leica.name,
+                rawLeicaUseM9ColorMatrix = true,
+                rawExposureCompensation = -0.2f,
+                professionalModeOnly = true,
+                isBuiltIn = true
+            ),
+            CameraPreset(
                 id = "builtin_classic_film",
                 name = "builtin_classic_film",
                 lutId = null,
@@ -305,6 +349,21 @@ data class CameraPreset(
                 frameId = "time",
                 rawRenderingEngine = RawRenderingEngine.Fotufilm.name,
                 rawFotufilmDocument = """{"stock":"ultramax400","paper":"endura-premier"}""",
+                professionalModeOnly = true,
+                isBuiltIn = true
+            ),
+            CameraPreset(
+                id = "builtin_cinestill_night",
+                name = "builtin_cinestill_night",
+                lutId = null,
+                colorRecipe = ColorRecipeParams.DEFAULT,
+                effects = EffectParams.DEFAULT.copy(
+                    halation = 0.22f,
+                    bloom = 0.08f,
+                ),
+                frameId = "time",
+                rawRenderingEngine = RawRenderingEngine.Fotufilm.name,
+                rawFotufilmDocument = """{"stock":"cinestill800t"}""",
                 professionalModeOnly = true,
                 isBuiltIn = true
             ),

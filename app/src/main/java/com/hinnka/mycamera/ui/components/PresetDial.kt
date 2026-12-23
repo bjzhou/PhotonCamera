@@ -117,6 +117,10 @@ internal fun presetDisplayName(preset: CameraPreset): String {
         "builtin_monochrome" -> stringResource(R.string.preset_builtin_monochrome)
         "builtin_cinematic" -> stringResource(R.string.preset_builtin_cinematic)
         "builtin_leica_m9_moment" -> stringResource(R.string.preset_builtin_leica_m9_moment)
+        "builtin_fuji_classic_neg" -> stringResource(R.string.preset_builtin_fuji_classic_neg)
+        "builtin_ricoh_gr_street" -> stringResource(R.string.preset_builtin_ricoh_gr_street)
+        "builtin_leica_m9_raw" -> stringResource(R.string.preset_builtin_leica_m9_raw)
+        "builtin_cinestill_night" -> stringResource(R.string.preset_builtin_cinestill_night)
         else -> preset.name
     }
 }

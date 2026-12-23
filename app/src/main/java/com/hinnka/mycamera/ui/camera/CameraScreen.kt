@@ -849,20 +849,6 @@ fun CameraScreen(
         }
     }
 
-    fun presetTargetAspectRatio(preset: CameraPreset?): AspectRatio {
-        return try {
-            AspectRatio.valueOf(preset?.aspectRatio ?: AspectRatio.RATIO_4_3.name)
-        } catch (_: Exception) {
-            AspectRatio.RATIO_4_3
-        }
-    }
-
-    fun presetRequiresPreviewTransition(preset: CameraPreset?): Boolean {
-        if (state.captureMode == CaptureMode.VIDEO) return false
-        val targetAspectRatio = presetTargetAspectRatio(preset)
-        return targetAspectRatio != state.aspectRatio
-    }
-
     LaunchedEffect(previewTransitionToken, state.isPreviewActive, previewTransitionAwaitingResume) {
         if (!previewTransitionAwaitingResume) return@LaunchedEffect
 
@@ -1938,11 +1924,7 @@ fun CameraScreen(
                 },
                 onPresetSelected = { preset ->
                     discardTransientLookEdits()
-                    if (presetRequiresPreviewTransition(preset)) {
-                        runPreviewTransition { viewModel.applyPreset(preset) }
-                    } else {
-                        viewModel.applyPreset(preset)
-                    }
+                    viewModel.applyPreset(preset)
                 },
                 onCreatePresetClick = {
                     activePanel = ActivePanel.NONE
@@ -2130,11 +2112,7 @@ fun CameraScreen(
                 onCloseRecipeEditor = ::closeRecipeEditor,
                 onPresetSelected = { preset ->
                     discardTransientLookEdits()
-                    if (presetRequiresPreviewTransition(preset)) {
-                        runPreviewTransition { viewModel.applyPreset(preset) }
-                    } else {
-                        viewModel.applyPreset(preset)
-                    }
+                    viewModel.applyPreset(preset)
                 },
                 onFilterManagementClick = onFilterManagementClick,
                 onFrameManagementClick = onFrameManagementClick,

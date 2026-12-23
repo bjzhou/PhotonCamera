@@ -36,6 +36,22 @@ internal data class GalleryEditLook(
 
     fun resetPhotoRecipe(): GalleryEditLook =
         copy(recipe = edits.base, edits = edits.copy(photoFields = emptySet()))
+
+    companion object {
+        fun fromPreset(lutId: String?, recipe: ColorRecipeParams): GalleryEditLook {
+            val snapshot = recipe.copy(
+                masterCurvePoints = recipe.masterCurvePoints?.copyOf(),
+                redCurvePoints = recipe.redCurvePoints?.copyOf(),
+                greenCurvePoints = recipe.greenCurvePoints?.copyOf(),
+                blueCurvePoints = recipe.blueCurvePoints?.copyOf(),
+            )
+            return GalleryEditLook(
+                lutId = lutId,
+                recipe = snapshot,
+                edits = PhotoColorRecipeEdits(base = snapshot, photoFields = emptySet()),
+            )
+        }
+    }
 }
 
 /** The effective values live in MediaMetadata.colorRecipeParams, including explicit curve resets. */

@@ -180,14 +180,12 @@ class CameraPresetJsonCodecTest {
                 sharpness = -0.3f,
             ),
             effects = EffectParams.DEFAULT.copy(clarity = -0.31f),
-            ultraHdrGainMapEnabled = false,
             rawRenderingEngine = RawRenderingEngine.Spektrafilm.name,
             rawMaxSharpening = 0.7f,
             rawMaxNoiseReduction = 1.2f,
             rawMaxChromaNoiseReduction = 1.5f,
             rawSpectralFilmStock = "kodak_gold_200",
             rawSpectralFilmPrint = "kodak_2383",
-            rawDROMode = "DR400"
         )
 
         val preset = CameraPreset.fromJson(source.toJson())
@@ -199,8 +197,6 @@ class CameraPresetJsonCodecTest {
         assertEquals(1.5f, preset.rawMaxChromaNoiseReduction, 0.0001f)
         assertEquals("kodak_gold_200", preset.rawSpectralFilmStock)
         assertEquals("kodak_2383", preset.rawSpectralFilmPrint)
-        assertEquals("DR400", preset.rawDROMode)
-        assertFalse(preset.ultraHdrGainMapEnabled)
         assertEquals(0.42f, preset.colorRecipe.clarity, 0.0001f)
         assertEquals(-0.3f, preset.colorRecipe.sharpness, 0.0001f)
         assertEquals(-0.31f, preset.effects.clarity, 0.0001f)
@@ -351,8 +347,6 @@ class CameraPresetJsonCodecTest {
         assertEquals("preset_1", preset.id)
         assertEquals("Legacy Preset", preset.name)
         assertEquals(RawRenderingEngine.Standard.name, preset.rawRenderingEngine)
-        assertEquals(AspectRatio.RATIO_4_3.name, preset.aspectRatio)
-        assertFalse(preset.ultraHdrGainMapEnabled)
         assertEquals(1f, preset.rawMaxSharpening, 0f)
         assertEquals(
             RawDenoiseDefaults.RAW_MAX_LUMA_STRENGTH,
@@ -406,7 +400,6 @@ class CameraPresetJsonCodecTest {
         assertEquals(1, presets.size)
         assertEquals("preset_2", presets.first().id)
         assertEquals(RawRenderingEngine.Spektrafilm.name, presets.first().rawRenderingEngine)
-        assertEquals("DR400", presets.first().rawDROMode)
     }
 
     @Test
@@ -426,9 +419,7 @@ class CameraPresetJsonCodecTest {
         )
 
         requireNotNull(preset)
-        assertEquals(AspectRatio.RATIO_4_3.name, preset.aspectRatio)
         assertEquals(RawRenderingEngine.Standard.name, preset.rawRenderingEngine)
-        assertEquals("OFF", preset.rawDROMode)
         assertNull(preset.lutId)
         assertNull(preset.frameId)
     }

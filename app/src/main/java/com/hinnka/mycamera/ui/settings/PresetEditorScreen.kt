@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.R
-import com.hinnka.mycamera.camera.AspectRatio
 import com.hinnka.mycamera.ui.components.ColorRecipePanel
 import com.hinnka.mycamera.ui.components.LutSelector
 import com.hinnka.mycamera.ui.components.CurveChannel
@@ -87,8 +86,6 @@ fun PresetEditorScreen(
     var selectedLutId by remember { mutableStateOf(sourcePreset.lutId) }
     var colorRecipe by remember { mutableStateOf(sourcePreset.colorRecipe) }
     var effects by remember { mutableStateOf(sourcePreset.effects) }
-    var aspectRatio by remember { mutableStateOf(sourcePreset.aspectRatio) }
-    var ultraHdrGainMapEnabled by remember { mutableStateOf(sourcePreset.ultraHdrGainMapEnabled) }
     var frameId by remember { mutableStateOf(sourcePreset.frameId) }
 
     var rawDcpId by remember { mutableStateOf(sourcePreset.rawDcpId) }
@@ -126,7 +123,6 @@ fun PresetEditorScreen(
                 }
         )
     }
-    var rawDROMode by remember { mutableStateOf(sourcePreset.rawDROMode) }
 
     // 专业模式基准色彩校正
     var rawBaselineLutId by remember { mutableStateOf(sourcePreset.rawBaselineLutId) }
@@ -143,8 +139,6 @@ fun PresetEditorScreen(
         lutId = selectedLutId,
         colorRecipe = colorRecipe,
         effects = effects,
-        aspectRatio = aspectRatio,
-        ultraHdrGainMapEnabled = ultraHdrGainMapEnabled,
         frameId = frameId,
         rawDcpId = rawDcpId,
         rawDcpIdsByLens = emptyMap(),
@@ -178,7 +172,6 @@ fun PresetEditorScreen(
         rawSpectralFilmStock = rawSpectralFilmStock,
         rawSpectralFilmPrint = rawSpectralFilmPrint,
         rawFotufilmDocument = encodedDocument,
-        rawDROMode = rawDROMode,
         rawBaselineLutId = rawBaselineLutId
     )
     val initialForm = remember(sourcePreset) { editedPreset }
@@ -322,27 +315,6 @@ fun PresetEditorScreen(
                 )
             }
 
-            SettingsSection(
-                title = stringResource(R.string.aspect_ratio),
-                showTitle = false,
-                isExpandable = false
-            ) {
-                val topSheetAspectRatios by preferenceValue { it.topSheetAspectRatios }
-                DropdownSettingItem(
-                    title = stringResource(R.string.aspect_ratio),
-                    value = AspectRatio.valueOf(aspectRatio).getDisplayName(),
-                    options = topSheetAspectRatios.map { it.getDisplayName() },
-                    isLoading = false,
-                    onExpanded = {},
-                    onOptionSelected = { selectedLabel ->
-                        val matchedKey = topSheetAspectRatios.find { it.getDisplayName() == selectedLabel }
-                        if (matchedKey != null) {
-                            aspectRatio = matchedKey.name
-                        }
-                    }
-                )
-            }
-
             val editBaselineRecipe: (String, LutEditorTarget) -> Unit = { lutId, target ->
                 baselineRecipeEditLutId = lutId
                 baselineRecipeEditorTarget = target
@@ -366,15 +338,6 @@ fun PresetEditorScreen(
                 isExpanded = expandProfessionalSettings,
                 onToggleExpand = { expandProfessionalSettings = !expandProfessionalSettings }
             ) {
-                SwitchSettingItem(
-                    title = stringResource(R.string.settings_ultra_hdr_gain_map),
-                    description = stringResource(R.string.settings_ultra_hdr_gain_map_description),
-                    checked = ultraHdrGainMapEnabled,
-                    onCheckedChange = { ultraHdrGainMapEnabled = it },
-                )
-
-                HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(vertical = 8.dp))
-
                 SliderSettingItem(
                     title = stringResource(R.string.settings_raw_exposure_compensation),
                     value = rawExposureCompensation,
@@ -698,29 +661,6 @@ fun PresetEditorScreen(
                         )
                     }
                 }
-
-                /*HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(vertical = 8.dp))
-
-                val droMap = mapOf(
-                    "OFF" to stringResource(R.string.settings_dro_off),
-                    "DR100" to stringResource(R.string.settings_dro_dr100),
-                    "DR200" to stringResource(R.string.settings_dro_dr200),
-                    "DR400" to stringResource(R.string.settings_dro_dr400)
-                )
-                val currentDroLabel = droMap[rawDROMode] ?: stringResource(R.string.settings_dro_off)
-                DropdownSettingItem(
-                    title = stringResource(R.string.settings_dro_mode),
-                    value = currentDroLabel,
-                    options = droMap.values.toList(),
-                    isLoading = false,
-                    onExpanded = {},
-                    onOptionSelected = { selectedName ->
-                        val matchedKey = droMap.entries.find { it.value == selectedName }?.key
-                        if (matchedKey != null) {
-                            rawDROMode = matchedKey
-                        }
-                    }
-                )*/
 
                 HorizontalDivider(
                     color = Color.White.copy(alpha = 0.05f),

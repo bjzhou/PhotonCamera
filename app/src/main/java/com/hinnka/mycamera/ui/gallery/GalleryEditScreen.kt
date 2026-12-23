@@ -84,6 +84,7 @@ import com.hinnka.mycamera.gallery.MediaData
 import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.gallery.PostEditGeometry
 import com.hinnka.mycamera.model.ColorRecipeParams
+import com.hinnka.mycamera.model.LutSelectorMode
 import com.hinnka.mycamera.model.RecipeParam
 import com.hinnka.mycamera.model.toEffectParams
 import com.hinnka.mycamera.ml.DepthModel
@@ -145,8 +146,7 @@ import kotlin.math.max
 import kotlin.math.sign
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 
-private const val EDIT_TAB_LUT = 0
-private const val EDIT_TAB_FRAME = 1
+private const val EDIT_TAB_LOOK = 0
 private const val EDIT_TAB_ADJUSTMENTS = 2
 private const val EDIT_TAB_DETAIL = 3
 private const val EDIT_TAB_RAW = 4
@@ -251,6 +251,8 @@ fun GalleryEditScreen(
     onOpenFrameEditor: (String) -> Unit,
     onFilterManagementClick: (String?) -> Unit,
     onCreatePresetClick: () -> Unit,
+    onEditPresetClick: (String) -> Unit,
+    onPresetManagementClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -344,6 +346,8 @@ fun GalleryEditScreen(
         value = viewModel.aiColorMatchReferenceId(editLutId)
     }
     val availableLuts = viewModel.selectableEditLuts
+    val allPresets by cameraViewModel.allPresets.collectAsState()
+    val explicitEditPresetId by viewModel.editActivePresetId.collectAsState()
     val videoSourceProfile = viewModel.editVideoSourceProfile
     val lutSwipeState = rememberLutSwipeState()
     val density = LocalDensity.current
@@ -372,6 +376,7 @@ fun GalleryEditScreen(
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var cropPreviewBitmap by remember(editSourcePhoto?.id) { mutableStateOf<Bitmap?>(null) }
     var thumbnailBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var presetThumbnailBitmap by remember(editSourcePhoto?.id) { mutableStateOf<Bitmap?>(null) }
     var imageHistogram by remember { mutableStateOf<ImageHistogram?>(null) }
     var isRecipeScrubbing by remember { mutableStateOf(false) }
 
@@ -509,7 +514,8 @@ fun GalleryEditScreen(
     var showOrigin by remember { mutableStateOf(false) }
 
     // 编辑标签页状态
-    var editTab by remember { mutableIntStateOf(EDIT_TAB_LUT) }
+    var editTab by remember { mutableIntStateOf(EDIT_TAB_LOOK) }
+    var editLookMode by remember { mutableStateOf(LutSelectorMode.Style) }
     var areEditControlsHidden by remember { mutableStateOf(false) }
     val previewZoom = remember { mutableFloatStateOf(1f) }
     val isZoomed by remember { derivedStateOf { previewZoom.floatValue > 1.01f } }
@@ -827,6 +833,13 @@ fun GalleryEditScreen(
         val photo = editSourcePhoto ?: return@LaunchedEffect
         thumbnailBitmap = withContext(Dispatchers.IO) {
             viewModel.loadThumbnail(photo)
+        }
+    }
+
+    LaunchedEffect(editSourcePhoto?.id, refreshKey) {
+        val photo = editSourcePhoto ?: return@LaunchedEffect
+        presetThumbnailBitmap = withContext(Dispatchers.IO) {
+            viewModel.loadPresetPreviewThumbnail(photo)
         }
     }
 
@@ -1830,6 +1843,73 @@ fun GalleryEditScreen(
             }
 
             // 编辑控制区域
+            val supportsPresets = !(currentPhoto.isVideo && videoSourceProfile?.isEnabled == true)
+            val supportsFrames = !currentPhoto.isVideo
+            val resolvedLookMode = when (editLookMode) {
+                LutSelectorMode.Style -> LutSelectorMode.Style
+                LutSelectorMode.Presets -> if (supportsPresets) LutSelectorMode.Presets else LutSelectorMode.Style
+                LutSelectorMode.Frame -> if (supportsFrames) LutSelectorMode.Frame else LutSelectorMode.Style
+            }
+            LaunchedEffect(resolvedLookMode) {
+                if (editLookMode != resolvedLookMode) {
+                    editLookMode = resolvedLookMode
+                }
+            }
+            val visibleEditPresets = remember(allPresets, isRaw, currentPhoto.isVideo, availableLuts) {
+                val allowedLutIds = if (currentPhoto.isVideo) {
+                    availableLuts.map { it.id }.toSet()
+                } else {
+                    null
+                }
+                allPresets.filter { preset ->
+                    preset.isAvailableInMode(isRaw) &&
+                        (allowedLutIds == null ||
+                            com.hinnka.mycamera.model.CameraPreset.normalizeLutId(preset.lutId)
+                                ?.let { it in allowedLutIds } != false)
+                }
+            }
+            val currentEditLensId = currentEditMetadata?.cameraId
+            val matchedEditPresetId = remember(
+                visibleEditPresets,
+                isRaw,
+                currentPhoto.isVideo,
+                currentEditLensId,
+                editLook,
+                editFrameId,
+                editRawColorEngine,
+                editRawDcpId,
+                editRawCalibrationDcpId,
+                editRawHncsFilmCurveMode,
+                editSharpening,
+                editNoiseReduction,
+                editChromaNoiseReduction,
+                editRawExposureCompensation,
+                editRawHighlightsAdjustment,
+                editRawShadowsAdjustment,
+                editRawBlackPointCorrection,
+                editRawWhitePointCorrection,
+                editRawToneMappingParameters,
+                editRawSpectralFilmStock,
+                editRawSpectralFilmPrint,
+                editRawFotufilmDocument,
+                editRawBaselineLutId,
+            ) {
+                visibleEditPresets.firstOrNull { preset ->
+                    viewModel.matchesCurrentEditPreset(
+                        preset = preset,
+                        isRaw = isRaw,
+                        isVideo = currentPhoto.isVideo,
+                        lensId = currentEditLensId,
+                    )
+                }?.id
+            }
+            val activeEditPresetId = explicitEditPresetId
+                ?.takeIf { id -> visibleEditPresets.any { it.id == id } }
+                ?: matchedEditPresetId
+            val activeEditPreset = visibleEditPresets.firstOrNull { it.id == activeEditPresetId }
+            val isActiveEditPresetModified = activeEditPreset != null &&
+                activeEditPreset.id != matchedEditPresetId
+
             LaunchedEffect(editTab) {
                 if (editTab != EDIT_TAB_ADJUSTMENTS) isRecipeScrubbing = false
             }
@@ -1889,169 +1969,172 @@ fun GalleryEditScreen(
                                     .verticalScroll(editPanelScrollState)
                             ) {
                                 when (editTab) {
-                                    EDIT_TAB_LUT -> {
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        if (currentPhoto.isVideo && videoSourceProfile != null) {
-                                            VideoSourceLogSelector(
-                                                profile = videoSourceProfile,
-                                                detectedFromFile = viewModel.editVideoProfileDetected,
-                                                onProfileSelected = viewModel::selectEditVideoSourceProfile,
-                                            )
+                                    EDIT_TAB_LOOK -> {
+                                        val currentFrame = availableFrames.find { it.id == editFrameId }
+                                        val createPresetFromEdit = {
+                                            cameraViewModel.draftPreset =
+                                                viewModel.createPresetFromCurrentEdit(
+                                                    cameraViewModel.prepareCurrentSettingsPresetDraft(
+                                                        defaultPresetName
+                                                    )
+                                                )
+                                            onCreatePresetClick()
                                         }
-                                        LutSelector(
-                                            availableLuts = availableLuts,
-                                            currentLutId = editLutId ?: "none",
-                                            thumbnail = thumbnailBitmap.takeUnless { videoSourceProfile?.isEnabled == true },
-                                            onLutSelected = { viewModel.setEditLut(it) },
-                                            onManageClick = { onFilterManagementClick(it) },
-                                            categoryOrder = categoryOrder,
-                                            showHorizontalHeader = false,
-                                            pinNoneToCategoryBar = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        if (!currentPhoto.isVideo) {
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            AiColorMatchRow(
-                                                active = PhotoColorMatch.isId(editLutId),
-                                                activeReferenceId = activeColorMatchReferenceId
-                                                    .takeIf { PhotoColorMatch.isId(editLutId) },
-                                                references = colorMatchReferences,
-                                                enabled = !isAiColorMatching,
-                                                onAddReference = {
-                                                    if (viewModel.requireEditPurchase()) {
-                                                        colorMatchReferenceLauncher.launch(
-                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                        )
-                                                    }
-                                                },
-                                                onReuseReference = {
-                                                    if (viewModel.requireEditPurchase()) {
-                                                        pendingColorMatchReference =
-                                                            ColorMatchReferenceStore.Source.Saved(it)
-                                                    }
-                                                },
-                                                onDeleteReference = { colorMatchReferenceToDelete = it },
-                                                onRemove = { viewModel.setEditLut(null) },
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        LutIntensitySlider(
-                                            intensity = effectiveRecipe.lutIntensity,
-                                            onIntensityChange = { intensity ->
-                                                viewModel.updatePhotoRecipeParams { current ->
-                                                    RecipeParam.LUT_INTENSITY.setValue(current, intensity)
-                                                }
-                                            },
-                                            enabled = editLutId != null,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-                                    EDIT_TAB_FRAME -> {
-                                        Spacer(modifier = Modifier.height(16.dp))
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.frame),
-                                                color = if (isM3) colorScheme.onSurface else Color.White,
-                                                style = if (isM3) {
-                                                    MaterialTheme.typography.titleMedium
-                                                } else {
-                                                    LocalTextStyle.current.copy(fontSize = 16.sp)
-                                                }
-                                            )
-
-                                            val currentFrame = availableFrames.find {
-                                                it.id == editFrameId
-                                            }
-                                            if (currentFrame?.isEditable == true) {
-                                                if (isM3) {
-                                                    Surface(
-                                                        onClick = { onOpenFrameEditor(currentFrame.id) },
-                                                        shape = CircleShape,
-                                                        color = colorScheme.surfaceContainerHigh,
-                                                        contentColor = colorScheme.primary,
-                                                        modifier = Modifier.heightIn(min = 36.dp)
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = AppIcons.Tune,
-                                                                contentDescription = null,
-                                                                tint = colorScheme.primary,
-                                                                modifier = Modifier.size(16.dp)
+                                        if (supportsPresets || supportsFrames) {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            EditLookModeBar(
+                                                selectedMode = resolvedLookMode,
+                                                supportsPresets = supportsPresets,
+                                                supportsFrames = supportsFrames,
+                                                presetModified = isActiveEditPresetModified,
+                                                isM3 = isM3,
+                                                onModeSelected = { editLookMode = it },
+                                                trailingActions = {
+                                                    when (resolvedLookMode) {
+                                                        LutSelectorMode.Style -> Unit
+                                                        LutSelectorMode.Presets -> {
+                                                            EditLookActionIconButton(
+                                                                icon = Icons.Default.Add,
+                                                                contentDescription = stringResource(R.string.save_as_preset),
+                                                                emphasized = true,
+                                                                isM3 = isM3,
+                                                                onClick = createPresetFromEdit,
                                                             )
-                                                            Text(
-                                                                text = stringResource(R.string.edit),
-                                                                color = colorScheme.onSurface,
-                                                                style = MaterialTheme.typography.labelMedium
+                                                            EditLookActionIconButton(
+                                                                icon = AppIcons.Tune,
+                                                                contentDescription = stringResource(R.string.settings_preset_management),
+                                                                emphasized = false,
+                                                                isM3 = isM3,
+                                                                onClick = onPresetManagementClick,
                                                             )
                                                         }
-                                                    }
-                                                } else {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .height(28.dp)
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                            .background(Color.White.copy(alpha = 0.1f))
-                                                            .clickable {
-                                                                onOpenFrameEditor(currentFrame.id)
+                                                        LutSelectorMode.Frame -> {
+                                                            if (currentFrame?.isEditable == true) {
+                                                                EditLookActionChipButton(
+                                                                    icon = AppIcons.Tune,
+                                                                    label = stringResource(R.string.edit),
+                                                                    isM3 = isM3,
+                                                                    onClick = { onOpenFrameEditor(currentFrame.id) },
+                                                                )
                                                             }
-                                                            .padding(horizontal = 9.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = AppIcons.Tune,
-                                                            contentDescription = null,
-                                                            tint = AccentColor,
-                                                            modifier = Modifier.size(14.dp)
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        when (resolvedLookMode) {
+                                            LutSelectorMode.Style -> {
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                if (currentPhoto.isVideo && videoSourceProfile != null) {
+                                                    VideoSourceLogSelector(
+                                                        profile = videoSourceProfile,
+                                                        detectedFromFile = viewModel.editVideoProfileDetected,
+                                                        onProfileSelected = viewModel::selectEditVideoSourceProfile,
+                                                    )
+                                                }
+                                                LutSelector(
+                                                    availableLuts = availableLuts,
+                                                    currentLutId = editLutId ?: "none",
+                                                    thumbnail = thumbnailBitmap.takeUnless { videoSourceProfile?.isEnabled == true },
+                                                    onLutSelected = { viewModel.setEditLut(it) },
+                                                    onManageClick = { onFilterManagementClick(it) },
+                                                    categoryOrder = categoryOrder,
+                                                    showHorizontalHeader = false,
+                                                    pinNoneToCategoryBar = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                if (!currentPhoto.isVideo) {
+                                                    Spacer(modifier = Modifier.height(8.dp))
+                                                    AiColorMatchRow(
+                                                        active = PhotoColorMatch.isId(editLutId),
+                                                        activeReferenceId = activeColorMatchReferenceId
+                                                            .takeIf { PhotoColorMatch.isId(editLutId) },
+                                                        references = colorMatchReferences,
+                                                        enabled = !isAiColorMatching,
+                                                        onAddReference = {
+                                                            if (viewModel.requireEditPurchase()) {
+                                                                colorMatchReferenceLauncher.launch(
+                                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                                )
+                                                            }
+                                                        },
+                                                        onReuseReference = {
+                                                            if (viewModel.requireEditPurchase()) {
+                                                                pendingColorMatchReference =
+                                                                    ColorMatchReferenceStore.Source.Saved(it)
+                                                            }
+                                                        },
+                                                        onDeleteReference = { colorMatchReferenceToDelete = it },
+                                                        onRemove = { viewModel.setEditLut(null) },
+                                                    )
+                                                }
+
+                                                Spacer(modifier = Modifier.height(8.dp))
+                                                LutIntensitySlider(
+                                                    intensity = effectiveRecipe.lutIntensity,
+                                                    onIntensityChange = { intensity ->
+                                                        viewModel.updatePhotoRecipeParams { current ->
+                                                            RecipeParam.LUT_INTENSITY.setValue(current, intensity)
+                                                        }
+                                                    },
+                                                    enabled = editLutId != null,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                            LutSelectorMode.Presets -> {
+                                                Spacer(modifier = Modifier.height(10.dp))
+                                                PresetsPanel(
+                                                    activePresetId = activeEditPresetId,
+                                                    activePresetModified = isActiveEditPresetModified,
+                                                    allPresets = visibleEditPresets,
+                                                    onPresetSelected = { preset ->
+                                                        if (preset != null) {
+                                                            viewModel.applyPresetToCurrentEdit(
+                                                                preset = preset,
+                                                                photo = currentPhoto,
+                                                                onRawDevelopChanged = {
+                                                                    requestRawPreviewRefresh()
+                                                                }
+                                                            )
+                                                        }
+                                                    },
+                                                    onManagePresets = onPresetManagementClick,
+                                                    thumbnail = presetThumbnailBitmap ?: thumbnailBitmap,
+                                                    onEditPreset = onEditPresetClick,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                            LutSelectorMode.Frame -> {
+                                                Spacer(modifier = Modifier.height(10.dp))
+                                                LazyRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                    state = frameScrollState
+                                                ) {
+                                                    item {
+                                                        FrameOption(
+                                                            name = stringResource(R.string.none),
+                                                            isSelected = editFrameId == null,
+                                                            onClick = { viewModel.setEditFrame(null) }
                                                         )
-                                                        Text(
-                                                            text = stringResource(R.string.edit),
-                                                            color = Color.White,
-                                                            fontSize = 10.sp
+                                                    }
+                                                    items(availableFrames) { frame ->
+                                                        FrameOption(
+                                                            name = frame.name,
+                                                            isSelected = editFrameId == frame.id,
+                                                            isCustom = !frame.isBuiltIn,
+                                                            isEditable = frame.isEditable,
+                                                            onClick = {
+                                                                if (editFrameId == frame.id) {
+                                                                    if (frame.isEditable) {
+                                                                        onOpenFrameEditor(frame.id)
+                                                                    }
+                                                                } else {
+                                                                    viewModel.setEditFrame(frame.id)
+                                                                }
+                                                            }
                                                         )
                                                     }
                                                 }
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        LazyRow(
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            state = frameScrollState
-                                        ) {
-                                            item {
-                                                FrameOption(
-                                                    name = stringResource(R.string.none),
-                                                    isSelected = editFrameId == null,
-                                                    onClick = { viewModel.setEditFrame(null) }
-                                                )
-                                            }
-                                            items(availableFrames) { frame ->
-                                                FrameOption(
-                                                    name = frame.name,
-                                                    isSelected = editFrameId == frame.id,
-                                                    isCustom = !frame.isBuiltIn,
-                                                    isEditable = frame.isEditable,
-                                                    onClick = {
-                                                        if (editFrameId == frame.id) {
-                                                            if (frame.isEditable) {
-                                                                onOpenFrameEditor(frame.id)
-                                                            }
-                                                        } else {
-                                                            viewModel.setEditFrame(frame.id)
-                                                        }
-                                                    }
-                                                )
                                             }
                                         }
                                     }
@@ -3085,6 +3168,203 @@ private fun CompactToggleChip(
 }
 
 @Composable
+private fun EditLookModeBar(
+    selectedMode: LutSelectorMode,
+    supportsPresets: Boolean,
+    supportsFrames: Boolean,
+    presetModified: Boolean,
+    isM3: Boolean,
+    onModeSelected: (LutSelectorMode) -> Unit,
+    trailingActions: @Composable RowScope.() -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val segmentShape = if (isM3) CircleShape else RoundedCornerShape(10.dp)
+        Row(
+            modifier = Modifier
+                .clip(segmentShape)
+                .background(
+                    if (isM3) colorScheme.surfaceContainerHigh else Color.White.copy(alpha = 0.06f)
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (isM3) colorScheme.outlineVariant.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.10f),
+                    shape = segmentShape,
+                )
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            EditLookModePill(
+                label = stringResource(R.string.filter),
+                selected = selectedMode == LutSelectorMode.Style,
+                modified = false,
+                isM3 = isM3,
+                onClick = { onModeSelected(LutSelectorMode.Style) },
+            )
+            if (supportsPresets) {
+                EditLookModePill(
+                    label = stringResource(R.string.preset_title),
+                    selected = selectedMode == LutSelectorMode.Presets,
+                    modified = presetModified,
+                    isM3 = isM3,
+                    onClick = { onModeSelected(LutSelectorMode.Presets) },
+                )
+            }
+            if (supportsFrames) {
+                EditLookModePill(
+                    label = stringResource(R.string.frame),
+                    selected = selectedMode == LutSelectorMode.Frame,
+                    modified = false,
+                    isM3 = isM3,
+                    onClick = { onModeSelected(LutSelectorMode.Frame) },
+                )
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = trailingActions,
+        )
+    }
+}
+
+@Composable
+private fun EditLookModePill(
+    label: String,
+    selected: Boolean,
+    modified: Boolean,
+    isM3: Boolean,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val pillShape = if (isM3) CircleShape else RoundedCornerShape(8.dp)
+    val bgColor = when {
+        selected && isM3 -> colorScheme.secondaryContainer
+        selected -> Color(0xFF282E36)
+        else -> Color.Transparent
+    }
+    val textColor = when {
+        selected && isM3 -> colorScheme.onSecondaryContainer
+        selected -> AccentColor
+        isM3 -> colorScheme.onSurfaceVariant
+        else -> Color.White.copy(alpha = 0.72f)
+    }
+    val borderColor = if (selected && !isM3) AccentColor.copy(alpha = 0.35f) else Color.Transparent
+
+    Box(
+        modifier = Modifier
+            .clip(pillShape)
+            .background(bgColor, pillShape)
+            .border(1.dp, borderColor, pillShape)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+            if (modified) {
+                Box(
+                    modifier = Modifier
+                        .size(4.dp)
+                        .background(if (isM3) colorScheme.primary else AccentColor, CircleShape)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditLookActionIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    emphasized: Boolean,
+    isM3: Boolean,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val bgColor = when {
+        isM3 && emphasized -> colorScheme.primaryContainer.copy(alpha = 0.7f)
+        isM3 -> colorScheme.surfaceContainerHigh
+        emphasized -> AccentColor.copy(alpha = 0.16f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
+    val tint = when {
+        isM3 && emphasized -> colorScheme.onPrimaryContainer
+        isM3 -> colorScheme.onSurfaceVariant
+        emphasized -> AccentColor
+        else -> Color.White.copy(alpha = 0.88f)
+    }
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(bgColor, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun EditLookActionChipButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    isM3: Boolean,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(CircleShape)
+            .background(
+                if (isM3) colorScheme.surfaceContainerHigh else Color.White.copy(alpha = 0.10f)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (isM3) colorScheme.primary else AccentColor,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = label,
+            color = if (isM3) colorScheme.onSurface else Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun EditPanelHeader(
     collapsed: Boolean,
     selectedTab: Int,
@@ -3123,17 +3403,12 @@ private fun EditPanelHeader(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(scrollState)
-                    .padding(start = 16.dp, end = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (isM3) 6.dp else 24.dp),
+                    .padding(start = 16.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isM3) 4.dp else 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TabItem(stringResource(R.string.filter), selectedTab == EDIT_TAB_LUT) {
-                    onTabSelected(EDIT_TAB_LUT)
-                }
-                if (!isVideo) {
-                    TabItem(stringResource(R.string.frame), selectedTab == EDIT_TAB_FRAME) {
-                        onTabSelected(EDIT_TAB_FRAME)
-                    }
+                TabItem(stringResource(R.string.edit_tab_look), selectedTab == EDIT_TAB_LOOK) {
+                    onTabSelected(EDIT_TAB_LOOK)
                 }
                 TabItem(stringResource(R.string.edit), selectedTab == EDIT_TAB_ADJUSTMENTS) {
                     onTabSelected(EDIT_TAB_ADJUSTMENTS)
@@ -3180,11 +3455,11 @@ private fun TabItem(
             shape = CircleShape,
             color = if (isSelected) colorScheme.secondaryContainer else Color.Transparent,
             contentColor = if (isSelected) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
-            modifier = Modifier.heightIn(min = 36.dp)
+            modifier = Modifier.heightIn(min = 34.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = title,
