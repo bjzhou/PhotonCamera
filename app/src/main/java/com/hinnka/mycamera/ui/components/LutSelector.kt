@@ -305,7 +305,7 @@ fun LutSelector(
                         }
                     },
                     onEditClick = editActiveLut.takeIf {
-                        expanded && activeLutId == lut.id
+                        (expanded || !showHorizontalHeader) && activeLutId == lut.id && lut.id != NoLutId
                     },
                     onManageClick = manageLut?.let { manage -> { manage(lut.id) } },
                     modifier = if (expanded) Modifier.fillMaxWidth() else Modifier
@@ -880,6 +880,10 @@ internal fun LutItem(
 ) {
     val context = LocalContext.current
     val isNone = id == NoLutId
+    val contentRepository = remember(context) { ContentRepository.getInstance(context) }
+    val recipeVersion by remember(contentRepository, id, recipeTarget) {
+        contentRepository.lutManager.observeRecipeVersion(id, recipeTarget)
+    }.collectAsState(initial = 0L)
     val sourceBitmap = previewBitmap?.takeUnless { it.isRecycled }
     val lastPreview = remember(id, recipeTarget, if (retainPreview) null else sourceBitmap) {
         mutableStateOf<Painter?>(null)
@@ -900,10 +904,9 @@ internal fun LutItem(
             Icon(AppIcons.Block, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(24.dp))
         } else {
             // 照片缩略图
-            val transformation = remember(context, id, recipeTarget) {
+            val transformation = remember(contentRepository, id, recipeTarget, recipeVersion) {
                 object : Transformation {
-                    override val cacheKey: String = "lut-preview:$id:$recipeTarget"
-                    val contentRepository = ContentRepository.getInstance(context)
+                    override val cacheKey: String = "lut-preview:$id:$recipeTarget:$recipeVersion"
 
                     override suspend fun transform(
                         input: Bitmap,

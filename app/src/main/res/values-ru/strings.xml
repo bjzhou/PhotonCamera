@@ -534,8 +534,6 @@
     <string name="color_recipe">Цветовой рецепт</string>
     <string name="effects_title">Эффекты</string>
     <string name="color_recipe_reset_all">Сбросить</string>
-    <string name="edit_sync_lut_recipe">Синхронизировать с LUT</string>
-    <string name="edit_sync_lut_recipe_description">Цвет, эффекты и интенсивность также сохраняются в выбранной LUT.</string>
     <string name="edit_select_lut_hint">Выберите LUT перед настройкой цвета и эффектов.</string>
     <string name="edit_color_and_effects">Настроить цвет и эффекты</string>
 

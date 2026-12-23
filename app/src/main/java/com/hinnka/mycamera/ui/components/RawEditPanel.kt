@@ -2565,12 +2565,14 @@ fun RawBaselineColorCorrectionBottomSheet(
     title: String = stringResource(R.string.settings_baseline_raw_title),
     onSelectLut: (String?) -> Unit,
     onEditRecipe: ((String) -> Unit)? = null,
+    onSheetHeightChanged: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     AppModalBottomSheet(
         style = AppSheetStyle.Translucent,
         onDismissRequest = onDismiss,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.2f)) }
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.2f)) },
+        onSheetHeightChanged = onSheetHeightChanged,
     ) {
         Column(
             modifier = Modifier

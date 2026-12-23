@@ -512,8 +512,6 @@
     <string name="color_recipe">色彩配方</string>
     <string name="effects_title">效果</string>
     <string name="color_recipe_reset_all">重置</string>
-    <string name="edit_sync_lut_recipe">同步 LUT</string>
-    <string name="edit_sync_lut_recipe_description">色彩、效果與濾鏡強度都會同時寫入目前 LUT。</string>
     <string name="edit_select_lut_hint">請先選擇一個 LUT，再調整色彩與效果。</string>
     <string name="edit_color_and_effects">調整色彩與效果</string>
 

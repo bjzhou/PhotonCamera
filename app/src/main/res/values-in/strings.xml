@@ -211,8 +211,6 @@
     <string name="recipe_param_lut_intensity">LUT</string>
     
     <!-- Color Recipe Tabs -->
-    <string name="edit_sync_lut_recipe">Sinkronkan LUT</string>
-    <string name="edit_sync_lut_recipe_description">Warna, efek, dan intensitas LUT juga disimpan ke LUT yang dipilih.</string>
     <string name="edit_select_lut_hint">Pilih LUT sebelum menyesuaikan warna dan efek.</string>
     <string name="edit_color_and_effects">Sesuaikan warna dan efek</string>
     <string name="recipe_tab_color">Warna</string>

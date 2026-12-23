@@ -382,8 +382,6 @@
     <string name="recipe_param_primary_blue_lightness">ความสว่างของสีหลักสีน้ำเงิน</string>
 
     <!-- Color Recipe Tabs -->
-    <string name="edit_sync_lut_recipe">ซิงค์ LUT</string>
-    <string name="edit_sync_lut_recipe_description">สี เอฟเฟกต์ และความเข้ม LUT จะบันทึกไปยัง LUT ที่เลือกด้วย</string>
     <string name="edit_select_lut_hint">เลือก LUT ก่อนปรับสีและเอฟเฟกต์</string>
     <string name="edit_color_and_effects">ปรับสีและเอฟเฟกต์</string>
     <string name="recipe_tab_color">สี</string>

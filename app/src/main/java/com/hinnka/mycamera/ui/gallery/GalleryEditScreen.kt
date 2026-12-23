@@ -361,10 +361,13 @@ fun GalleryEditScreen(
     val defaultPresetName = stringResource(R.string.preset_new_preset_default)
     var showImageHistogram by remember { mutableStateOf(false) }
     val frameScrollState = rememberLazyListState()
+    var showCreativeLutEditSheet by remember(editSourcePhoto?.id) { mutableStateOf(false) }
+    var creativeLutEditId by remember(editSourcePhoto?.id) { mutableStateOf<String?>(null) }
+    var creativeLutInitialParams by remember(editSourcePhoto?.id) { mutableStateOf<ColorRecipeParams?>(null) }
+    var lastEditedCreativeLutParams by remember(editSourcePhoto?.id) { mutableStateOf<ColorRecipeParams?>(null) }
     var showBaselineLutEditSheet by remember { mutableStateOf(false) }
     var baselineLutEditId by remember { mutableStateOf<String?>(null) }
     var showRawBaselineLutSelectorSheet by remember { mutableStateOf(false) }
-    val syncAdjustmentsToLut = viewModel.editSyncAdjustmentsToLut
 
     BackHandler {
         pendingDepthModel = null
@@ -524,10 +527,20 @@ fun GalleryEditScreen(
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     var editPanelHeightPx by remember { mutableIntStateOf(0) }
+    var activeBottomSheetHeightPx by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    val isCreativeLutEditSheetVisible = showCreativeLutEditSheet && creativeLutEditId != null
     val isBaselineLutEditSheetVisible = showBaselineLutEditSheet && baselineLutEditId != null
-    val shouldShowEditPanel = !isBaselineLutEditSheetVisible &&
-        !showRawBaselineLutSelectorSheet
+    val isOverlayBottomSheetVisible = isCreativeLutEditSheetVisible ||
+        isBaselineLutEditSheetVisible ||
+        showRawBaselineLutSelectorSheet
+    val shouldShowEditPanel = !isOverlayBottomSheetVisible
+
+    LaunchedEffect(isOverlayBottomSheetVisible) {
+        if (!isOverlayBottomSheetVisible) {
+            activeBottomSheetHeightPx = 0
+        }
+    }
 
     fun toggleEditControls() {
         areEditControlsHidden = !areEditControlsHidden
@@ -537,6 +550,7 @@ fun GalleryEditScreen(
     val shouldCalculateImageHistogram =
         (currentPhoto?.isVideo != true && showImageHistogram) ||
             editTab == EDIT_TAB_ADJUSTMENTS ||
+            isCreativeLutEditSheetVisible ||
             isBaselineLutEditSheetVisible
 
     fun currentPreviewSignature(fast: Boolean = false): PreviewRenderSignature? {
@@ -916,13 +930,15 @@ fun GalleryEditScreen(
         ?: currentPhoto.width.takeIf { it > 0 }
     val previewSourceHeight = previewBitmap?.height?.takeIf { it > 0 }
         ?: currentPhoto.height.takeIf { it > 0 }
-    val visibleEditPanelHeightPx = if (shouldShowEditPanel && !areEditControlsHidden) {
-        editPanelHeightPx
-    } else {
-        0
+    val visibleEditPanelHeightPx = when {
+        isOverlayBottomSheetVisible -> activeBottomSheetHeightPx.takeIf { it > 0 } ?: editPanelHeightPx
+        shouldShowEditPanel && !areEditControlsHidden -> editPanelHeightPx
+        else -> 0
     }
     val visibleTopBarHeightPx = if (areEditControlsHidden) 0 else topBarHeightPx
-    val allowZoomOutBelowFit = shouldShowEditPanel && !areEditControlsHidden && editTab != EDIT_TAB_CROP
+    val allowZoomOutBelowFit =
+        ((shouldShowEditPanel && !areEditControlsHidden) || isOverlayBottomSheetVisible) &&
+            editTab != EDIT_TAB_CROP
     val viewportHeight = viewportSize.height.toFloat()
     val previewHeightAtFit = if (previewSourceWidth != null && previewSourceHeight != null) {
         val sourceAspectRatio = previewSourceWidth.toFloat() / previewSourceHeight.toFloat()
@@ -2032,11 +2048,30 @@ fun GalleryEditScreen(
                                                         onProfileSelected = viewModel::selectEditVideoSourceProfile,
                                                     )
                                                 }
+                                                val canEditSelectedLut = editLutId != null &&
+                                                    editLutId != "none" &&
+                                                    !PhotoColorMatch.isId(editLutId)
                                                 LutSelector(
                                                     availableLuts = availableLuts,
                                                     currentLutId = editLutId ?: "none",
                                                     thumbnail = thumbnailBitmap.takeUnless { videoSourceProfile?.isEnabled == true },
                                                     onLutSelected = { viewModel.setEditLut(it) },
+                                                    onEditClick = if (canEditSelectedLut) {
+                                                        {
+                                                            val targetLutId = editLutId
+                                                            if (!isCreativeLutEditSheetVisible) {
+                                                                scope.launch {
+                                                                    val lutParams = viewModel.loadLutRecipe(targetLutId)
+                                                                    creativeLutEditId = targetLutId
+                                                                    creativeLutInitialParams = lutParams
+                                                                    lastEditedCreativeLutParams = lutParams
+                                                                    showCreativeLutEditSheet = true
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
                                                     onManageClick = { onFilterManagementClick(it) },
                                                     categoryOrder = categoryOrder,
                                                     showHorizontalHeader = false,
@@ -2141,7 +2176,6 @@ fun GalleryEditScreen(
                                     EDIT_TAB_ADJUSTMENTS -> {
                                         Spacer(modifier = Modifier.height(6.dp))
                                         val applyEffectsToVideo by viewModel.editApplyEffectsToVideo.collectAsState()
-                                        val canSyncAdjustmentsToLut = editLutId != null && !PhotoColorMatch.isId(editLutId)
 
                                         ColorRecipePanel(
                                             currentParams = effectiveRecipe,
@@ -2177,36 +2211,17 @@ fun GalleryEditScreen(
                                                     params = effects.applyTo(effectiveRecipe)
                                                 )
                                             },
-                                            headerControls = if (
-                                                canSyncAdjustmentsToLut || currentPhoto.isMotionPhoto
-                                            ) {
+                                            headerControls = if (currentPhoto.isMotionPhoto) {
                                                 {
-                                                    Row(
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        if (canSyncAdjustmentsToLut) {
-                                                            CompactToggleChip(
-                                                                title = stringResource(
-                                                                    R.string.edit_sync_lut_recipe
-                                                                ),
-                                                                checked = syncAdjustmentsToLut,
-                                                                onCheckedChange = viewModel::setSyncAdjustmentsToLut
-                                                            )
+                                                    CompactToggleChip(
+                                                        title = stringResource(
+                                                            R.string.settings_use_live_photo
+                                                        ),
+                                                        checked = applyEffectsToVideo,
+                                                        onCheckedChange = {
+                                                            viewModel.setApplyEffectsToVideo(it)
                                                         }
-
-                                                        if (currentPhoto.isMotionPhoto) {
-                                                            CompactToggleChip(
-                                                                title = stringResource(
-                                                                    R.string.settings_use_live_photo
-                                                                ),
-                                                                checked = applyEffectsToVideo,
-                                                                onCheckedChange = {
-                                                                    viewModel.setApplyEffectsToVideo(it)
-                                                                }
-                                                            )
-                                                        }
-                                                    }
+                                                    )
                                                 }
                                             } else {
                                                 null
@@ -2645,11 +2660,43 @@ fun GalleryEditScreen(
         }
     }
 
+    if (isCreativeLutEditSheetVisible) {
+        val editingLutId = creativeLutEditId!!
+        key(editingLutId) {
+            LutEditBottomSheet(
+                lutId = editingLutId,
+                initialParams = creativeLutInitialParams,
+                onParamsPreviewChange = { updatedParams ->
+                    val previousParams = lastEditedCreativeLutParams
+                        ?: creativeLutInitialParams
+                        ?: ColorRecipeParams.DEFAULT
+                    lastEditedCreativeLutParams = updatedParams
+                    viewModel.applyEditedLutRecipe(
+                        lutId = editingLutId,
+                        previousParams = previousParams,
+                        updatedParams = updatedParams
+                    )
+                },
+                imageHistogram = imageHistogram,
+                showEffects = true,
+                containerColor = if (isM3) colorScheme.surfaceContainerLow else Color.Transparent,
+                onSheetHeightChanged = { activeBottomSheetHeightPx = it },
+                onDismiss = {
+                    showCreativeLutEditSheet = false
+                    creativeLutEditId = null
+                    creativeLutInitialParams = null
+                    lastEditedCreativeLutParams = null
+                }
+            )
+        }
+    }
+
     if (isBaselineLutEditSheetVisible) {
         LutEditBottomSheet(
             lutId = baselineLutEditId!!,
             editorTarget = LutEditorTarget.BASELINE_RAW,
             imageHistogram = imageHistogram,
+            onSheetHeightChanged = { activeBottomSheetHeightPx = it },
             onDismiss = {
                 showBaselineLutEditSheet = false
                 showRawBaselineLutSelectorSheet = true
@@ -2670,6 +2717,7 @@ fun GalleryEditScreen(
                 showRawBaselineLutSelectorSheet = false
                 showBaselineLutEditSheet = true
             },
+            onSheetHeightChanged = { activeBottomSheetHeightPx = it },
             onDismiss = {
                 showRawBaselineLutSelectorSheet = false
             }

@@ -7,7 +7,9 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -33,14 +35,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -136,6 +141,7 @@ fun AppModalBottomSheet(
     dragHandle: @Composable (() -> Unit)? = {
         BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.28f))
     },
+    onSheetHeightChanged: ((Int) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
@@ -170,6 +176,8 @@ fun AppModalBottomSheet(
     } else {
         contentColor
     }
+    var dragHandleHeightPx by remember { mutableIntStateOf(0) }
+    val currentOnSheetHeightChanged by rememberUpdatedState(onSheetHeightChanged)
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
@@ -184,7 +192,13 @@ fun AppModalBottomSheet(
             usesSheetMaterial -> FrostedScrimColor
             else -> BottomSheetDefaults.ScrimColor
         },
-        dragHandle = dragHandle,
+        dragHandle = dragHandle?.let { handle ->
+            {
+                Box(modifier = Modifier.onSizeChanged { dragHandleHeightPx = it.height }) {
+                    handle()
+                }
+            }
+        },
         contentWindowInsets = {
             WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
         },
@@ -212,12 +226,21 @@ fun AppModalBottomSheet(
                     .collect { radius -> window.setBlurBehindRadius(radius) }
             }
         }
+        val density = LocalDensity.current
         val topGapPx = WindowInsets.statusBarsIgnoringVisibility
             .union(WindowInsets.displayCutout)
-            .getTop(LocalDensity.current)
+            .getTop(density)
+        val bottomInsetPx = WindowInsets.safeDrawing.getBottom(density)
+        var contentHeightPx by remember { mutableIntStateOf(0) }
+        LaunchedEffect(dragHandleHeightPx, contentHeightPx, bottomInsetPx) {
+            if (contentHeightPx > 0) {
+                currentOnSheetHeightChanged?.invoke(dragHandleHeightPx + contentHeightPx + bottomInsetPx)
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .onSizeChanged { contentHeightPx = it.height }
                 .layout { measurable, constraints ->
                     val maxHeight = if (constraints.hasBoundedHeight) {
                         (constraints.maxHeight - topGapPx).coerceAtLeast(0)

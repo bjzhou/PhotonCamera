@@ -311,13 +311,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     var editActivePresetId = MutableStateFlow<String?>(null)
         private set
 
-    var editSyncAdjustmentsToLut by mutableStateOf(false)
-        private set
-
-    private var editLutRecipeSyncJob: Job? = null
-    private val pendingEditLutRecipeSync = mutableMapOf<String, ColorRecipeParams>()
-    private val editLutRecipeSyncMutex = Mutex()
-
     var editApplyEffectsToVideo = MutableStateFlow(false)
         private set
 
@@ -2275,7 +2268,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
 
         isEditing = true
-        editSyncAdjustmentsToLut = false
         editActivePresetId.value = null
         publishEditLook(restoreEditLook(currentMediaMetadata), targetPhoto.isVideo)
         val defaultSharpening = if (isRawMedia(targetPhoto) && currentMediaMetadata?.hasAiDenoisedBase != true) {
@@ -2487,7 +2479,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         canceledBokehJob?.cancel()
         _isBokehProcessing.value = false
         viewModelScope.launch {
-            flushPendingEditLutRecipeSync()
             canceledBokehJob?.join()
             if (editingPhotoId != null && !isEditing) {
                 withContext(Dispatchers.IO) {
@@ -2499,7 +2490,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         editVideoSourceProfile = null
         editVideoProfileDetected = false
         editVideoProfileOverride = null
-        editSyncAdjustmentsToLut = false
         editActivePresetId.value = null
         editLutLoadJob?.cancel()
         _editLook.value = GalleryEditLook()
@@ -2537,14 +2527,26 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         editRawFotufilmDocument.value = null
     }
 
-    fun setSyncAdjustmentsToLut(enabled: Boolean) {
-        val lutId = editLook.value.lutId
-        editSyncAdjustmentsToLut = enabled && lutId != null && !PhotoColorMatch.isId(lutId)
+    suspend fun loadLutRecipe(lutId: String): ColorRecipeParams =
+        withContext(Dispatchers.IO) {
+            contentRepository.lutManager.loadColorRecipeParams(lutId)
+        }
+
+    fun applyEditedLutRecipe(
+        lutId: String,
+        previousParams: ColorRecipeParams,
+        updatedParams: ColorRecipeParams
+    ) {
+        val look = editLook.value
+        if (look.lutId != lutId) return
+        val changedFields = updatedParams.changedRecipeFields(previousParams)
+        if (changedFields.isEmpty()) return
+        _editLook.value = look.withLutRecipeUpdate(updatedParams, changedFields)
     }
 
     private fun loadEditLutRecipe(lutId: String?): ColorRecipeParams =
         lutId?.let { id ->
-            pendingEditLutRecipeSync[id] ?: runBlocking(Dispatchers.IO) {
+            runBlocking(Dispatchers.IO) {
                 contentRepository.lutManager.loadColorRecipeParams(id)
             }
         } ?: ColorRecipeParams.DEFAULT
@@ -2588,40 +2590,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (changedFields.isEmpty()) return
         val look = editLook.value
         val recipe = look.recipe.copyRecipeFields(params, changedFields)
-        val lutId = look.lutId
-        if (!editSyncAdjustmentsToLut || lutId == null) {
-            _editLook.value = look.withPhotoRecipe(recipe, changedFields)
-            return
-        }
-
-        val lutRecipe = loadEditLutRecipe(lutId).copyRecipeFields(recipe, changedFields)
-        _editLook.value = look.withSyncedRecipe(recipe, changedFields)
-        pendingEditLutRecipeSync[lutId] = lutRecipe
-        editLutRecipeSyncJob?.cancel()
-        editLutRecipeSyncJob = viewModelScope.launch {
-            delay(250)
-            editLutRecipeSyncJob = null
-            flushPendingEditLutRecipeSync()
-        }
+        _editLook.value = look.withPhotoRecipe(recipe, changedFields)
     }
 
     fun resetPhotoRecipeParams() {
         _editLook.update { it.resetPhotoRecipe() }
-    }
-
-    private suspend fun flushPendingEditLutRecipeSync() {
-        editLutRecipeSyncJob?.cancel()
-        editLutRecipeSyncJob = null
-        editLutRecipeSyncMutex.withLock {
-            // 按 LUT 保留尚未落盘的调节，快速切换不会覆盖前一个 LUT 的待保存配方。
-            val pending = pendingEditLutRecipeSync.toMap()
-            for ((lutId, params) in pending) {
-                contentRepository.lutManager.saveColorRecipeParams(lutId, params)
-                if (pendingEditLutRecipeSync[lutId] === params) {
-                    pendingEditLutRecipeSync.remove(lutId)
-                }
-            }
-        }
     }
 
     /**
@@ -2707,7 +2680,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (lutId != null && isVideo &&
             (editVideoSourceProfile == null || selectableEditLuts.none { it.id == lutId })
         ) return
-        editSyncAdjustmentsToLut = false
         publishEditLook(look.switchLut(lutId, loadEditLutRecipe(lutId)), isVideo)
     }
 
@@ -2916,7 +2888,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val presetRecipe = preset.effects.applyTo(preset.colorRecipe).deepCopy()
-        editSyncAdjustmentsToLut = false
         editActivePresetId.value = preset.id
         publishEditLook(GalleryEditLook.fromPreset(lutId, presetRecipe), loadConfig = isVideo)
 
@@ -3154,11 +3125,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val copied = copiedEditSettings ?: return null
         val settings = copied.metadata
         val canPasteBokeh = canPasteBokehSettings(settings)
-
-        viewModelScope.launch {
-            flushPendingEditLutRecipeSync()
-        }
-        editSyncAdjustmentsToLut = false
 
         publishEditLook(restoreEditLook(settings), getCurrentPhoto()?.isVideo == true)
         editFrameId.value = settings.frameId
@@ -4742,7 +4708,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         isSavingEditMetadata = true
         viewModelScope.launch {
             try {
-                flushPendingEditLutRecipeSync()
                 bokehJob?.join()
                 val context = getApplication<Application>()
                 val wasSystemPhoto = selectedTab == GalleryTab.SYSTEM

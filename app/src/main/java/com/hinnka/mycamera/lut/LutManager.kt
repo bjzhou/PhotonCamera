@@ -15,8 +15,11 @@ import com.hinnka.mycamera.model.LegacyColorRecipeMigration
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.utils.PLog
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 /**
  * DataStore 扩展属性
@@ -178,6 +181,26 @@ class LutManager(private val context: Context) {
 
     // 自定义导入管理器
     private val customImportManager = CustomImportManager(context)
+
+    private val recipeVersions = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    fun observeRecipeVersion(
+        lutId: String,
+        target: BaselineColorCorrectionTarget? = null
+    ): Flow<Long> {
+        val key = recipeKey(lutId, target).name
+        return recipeVersions.map { it[key] ?: 0L }.distinctUntilChanged()
+    }
+
+    private fun bumpRecipeVersion(
+        lutId: String,
+        target: BaselineColorCorrectionTarget? = null
+    ) {
+        val key = recipeKey(lutId, target).name
+        recipeVersions.update { versions ->
+            versions + (key to ((versions[key] ?: 0L) + 1L))
+        }
+    }
 
     /**
      * 获取指定 LUT 的色彩配方参数 Flow
@@ -375,6 +398,7 @@ class LutManager(private val context: Context) {
                 preferences.removeLegacyKeys(lutId)
             }
         }
+        bumpRecipeVersion(lutId, target)
         if (target == null) {
             PhotonLookContract.notifyLookChanged(context)
         }
@@ -431,6 +455,7 @@ class LutManager(private val context: Context) {
                 preferences.removeLegacyKeys(lutId)
             }
         }
+        bumpRecipeVersion(lutId, target)
         PLog.d(TAG, "Color recipe params deleted for LUT [$lutId]")
     }
 }
