@@ -92,7 +92,7 @@ def main():
 
     # Adjust path if needed
     base_dir = os.getcwd()
-    lut_dir = os.path.join(base_dir, '..', 'app', 'src', 'main', 'assets', 'luts')
+    lut_dir = os.path.join(base_dir, '..', 'app', 'src', 'main', 'assets', 'luts', 'film')
 
     if not os.path.exists(lut_dir):
         print(f"Directory not found: {lut_dir}")
