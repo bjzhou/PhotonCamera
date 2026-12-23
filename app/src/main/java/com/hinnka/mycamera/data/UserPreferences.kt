@@ -379,8 +379,12 @@ class UserPreferences internal constructor(
     }
     var rawAdaptiveExposureModeOverride: RawAdaptiveExposureMode? by stored({ p ->
         RawAdaptiveExposureMode.parsePersistedValue(p[K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY])
+            ?.takeUnless(RawAdaptiveExposureMode::usesQualcommAdrc)
     }) { p, v ->
-        p.put(K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY, v?.persistedValue)
+        p.put(
+            K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY,
+            v?.takeUnless(RawAdaptiveExposureMode::usesQualcommAdrc)?.persistedValue,
+        )
     }
     var googleLtmDehazeEnabled: Boolean by bool("google_ltm_dehaze_enabled", false)
     var googleLtmDhaEnabled: Boolean by bool("google_ltm_dha_enabled", false)
@@ -390,8 +394,10 @@ class UserPreferences internal constructor(
     internal fun rawAdaptiveExposureModeForLens(
         lensId: String?,
         sensorSizeGroup: PhotonSensorSizeGroup? = null,
-    ): RawAdaptiveExposureMode = rawAdaptiveExposureModeOverride
-        ?: rawTuningConfiguration.settingsForLens(resolveIszCameraId(lensId), sensorSizeGroup).rawAdaptiveExposureMode
+    ): RawAdaptiveExposureMode = (
+        rawAdaptiveExposureModeOverride
+            ?: rawTuningConfiguration.settingsForLens(resolveIszCameraId(lensId), sensorSizeGroup).rawAdaptiveExposureMode
+    ).takeUnless(RawAdaptiveExposureMode::usesQualcommAdrc) ?: RawAdaptiveExposureMode.DEFAULT
 
     /** 以下五项按 cameraId 存储 DNG 元数据校正。 */
     var rawBlackLevelModes: Map<String, String> by stored({ p -> parseMapString(p[K.RAW_BLACK_LEVEL_MODES_KEY]) }) { p, v ->

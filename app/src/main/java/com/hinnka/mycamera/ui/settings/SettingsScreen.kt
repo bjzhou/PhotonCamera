@@ -2324,8 +2324,6 @@ fun SettingsScreen(
                             levels = listOf(
                                 RawAdaptiveExposureMode.HDR_NET to
                                     stringResource(R.string.settings_raw_adaptive_exposure_mode_hdrnet),
-                                RawAdaptiveExposureMode.QUALCOMM_ADRC to
-                                    stringResource(R.string.settings_raw_adaptive_exposure_mode_qualcomm_adrc),
                                 RawAdaptiveExposureMode.GOOGLE_LTM to
                                     stringResource(R.string.settings_raw_adaptive_exposure_mode_google_ltm),
                                 RawAdaptiveExposureMode.OFF to stringResource(R.string.video_option_off),

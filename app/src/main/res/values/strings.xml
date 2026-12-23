@@ -991,7 +991,6 @@
     <string name="settings_google_ltm_dha_description">Automatically adjusts highlight brightness based on the scene.</string>
     <string name="settings_raw_adaptive_exposure_mode">Dynamic Range Optimization</string>
     <string name="settings_raw_adaptive_exposure_mode_description">Adjusts exposure and local tones in the professional viewfinder and when developing RAW photos.</string>
-    <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_adaptive_exposure_mode_google_ltm" translatable="false">Google LTM</string>
     <string name="settings_raw_agx_white_relative_exposure">AgX White Relative Exposure</string>

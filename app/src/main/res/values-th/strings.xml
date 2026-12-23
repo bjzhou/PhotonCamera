@@ -701,7 +701,6 @@
     <string name="settings_raw_tuning_modified">แก้ไขแล้ว</string>
     <string name="settings_raw_tuning_reapply">นำไปใช้อีกครั้ง</string>
     <string name="settings_raw_adaptive_exposure_mode_description">ปรับการรับแสงและโทนเฉพาะส่วนในการแสดงตัวอย่างสดของโหมดมืออาชีพและการประมวลผลภาพ RAW</string>
-    <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">Qualcomm ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_min_shutter_speed">ความเร็วชัตเตอร์ขั้นต่ำ</string>
     <string name="settings_raw_min_shutter_speed_description">เมื่อตั้งทั้งความเร็วชัตเตอร์และ ISO เป็นอัตโนมัติ กล้องจะปรับ ISO เพื่อให้ความเร็วชัตเตอร์ใกล้เคียงกับค่านี้</string>

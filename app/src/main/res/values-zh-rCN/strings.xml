@@ -981,7 +981,6 @@
     <string name="settings_google_ltm_dha_description">根据画面的亮部自动调节高光亮度。</string>
     <string name="settings_raw_adaptive_exposure_mode">动态范围优化</string>
     <string name="settings_raw_adaptive_exposure_mode_description">用于专业模式实时预览和 RAW 成片的曝光与局部影调处理。</string>
-    <string name="settings_raw_adaptive_exposure_mode_qualcomm_adrc">高通 ADRC</string>
     <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_agx_white_relative_exposure">AgX 白色相对曝光</string>
     <string name="settings_raw_agx_black_relative_exposure">AgX 黑色相对曝光</string>

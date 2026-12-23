@@ -168,8 +168,6 @@ fun RawEditPanel(
             val modeOptions = listOf(
                 RawAdaptiveExposureMode.HDR_NET.persistedValue to
                     stringResource(R.string.settings_raw_adaptive_exposure_mode_hdrnet),
-                RawAdaptiveExposureMode.QUALCOMM_ADRC.persistedValue to
-                    stringResource(R.string.settings_raw_adaptive_exposure_mode_qualcomm_adrc),
                 RawAdaptiveExposureMode.GOOGLE_LTM.persistedValue to
                     stringResource(R.string.settings_raw_adaptive_exposure_mode_google_ltm),
                 RawAdaptiveExposureMode.OFF.persistedValue to
