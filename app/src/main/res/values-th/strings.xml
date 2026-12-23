@@ -1273,4 +1273,15 @@
     <string name="frame_editor_location_field_district">อำเภอ / เขต</string>
     <string name="frame_editor_location_field_commune">ตำบล / แขวง</string>
     <string name="frame_editor_location_preview_format">ตัวอย่าง: %1$s</string>
+
+    <string name="luma_denoise_curve_details">ปรับรายละเอียด</string>
+    <string name="luma_denoise_curve_customized">กำหนดเอง</string>
+    <string name="luma_denoise_curve_current_snr">SNR ปัจจุบัน %1$.0f</string>
+    <string name="luma_denoise_curve_snr_label">SNR %1$d</string>
+    <string name="luma_denoise_curve_reset">รีเซ็ต</string>
+    <string name="luma_denoise_curve_level_1">ละเอียดที่สุด (L1)</string>
+    <string name="luma_denoise_curve_level_2">ละเอียด (L2)</string>
+    <string name="luma_denoise_curve_level_3">ปานกลาง (L3)</string>
+    <string name="luma_denoise_curve_level_4">หยาบ (L4)</string>
+    <string name="luma_denoise_curve_level_5">หยาบที่สุด (L5)</string>
 </resources>

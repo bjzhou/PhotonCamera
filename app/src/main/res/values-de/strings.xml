@@ -653,4 +653,15 @@
     <string name="frame_editor_location_field_district">Bezirk</string>
     <string name="frame_editor_location_field_commune">Gemeinde</string>
     <string name="frame_editor_location_preview_format">Beispiel: %1$s</string>
+
+    <string name="luma_denoise_curve_details">Detailanpassung</string>
+    <string name="luma_denoise_curve_customized">Benutzerdef.</string>
+    <string name="luma_denoise_curve_current_snr">Akt. SNR %1$.0f</string>
+    <string name="luma_denoise_curve_snr_label">SNR %1$d</string>
+    <string name="luma_denoise_curve_reset">Zurücksetzen</string>
+    <string name="luma_denoise_curve_level_1">Feinste (L1)</string>
+    <string name="luma_denoise_curve_level_2">Fein (L2)</string>
+    <string name="luma_denoise_curve_level_3">Mittel (L3)</string>
+    <string name="luma_denoise_curve_level_4">Grob (L4)</string>
+    <string name="luma_denoise_curve_level_5">Gröbste (L5)</string>
 </resources>

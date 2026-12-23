@@ -654,4 +654,15 @@
     <string name="frame_editor_location_field_district">구 / 군</string>
     <string name="frame_editor_location_field_commune">읍 / 면 / 동</string>
     <string name="frame_editor_location_preview_format">예: %1$s</string>
+
+    <string name="luma_denoise_curve_details">세부 조정</string>
+    <string name="luma_denoise_curve_customized">사용자 지정</string>
+    <string name="luma_denoise_curve_current_snr">현재 SNR %1$.0f</string>
+    <string name="luma_denoise_curve_snr_label">SNR %1$d</string>
+    <string name="luma_denoise_curve_reset">초기화</string>
+    <string name="luma_denoise_curve_level_1">초미세 (L1)</string>
+    <string name="luma_denoise_curve_level_2">미세 (L2)</string>
+    <string name="luma_denoise_curve_level_3">중간 (L3)</string>
+    <string name="luma_denoise_curve_level_4">거친 영역 (L4)</string>
+    <string name="luma_denoise_curve_level_5">최대 저주파 (L5)</string>
 </resources>

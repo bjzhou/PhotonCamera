@@ -1601,4 +1601,15 @@
     <string name="frame_editor_location_field_district">區 / 縣</string>
     <string name="frame_editor_location_field_commune">鄉 / 鎮 / 街道</string>
     <string name="frame_editor_location_preview_format">範例：%1$s</string>
+
+    <string name="luma_denoise_curve_details">細節調整</string>
+    <string name="luma_denoise_curve_customized">已自訂</string>
+    <string name="luma_denoise_curve_current_snr">目前 SNR %1$.0f</string>
+    <string name="luma_denoise_curve_snr_label">SNR %1$d</string>
+    <string name="luma_denoise_curve_reset">重設</string>
+    <string name="luma_denoise_curve_level_1">極細紋理 (L1)</string>
+    <string name="luma_denoise_curve_level_2">細紋理 (L2)</string>
+    <string name="luma_denoise_curve_level_3">中頻細節 (L3)</string>
+    <string name="luma_denoise_curve_level_4">粗頻塊狀 (L4)</string>
+    <string name="luma_denoise_curve_level_5">極粗低頻 (L5)</string>
 </resources>

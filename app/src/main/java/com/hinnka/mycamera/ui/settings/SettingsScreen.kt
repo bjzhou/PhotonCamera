@@ -104,6 +104,8 @@ import com.hinnka.mycamera.ui.theme.PremiumAmber
 import com.hinnka.mycamera.ui.theme.PremiumGold
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.OnAccentColor
+import com.hinnka.mycamera.data.LumaDenoiseScope
+import com.hinnka.mycamera.data.RawLumaDenoiseCurve
 import com.hinnka.mycamera.processor.DenoiseStrength
 import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
@@ -181,6 +183,7 @@ import com.hinnka.mycamera.ui.camera.LutEditorTarget
 import com.hinnka.mycamera.ui.camera.autoRotate
 import com.hinnka.mycamera.ui.camera.labelRes
 import com.hinnka.mycamera.ui.components.LogViewerDialog
+import com.hinnka.mycamera.ui.components.LumaDenoiseCurveDetailEditor
 import com.hinnka.mycamera.ui.components.PaymentDialog
 import com.hinnka.mycamera.ui.components.DepthModelDownloadDialog
 import com.hinnka.mycamera.ui.components.RawBaselineColorCorrectionSelector
@@ -2567,6 +2570,41 @@ fun SettingsScreen(
                             onCommit = { strength ->
                                 editProRawTuning { it.copy(rawMaxNoiseReduction = strength) }
                             },
+                        )
+
+                        val proLumaDenoiseScope = if (isMultiFrameProMode) {
+                            LumaDenoiseScope.RAW_MAX
+                        } else {
+                            LumaDenoiseScope.SINGLE_FRAME
+                        }
+                        val proLumaCurve = remember(rawTuningConfiguration, proLumaDenoiseScope) {
+                            RawLumaDenoiseCurve.fromProfile(
+                                rawTuningConfiguration.imagingForLens(null).profile,
+                                proLumaDenoiseScope,
+                            )
+                        }
+                        val proDefaultLumaCurve = remember(proLumaDenoiseScope) {
+                            RawLumaDenoiseCurve.fromProfile(
+                                RawTuningConfiguration.bundled.imagingForLens(null).profile,
+                                proLumaDenoiseScope,
+                            )
+                        }
+                        LumaDenoiseCurveDetailEditor(
+                            curve = proLumaCurve,
+                            defaultCurve = proDefaultLumaCurve,
+                            onCommitCurve = { updated ->
+                                editProRawTuning { override ->
+                                    override.copy(
+                                        imaging = RawLumaDenoiseCurve.patchCommonImagingOverride(
+                                            currentOverrideJson = override.imaging,
+                                            scope = proLumaDenoiseScope,
+                                            updatedCurve = updated,
+                                            defaultCurve = proDefaultLumaCurve,
+                                        ),
+                                    )
+                                }
+                            },
+                            stateKey = proLumaDenoiseScope,
                         )
 
                         HorizontalDivider(

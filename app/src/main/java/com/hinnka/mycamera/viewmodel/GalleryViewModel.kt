@@ -418,6 +418,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         private set
     var editNoiseReduction = MutableStateFlow(0f)
         private set
+    var editRawImagingTuningJson = MutableStateFlow<String?>(null)
+        private set
 
     /** 编辑中 JPG 降噪基底对应的强度：进入编辑时取已保存的值，之后由松手确认，编辑预览只读取这一组。 */
     private val photonDenoiseEditStrengths = java.util.concurrent.ConcurrentHashMap<String, Pair<Float, Float>>()
@@ -1577,6 +1579,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             editSharpening.value = m.sharpening ?: 0f
             editNoiseReduction.value = DenoiseStrength.clamp(m.noiseReduction)
             editChromaNoiseReduction.value = DenoiseStrength.clamp(m.chromaNoiseReduction)
+            editRawImagingTuningJson.value = RawMgcTuningSnr.read(m.customProperties)?.imagingTuningJson
             photo?.let {
                 photonDenoiseEditStrengths[it.id] = editNoiseReduction.value to editChromaNoiseReduction.value
             }
@@ -1612,6 +1615,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             restoreCropEditState(photo, m)
 
         } ?: run {
+            editRawImagingTuningJson.value = null
             editRotationDegrees.value = 0
             editStraightenDegrees.value = 0f
             editMirrorHorizontal.value = false
@@ -3200,6 +3204,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         editChromaNoiseReduction.value = DenoiseStrength.clamp(value)
     }
 
+    /**
+     * 更新当前 RAW 照片的 imaging tuning 快照（用于亮度降噪分层曲线细节调整）。
+     */
+    fun setRawImagingTuningJson(json: String?) {
+        if (hasAppliedAiDenoise() && !requireEditPurchase()) return
+        editRawImagingTuningJson.value = json?.takeIf(String::isNotBlank)
+    }
+
     private suspend fun loadRawBaselineRecipeParams(lutId: String?): ColorRecipeParams? {
         return lutId?.let {
             contentRepository.lutManager.loadColorRecipeParams(
@@ -3216,6 +3228,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val sharpening = editSharpening.value
         val noiseReduction = editNoiseReduction.value
         val chromaNoiseReduction = editChromaNoiseReduction.value
+        val rawImagingTuningJson = editRawImagingTuningJson.value
         val exposure = editRawExposureCompensation.value
         val highlights = editRawHighlightsAdjustment.value
         val shadows = editRawShadowsAdjustment.value
@@ -3256,6 +3269,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     sharpening = sharpening,
                     noiseReduction = noiseReduction,
                     chromaNoiseReduction = chromaNoiseReduction,
+                    customProperties = RawMgcTuningSnr.writeImagingTuning(
+                        current.customProperties,
+                        rawImagingTuningJson,
+                    ),
                     rawExposureCompensation = exposure,
                     rawAutoExposure = false,
                     rawHighlightsAdjustment = highlights,

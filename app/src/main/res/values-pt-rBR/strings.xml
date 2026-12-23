@@ -654,4 +654,15 @@
     <string name="frame_editor_location_field_district">Distrito</string>
     <string name="frame_editor_location_field_commune">Comuna</string>
     <string name="frame_editor_location_preview_format">Exemplo: %1$s</string>
+
+    <string name="luma_denoise_curve_details">Ajustes detalhados</string>
+    <string name="luma_denoise_curve_customized">Personalizado</string>
+    <string name="luma_denoise_curve_current_snr">SNR atual %1$.0f</string>
+    <string name="luma_denoise_curve_snr_label">SNR %1$d</string>
+    <string name="luma_denoise_curve_reset">Redefinir</string>
+    <string name="luma_denoise_curve_level_1">Mais fino (L1)</string>
+    <string name="luma_denoise_curve_level_2">Fino (L2)</string>
+    <string name="luma_denoise_curve_level_3">Médio (L3)</string>
+    <string name="luma_denoise_curve_level_4">Grosso (L4)</string>
+    <string name="luma_denoise_curve_level_5">Mais grosso (L5)</string>
 </resources>

@@ -1498,4 +1498,15 @@
     <string name="frame_editor_location_field_district">区 / 郡</string>
     <string name="frame_editor_location_field_commune">町 / 地区</string>
     <string name="frame_editor_location_preview_format">例：%1$s</string>
+
+    <string name="luma_denoise_curve_details">詳細調整</string>
+    <string name="luma_denoise_curve_customized">カスタム</string>
+    <string name="luma_denoise_curve_current_snr">現在の SNR %1$.0f</string>
+    <string name="luma_denoise_curve_snr_label">SNR %1$d</string>
+    <string name="luma_denoise_curve_reset">リセット</string>
+    <string name="luma_denoise_curve_level_1">極細 (L1)</string>
+    <string name="luma_denoise_curve_level_2">細部 (L2)</string>
+    <string name="luma_denoise_curve_level_3">中周波 (L3)</string>
+    <string name="luma_denoise_curve_level_4">粗部 (L4)</string>
+    <string name="luma_denoise_curve_level_5">極粗 (L5)</string>
 </resources>

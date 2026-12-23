@@ -1653,4 +1653,15 @@
     <string name="frame_editor_location_field_district">Район</string>
     <string name="frame_editor_location_field_commune">Коммуна / Поселение</string>
     <string name="frame_editor_location_preview_format">Пример: %1$s</string>
+
+    <string name="luma_denoise_curve_details">Детальная настройка</string>
+    <string name="luma_denoise_curve_customized">Изм.</string>
+    <string name="luma_denoise_curve_current_snr">Текущий SNR %1$.0f</string>
+    <string name="luma_denoise_curve_snr_label">SNR %1$d</string>
+    <string name="luma_denoise_curve_reset">Сброс</string>
+    <string name="luma_denoise_curve_level_1">Самые мелкие (L1)</string>
+    <string name="luma_denoise_curve_level_2">Мелкие (L2)</string>
+    <string name="luma_denoise_curve_level_3">Средние (L3)</string>
+    <string name="luma_denoise_curve_level_4">Крупные (L4)</string>
+    <string name="luma_denoise_curve_level_5">Самые крупные (L5)</string>
 </resources>
