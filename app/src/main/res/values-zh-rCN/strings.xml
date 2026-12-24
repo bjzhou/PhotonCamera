@@ -1695,4 +1695,11 @@
     <string name="luma_denoise_curve_level_3">中频细节 (L3)</string>
     <string name="luma_denoise_curve_level_4">粗频块状 (L4)</string>
     <string name="luma_denoise_curve_level_5">极粗低频 (L5)</string>
+    <string name="settings_photo_preview_resolution">预览分辨率</string>
+    <string name="settings_photo_preview_resolution_description">按镜头指定照片模式预览 YUV 流分辨率。除非排查预览花屏或兼容问题，建议保持自动。</string>
+    <string name="settings_photo_capture_resolution">拍摄分辨率</string>
+    <string name="settings_photo_capture_resolution_description">按镜头指定照片模式 YUV/P010 拍摄分辨率。保持自动将按当前画幅比例选择。</string>
+    <string name="settings_photo_resolution_auto">自动</string>
+    <string name="settings_photo_resolution_auto_with_size">自动 (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">高像素</string>
 </resources>

@@ -1283,4 +1283,11 @@
     <string name="luma_denoise_curve_level_3">ปานกลาง (L3)</string>
     <string name="luma_denoise_curve_level_4">หยาบ (L4)</string>
     <string name="luma_denoise_curve_level_5">หยาบที่สุด (L5)</string>
+    <string name="settings_photo_preview_resolution">ความละเอียดพรีวิว</string>
+    <string name="settings_photo_preview_resolution_description">กำหนดความละเอียดสตรีม YUV พรีวิวแยกตามเลนส์ แนะนำให้คงค่าอัตโนมัติไว้เว้นแต่ต้องการแก้ปัญหาภาพพรีวิวผิดปกติ</string>
+    <string name="settings_photo_capture_resolution">ความละเอียดการถ่ายภาพ</string>
+    <string name="settings_photo_capture_resolution_description">กำหนดความละเอียดภาพถ่าย YUV/P010 แยกตามเลนส์ ค่าอัตโนมัติจะเลือกตามอัตราส่วนภาพที่ใช้งาน</string>
+    <string name="settings_photo_resolution_auto">อัตโนมัติ</string>
+    <string name="settings_photo_resolution_auto_with_size">อัตโนมัติ (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">ความละเอียดสูง</string>
 </resources>

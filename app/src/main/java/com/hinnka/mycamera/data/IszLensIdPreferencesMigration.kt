@@ -44,6 +44,8 @@ internal class IszLensIdPreferencesMigration : DataMigration<Preferences> {
         rawCustomWhiteLevels.remapIszLensKeys(aliases).let { if (it != rawCustomWhiteLevels) rawCustomWhiteLevels = it }
         rawCfaCorrectionModes.remapIszLensKeys(aliases).let { if (it != rawCfaCorrectionModes) rawCfaCorrectionModes = it }
         cameraOrientationOffsets.remapIszLensKeys(aliases).let { if (it != cameraOrientationOffsets) cameraOrientationOffsets = it }
+        photoPreviewResolutions.remapIszLensKeys(aliases).let { if (it != photoPreviewResolutions) photoPreviewResolutions = it }
+        photoCaptureResolutions.remapIszLensKeys(aliases).let { if (it != photoCaptureResolutions) photoCaptureResolutions = it }
         val vendorSettings = vendorCaptureSettingsByLens
         val remappedVendorSettings = vendorSettings.settingsByLensId.remapIszLensKeys(aliases)
         if (remappedVendorSettings != vendorSettings.settingsByLensId) {

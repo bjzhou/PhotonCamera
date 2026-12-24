@@ -1663,4 +1663,11 @@
     <string name="luma_denoise_curve_level_3">Средние (L3)</string>
     <string name="luma_denoise_curve_level_4">Крупные (L4)</string>
     <string name="luma_denoise_curve_level_5">Самые крупные (L5)</string>
+    <string name="settings_photo_preview_resolution">Разрешение предпросмотра</string>
+    <string name="settings_photo_preview_resolution_description">Задаёт разрешение YUV-потока предпросмотра для каждого объектива. Оставьте «Авто», если нет искажений.</string>
+    <string name="settings_photo_capture_resolution">Разрешение съёмки</string>
+    <string name="settings_photo_capture_resolution_description">Задаёт разрешение фото YUV/P010 для каждого объектива. В режиме «Авто» учитывается выбранное соотношение сторон.</string>
+    <string name="settings_photo_resolution_auto">Авто</string>
+    <string name="settings_photo_resolution_auto_with_size">Авто (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">Выс. разр.</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.hinnka.mycamera.data
 
+import android.util.Size
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.hinnka.mycamera.MyCameraApplication
@@ -58,6 +59,32 @@ internal fun serializeCameraOrientationOffsets(offsets: Map<String, Int>): Strin
     return offsets.entries
         .filter { it.value in listOf(0, 90, 180, 270) }
         .joinToString(",") { "${it.key}:${it.value}" }
+}
+
+/**
+ * 解析按镜头存储的分辨率覆盖表
+ * 格式：cameraId1:1280x960,cameraId2:4096x3072
+ */
+internal fun parseCameraResolutionMap(value: String?): Map<String, Size> {
+    if (value.isNullOrEmpty()) return emptyMap()
+    return value.split(",")
+        .mapNotNull { entry ->
+            val separatorIndex = entry.lastIndexOf(":")
+            if (separatorIndex <= 0 || separatorIndex == entry.lastIndex) return@mapNotNull null
+            val cameraId = entry.substring(0, separatorIndex)
+            val dimensions = entry.substring(separatorIndex + 1).split("x")
+            if (dimensions.size != 2) return@mapNotNull null
+            val width = dimensions[0].toIntOrNull() ?: return@mapNotNull null
+            val height = dimensions[1].toIntOrNull() ?: return@mapNotNull null
+            if (width > 0 && height > 0) cameraId to Size(width, height) else null
+        }
+        .toMap()
+}
+
+internal fun serializeCameraResolutionMap(resolutions: Map<String, Size>): String {
+    return resolutions.entries
+        .filter { it.key.isNotEmpty() && it.value.width > 0 && it.value.height > 0 }
+        .joinToString(",") { "${it.key}:${it.value.width}x${it.value.height}" }
 }
 
 internal fun parseMapString(value: String?): Map<String, String> {

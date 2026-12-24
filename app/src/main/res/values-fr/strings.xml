@@ -1635,4 +1635,11 @@
     <string name="luma_denoise_curve_level_3">Moyen (L3)</string>
     <string name="luma_denoise_curve_level_4">Grossier (L4)</string>
     <string name="luma_denoise_curve_level_5">Très grossier (L5)</string>
+    <string name="settings_photo_preview_resolution">Résolution d\'aperçu</string>
+    <string name="settings_photo_preview_resolution_description">Remplace la résolution du flux YUV d\'aperçu par objectif. Laissez sur Automatique sauf en cas d\'anomalie d\'affichage.</string>
+    <string name="settings_photo_capture_resolution">Résolution de capture</string>
+    <string name="settings_photo_capture_resolution_description">Remplace la résolution photo YUV/P010 par objectif. Automatique suit le format d\'image actif.</string>
+    <string name="settings_photo_resolution_auto">Automatique</string>
+    <string name="settings_photo_resolution_auto_with_size">Automatique (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">Haute rés.</string>
 </resources>

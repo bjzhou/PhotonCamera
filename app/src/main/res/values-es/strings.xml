@@ -1663,4 +1663,11 @@
     <string name="luma_denoise_curve_level_3">Medio (L3)</string>
     <string name="luma_denoise_curve_level_4">Grueso (L4)</string>
     <string name="luma_denoise_curve_level_5">Muy grueso (L5)</string>
+    <string name="settings_photo_preview_resolution">Resolución de vista previa</string>
+    <string name="settings_photo_preview_resolution_description">Anula la resolución del flujo YUV de vista previa por lente. Déjalo en Automático salvo para diagnosticar fallos.</string>
+    <string name="settings_photo_capture_resolution">Resolución de captura</string>
+    <string name="settings_photo_capture_resolution_description">Anula la resolución de captura de fotos YUV/P010 por lente. Automático sigue la relación de aspecto activa.</string>
+    <string name="settings_photo_resolution_auto">Automático</string>
+    <string name="settings_photo_resolution_auto_with_size">Automático (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">Alta res.</string>
 </resources>

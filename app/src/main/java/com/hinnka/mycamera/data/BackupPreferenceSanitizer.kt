@@ -68,6 +68,8 @@ internal object BackupPreferenceSanitizer {
         "custom_vendor_key_settings",
         "custom_session_mode_settings",
         "camera_orientation_offsets",
+        K.PHOTO_PREVIEW_RESOLUTIONS.name,
+        K.PHOTO_CAPTURE_RESOLUTIONS.name,
         "default_focal_length",
         "custom_focal_lengths",
         "custom_lens_ids",

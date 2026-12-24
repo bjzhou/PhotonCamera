@@ -1611,4 +1611,11 @@
     <string name="luma_denoise_curve_level_3">中頻細節 (L3)</string>
     <string name="luma_denoise_curve_level_4">粗頻塊狀 (L4)</string>
     <string name="luma_denoise_curve_level_5">極粗低頻 (L5)</string>
+    <string name="settings_photo_preview_resolution">預覽解析度</string>
+    <string name="settings_photo_preview_resolution_description">依鏡頭指定相片模式預覽 YUV 串流解析度。除非排查預覽花屏或相容問題，建議維持自動。</string>
+    <string name="settings_photo_capture_resolution">拍攝解析度</string>
+    <string name="settings_photo_capture_resolution_description">依鏡頭指定相片模式 YUV/P010 拍攝解析度。維持自動將依目前畫幅比例選擇。</string>
+    <string name="settings_photo_resolution_auto">自動</string>
+    <string name="settings_photo_resolution_auto_with_size">自動 (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">高畫素</string>
 </resources>

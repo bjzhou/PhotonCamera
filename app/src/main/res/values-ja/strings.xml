@@ -1508,4 +1508,11 @@
     <string name="luma_denoise_curve_level_3">中周波 (L3)</string>
     <string name="luma_denoise_curve_level_4">粗部 (L4)</string>
     <string name="luma_denoise_curve_level_5">極粗 (L5)</string>
+    <string name="settings_photo_preview_resolution">プレビュー解像度</string>
+    <string name="settings_photo_preview_resolution_description">レンズごとに写真モードのプレビュー YUV 解像度を指定します。表示乱れの検証時以外は自動を推奨します。</string>
+    <string name="settings_photo_capture_resolution">撮影解像度</string>
+    <string name="settings_photo_capture_resolution_description">レンズごとに写真モードの YUV/P010 撮影解像度を指定します。自動では現在のアスペクト比に従います。</string>
+    <string name="settings_photo_resolution_auto">自動</string>
+    <string name="settings_photo_resolution_auto_with_size">自動 (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">高画素</string>
 </resources>

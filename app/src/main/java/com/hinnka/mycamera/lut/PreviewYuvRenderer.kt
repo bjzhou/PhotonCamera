@@ -19,7 +19,26 @@ import java.nio.ByteOrder
  */
 internal class PreviewYuvRenderer(private val tag: String, private val timing: VideoRenderTiming? = null) {
     private var planeProgram: Program? = null
-    private var reportedPlanePath = false
+    private var hasReportedPlaneLayout = false
+    private var lastReportedStreamId = 0
+    private var lastReportedImageWidth = 0
+    private var lastReportedImageHeight = 0
+    private var lastReportedOutputWidth = 0
+    private var lastReportedOutputHeight = 0
+    private var lastReportedYRowStride = 0
+    private var lastReportedYPixelStride = 0
+    private var lastReportedYLimit = 0
+    private var lastReportedCbRowStride = 0
+    private var lastReportedCbPixelStride = 0
+    private var lastReportedCbLimit = 0
+    private var lastReportedCrRowStride = 0
+    private var lastReportedCrPixelStride = 0
+    private var lastReportedCrLimit = 0
+    private var lastReportedDataSpace = 0
+    private var lastReportedCropLeft = 0
+    private var lastReportedCropTop = 0
+    private var lastReportedCropRight = 0
+    private var lastReportedCropBottom = 0
 
     private val planeTextureIds = IntArray(3)
     private val planeWidths = IntArray(3)
@@ -34,15 +53,21 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
     private val offset = FloatArray(3)
 
     /** Borrows [image] until its planes have been uploaded. The caller retains ownership. */
-    fun render(image: Image, width: Int = image.width, height: Int = image.height): Int {
+    fun render(
+        image: Image,
+        width: Int = image.width,
+        height: Int = image.height,
+        streamId: Int = 0,
+    ): Int {
         try {
             if (image.width <= 0 || image.height <= 0) return 0
             require(width > 0 && height > 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0)
             if (!ensureTarget(width, height)) return 0
-            resolveConversion(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) image.dataSpace else 0)
-            return if (drawPlanes(image)) outputTextureId else 0
+            val dataSpace = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) image.dataSpace else 0
+            resolveConversion(dataSpace)
+            return if (drawPlanes(image, dataSpace, streamId)) outputTextureId else 0
         } catch (error: IllegalStateException) {
             // The reader may be torn down while a frame is still queued for the GL thread.
             PLog.w(tag, "Preview YUV frame revoked: ${error.message}")
@@ -50,7 +75,7 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
         }
     }
 
-    private fun drawPlanes(image: Image): Boolean {
+    private fun drawPlanes(image: Image, dataSpace: Int, streamId: Int): Boolean {
         val planes = image.planes
         if (planes.size < 3) return false
         val width = image.width
@@ -67,7 +92,7 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
         if (!ensurePlaneTextures(widths, height, chromaHeight)) return false
         for (index in 0..2) {
             val uploadHeight = if (index == 0) height else chromaHeight
-            if (!uploadPlane(planes[index], planeTextureIds[index], widths[index], uploadHeight)) {
+            if (!uploadPlane(index, planes[index], planeTextureIds[index], widths[index], uploadHeight)) {
                 return false
             }
         }
@@ -88,11 +113,87 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         }
         endDraw()
-        if (!reportedPlanePath) {
-            PLog.i(tag, "Preview YUV conversion path: PLANES ${outputWidth}x$outputHeight")
-            reportedPlanePath = true
-        }
+        reportPlaneLayoutIfChanged(image, planes, dataSpace, streamId)
         return true
+    }
+
+    private fun reportPlaneLayoutIfChanged(
+        image: Image,
+        planes: Array<Image.Plane>,
+        dataSpace: Int,
+        streamId: Int,
+    ) {
+        val yPlane = planes[0]
+        val cbPlane = planes[1]
+        val crPlane = planes[2]
+        val imageWidth = image.width
+        val imageHeight = image.height
+        val yRow = yPlane.rowStride
+        val yPx = yPlane.pixelStride
+        val yLim = yPlane.buffer.limit()
+        val cbRow = cbPlane.rowStride
+        val cbPx = cbPlane.pixelStride
+        val cbLim = cbPlane.buffer.limit()
+        val crRow = crPlane.rowStride
+        val crPx = crPlane.pixelStride
+        val crLim = crPlane.buffer.limit()
+        val crop = image.cropRect
+        if (hasReportedPlaneLayout &&
+            lastReportedStreamId == streamId &&
+            lastReportedImageWidth == imageWidth &&
+            lastReportedImageHeight == imageHeight &&
+            lastReportedOutputWidth == outputWidth &&
+            lastReportedOutputHeight == outputHeight &&
+            lastReportedYRowStride == yRow &&
+            lastReportedYPixelStride == yPx &&
+            lastReportedYLimit == yLim &&
+            lastReportedCbRowStride == cbRow &&
+            lastReportedCbPixelStride == cbPx &&
+            lastReportedCbLimit == cbLim &&
+            lastReportedCrRowStride == crRow &&
+            lastReportedCrPixelStride == crPx &&
+            lastReportedCrLimit == crLim &&
+            lastReportedDataSpace == dataSpace &&
+            lastReportedCropLeft == crop.left &&
+            lastReportedCropTop == crop.top &&
+            lastReportedCropRight == crop.right &&
+            lastReportedCropBottom == crop.bottom
+        ) {
+            return
+        }
+        hasReportedPlaneLayout = true
+        lastReportedStreamId = streamId
+        lastReportedImageWidth = imageWidth
+        lastReportedImageHeight = imageHeight
+        lastReportedOutputWidth = outputWidth
+        lastReportedOutputHeight = outputHeight
+        lastReportedYRowStride = yRow
+        lastReportedYPixelStride = yPx
+        lastReportedYLimit = yLim
+        lastReportedCbRowStride = cbRow
+        lastReportedCbPixelStride = cbPx
+        lastReportedCbLimit = cbLim
+        lastReportedCrRowStride = crRow
+        lastReportedCrPixelStride = crPx
+        lastReportedCrLimit = crLim
+        lastReportedDataSpace = dataSpace
+        lastReportedCropLeft = crop.left
+        lastReportedCropTop = crop.top
+        lastReportedCropRight = crop.right
+        lastReportedCropBottom = crop.bottom
+
+        val hwInfo = image.hardwareBuffer?.use { buffer ->
+            "hw=${buffer.width}x${buffer.height} fmt=0x${buffer.format.toString(16)} usage=0x${buffer.usage.toString(16)}"
+        } ?: "hw=null"
+        PLog.i(
+            tag,
+            "Preview YUV conversion path: PLANES image=${imageWidth}x$imageHeight out=${outputWidth}x$outputHeight " +
+                "yRow=$yRow yPx=$yPx yLim=$yLim " +
+                "cbRow=$cbRow cbPx=$cbPx cbLim=$cbLim " +
+                "crRow=$crRow crPx=$crPx crLim=$crLim " +
+                "crop=${crop.left},${crop.top}-${crop.right},${crop.bottom} " +
+                "dataSpace=0x${dataSpace.toString(16)} $hwInfo"
+        )
     }
 
     private fun beginDraw(program: Program) {
@@ -203,11 +304,15 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
         return planeTextureIds.all { it != 0 }
     }
 
-    private fun uploadPlane(plane: Image.Plane, textureId: Int, width: Int, height: Int): Boolean {
+    private fun uploadPlane(planeIndex: Int, plane: Image.Plane, textureId: Int, width: Int, height: Int): Boolean {
         val buffer = plane.buffer.duplicate().apply { position(0) }
         val required = (height - 1).toLong() * plane.rowStride + width
         if (plane.rowStride < width || required > buffer.limit()) {
-            PLog.w(tag, "Invalid preview YUV plane row=${plane.rowStride} pixel=${plane.pixelStride}")
+            PLog.w(
+                tag,
+                "Invalid preview YUV plane[$planeIndex] size=${width}x$height row=${plane.rowStride} " +
+                    "pixel=${plane.pixelStride} limit=${buffer.limit()} required=$required"
+            )
             return false
         }
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
@@ -290,7 +395,26 @@ internal class PreviewYuvRenderer(private val tag: String, private val timing: V
     /** Forgets GL names without deleting them; the context that owned them is gone. */
     fun resetAfterContextLoss() {
         planeProgram = null
-        reportedPlanePath = false
+        hasReportedPlaneLayout = false
+        lastReportedStreamId = 0
+        lastReportedImageWidth = 0
+        lastReportedImageHeight = 0
+        lastReportedOutputWidth = 0
+        lastReportedOutputHeight = 0
+        lastReportedYRowStride = 0
+        lastReportedYPixelStride = 0
+        lastReportedYLimit = 0
+        lastReportedCbRowStride = 0
+        lastReportedCbPixelStride = 0
+        lastReportedCbLimit = 0
+        lastReportedCrRowStride = 0
+        lastReportedCrPixelStride = 0
+        lastReportedCrLimit = 0
+        lastReportedDataSpace = 0
+        lastReportedCropLeft = 0
+        lastReportedCropTop = 0
+        lastReportedCropRight = 0
+        lastReportedCropBottom = 0
         planeTextureIds.fill(0)
         planeWidths.fill(0)
         planeHeight = 0

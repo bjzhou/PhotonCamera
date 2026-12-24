@@ -386,6 +386,8 @@ data class CameraState(
     val vendorCaptureSettingsByLens: VendorCaptureSettingsByLens = VendorCaptureSettingsByLens.Empty,
     val customVendorKeySettings: CustomVendorKeySettings = CustomVendorKeySettings.Empty,
     val customSessionModeSettings: CustomSessionModeSettings = CustomSessionModeSettings.Empty,
+    val photoPreviewResolutions: Map<String, Size> = emptyMap(),
+    val photoCaptureResolutions: Map<String, Size> = emptyMap(),
 
     val isRawSupported: Boolean = false,
     val ultraHighResolutionSupported: Boolean = false,

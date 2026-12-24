@@ -2037,11 +2037,57 @@ fun SettingsScreen(
                     // 照片模式设置
                     var photoCaptureTemplate by rememberPreference(UserPreferences::photoCaptureTemplate)
                     var photoCaptureIntent by rememberPreference(UserPreferences::photoCaptureIntent)
+                    val photoPreviewResolutions by preferenceValue { it.photoPreviewResolutions }
+                    val photoCaptureResolutions by preferenceValue { it.photoCaptureResolutions }
                     val photoCaptureCapabilities by viewModel.photoCaptureCapabilities.collectAsState()
                     SettingsSection(
                         title = stringResource(R.string.settings_section_photo_mode),
                         showTitle = false
                     ) {
+                        PhotoResolutionSetting(
+                            title = stringResource(R.string.settings_photo_preview_resolution),
+                            description = stringResource(R.string.settings_photo_preview_resolution_description),
+                            cameras = state.availableCameras,
+                            selectedResolutions = photoPreviewResolutions,
+                            showMegapixels = false,
+                            choicesProvider = { camera ->
+                                val options = viewModel.getPhotoResolutionOptions(camera)
+                                PhotoResolutionChoices(
+                                    choices = options.previewSizes.map { PhotoResolutionChoice(it) },
+                                    autoSize = options.autoPreviewSize,
+                                )
+                            },
+                            onResolutionSelected = viewModel::setPhotoPreviewResolution,
+                        )
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+
+                        PhotoResolutionSetting(
+                            title = stringResource(R.string.settings_photo_capture_resolution),
+                            description = stringResource(R.string.settings_photo_capture_resolution_description),
+                            cameras = state.availableCameras,
+                            selectedResolutions = photoCaptureResolutions,
+                            showMegapixels = true,
+                            choicesProvider = { camera ->
+                                val options = viewModel.getPhotoResolutionOptions(camera)
+                                PhotoResolutionChoices(
+                                    choices = options.captureSizes.map {
+                                        PhotoResolutionChoice(it.size, isHighResolution = it.isHighResolution)
+                                    },
+                                    autoSize = options.autoCaptureSize,
+                                )
+                            },
+                            onResolutionSelected = viewModel::setPhotoCaptureResolution,
+                        )
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
                         QualityLevelSetting(
                             title = stringResource(R.string.settings_photo_capture_template),
                             description = stringResource(R.string.settings_photo_capture_template_description),

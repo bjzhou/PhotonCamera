@@ -13,6 +13,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CaptureResult
 import android.net.Uri
+import android.util.Size
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -1937,6 +1938,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         syncPreference({ it.applyUltraHDR }, cameraController::setApplyUltraHDR)
         syncPreference({ it.rawCaptureFormat }, cameraController::setRawCaptureFormat)
+        syncPreference({ it.photoPreviewResolutions }, cameraController::setPhotoPreviewResolutions)
+        syncPreference({ it.photoCaptureResolutions }, cameraController::setPhotoCaptureResolutions)
         syncPreference({ it.rawPreviewStream }, cameraController::setRawPreviewStream)
         syncPreference({ it.rawLensShadingCorrectionEnabled }, cameraController::setRawPreviewLensShadingCorrectionEnabled)
         syncPreference({ it.useP010 }, cameraController::setUseP010)
@@ -2223,6 +2226,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val prefs = userPreferencesRepository.userPreferences.firstOrNull()
             if (prefs != null) {
                 cameraController.setRawCaptureFormat(prefs.rawCaptureFormat)
+                cameraController.setPhotoPreviewResolutions(prefs.photoPreviewResolutions)
+                cameraController.setPhotoCaptureResolutions(prefs.photoCaptureResolutions)
                 cameraController.setRawPreviewStream(prefs.rawPreviewStream)
                 cameraController.setRawPreviewLensShadingCorrectionEnabled(prefs.rawLensShadingCorrectionEnabled)
                 cameraController.setCaptureSettingsRetention(
@@ -3875,6 +3880,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (cameraController.state.value.customSessionModeSettings != customSessionModes) {
             cameraController.setCustomSessionModeSettings(customSessionModes)
         }
+        val previewResolutions = userPreferencesRepository.current.photoPreviewResolutions
+        if (cameraController.state.value.photoPreviewResolutions != previewResolutions) {
+            cameraController.setPhotoPreviewResolutions(previewResolutions)
+        }
+        val captureResolutions = userPreferencesRepository.current.photoCaptureResolutions
+        if (cameraController.state.value.photoCaptureResolutions != captureResolutions) {
+            cameraController.setPhotoCaptureResolutions(captureResolutions)
+        }
     }
 
     /**
@@ -5369,6 +5382,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             userPreferencesRepository.update {
                 cameraOrientationOffsets = cameraOrientationOffsets + (cameraId to offset)
+            }
+        }
+    }
+
+    fun getPhotoResolutionOptions(camera: CameraInfo): Camera2Controller.PhotoResolutionOptions {
+        return cameraController.getPhotoResolutionOptions(camera)
+    }
+
+    fun setPhotoPreviewResolution(cameraId: String, size: Size?) {
+        viewModelScope.launch {
+            userPreferencesRepository.update {
+                photoPreviewResolutions = if (size == null) {
+                    photoPreviewResolutions - cameraId
+                } else {
+                    photoPreviewResolutions + (cameraId to size)
+                }
+            }
+        }
+    }
+
+    fun setPhotoCaptureResolution(cameraId: String, size: Size?) {
+        viewModelScope.launch {
+            userPreferencesRepository.update {
+                photoCaptureResolutions = if (size == null) {
+                    photoCaptureResolutions - cameraId
+                } else {
+                    photoCaptureResolutions + (cameraId to size)
+                }
             }
         }
     }

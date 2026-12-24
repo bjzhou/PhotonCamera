@@ -664,4 +664,11 @@
     <string name="luma_denoise_curve_level_3">Mittel (L3)</string>
     <string name="luma_denoise_curve_level_4">Grob (L4)</string>
     <string name="luma_denoise_curve_level_5">Gröbste (L5)</string>
+    <string name="settings_photo_preview_resolution">Vorschauauflösung</string>
+    <string name="settings_photo_preview_resolution_description">YUV-Vorschauauflösung pro Objektiv festlegen. Bei normalen Vorschauen auf Automatisch lassen.</string>
+    <string name="settings_photo_capture_resolution">Aufnahmeauflösung</string>
+    <string name="settings_photo_capture_resolution_description">YUV/P010-Fotoauflösung pro Objektiv festlegen. Automatisch folgt dem aktiven Seitenverhältnis.</string>
+    <string name="settings_photo_resolution_auto">Automatisch</string>
+    <string name="settings_photo_resolution_auto_with_size">Automatisch (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">Hochauflösend</string>
 </resources>

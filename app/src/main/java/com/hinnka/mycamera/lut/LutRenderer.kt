@@ -1935,7 +1935,12 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         }
         val size = cameraPreviewTextureSize(image.width, image.height)
         val textureId = previewTiming.cpu("yuv.total") {
-            previewYuvRenderer.render(image.image, size.width, size.height)
+            previewYuvRenderer.render(
+                image = image.image,
+                width = size.width,
+                height = size.height,
+                streamId = System.identityHashCode(image.owner),
+            )
         }
         if (textureId == 0) return false
         System.arraycopy(matrix, 0, previewYuvMatrix, 0, previewYuvMatrix.size)

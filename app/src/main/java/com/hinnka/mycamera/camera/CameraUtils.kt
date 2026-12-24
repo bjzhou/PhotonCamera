@@ -23,21 +23,40 @@ object CameraUtils {
     fun getFixedPreviewSize(
         context: Context,
         cameraId: String,
-        aspectRatio: AspectRatio
+        aspectRatio: AspectRatio,
+        preferredSize: Size? = null,
     ): Size {
         return try {
             val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val characteristics = cameraManager.getCameraCharacteristics(cameraId)
-            getFixedPreviewSize(characteristics, aspectRatio)
+            getFixedPreviewSize(characteristics, aspectRatio, preferredSize)
         } catch (e: Exception) {
             PLog.d("CameraUtils", "getFixedPreviewSize: ${e.message}")
             Size(1440, 1080)
         }
     }
 
+    fun getSupportedPreviewSizes(characteristics: CameraCharacteristics): List<Size> {
+        return try {
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?: return emptyList()
+            val bounded = map.getOutputSizes(ImageFormat.YUV_420_888)
+                ?.filter { it.width > 0 && it.height > 0 && isWithinPreviewBound(it) }
+                ?.distinct()
+                .orEmpty()
+            val usable = bounded.filter { minOf(it.width, it.height) >= MIN_SELECTABLE_PREVIEW_SHORT }
+            (usable.ifEmpty { bounded })
+                .sortedWith(compareByDescending<Size> { it.width.toLong() * it.height }.thenByDescending { it.width })
+        } catch (e: Exception) {
+            PLog.d("CameraUtils", "getSupportedPreviewSizes: ${e.message}")
+            emptyList()
+        }
+    }
+
     fun getFixedPreviewSize(
         characteristics: CameraCharacteristics,
-        aspectRatio: AspectRatio
+        aspectRatio: AspectRatio,
+        preferredSize: Size? = null,
     ): Size {
         return try {
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -50,6 +69,10 @@ object CameraUtils {
             val previewSizes = map.getOutputSizes(ImageFormat.YUV_420_888)
                 ?.filter { isWithinPreviewBound(it) }
                 .orEmpty()
+
+            if (preferredSize != null && preferredSize in previewSizes) {
+                return preferredSize
+            }
 
             largestWithRatio(previewSizes, sensorRatio)?.let { return it }
 
@@ -72,6 +95,7 @@ object CameraUtils {
 
     private const val PREVIEW_BOUND_LONG = 1920
     private const val PREVIEW_BOUND_SHORT = 1080
+    private const val MIN_SELECTABLE_PREVIEW_SHORT = 360
 
     private fun isWithinPreviewBound(size: Size): Boolean {
         return maxOf(size.width, size.height) <= PREVIEW_BOUND_LONG &&
@@ -120,6 +144,43 @@ object CameraUtils {
         val maxHighResolutionSize: Size?
     )
 
+    data class CaptureSizeOption(
+        val size: Size,
+        val isHighResolution: Boolean,
+    )
+
+    fun getSupportedCaptureSizes(
+        characteristics: CameraCharacteristics,
+        format: Int = ImageFormat.YUV_420_888,
+        includeHighResolution: Boolean = true,
+    ): List<CaptureSizeOption> {
+        return try {
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?: return emptyList()
+            val outputFormat = if (map.getOutputSizes(format) != null) format else ImageFormat.YUV_420_888
+            val standardSizes = map.getOutputSizes(outputFormat)
+                ?.filter { it.width > 0 && it.height > 0 }
+                ?.distinct()
+                .orEmpty()
+            val highResolutionSizes = if (includeHighResolution) {
+                getHighResolutionOutputSizes(map, outputFormat)
+                    .filter { it.width > 0 && it.height > 0 && it !in standardSizes }
+                    .distinct()
+            } else {
+                emptyList()
+            }
+            (standardSizes.map { CaptureSizeOption(it, isHighResolution = false) } +
+                highResolutionSizes.map { CaptureSizeOption(it, isHighResolution = true) })
+                .sortedWith(
+                    compareByDescending<CaptureSizeOption> { it.size.width.toLong() * it.size.height }
+                        .thenByDescending { it.size.width }
+                )
+        } catch (e: Exception) {
+            PLog.w("CameraUtils", "getSupportedCaptureSizes failed: ${e.message}")
+            emptyList()
+        }
+    }
+
     /**
      * 选择拍照尺寸
      *
@@ -130,7 +191,8 @@ object CameraUtils {
         characteristics: CameraCharacteristics,
         aspectRatio: AspectRatio,
         format: Int = ImageFormat.YUV_420_888,
-        includeHighResolution: Boolean = true
+        includeHighResolution: Boolean = true,
+        preferredSize: Size? = null,
     ): CaptureSizeSelection {
         val fallback = CaptureSizeSelection(Size(1920, 1080), false, null, null)
         return try {
@@ -141,7 +203,9 @@ object CameraUtils {
             val highResolutionSizes = getHighResolutionOutputSizes(map, outputFormat)
                 .filterNot { it in standardSizes }
             val candidates = if (includeHighResolution) standardSizes + highResolutionSizes else standardSizes
-            val size = chooseCaptureSize(candidates, aspectRatio.getValue(true)) ?: return fallback
+            val size = preferredSize?.takeIf { it in candidates }
+                ?: chooseCaptureSize(candidates, aspectRatio.getValue(true))
+                ?: return fallback
             CaptureSizeSelection(
                 size = size,
                 isHighResolution = size in highResolutionSizes,

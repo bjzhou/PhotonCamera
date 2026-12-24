@@ -665,4 +665,11 @@
     <string name="luma_denoise_curve_level_3">중간 (L3)</string>
     <string name="luma_denoise_curve_level_4">거친 영역 (L4)</string>
     <string name="luma_denoise_curve_level_5">최대 저주파 (L5)</string>
+    <string name="settings_photo_preview_resolution">미리보기 해상도</string>
+    <string name="settings_photo_preview_resolution_description">렌즈별로 사진 모드 미리보기 YUV 해상도를 지정합니다. 화면 깨짐 확인 시 외에는 자동을 권장합니다.</string>
+    <string name="settings_photo_capture_resolution">촬영 해상도</string>
+    <string name="settings_photo_capture_resolution_description">렌즈별로 사진 모드 YUV/P010 촬영 해상도를 지정합니다. 자동은 현재 화면 비율을 따릅니다.</string>
+    <string name="settings_photo_resolution_auto">자동</string>
+    <string name="settings_photo_resolution_auto_with_size">자동 (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">고해상도</string>
 </resources>

@@ -1737,4 +1737,11 @@
     <string name="luma_denoise_curve_level_3">Medium (L3)</string>
     <string name="luma_denoise_curve_level_4">Coarse (L4)</string>
     <string name="luma_denoise_curve_level_5">Coarsest (L5)</string>
+    <string name="settings_photo_preview_resolution">Preview Resolution</string>
+    <string name="settings_photo_preview_resolution_description">Override the viewfinder YUV stream resolution per lens. Keep Auto unless troubleshooting preview artifacts.</string>
+    <string name="settings_photo_capture_resolution">Capture Resolution</string>
+    <string name="settings_photo_capture_resolution_description">Override the photo YUV/P010 capture resolution per lens. Keep Auto to follow the active aspect ratio.</string>
+    <string name="settings_photo_resolution_auto">Auto</string>
+    <string name="settings_photo_resolution_auto_with_size">Auto (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">High-res</string>
 </resources>

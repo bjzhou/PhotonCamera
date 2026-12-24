@@ -1,5 +1,6 @@
 package com.hinnka.mycamera.data
 
+import android.util.Size
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import com.hinnka.mycamera.data.PreferenceKeys as K
@@ -461,6 +462,18 @@ class UserPreferences internal constructor(
     var cameraOrientationOffsets: Map<String, Int> by stored({ p ->
         parseCameraOrientationOffsets(p[K.CAMERA_ORIENTATION_OFFSETS])
     }) { p, v -> p[K.CAMERA_ORIENTATION_OFFSETS] = serializeCameraOrientationOffsets(v.filterValues { it != 0 }) }
+    /** 照片模式按镜头覆盖的预览分辨率；未设置表示自动。 */
+    var photoPreviewResolutions: Map<String, Size> by stored({ p ->
+        parseCameraResolutionMap(p[K.PHOTO_PREVIEW_RESOLUTIONS])
+    }) { p, v ->
+        p.put(K.PHOTO_PREVIEW_RESOLUTIONS, serializeCameraResolutionMap(v).takeIf { it.isNotEmpty() })
+    }
+    /** 照片模式按镜头覆盖的拍摄分辨率；未设置表示自动。 */
+    var photoCaptureResolutions: Map<String, Size> by stored({ p ->
+        parseCameraResolutionMap(p[K.PHOTO_CAPTURE_RESOLUTIONS])
+    }) { p, v ->
+        p.put(K.PHOTO_CAPTURE_RESOLUTIONS, serializeCameraResolutionMap(v).takeIf { it.isNotEmpty() })
+    }
     /** 常用滤镜的拍照次数；使用独立 key，旧的预览选用次数不参与统计。
      * null 表示尚未从收藏或内置滤镜初始化。 */
     var frequentLutUsage: Map<String, Long>? by json(
@@ -1064,6 +1077,8 @@ internal object PreferenceKeys {
     val CATEGORY_ORDER_JSON = stringPreferencesKey("category_order_json")
     val LUT_SELECTOR_MODE = stringPreferencesKey("lut_selector_mode")
     val CAMERA_ORIENTATION_OFFSETS = stringPreferencesKey("camera_orientation_offsets")
+    val PHOTO_PREVIEW_RESOLUTIONS = stringPreferencesKey("photo_preview_resolutions")
+    val PHOTO_CAPTURE_RESOLUTIONS = stringPreferencesKey("photo_capture_resolutions")
     val USE_JPG_MAX = booleanPreferencesKey("use_jpg_max")
     val USE_RAW_MAX = booleanPreferencesKey("use_raw_max")
     val LEGACY_USE_MULTI_FRAME = booleanPreferencesKey("use_multi_frame")

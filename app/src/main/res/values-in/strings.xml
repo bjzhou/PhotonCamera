@@ -664,4 +664,11 @@
     <string name="luma_denoise_curve_level_3">Sedang (L3)</string>
     <string name="luma_denoise_curve_level_4">Kasar (L4)</string>
     <string name="luma_denoise_curve_level_5">Paling kasar (L5)</string>
+    <string name="settings_photo_preview_resolution">Resolusi Pratinjau</string>
+    <string name="settings_photo_preview_resolution_description">Atur resolusi aliran YUV pratinjau per lensa. Biarkan Otomatis kecuali saat mengatasi gangguan pratinjau.</string>
+    <string name="settings_photo_capture_resolution">Resolusi Pengambilan</string>
+    <string name="settings_photo_capture_resolution_description">Atur resolusi foto YUV/P010 per lensa. Otomatis mengikuti rasio aspek yang aktif.</string>
+    <string name="settings_photo_resolution_auto">Otomatis</string>
+    <string name="settings_photo_resolution_auto_with_size">Otomatis (%1$s)</string>
+    <string name="settings_photo_resolution_high_res_tag">Resolusi tinggi</string>
 </resources>
