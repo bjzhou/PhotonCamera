@@ -516,7 +516,9 @@ class CustomImportManager(private val context: Context) {
     ): String? {
         var profileFile: File? = null
         return try {
-            val fileName = getFileName(uri) ?: "profile_${System.currentTimeMillis()}.dcp"
+            val originalFileName = getFileName(uri)
+            val fallbackStem = "profile_${System.currentTimeMillis()}"
+            val fileName = originalFileName ?: "$fallbackStem.dcp"
             val bytes = openInputStream(uri)?.use { it.readBytes() } ?: return null
             if (bytes.isEmpty()) return null
 
@@ -547,9 +549,15 @@ class CustomImportManager(private val context: Context) {
                 return null
             }
 
+            val importedBaseName = originalFileName
+                ?.substringAfterLast('/')
+                ?.substringBeforeLast('.')
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
             val resolvedName = displayName?.takeIf { it.isNotBlank() }
+                ?: importedBaseName
                 ?: parsedProfile.profileName.takeIf { it.isNotBlank() }
-                ?: fileName.substringBeforeLast('.')
+                ?: fallbackStem
             val classification = DcpClassification(
                 role = targetRole,
                 takesOverCameraCalibration = targetRole == DcpRole.PROFILE && parsedProfile.hasCameraCalibration,
