@@ -2305,6 +2305,7 @@ private fun GalleryDetailImage(
         Any()
     }
     var displayedBitmap by remember(displayPhoto.id) { mutableStateOf<Bitmap?>(null) }
+    var sdrUnderlayBitmap by remember(displayPhoto.id) { mutableStateOf<Bitmap?>(null) }
     var loadedPreview by remember(previewRequest) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(previewRequest) {
         suspend fun loadPreview(): Bitmap? = viewModel.getPreviewBitmap(
@@ -2323,6 +2324,7 @@ private fun GalleryDetailImage(
             null
         }
         val displayed = hdr ?: base
+        sdrUnderlayBitmap = if (hdr != null) base else null
         displayedBitmap = displayed
         loadedPreview = displayed
     }
@@ -2355,7 +2357,10 @@ private fun GalleryDetailImage(
         val bitmap = displayedBitmap
         if (bitmap != null) {
             GalleryDetailImageViewport(
+                photoId = displayPhoto.id,
                 bitmap = bitmap,
+                sdrUnderlayBitmap = sdrUnderlayBitmap,
+                allowHdrTransition = allowHdrWindow,
                 tiles = tileSource,
                 zoom = zoom,
                 description = displayPhoto.displayName,

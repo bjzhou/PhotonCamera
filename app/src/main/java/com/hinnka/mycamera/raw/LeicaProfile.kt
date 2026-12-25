@@ -1,6 +1,7 @@
 package com.hinnka.mycamera.raw
 
 import android.content.Context
+import com.hinnka.mycamera.hdr.RawGainmapMath
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -12,6 +13,7 @@ internal data class LeicaRenderPlan(
     val redAtLeastGreenMatrix: IntArray,
     val redBelowGreenMatrix: IntArray,
     val curveIndex: Int,
+    val hdrCurveExtension: RawHdrReferenceMath.LinearCurveExtension,
 )
 
 internal object LeicaProfile {
@@ -67,7 +69,9 @@ internal object LeicaProfile {
         }
         require(table.first() == 0f && table.last() == 1f)
         require((1 until table.size).all { table[it] >= table[it - 1] })
-        val renderPlan = LeicaRenderPlan(table, firstMatrix, secondMatrix, curveIndex)
+        val linearTable = FloatArray(table.size) { i -> RawGainmapMath.srgbToLinear(table[i]) }
+        val hdrCurveExtension = RawHdrReferenceMath.solveLinearCurveExtension(linearTable)
+        val renderPlan = LeicaRenderPlan(table, firstMatrix, secondMatrix, curveIndex, hdrCurveExtension)
         // Two illuminant + 9 signed /10000 ColorMatrix records in DNG row-major order.
         fun calibrationMatrix(slot: Int) = FloatArray(9) {
             data.getShort(calibrationOffset + slot * 20 + 2 + it * 2) / 10000f

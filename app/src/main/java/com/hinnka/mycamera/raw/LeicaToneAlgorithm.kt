@@ -49,6 +49,56 @@ internal object LeicaToneShader {
                             high.b ? upper.b : low.b);
             }
         """.trimIndent(),
+        hdrEngineUniforms = """
+            uniform vec3 uLeicaHdrCurveJoin;
+        """.trimIndent(),
+        hdrToneFunctions = """
+            const float LEICA_HDR_PEAK = ${RawHdrReferenceMath.HDR_PEAK_RATIO};
+
+            float leicaSrgbToLinear(float v) {
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+            }
+
+            float leicaMatrixNormalized(ivec3 coefficients, vec3 camera) {
+                float value = float(coefficients.r) * camera.r +
+                              float(coefficients.g) * camera.g +
+                              float(coefficients.b) * camera.b;
+                return max(value / (65536.0 * 2047.0), 0.0);
+            }
+
+            float leicaHdrChannel(float normalizedIndex) {
+                if (normalizedIndex <= uLeicaHdrCurveJoin.x) {
+                    int idx = clamp(int(floor(normalizedIndex * 2047.0)), 0, 2047);
+                    return leicaSrgbToLinear(leicaLookup(idx));
+                }
+                float headroom = max(LEICA_HDR_PEAK - uLeicaHdrCurveJoin.y, 0.25);
+                float delta = max(uLeicaHdrCurveJoin.z, 0.0) * (normalizedIndex - uLeicaHdrCurveJoin.x);
+                return uLeicaHdrCurveJoin.y + headroom * (delta / (headroom + delta));
+            }
+
+            vec3 applyEngineHdrTone(vec3 color) {
+                vec3 camera = max(color, vec3(0.0)) * 16383.0;
+                vec3 normalized;
+                if (camera.r >= camera.g) {
+                    normalized = vec3(
+                        leicaMatrixNormalized(uLeicaRedAtLeastGreenMatrix[0], camera),
+                        leicaMatrixNormalized(uLeicaRedAtLeastGreenMatrix[1], camera),
+                        leicaMatrixNormalized(uLeicaRedAtLeastGreenMatrix[2], camera)
+                    );
+                } else {
+                    normalized = vec3(
+                        leicaMatrixNormalized(uLeicaRedBelowGreenMatrix[0], camera),
+                        leicaMatrixNormalized(uLeicaRedBelowGreenMatrix[1], camera),
+                        leicaMatrixNormalized(uLeicaRedBelowGreenMatrix[2], camera)
+                    );
+                }
+                return vec3(
+                    leicaHdrChannel(normalized.r),
+                    leicaHdrChannel(normalized.g),
+                    leicaHdrChannel(normalized.b)
+                );
+            }
+        """.trimIndent(),
     )
 }
 
@@ -68,6 +118,11 @@ internal class LeicaToneAlgorithm(quad: RawFullscreenQuad) :
             3, plan.redAtLeastGreenMatrix, 0)
         GLES30.glUniform3iv(GLES30.glGetUniformLocation(program, "uLeicaRedBelowGreenMatrix[0]"),
             3, plan.redBelowGreenMatrix, 0)
+        val hdrJoinLoc = GLES30.glGetUniformLocation(program, "uLeicaHdrCurveJoin")
+        if (hdrJoinLoc >= 0) {
+            val ext = plan.hdrCurveExtension
+            GLES30.glUniform3f(hdrJoinLoc, ext.joinInput, ext.joinOutput, ext.joinSlope)
+        }
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         RawGlesProgram.logErrors("LeicaToneAlgorithm.bindEngineResources")
     }

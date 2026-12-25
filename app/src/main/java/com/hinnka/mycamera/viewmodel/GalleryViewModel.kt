@@ -385,7 +385,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private val detailBitmapCache = object : LruCache<String, Bitmap>(
-        (Runtime.getRuntime().maxMemory() / 12).toInt()
+        (Runtime.getRuntime().maxMemory() / 6).toInt().coerceAtLeast(48 * 1024 * 1024)
     ) {
         override fun sizeOf(key: String, value: Bitmap): Int {
             return value.allocationByteCount
@@ -4606,6 +4606,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     return@withContext null
                 }
 
+                val detailMaxBytes = minOf(
+                    HDR_DETAIL_MAX_BITMAP_BYTES,
+                    detailBitmapCache.maxSize().toLong() / 2L,
+                )
+
                 if (supportsRawHdrSidecar(metadata)) {
                     val generation = GalleryManager.rawHdrDetailGeneration(context, photo.id, metadata)
                     if (generation != null) {
@@ -4614,7 +4619,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         if (cachedRaw != null && !cachedRaw.isRecycled) return@withContext cachedRaw
 
                         val rawDetail = GalleryManager.buildRawHdrDetailBitmap(
-                            context, photo.id, metadata, maxEdge, HDR_DETAIL_MAX_BITMAP_BYTES,
+                            context, photo.id, metadata, maxEdge, detailMaxBytes,
                         )
                         if (rawDetail != null) {
                             val stillCurrent = GalleryManager.rawHdrDetailGeneration(context, photo.id, metadata) == generation &&
@@ -4643,7 +4648,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         uri = Uri.fromFile(detailFile),
                         maxEdge = maxEdge,
                         preserveHdr = true,
-                        maxByteCount = HDR_DETAIL_MAX_BITMAP_BYTES,
+                        maxByteCount = detailMaxBytes,
                     )
                     if (diskCached != null) {
                         val hasGainmap = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
@@ -4678,7 +4683,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 if (cachedRawFallback != null && !cachedRawFallback.isRecycled) return@withContext cachedRawFallback
 
                 val rawFallback = GalleryManager.buildRawHdrDetailBitmap(
-                    context, photo.id, metadata, maxEdge, HDR_DETAIL_MAX_BITMAP_BYTES,
+                    context, photo.id, metadata, maxEdge, detailMaxBytes,
                     renderDngFallback = true,
                 ) ?: return@withContext null
                 val stillCurrent = RawHdrSidecarStore.originalGeneration(dngFile) == dngGeneration &&
@@ -4688,7 +4693,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     rawFallback.recycle()
                     return@withContext null
                 }
-                detailBitmapCache.put(rawFallbackKey, rawFallback)
+                val persistedGeneration = if (supportsRawHdrSidecar(metadata)) {
+                    GalleryManager.rawHdrDetailGeneration(context, photo.id, metadata)
+                } else {
+                    null
+                }
+                detailBitmapCache.put(
+                    persistedGeneration?.let { "${detailCacheKey}_raw_$it" } ?: rawFallbackKey,
+                    rawFallback,
+                )
                 rawFallback
             } catch (e: CancellationException) {
                 throw e

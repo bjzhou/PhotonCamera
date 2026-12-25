@@ -563,12 +563,151 @@ internal object AdobeCurveToneShader {
         }
     """.trimIndent()
 
+    val ADOBE_HDR_UNIFORMS = """
+        uniform vec3 uAdobeHdrCurveJoin;
+    """.trimIndent()
+
+    val ADOBE_HDR_FUNCTIONS = """
+        const float ADOBE_HDR_PEAK = ${RawHdrReferenceMath.HDR_PEAK_RATIO};
+        const vec3 ADOBE_PROPHOTO_Y = vec3(0.2880402, 0.7118741, 0.0000857);
+
+        float sampleAdobeHdrToneCurve(float value) {
+            float x = max(value, 0.0);
+            if (x <= uAdobeHdrCurveJoin.x) {
+                return sampleProfileToneCurve(x);
+            }
+            float headroom = max(ADOBE_HDR_PEAK - uAdobeHdrCurveJoin.y, 0.25);
+            float delta = max(uAdobeHdrCurveJoin.z, 0.0) * (x - uAdobeHdrCurveJoin.x);
+            return uAdobeHdrCurveJoin.y + headroom * (delta / (headroom + delta));
+        }
+
+        void adobeRgbToneHdr(inout float maxValue, inout float midValue, inout float minValue) {
+            float oldMax = maxValue;
+            float oldMid = midValue;
+            float oldMin = minValue;
+            maxValue = sampleAdobeHdrToneCurve(oldMax);
+            minValue = sampleAdobeHdrToneCurve(oldMin);
+            if (abs(oldMax - oldMin) < 1e-6) {
+                midValue = minValue;
+            } else {
+                midValue = minValue + ((maxValue - minValue) * (oldMid - oldMin) / (oldMax - oldMin));
+            }
+        }
+
+        vec3 applyAdobeCurveHdr(vec3 color) {
+            if (uProfileExposureSupportOverrange) {
+                return applyAdobeCurve(color);
+            }
+            vec3 positive = max(color, vec3(0.0));
+            float r = positive.r;
+            float g = positive.g;
+            float b = positive.b;
+
+            if (r >= g) {
+                if (g > b) {
+                    adobeRgbToneHdr(r, g, b);
+                } else if (b > r) {
+                    adobeRgbToneHdr(b, r, g);
+                } else if (b > g) {
+                    adobeRgbToneHdr(r, b, g);
+                } else {
+                    r = sampleAdobeHdrToneCurve(r);
+                    g = sampleAdobeHdrToneCurve(g);
+                    b = g;
+                }
+            } else {
+                if (r >= b) {
+                    adobeRgbToneHdr(g, r, b);
+                } else if (b > g) {
+                    adobeRgbToneHdr(b, g, r);
+                } else {
+                    adobeRgbToneHdr(g, b, r);
+                }
+            }
+            return vec3(r, g, b);
+        }
+
+        vec3 applyRgbToneCurvesHdr(vec3 color) {
+            if (uRgbCurveEnabled == 0 || uRgbCurveSize <= 1.0) {
+                return color;
+            }
+            vec3 positive = max(color, vec3(0.0));
+            float exposure = max(positive.r, max(positive.g, positive.b));
+            if (exposure <= 1.0) {
+                return applyRgbToneCurves(positive);
+            }
+            vec3 edge = positive / exposure;
+            vec3 atEdge = applyRgbToneCurves(edge);
+            float edgeY = dot(atEdge, ADOBE_PROPHOTO_Y);
+            if (edgeY <= 1e-6) return atEdge;
+            vec3 edgeChromaticity = atEdge / edgeY;
+            const float inward = 0.002;
+            float tangent = max(
+                dot(atEdge - applyRgbToneCurves(edge * (1.0 - inward)), ADOBE_PROPHOTO_Y) / inward,
+                0.0
+            );
+            float blackY = dot(applyRgbToneCurves(vec3(0.0)), ADOBE_PROPHOTO_Y);
+            float continuation = max(edgeY - blackY, 0.0);
+            float extra = exposure - 1.0;
+            const float kneeWidth = 0.25;
+            float knee = kneeWidth * (1.0 - exp(-extra / kneeWidth));
+            float rawDeltaY = max(continuation * extra + (tangent - continuation) * knee, 0.0);
+            float headroom = max(ADOBE_HDR_PEAK - edgeY, 0.25);
+            float rolledDeltaY = headroom * (rawDeltaY / (rawDeltaY + headroom));
+            return atEdge + edgeChromaticity * rolledDeltaY;
+        }
+
+        vec3 applyDcpRgbTableHdr(vec3 color) {
+            if (uDcpRgbTableEnabled == 0 || uDcpRgbTableDivisions <= 1.0) {
+                return color;
+            }
+            vec3 tableRgb = max(uDcpRgbTableInMatrix * color, vec3(0.0));
+            float exposure = max(tableRgb.r, max(tableRgb.g, tableRgb.b));
+            if (exposure <= 1.0) {
+                return applyDcpRgbTable(color);
+            }
+            vec3 edge = color / exposure;
+            vec3 atEdge = applyDcpRgbTable(edge);
+            float edgeY = dot(atEdge, ADOBE_PROPHOTO_Y);
+            if (edgeY <= 1e-6) return atEdge;
+            vec3 edgeChromaticity = atEdge / edgeY;
+            const float inward = 0.002;
+            float tangent = max(
+                dot(atEdge - applyDcpRgbTable(edge * (1.0 - inward)), ADOBE_PROPHOTO_Y) / inward,
+                0.0
+            );
+            float blackY = dot(applyDcpRgbTable(vec3(0.0)), ADOBE_PROPHOTO_Y);
+            float continuation = max(edgeY - blackY, 0.0);
+            float extra = exposure - 1.0;
+            const float kneeWidth = 0.25;
+            float knee = kneeWidth * (1.0 - exp(-extra / kneeWidth));
+            float rawDeltaY = max(continuation * extra + (tangent - continuation) * knee, 0.0);
+            float headroom = max(ADOBE_HDR_PEAK - edgeY, 0.25);
+            float rolledDeltaY = headroom * (rawDeltaY / (rawDeltaY + headroom));
+            return atEdge + edgeChromaticity * rolledDeltaY;
+        }
+
+        vec3 applyEngineHdrTone(vec3 color) {
+            color = applyAdobeCurveHdr(color);
+            color = applyRgbToneCurvesHdr(color);
+            color = applyDcpRgbTableHdr(color);
+            color = uOutputTransform * color;
+            if (uConvertToGrayscale != 0) {
+                float gray = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+                color = vec3(gray);
+            }
+            return color;
+        }
+    """.trimIndent()
+
     val DEFINITION = RawEngineToneShaderDefinition(
         engineUniforms = ADOBE_COMBINED_UNIFORMS,
         engineFunctions = "$CURVE_COMBINED_FUNCTIONS\n$ADOBE_COMBINED_FUNCTIONS",
         profileUniforms = ADOBE_PROFILE_COMBINED_UNIFORMS,
         profileFunctions = ADOBE_PROFILE_COMBINED_FUNCTIONS,
         includeAdobeProfilePipeline = true,
+        hdrEngineUniforms = ADOBE_HDR_UNIFORMS,
+        hdrToneFunctions = ADOBE_HDR_FUNCTIONS,
     )
 }
 
@@ -577,6 +716,9 @@ internal class AdobeCurveToneAlgorithm(
     private val dcpTextures: DcpTextureResources,
     private val curveTextures: RawCurveTextureResources,
 ) : RawRenderingEngineToneAlgorithm(quad, AdobeCurveToneShader.DEFINITION) {
+    private var cachedHdrCurveSource: FloatArray? = null
+    private var cachedHdrExposure: RawProfileExposureGl.Uniforms? = null
+    private var cachedHdrExtension: RawHdrReferenceMath.LinearCurveExtension? = null
 
     override fun bindEngineResources(program: Int, input: RawEngineColorResources) {
         val hueSatMap = input.dcpRenderPlan?.hueSatMap?.takeIf {
@@ -608,10 +750,16 @@ internal class AdobeCurveToneAlgorithm(
             textureId = lookTableTextureId,
         )
         RawProfileExposureGl.bindUniforms(program, input.profileExposure)
+        val baseCurve = input.dcpRenderPlan?.toneCurveLut ?: ACR3Curve.samples()
         curveTextures.bind(
             program = program,
-            curve = input.dcpRenderPlan?.toneCurveLut ?: ACR3Curve.samples(),
+            curve = baseCurve,
         )
+        val hdrJoinLoc = GLES30.glGetUniformLocation(program, "uAdobeHdrCurveJoin")
+        if (hdrJoinLoc >= 0) {
+            val ext = resolveHdrCurveExtension(baseCurve, input.profileExposure)
+            GLES30.glUniform3f(hdrJoinLoc, ext.joinInput, ext.joinOutput, ext.joinSlope)
+        }
         bindRgbTable(program, input.dcpRenderPlan?.rgbTable?.takeIf { it.isValid })
         bindRgbToneCurves(program, input.dcpRenderPlan?.rgbToneCurves?.takeIf { it.isValid })
         bindHncsColorCalibration(program, input.dcpRenderPlan?.hncsColorCalibration?.takeIf { it.isValid })
@@ -620,6 +768,39 @@ internal class AdobeCurveToneAlgorithm(
             if (input.dcpRenderPlan?.convertToGrayscale == true) 1 else 0,
         )
         RawGlesProgram.logErrors("AdobeCurveToneAlgorithm.bindEngineResources")
+    }
+
+    private fun resolveHdrCurveExtension(
+        baseCurve: FloatArray,
+        exposure: RawProfileExposureGl.Uniforms,
+    ): RawHdrReferenceMath.LinearCurveExtension {
+        val existing = cachedHdrExtension
+        if (existing != null && cachedHdrCurveSource === baseCurve && cachedHdrExposure == exposure) {
+            return existing
+        }
+        val sampleCount = 256
+        val composed = FloatArray(sampleCount) { index ->
+            val x = index.toFloat() / (sampleCount - 1).toFloat()
+            val tonedX = if (exposure.toneEnabled) {
+                if (x <= 0.25f) x * exposure.toneSlope
+                else (exposure.toneA * x + exposure.toneB) * x + exposure.toneC
+            } else {
+                x
+            }.coerceIn(0f, 1f)
+            if (baseCurve.size <= 1) {
+                tonedX
+            } else {
+                val pos = tonedX * (baseCurve.size - 1)
+                val i0 = pos.toInt().coerceIn(0, baseCurve.size - 2)
+                val frac = pos - i0
+                baseCurve[i0] + (baseCurve[i0 + 1] - baseCurve[i0]) * frac
+            }
+        }
+        return RawHdrReferenceMath.solveLinearCurveExtension(composed).also {
+            cachedHdrCurveSource = baseCurve
+            cachedHdrExposure = exposure
+            cachedHdrExtension = it
+        }
     }
 
     private fun bindRgbTable(program: Int, rgbTable: DcpRgbTable?) {

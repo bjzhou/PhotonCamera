@@ -67,6 +67,7 @@ private const val PHOTON_DENOISE_MAX_ENTRIES = 2
 
 internal fun supportsRawHdrSidecar(metadata: MediaMetadata): Boolean =
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        metadata.rawRenderingEngine.supportsHdrReference(metadata.rawToneMappingParameters) &&
         !metadata.isMirrored && !metadata.hasAiDenoisedBase &&
         metadata.computationalAperture == null && metadata.postCropRegion == null &&
         !metadata.postMirrorHorizontal &&
@@ -291,6 +292,9 @@ class PhotoProcessor(
 
         val dngFile = GalleryManager.getDngFile(context, photoId)
         if (dngFile.exists()) {
+            if (!metadata.rawRenderingEngine.supportsHdrReference(metadata.rawToneMappingParameters)) {
+                return null
+            }
             source = processDngForUltraHdr(
                 context = context,
                 photoId = photoId,
@@ -302,6 +306,8 @@ class PhotoProcessor(
                 persistBokeh = persistBokeh,
                 forDetailTiles = forDetailTiles,
             )
+            // Pro-mode RAW must never silently fabricate an empirical SDR-estimated gainmap.
+            if (source == null) return null
         }
 
         if (source == null && !allowSdrFallback) return null
@@ -471,8 +477,7 @@ class PhotoProcessor(
                         reference, HdrBufferEncoding.LINEAR_SRGB,
                         requiresExposureMatch = referencePixels.requiresExposureMatch,
                         lutStack = hdrLutStack,
-                        hasColorLook = hdrLutStack != null ||
-                            metadata.rawRenderingEngine == RawRenderingEngine.OppoMaster,
+                        hasColorLook = true,
                     ),
                 ).also { success = true }
             } finally {
@@ -586,9 +591,6 @@ class PhotoProcessor(
             val gradedHdr = lutImageProcessor.applyHdrLutStack(
                 hdr, colorCorrection.baselineLayer, colorCorrection.creativeLayer,
             )
-            val hasColorLook = gradedHdr !== hdr ||
-                metadata.computationalAperture != null ||
-                metadata.rawRenderingEngine == RawRenderingEngine.OppoMaster
             hdr = replace(hdr, gradedHdr)
             sdr = replace(sdr, applyPostEditGeometry(sdr, metadata, "raw_sdr", recycleIntermediates = true))
             hdr = replace(hdr, applyPostEditGeometry(hdr, metadata, "raw_hdr", recycleIntermediates = true))
@@ -597,7 +599,7 @@ class PhotoProcessor(
                 sdrBase = sdr,
                 sourceKind = SourceKind.RAW,
                 displayHdrSdrRatio = readDisplayHdrSdrRatio(),
-                hdrColorReference = HdrBuffer(hdr, HdrBufferEncoding.LINEAR_SRGB, hasColorLook = hasColorLook),
+                hdrColorReference = HdrBuffer(hdr, HdrBufferEncoding.LINEAR_SRGB, hasColorLook = true),
             )
             result
         } finally {
@@ -887,7 +889,7 @@ class PhotoProcessor(
         dngFile: File,
         metadata: MediaMetadata,
         originalBounds: Size,
-        settings: RawHdrSidecarStore.OriginalRenderSettings,
+        settings: RawHdrSidecarStore.OriginalRenderSettings? = null,
     ): RawHdrSidecarPixels? {
         val rawResult = renderDngForHdrSources(
             context = context,
@@ -897,6 +899,7 @@ class PhotoProcessor(
             rawNoiseReduction = resolveNoiseReduction(metadata, 0f),
             rawChromaNoiseReduction = resolveChromaNoiseReduction(metadata, 0f),
             includeHdrReference = false,
+            includeHdrSidecar = true,
             originalRenderSettings = settings,
         ) ?: return null
         val texture = rawResult.hdrSidecarTexture
@@ -920,11 +923,12 @@ class PhotoProcessor(
         rawChromaNoiseReduction: Float,
         includeHdrReference: Boolean,
         originalRenderSettings: RawHdrSidecarStore.OriginalRenderSettings? = null,
+        includeHdrSidecar: Boolean = originalRenderSettings != null,
     ): RawHdrRenderResult? = RawDemosaicProcessor.getInstance().processForHdrSources(
         context = context,
         dngFilePath = dngPath,
         includeHdrReference = includeHdrReference,
-        includeHdrSidecar = originalRenderSettings != null,
+        includeHdrSidecar = includeHdrSidecar,
         photonHdrRatio = RawPhotonHdrMetadata.read(metadata.customProperties),
         photonSourceToShortGain = RawPhotonHdrMetadata.readFinalShortGain(metadata.customProperties),
         aspectRatio = resolveRawAspectRatio(metadata),

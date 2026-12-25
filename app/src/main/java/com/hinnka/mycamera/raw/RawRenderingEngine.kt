@@ -110,6 +110,22 @@ enum class RawRenderingEngine(
     val usesCameraInputDomain: Boolean
         get() = isLumix || isHncs || isCanon || isLeica
 
+    fun supportsHdrReference(
+        toneMappingParameters: RawToneMappingParameters = RawToneMappingParameters.DEFAULT,
+    ): Boolean = when (this) {
+        Standard,
+        OppoMaster,
+        AgX,
+        DarktableSigmoid,
+        DarktableFilmic,
+        Hncs,
+        Leica -> true
+        Lumix -> toneMappingParameters.normalized().lumixPhotoStyle != LumixPhotoStyle.VLog
+        Canon,
+        Fotufilm,
+        Spektrafilm -> false
+    }
+
     companion object {
         fun fromPersistedName(
             value: String?,

@@ -1268,8 +1268,15 @@ object GalleryManager {
         }
         val photoProcessor = ContentRepository.getInstance(context).photoProcessor
         val source = if (renderDngFallback) {
-            if (!getDngFile(context, photoId).isFile) return null
-            photoProcessor.prepareUltraHdrSource(context, photoId, metadata, reuseRawSidecar = false)
+            val dngFile = getDngFile(context, photoId)
+            if (!dngFile.isFile) return null
+            if (supportsRawHdrSidecar(metadata)) {
+                prepareAndPersistRawHdrSidecarFallback(
+                    context, photoId, metadata, dngFile, photoProcessor, maxEdge, maxByteCount,
+                )
+            } else {
+                null
+            } ?: photoProcessor.prepareUltraHdrSource(context, photoId, metadata, reuseRawSidecar = false)
         } else {
             prepareRawHdrSidecarSource(
                 context, photoId, metadata, photoProcessor, maxEdge, maxByteCount, allowProcessingTexture = true,
@@ -1284,6 +1291,43 @@ object GalleryManager {
         val stored = prepareRawHdrSidecarSource(context, photoId, metadata, photoProcessor, maxEdge, maxByteCount)
             ?: return null
         return renderRawHdrDetailBitmap(stored, photoProcessor, metadata, maxEdge, maxByteCount)
+    }
+
+    /**
+     * Generates and persists the 2x2 RGB_F16 RAW HDR sidecar once when viewing a RAW photo whose
+     * sidecar is missing or outdated, then builds the gainmap source directly from those pixels so
+     * subsequent gallery switches avoid re-decoding the DNG.
+     */
+    private suspend fun prepareAndPersistRawHdrSidecarFallback(
+        context: Context,
+        photoId: String,
+        metadata: MediaMetadata,
+        dngFile: File,
+        photoProcessor: PhotoProcessor,
+        maxEdge: Int,
+        maxByteCount: Long,
+    ): GainmapSourceSet? {
+        val original = getPhotoFile(context, photoId)
+        val originalGeneration = RawHdrSidecarStore.originalGeneration(original) ?: return null
+        val originalBounds = bitmapFileBounds(original) ?: return null
+        val settings = RawHdrSidecarStore.originalRenderSettings(originalGeneration, metadata)
+        val pixels = photoProcessor.renderRawHdrSidecarFromDng(
+            context, dngFile, metadata, originalBounds, settings,
+        ) ?: return null
+        val saved = RawHdrSidecarStore.write(original, pixels, metadata, originalGeneration)
+        PLog.d(
+            TAG,
+            "RAW HDR sidecar fallback persist: $photoId size=${pixels.width}x${pixels.height} saved=$saved",
+        )
+        val sdr = loadBitmap(context, Uri.fromFile(original), maxEdge, maxByteCount = maxByteCount)
+            ?: return null
+        var source: GainmapSourceSet? = null
+        try {
+            source = photoProcessor.prepareRawHdrSidecarSource(sdr, metadata, pixels = pixels)
+            return source
+        } finally {
+            if (source?.sdrBase !== sdr) sdr.recycle()
+        }
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -1303,14 +1347,42 @@ object GalleryManager {
             val rendered = photoProcessor.applyFrameForHdrOutput(source.sdrBase, metadata, result)
             framed = rendered
             val gainmap = rendered.gainmapResult?.gainmap ?: return null
+            val sdrIsHalfFloat = rendered.bitmap.config == Bitmap.Config.RGBA_F16
             val target = calculateBitmapDecodeTarget(
                 rendered.bitmap.width,
                 rendered.bitmap.height,
                 maxEdge,
                 maxByteCount,
-                assumedBytesPerPixel = 8,
+                assumedBytesPerPixel = 4,
             )
-            val bitmap = Bitmap.createScaledBitmap(rendered.bitmap, target.width, target.height, true)
+            val bitmap = if (rendered.bitmap.width == target.width &&
+                rendered.bitmap.height == target.height &&
+                !sdrIsHalfFloat
+            ) {
+                rendered.bitmap
+            } else {
+                val targetColorSpace = if (
+                    rendered.bitmap.colorSpace?.id == ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB).id
+                ) {
+                    ColorSpace.get(ColorSpace.Named.SRGB)
+                } else {
+                    rendered.bitmap.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB)
+                }
+                Bitmap.createBitmap(
+                    target.width,
+                    target.height,
+                    Bitmap.Config.ARGB_8888,
+                    false,
+                    targetColorSpace,
+                ).also { scaled ->
+                    Canvas(scaled).drawBitmap(
+                        rendered.bitmap,
+                        null,
+                        Rect(0, 0, target.width, target.height),
+                        Paint(Paint.FILTER_BITMAP_FLAG),
+                    )
+                }
+            }
             val scaledGainmap = if (bitmap === rendered.bitmap) {
                 gainmap
             } else {

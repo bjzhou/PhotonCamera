@@ -10,6 +10,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.LinkedHashMap
 import java.util.zip.InflaterInputStream
+import kotlin.math.pow
 
 data class HncsProfileInfo(
     val id: String,
@@ -135,6 +136,7 @@ internal data class HncsColorCorrectionParameters(
 
 internal data class HncsFilmCurve(
     val texture: FloatArray,
+    val hdrCurveExtension: RawHdrReferenceMath.LinearCurveExtension,
     val filmCurveType: Int,
     val companding: Int,
     val assetPath: String,
@@ -164,6 +166,7 @@ internal data class HncsRenderPlan(
     val renderIntent: HncsRenderIntent,
     val filmCurveMode: HncsFilmCurveMode,
     val filmCurveTexture: FloatArray,
+    val hdrCurveExtension: RawHdrReferenceMath.LinearCurveExtension,
     val filmCurveType: Int,
     val filmCurveCompanding: Int,
     val filmCurveAssetPath: String,
@@ -446,6 +449,7 @@ class HncsProfileManager(private val context: Context) {
             renderIntent = renderIntent,
             filmCurveMode = filmCurveMode,
             filmCurveTexture = filmCurve.texture,
+            hdrCurveExtension = filmCurve.hdrCurveExtension,
             filmCurveType = filmCurve.filmCurveType,
             filmCurveCompanding = filmCurve.companding,
             filmCurveAssetPath = filmCurve.assetPath,
@@ -509,8 +513,16 @@ class HncsProfileManager(private val context: Context) {
         val texture = FloatArray(sampleCount * 4) { index ->
             samples[index / 4].toFloat() / codeValueMax.toFloat()
         }
+        // Solve deterministic HDR shoulder extension on the linear HNCS response pow(curve, 2.2).
+        val extensionSamples = FloatArray(1024) { index ->
+            val sourceIndex = (index * (sampleCount - 1)) / 1023
+            val companded = samples[sourceIndex].toFloat() / codeValueMax.toFloat()
+            companded.pow(2.2f)
+        }
+        val hdrCurveExtension = RawHdrReferenceMath.solveLinearCurveExtension(extensionSamples)
         return HncsFilmCurve(
             texture = texture,
+            hdrCurveExtension = hdrCurveExtension,
             filmCurveType = filmCurveType,
             companding = companding,
             assetPath = spec.path,

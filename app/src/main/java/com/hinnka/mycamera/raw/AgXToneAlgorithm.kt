@@ -255,10 +255,137 @@ internal object AgXToneShader {
         }
     """.trimIndent()
 
+    val AGX_HDR_FUNCTIONS = """
+        const float DT_AGX_HDR_PEAK = ${RawHdrReferenceMath.HDR_PEAK_RATIO};
+        const float DT_AGX_HDR_LOG2_PEAK = 2.3004503;
+
+        float agxHdrTargetWhite() {
+            return pow(DT_AGX_HDR_PEAK, 1.0 / DT_AGX_CURVE_GAMMA);
+        }
+
+        float agxHdrWhiteEv(float whiteEv, float targetWhiteHdr) {
+            float slopePerEv = DT_AGX_SLOPE / DT_AGX_DEFAULT_RANGE_EV;
+            float minWhiteEv = ((targetWhiteHdr - DT_AGX_PIVOT_Y) / slopePerEv) * 1.35;
+            return max(whiteEv + 2.0 * DT_AGX_HDR_LOG2_PEAK, minWhiteEv);
+        }
+
+        float agxLogEncodeHdr(float value, float blackEv, float whiteEvHdr) {
+            float relativeValue = max(DT_AGX_EPSILON, value / 0.18);
+            float rangeEv = max(DT_AGX_MIN_RANGE_EV, whiteEvHdr - blackEv);
+            return clamp((log2(max(relativeValue, 0.0)) - blackEv) / rangeEv, 0.0, 1.0);
+        }
+
+        float agxCurveHdr(float value, float blackEv, float whiteEvHdr, float targetWhiteHdr) {
+            float rangeEv = max(DT_AGX_MIN_RANGE_EV, whiteEvHdr - blackEv);
+            float pivotX = clamp(-blackEv / rangeEv, DT_AGX_EPSILON, 1.0 - DT_AGX_EPSILON);
+            float pivotY = DT_AGX_PIVOT_Y;
+            float slope = DT_AGX_SLOPE * (rangeEv / DT_AGX_DEFAULT_RANGE_EV);
+            float targetBlack = 0.0;
+
+            float toePower = max(0.01, uAgxToe);
+            float toeTransitionX = pivotX;
+            float toeTransitionY = pivotY;
+            float toeScale = -agxScale(
+                1.0,
+                1.0 - targetBlack,
+                1.0 - toeTransitionX,
+                1.0 - toeTransitionY,
+                slope,
+                toePower
+            );
+            float toeLengthX = max(DT_AGX_EPSILON, toeTransitionX);
+            float toeDyTransitionToLimit = max(DT_AGX_EPSILON, toeTransitionY - targetBlack);
+            bool needConvexToe = toeDyTransitionToLimit / toeLengthX > slope;
+            float toeFallbackPower = slope * toeLengthX / toeDyTransitionToLimit;
+            float toeFallbackCoefficient = toeDyTransitionToLimit / pow(toeLengthX, toeFallbackPower);
+
+            float intercept = toeTransitionY - slope * toeTransitionX;
+
+            float shoulderPower = max(0.01, uAgxShoulder);
+            float shoulderTransitionX = pivotX;
+            float shoulderTransitionY = pivotY;
+            float shoulderScale = agxScale(
+                1.0,
+                targetWhiteHdr,
+                shoulderTransitionX,
+                shoulderTransitionY,
+                slope,
+                shoulderPower
+            );
+            float shoulderLengthX = max(DT_AGX_EPSILON, 1.0 - shoulderTransitionX);
+            float shoulderDyTransitionToLimit = max(DT_AGX_EPSILON, targetWhiteHdr - shoulderTransitionY);
+            bool needConcaveShoulder = shoulderDyTransitionToLimit / shoulderLengthX > slope;
+            float shoulderFallbackPower = slope * shoulderLengthX / shoulderDyTransitionToLimit;
+            float shoulderFallbackCoefficient =
+                shoulderDyTransitionToLimit / pow(shoulderLengthX, shoulderFallbackPower);
+
+            float result;
+            if (value < toeTransitionX) {
+                result = needConvexToe
+                    ? agxFallbackToe(value, targetBlack, toeFallbackCoefficient, toeFallbackPower)
+                    : agxScaledSigmoid(
+                        value,
+                        toeScale,
+                        slope,
+                        toePower,
+                        toeTransitionX,
+                        toeTransitionY
+                    );
+            } else if (value <= shoulderTransitionX) {
+                result = slope * value + intercept;
+            } else {
+                result = needConcaveShoulder
+                    ? agxFallbackShoulder(
+                        value,
+                        targetWhiteHdr,
+                        shoulderFallbackCoefficient,
+                        shoulderFallbackPower
+                    )
+                    : agxScaledSigmoid(
+                        value,
+                        shoulderScale,
+                        slope,
+                        shoulderPower,
+                        shoulderTransitionX,
+                        shoulderTransitionY
+                    );
+            }
+            return clamp(result, targetBlack, targetWhiteHdr);
+        }
+
+        vec3 agxToneMappingHdr(vec3 color) {
+            float blackEv = min(uAgxBlackRelativeExposure, uAgxWhiteRelativeExposure - DT_AGX_MIN_RANGE_EV);
+            float whiteEv = max(uAgxWhiteRelativeExposure, blackEv + DT_AGX_MIN_RANGE_EV);
+            float targetWhiteHdr = agxHdrTargetWhite();
+            float whiteEvHdr = agxHdrWhiteEv(whiteEv, targetWhiteHdr);
+
+            vec3 hsvBefore = agxRgbToHsv(color);
+            vec3 transformed = vec3(
+                agxCurveHdr(agxLogEncodeHdr(color.r, blackEv, whiteEvHdr), blackEv, whiteEvHdr, targetWhiteHdr),
+                agxCurveHdr(agxLogEncodeHdr(color.g, blackEv, whiteEvHdr), blackEv, whiteEvHdr, targetWhiteHdr),
+                agxCurveHdr(agxLogEncodeHdr(color.b, blackEv, whiteEvHdr), blackEv, whiteEvHdr, targetWhiteHdr)
+            );
+            transformed = pow(max(transformed, vec3(0.0)), vec3(DT_AGX_CURVE_GAMMA));
+
+            vec3 hsvAfter = agxRgbToHsv(transformed);
+            hsvAfter.x = agxLerpHue(hsvBefore.x, hsvAfter.x, DT_AGX_HUE_MIX);
+            return agxHsvToRgb(hsvAfter);
+        }
+
+        vec3 applyEngineHdrTone(vec3 color) {
+            vec3 baseRgb = agxCompressIntoGamut(agxSanitize(color));
+            vec3 renderingRgb = agxBaseToRendering(baseRgb);
+            vec3 tonedRenderingRgb = agxToneMappingHdr(renderingRgb);
+            vec3 baseOut = agxRenderingToBase(tonedRenderingRgb);
+            return uOutputTransform * baseOut;
+        }
+    """.trimIndent()
+
     val DEFINITION = RawEngineToneShaderDefinition(
         engineUniforms = AGX_COMBINED_UNIFORMS,
         engineFunctions = AGX_COMBINED_FUNCTIONS,
         includeAdobeProfilePipeline = false,
+        hdrToneFunctions = AGX_HDR_FUNCTIONS,
     )
 }
 

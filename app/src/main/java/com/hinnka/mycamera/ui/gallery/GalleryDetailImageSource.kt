@@ -9,10 +9,14 @@ import android.graphics.Rect as BitmapRect
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -23,6 +27,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -61,13 +66,18 @@ import okio.Path.Companion.toPath
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import kotlin.math.abs
 import kotlin.math.min
 
 private const val GALLERY_CONTENT_LONG_EDGE = 4096f
+private const val HDR_TRANSITION_DURATION_MS = 450
 
 @Composable
 internal fun GalleryDetailImageViewport(
+    photoId: String,
     bitmap: Bitmap,
+    sdrUnderlayBitmap: Bitmap?,
+    allowHdrTransition: Boolean,
     tiles: GalleryDetailTiles?,
     zoom: ZoomableState,
     description: String,
@@ -76,6 +86,40 @@ internal fun GalleryDetailImageViewport(
 ) {
     zoom.autoApplyTransformations = false
     val preview = remember(bitmap) { bitmap.asImageBitmap() }
+    val isHdrBitmap = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        allowHdrTransition && !bitmap.isRecycled && bitmap.hasGainmap()
+
+    val transition = remember(photoId) { HdrTransitionHolder() }
+    val hdrTransitionAlpha = remember(photoId) { Animatable(1f) }
+    var transitionStarted by remember(photoId) { mutableStateOf(false) }
+    var transitionVersion by remember(photoId) { mutableIntStateOf(0) }
+
+    // Synchronously arm/cancel the SDR -> HDR transition so the first frame carrying the HDR
+    // bitmap never flashes at full HDR opacity before LaunchedEffect begins animating.
+    val transitionTarget = transition.update(bitmap, sdrUnderlayBitmap, isHdrBitmap)
+
+    LaunchedEffect(photoId, transitionTarget) {
+        if (transitionTarget == null) {
+            transitionStarted = false
+            hdrTransitionAlpha.snapTo(1f)
+            return@LaunchedEffect
+        }
+        transitionStarted = false
+        hdrTransitionAlpha.snapTo(0f)
+        transitionStarted = true
+        hdrTransitionAlpha.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = HDR_TRANSITION_DURATION_MS,
+                easing = FastOutSlowInEasing,
+            ),
+        )
+        if (transition.finish(transitionTarget)) {
+            transitionStarted = false
+            transitionVersion++
+        }
+    }
+
     // Keep gesture coordinates independent of the preview and decoder pixel dimensions.
     val contentSize = remember(preview.width, preview.height) {
         val scale = GALLERY_CONTENT_LONG_EDGE / maxOf(preview.width, preview.height)
@@ -99,9 +143,13 @@ internal fun GalleryDetailImageViewport(
                 role = Role.Image
             }
             .drawWithContent {
-                // The first visible tiles must cover the zoomed viewport before they replace
-                // the bitmap. Once presented, the tile layer handles panning across new tiles.
-                if (tileState != null &&
+                // Observe transition completion so the draw phase hands over to tiles once faded.
+                transitionVersion
+                val sdrImage = transition.activeSdrImage(bitmap)
+                val isAnimatingHdr = sdrImage != null
+                // Hold off switching to full-HDR SubSamplingImage tiles until the SDR -> HDR fade
+                // finishes so cached tiles never cut off the smooth transition.
+                if (!isAnimatingHdr && tileState != null &&
                     (tileState.isImageDisplayedInFullQuality || tilesPresented && tileState.isImageDisplayed)
                 ) {
                     drawContent()
@@ -109,6 +157,28 @@ internal fun GalleryDetailImageViewport(
                 }
                 val bounds = zoom.detailImageBounds()
                 if (bounds.isEmpty) return@drawWithContent
+                if (sdrImage != null) {
+                    val hdrAlpha = if (transitionStarted) hdrTransitionAlpha.value.coerceIn(0f, 1f) else 0f
+                    withTransform({
+                        translate(bounds.left, bounds.top)
+                        scale(
+                            bounds.width / sdrImage.width,
+                            bounds.height / sdrImage.height,
+                            pivot = Offset.Zero,
+                        )
+                    }) {
+                        drawImage(sdrImage)
+                    }
+                    if (hdrAlpha > 0f) {
+                        withTransform({
+                            translate(bounds.left, bounds.top)
+                            scale(bounds.width / preview.width, bounds.height / preview.height, pivot = Offset.Zero)
+                        }) {
+                            drawImage(preview, alpha = hdrAlpha)
+                        }
+                    }
+                    return@drawWithContent
+                }
                 withTransform({
                     translate(bounds.left, bounds.top)
                     scale(bounds.width / preview.width, bounds.height / preview.height, pivot = Offset.Zero)
@@ -121,6 +191,64 @@ internal fun GalleryDetailImageViewport(
             SubSamplingImage(tileState, contentDescription = null, modifier = Modifier.matchParentSize())
         }
     }
+}
+
+private class HdrTransitionHolder {
+    private var lastPresentedWasHdr = false
+    private var lastNonHdrBitmap: Bitmap? = null
+    private var sdrBitmap: Bitmap? = null
+    private var sdrImage: ImageBitmap? = null
+    private var targetBitmap: Bitmap? = null
+
+    fun update(bitmap: Bitmap, sdrUnderlayBitmap: Bitmap?, isHdrBitmap: Boolean): Bitmap? {
+        if (!isHdrBitmap) {
+            if (!bitmap.isRecycled) lastNonHdrBitmap = bitmap
+            lastPresentedWasHdr = false
+            clear()
+            return null
+        }
+        if (!lastPresentedWasHdr && targetBitmap !== bitmap) {
+            val candidate = sdrUnderlayBitmap?.takeUnless { it.isRecycled }
+                ?: lastNonHdrBitmap?.takeUnless { it.isRecycled }
+            val candidateIsSdr = candidate != null &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || !candidate.hasGainmap()) &&
+                hasMatchingAspect(candidate, bitmap)
+            if (candidateIsSdr) {
+                sdrBitmap = candidate
+                sdrImage = candidate.asImageBitmap()
+                targetBitmap = bitmap
+            } else {
+                clear()
+            }
+            lastPresentedWasHdr = true
+        }
+        return targetBitmap
+    }
+
+    fun activeSdrImage(currentBitmap: Bitmap): ImageBitmap? {
+        val underlay = sdrBitmap ?: return null
+        if (targetBitmap !== currentBitmap || underlay.isRecycled) return null
+        return sdrImage
+    }
+
+    fun finish(target: Bitmap): Boolean {
+        if (targetBitmap !== target) return false
+        clear()
+        return true
+    }
+
+    private fun clear() {
+        sdrBitmap = null
+        sdrImage = null
+        targetBitmap = null
+    }
+}
+
+private fun hasMatchingAspect(first: Bitmap, second: Bitmap): Boolean {
+    if (first.width <= 0 || first.height <= 0 || second.width <= 0 || second.height <= 0) return false
+    val firstAspect = first.width.toFloat() / first.height.toFloat()
+    val secondAspect = second.width.toFloat() / second.height.toFloat()
+    return abs(firstAspect - secondAspect) <= 0.02f
 }
 
 // The public overload lets the decoder's pixel dimensions replace the gesture coordinate space.

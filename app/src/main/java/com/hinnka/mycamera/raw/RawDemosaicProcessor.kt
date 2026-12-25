@@ -1427,7 +1427,7 @@ class RawDemosaicProcessor {
         val outputGeometry: RawOutputGeometry,
         val rotation: Int,
         val includeHdrReference: Boolean,
-        val hdrReferenceSceneExposureGain: Float?,
+        val enableHdrShadowMatch: Boolean,
         val chromaDenoiseValue: Float?,
         val denoiseValue: Float?,
         val sharpeningValue: Float,
@@ -2658,11 +2658,7 @@ class RawDemosaicProcessor {
 
             else -> requestedColorEngine
         }
-        // Fotufilm prints onto SDR media (upstream: paper output is SDR); it has no HDR reference.
-        // A direct negative scan darkens as scene exposure increases. The synthesized HDR
-        // reference fits an increasing highlight response and cannot extend a negative scan.
-        val scansNegative = spektrafilmLut?.let { it.type == "negative" && it.tuning.scanFilm } == true
-        val hdrReferenceSupported = !colorEngine.isFotufilm && !scansNegative
+        val hdrReferenceSupported = colorEngine.supportsHdrReference(normalizedRequestedToneParams)
         val normalizedToneMappingParameters = normalizedRequestedToneParams
         val photonHdrRequested = normalizedToneMappingParameters.usePhotonHdr
         val qualcommAdrcRequested = normalizedToneMappingParameters.useQualcommAdrc
@@ -3393,17 +3389,6 @@ class RawDemosaicProcessor {
                 return@withContext null
             }
 
-            var hdrSceneLongGain = if (
-                renderHdrReference && (
-                    activeGainMap.isDro ||
-                        regeneratePhotonPgtm ||
-                        regenerateGoogleLtmPgtm ||
-                        regenerateQualcommAdrcPgtm ||
-                        usesSelectedPhotonPgtm
-                    )
-            ) {
-                RawHdrReferenceMath.hdrNetSceneExposureGain(photonHdrRatio, photonSourceToShortGain)
-            } else null
             if (regeneratePhotonPgtm || regenerateGoogleLtmPgtm || regenerateQualcommAdrcPgtm) {
                 val mode = when {
                     regenerateGoogleLtmPgtm -> DngPhotonProfileGainTableAlgorithm.Mode.GOOGLE_LTM
@@ -3465,15 +3450,6 @@ class RawDemosaicProcessor {
                     profileGainTableMap = activeGainMap.map,
                 )
                 hasProfileGainTableMap = activeGainMap.isActive
-                // A ratio-only legacy recipe can replay its SDR table with a default short gain,
-                // but that default cannot put the HDR reference on the original exposure scale.
-                val hasAbsoluteExposure = exposureOverride == null || persistedSourceToShortGain != null
-                hdrSceneLongGain = if (renderHdrReference && hasAbsoluteExposure) {
-                    RawHdrReferenceMath.hdrNetSceneExposureGain(
-                        regeneratedPhotonPgtm.hdrRatio,
-                        regeneratedPhotonPgtm.sourceToShortGain,
-                    )
-                } else null
                 PLog.i(
                     TAG,
                     "$mode DRO local gain regenerated for RAW refresh: " +
@@ -3507,19 +3483,13 @@ class RawDemosaicProcessor {
                 applyDngBaselineExposure = applyProfileDngBaselineExposure,
                 useRamp = useProfileExposureRamp
             )
-            // The AE gains already describe the unscaled RAW source. Apply only the recipe EV
-            // here so the long reference and the PGTM output use the same exposure edit.
-            val hdrReferenceSceneExposureGain = hdrSceneLongGain
-                ?.takeIf { hasProfileGainTableMap }
-                ?.let { longGain ->
-                    (longGain * 2f.pow(profileExposureCompensation)).takeIf { it.isFinite() && it > 0f }
-                }
+            val enableHdrShadowMatch = renderHdrReference && hasProfileGainTableMap && activeGainMap.isDro
             if (renderHdrReference) {
                 PLog.d(
                     TAG,
-                    "RAW HDR exposure mode=$adaptiveExposureMode engine=$colorEngine " +
-                        "pgtm=$hasProfileGainTableMap longGain=$hdrSceneLongGain " +
-                        "recipeEv=$profileExposureCompensation referenceGain=$hdrReferenceSceneExposureGain",
+                    "RAW HDR mode=$adaptiveExposureMode engine=$colorEngine " +
+                        "pgtm=$hasProfileGainTableMap droShadowMatch=$enableHdrShadowMatch " +
+                        "recipeEv=$profileExposureCompensation",
                 )
             }
             val shadowsHighlightsParams = ShadowsHighlightsParams(
@@ -3560,7 +3530,7 @@ class RawDemosaicProcessor {
                         outputGeometry = outputGeometry,
                         rotation = actualRotation,
                         includeHdrReference = renderHdrReference,
-                        hdrReferenceSceneExposureGain = hdrReferenceSceneExposureGain,
+                        enableHdrShadowMatch = enableHdrShadowMatch,
                         chromaDenoiseValue = chromaDenoiseValue,
                         denoiseValue = denoiseValue,
                         sharpeningValue = sharpeningValue,
@@ -3795,13 +3765,14 @@ class RawDemosaicProcessor {
                             outputWorkingColorSpace = engineWorkingColorSpace,
                             profileToEngineTransform = combinedProfileToEngineTransform,
                             profileExposureUniforms = combinedProfileExposureUniforms,
-                            sceneExposureGain = hdrReferenceSceneExposureGain,
+                            enableShadowMatch = enableHdrShadowMatch,
                             rawToneMappingParameters = rawToneMappingParameters,
-                            applyProfileGainTableMap = false,
-                            coordinateInput = if (hdrReferenceSceneExposureGain != null) {
+                            applyProfileGainTableMap = hasProfileGainTableMap,
+                            coordinateInput = if (enableHdrShadowMatch) {
                                 RawEngineTonePass.HdrCoordinateInput(
                                     textureId = demosaicTextureId,
                                     profileToEngineTransform = profileToEngineTransform,
+                                    exposureLinearGain = profileExposureUniforms.linearGain,
                                 )
                             } else {
                                 null
@@ -3878,12 +3849,7 @@ class RawDemosaicProcessor {
                 geometry = raisrNativeGeometry ?: outputGeometry,
             )
             PLog.d(TAG, "Output Pass took: ${System.currentTimeMillis() - outputStart}ms")
-            // HDR must use this exact finalized SDR color as well. Keep it through HDR output;
-            // processInternal's finally releases it on success, failure, or cancellation.
-            // The RAISR branch below holds it one step longer: a refused upscale re-renders
-            // this same finalized texture on the Lanczos-3 grid, so it may only be released
-            // once the lifted chain has actually produced the frame.
-            if (!renderHdrReference && raisrNativeGeometry == null) releaseSharpenFramebuffer()
+            if (raisrNativeGeometry == null) releaseSharpenFramebuffer()
 
             // 8. 读取结果。先单独等待 GPU，避免把前面所有异步 shader 工作记到 readPixels。
             val upstreamStackTiming = borrowedGpuSource?.stackCompletionTimeline?.awaitPending(
@@ -3924,7 +3890,7 @@ class RawDemosaicProcessor {
                 }
                 raisrApplied = upscaled != null
                 if (upscaled != null) {
-                    if (!renderHdrReference) releaseSharpenFramebuffer()
+                    releaseSharpenFramebuffer()
                     upscaled
                 } else {
                     // The lifted chain can refuse a frame - no band scratch, or a
@@ -3947,7 +3913,7 @@ class RawDemosaicProcessor {
                     )
                     fallbackRenderNs += System.nanoTime() - fallbackRenderStartNs
                     val fallback = readSdrPixels(finalWidth, finalHeight, "SDR Lanczos fallback")
-                    if (!renderHdrReference) releaseSharpenFramebuffer()
+                    releaseSharpenFramebuffer()
                     fallback
                 }
             } else {
@@ -4004,21 +3970,38 @@ class RawDemosaicProcessor {
                             outputWorkingColorSpace = engineWorkingColorSpace,
                             profileToEngineTransform = profileToEngineTransform,
                             profileExposureUniforms = profileExposureUniforms,
-                            sceneExposureGain = hdrReferenceSceneExposureGain,
+                            enableShadowMatch = enableHdrShadowMatch,
                             rawToneMappingParameters = rawToneMappingParameters,
                             applyProfileGainTableMap = hasProfileGainTableMap,
                             applyDcpHueSatMap = deferDcpHueSatUntilAfterPgtm,
                         )
                         releaseFullResFramebuffers()
                     }
+                    var hdrSourceTextureId = hdrReferenceTextureId
+                    if (needsAdjustmentPass(
+                            shadowsHighlightsParams = shadowsHighlightsParams,
+                            rawBlacksAdjustment = rawBlackPointCorrection,
+                            rawWhitesAdjustment = rawWhitePointCorrection,
+                        )
+                    ) {
+                        setupAdjustmentFramebuffer(actualWidth, actualHeight)
+                        if (renderAdjustmentPass(
+                                inputTextureId = hdrReferenceTextureId,
+                                shadowsHighlightsParams = shadowsHighlightsParams,
+                                rawBlacksAdjustment = rawBlackPointCorrection,
+                                rawWhitesAdjustment = rawWhitePointCorrection,
+                                targetFramebufferId = adjustmentFramebufferId,
+                                viewportWidth = actualWidth,
+                                viewportHeight = actualHeight,
+                            )
+                        ) {
+                            hdrSourceTextureId = adjustmentTextureId
+                        }
+                    }
                     if (raisrApplied) {
-                        // The HDR gain reference is resampled on the GPU from the
-                        // finalized texture, so it cannot consume the CPU RAISR
-                        // result; it stays on the Lanczos-3 grid while the SDR
-                        // base is magnified by RAISR.
                         PLog.w(
                             TAG,
-                            "MGC RAISR is active; the Ultra HDR gain reference keeps " +
+                            "MGC RAISR is active; the Ultra HDR reference keeps " +
                                 "Lanczos-3 resampling while the SDR base uses RAISR",
                         )
                     }
@@ -4027,8 +4010,8 @@ class RawDemosaicProcessor {
                         actualWidth,
                         actualHeight,
                         bounds,
-                        hdrReferenceTextureId,
-                        hdrSdrBaseTextureId = sourceTextureForOutput,
+                        hdrSourceTextureId,
+                        unclampedLinearOutput = true,
                         geometry = outputGeometry,
                     )
                     if (renderHdrSidecar) {
@@ -4077,6 +4060,7 @@ class RawDemosaicProcessor {
                     )
                     null
                 } finally {
+                    releaseCombinedAndToneFramebuffers()
                     releaseHdrReferenceFramebuffer()
                 }
             } else {
@@ -4409,26 +4393,24 @@ class RawDemosaicProcessor {
                 }
             }
 
-            val tiledDroSceneGain = config.hdrReferenceSceneExposureGain
-                ?.takeIf { config.includeHdrReference && it.isFinite() && it > 0f }
-            val tiledDroAccumulator = tiledDroSceneGain?.let {
-                RawHdrReferenceMath.DroMidtoneAccumulator()
+            val tiledShadowMatcher = if (config.includeHdrReference && config.enableHdrShadowMatch) {
+                RawHdrReferenceMath.ShadowLevelMatcher()
+            } else {
+                null
             }
-            fun sampleTileDroAlignment(tile: RawRenderTile) {
-                val sceneGain = tiledDroSceneGain ?: return
-                val accumulator = tiledDroAccumulator ?: return
+            fun sampleTileShadowMatch(tile: RawRenderTile) {
+                val matcher = tiledShadowMatcher ?: return
                 val working = tile.sourceWorking
                 val core = tile.sourceCore
-                val grid = RawHdrReferenceMath.HDR_DRO_ALIGNMENT_SIZE
+                val grid = RawHdrReferenceMath.SHADOW_MATCH_GRID_SIZE
                 val sampleW = kotlin.math.round(core.width.toDouble() * grid / config.fullWidth.coerceAtLeast(1))
                     .toInt()
                     .coerceIn(1, grid)
                 val sampleH = kotlin.math.round(core.height.toDouble() * grid / config.fullHeight.coerceAtLeast(1))
                     .toInt()
                     .coerceIn(1, grid)
-                engineTonePass.sampleHdrDroAlignment(
+                engineTonePass.sampleHdrShadowMatch(
                     input = tileToneInput(config, demosaicTextureId, working),
-                    sceneExposureGain = sceneGain,
                     coordinateInput = null,
                     windowX = core.left - working.left,
                     windowY = core.top - working.top,
@@ -4436,14 +4418,14 @@ class RawDemosaicProcessor {
                     windowHeight = core.height,
                     sampleWidth = sampleW,
                     sampleHeight = sampleH,
-                    accumulator = accumulator,
+                    matcher = matcher,
                 )
             }
-            var sampledDroDuringMetering = false
+            var sampledShadowMatchDuringMetering = false
 
             suspend fun meterFrame(longEdge: Int): FotufilmMeteringAccumulator? {
                 val accumulator = FotufilmMeteringAccumulator(config.fullWidth, config.fullHeight, longEdge)
-                val collectDro = tiledDroAccumulator != null && !sampledDroDuringMetering
+                val collectShadowMatch = tiledShadowMatcher != null && !sampledShadowMatchDuringMetering
                 for (tile in config.tiles) {
                     currentCoroutineContext().ensureActive()
                     prepareTileSource(tile)
@@ -4457,12 +4439,12 @@ class RawDemosaicProcessor {
                         cellSize = accumulator.cellSize,
                     ) ?: return null
                     accumulator.add(cells)
-                    if (collectDro) {
-                        sampleTileDroAlignment(tile)
+                    if (collectShadowMatch) {
+                        sampleTileShadowMatch(tile)
                     }
                 }
-                if (collectDro) {
-                    sampledDroDuringMetering = true
+                if (collectShadowMatch) {
+                    sampledShadowMatchDuringMetering = true
                 }
                 return accumulator
             }
@@ -4496,16 +4478,18 @@ class RawDemosaicProcessor {
                 }
             }
 
-            val tiledDroMidtoneScale = tiledDroAccumulator?.let { accumulator ->
-                if (!sampledDroDuringMetering) {
+            val tiledShadowMatchGain = tiledShadowMatcher?.let { matcher ->
+                if (!sampledShadowMatchDuringMetering) {
                     for (tile in config.tiles) {
                         currentCoroutineContext().ensureActive()
                         prepareTileSource(tile)
-                        sampleTileDroAlignment(tile)
+                        sampleTileShadowMatch(tile)
                     }
                 }
-                accumulator.solve()
+                matcher.solve()
             }
+
+            var hdrTileSourceTextureId = 0
 
             suspend fun developWorkingTile(tile: RawRenderTile): Boolean {
                 val working = tile.sourceWorking
@@ -4570,8 +4554,8 @@ class RawDemosaicProcessor {
                         outputWorkingColorSpace = config.engineWorkingColorSpace,
                         profileToEngineTransform = config.profileToEngineTransform,
                         profileExposureUniforms = config.profileExposureUniforms,
-                        sceneExposureGain = config.hdrReferenceSceneExposureGain,
-                        droMidtoneScale = tiledDroMidtoneScale,
+                        enableShadowMatch = config.enableHdrShadowMatch,
+                        shadowMatchGain = tiledShadowMatchGain,
                         rawToneMappingParameters = config.rawToneMappingParameters,
                         applyProfileGainTableMap = config.hasProfileGainTableMap,
                         applyDcpHueSatMap = config.deferDcpHueSatUntilAfterPgtm,
@@ -4582,6 +4566,27 @@ class RawDemosaicProcessor {
                         viewportWidth = workWidth,
                         viewportHeight = workHeight,
                     )
+                    hdrTileSourceTextureId = hdrReferenceTextureId
+                    if (needsAdjustmentPass(
+                            shadowsHighlightsParams = config.shadowsHighlightsParams,
+                            rawBlacksAdjustment = config.rawBlackPointCorrection,
+                            rawWhitesAdjustment = config.rawWhitePointCorrection,
+                        )
+                    ) {
+                        setupAdjustmentFramebuffer(workWidth, workHeight)
+                        if (renderAdjustmentPass(
+                                inputTextureId = hdrReferenceTextureId,
+                                shadowsHighlightsParams = config.shadowsHighlightsParams,
+                                rawBlacksAdjustment = config.rawBlackPointCorrection,
+                                rawWhitesAdjustment = config.rawWhitePointCorrection,
+                                targetFramebufferId = adjustmentFramebufferId,
+                                viewportWidth = workWidth,
+                                viewportHeight = workHeight,
+                            )
+                        ) {
+                            hdrTileSourceTextureId = adjustmentTextureId
+                        }
+                    }
                 }
                 return true
             }
@@ -4640,8 +4645,8 @@ class RawDemosaicProcessor {
                         outputRegion = scaledCore,
                         sourceOriginX = working.left,
                         sourceOriginY = working.top,
-                        sourceTextureId = hdrReferenceTextureId,
-                        hdrSdrBaseTextureId = sharpenTextureId,
+                        sourceTextureId = hdrTileSourceTextureId,
+                        unclampedLinearOutput = true,
                     )
                     val hdrTileBitmap = readTilePixels(
                         width = scaledCore.width,
@@ -7497,12 +7502,12 @@ class RawDemosaicProcessor {
         outputWorkingColorSpace: ColorSpace,
         profileToEngineTransform: FloatArray,
         profileExposureUniforms: ProfileExposureUniforms,
-        sceneExposureGain: Float?,
+        enableShadowMatch: Boolean,
         rawToneMappingParameters: RawToneMappingParameters,
         applyProfileGainTableMap: Boolean,
         applyDcpHueSatMap: Boolean = false,
         coordinateInput: RawEngineTonePass.HdrCoordinateInput? = null,
-        droMidtoneScale: Float? = null,
+        shadowMatchGain: Float? = null,
         globalOriginX: Int = 0,
         globalOriginY: Int = 0,
         fullImageWidth: Int = metadata.width,
@@ -7550,9 +7555,9 @@ class RawDemosaicProcessor {
                             )
                         },
                     ),
-                    sceneExposureGain = sceneExposureGain,
+                    enableShadowMatch = enableShadowMatch,
                     coordinateInput = coordinateInput,
-                    droMidtoneScale = droMidtoneScale,
+                    shadowMatchGain = shadowMatchGain,
                 ),
             ),
         ) { "RAW HDR reference pass failed" }
@@ -8268,7 +8273,7 @@ class RawDemosaicProcessor {
         height: Int,
         bounds: Rect,
         sourceTextureId: Int,
-        hdrSdrBaseTextureId: Int? = null,
+        unclampedLinearOutput: Boolean = false,
         geometry: RawOutputGeometry? = null,
         outputRegion: RawTileRect? = geometry?.fullRegion,
         sourceOriginX: Int = 0,
@@ -8284,7 +8289,7 @@ class RawDemosaicProcessor {
                     bounds = bounds,
                     targetFramebufferId = outputFramebufferId,
                     targetTextureId = outputTextureId,
-                    hdrSdrBaseTextureId = hdrSdrBaseTextureId,
+                    unclampedLinearOutput = unclampedLinearOutput,
                     geometry = geometry,
                     outputRegion = outputRegion,
                     sourceOriginX = sourceOriginX,

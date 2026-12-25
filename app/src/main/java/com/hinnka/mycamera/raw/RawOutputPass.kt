@@ -20,8 +20,8 @@ internal class RawOutputPass(
         val targetTextureId: Int,
         val targetWidth: Int = bounds.width(),
         val targetHeight: Int = bounds.height(),
-        /** When present, [textureId] contains HDR ratios applied to this finalized sRGB base. */
-        val hdrSdrBaseTextureId: Int? = null,
+        /** Preserves extended linear HDR highlights above 1.0 when resampling. */
+        val unclampedLinearOutput: Boolean = false,
         val geometry: RawOutputGeometry? = null,
         val outputRegion: RawTileRect? = null,
         val sourceOriginX: Int = 0,
@@ -93,7 +93,10 @@ internal class RawOutputPass(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input.textureId)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uTexture"), 0)
-        bindHdrBase(activeProgram, input.hdrSdrBaseTextureId, input.textureId)
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(activeProgram, "uUnclampedLinearOutput"),
+            if (input.unclampedLinearOutput) 1 else 0,
+        )
         GLES30.glUniform1i(
             GLES30.glGetUniformLocation(activeProgram, "uResample"),
             if (input.geometry?.resample == true) 1 else 0,
@@ -124,7 +127,7 @@ internal class RawOutputPass(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uTexture"), 0)
-        bindHdrBase(activeProgram, null, textureId)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uUnclampedLinearOutput"), 0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uResample"), 0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(activeProgram, "uNativeGrid"), 1)
         bindLanczos(activeProgram, null)
@@ -186,17 +189,6 @@ internal class RawOutputPass(
         )
     }
 
-    private fun bindHdrBase(program: Int, sdrBaseTextureId: Int?, sourceTextureId: Int) {
-        require(sdrBaseTextureId == null || sdrBaseTextureId != 0)
-        GLES30.glUniform1i(
-            GLES30.glGetUniformLocation(program, "uApplyHdrGain"),
-            if (sdrBaseTextureId != null) 1 else 0,
-        )
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sdrBaseTextureId ?: sourceTextureId)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uSdrBase"), 1)
-    }
-
     fun release() {
         if (program != 0) {
             GLES30.glDeleteProgram(program)
@@ -228,8 +220,7 @@ internal class RawOutputPass(
             out vec4 fragColor;
 
             uniform sampler2D uTexture;
-            uniform sampler2D uSdrBase;
-            uniform int uApplyHdrGain;
+            uniform int uUnclampedLinearOutput;
             uniform int uResample;
             uniform int uNativeGrid;
             uniform isampler2D uLanczosTable;
@@ -243,7 +234,6 @@ internal class RawOutputPass(
             vec3 lanczosSource(ivec2 p) {
                 ivec2 size = textureSize(uTexture, 0);
                 p = clamp(p, ivec2(0), size - ivec2(1));
-                if (uApplyHdrGain != 0) return texelFetch(uSdrBase, p, 0).rgb;
                 return texelFetch(uTexture, p, 0).rgb;
             }
 
@@ -290,36 +280,22 @@ internal class RawOutputPass(
                 return total * (1.0 / 4096.0);
             }
 
-            vec3 srgbToLinear(vec3 color) {
-                return mix(
-                    color / 12.92,
-                    pow((color + 0.055) / 1.055, vec3(2.4)),
-                    step(vec3(0.04045), color)
-                );
-            }
-
             void main() {
                 vec4 source = texture(uTexture, vTexCoord);
-                vec3 sdr = uApplyHdrGain != 0 ? texture(uSdrBase, vTexCoord).rgb : source.rgb;
                 if (uNativeGrid != 0) {
                     // A 1x rotated crop is an exact pixel copy, with no bilinear filtering.
                     ivec2 p = clamp(ivec2(vTexCoord * vec2(textureSize(uTexture, 0))),
                         ivec2(0), textureSize(uTexture, 0) - ivec2(1));
                     source = texelFetch(uTexture, p, 0);
-                    sdr = uApplyHdrGain != 0 ? texelFetch(uSdrBase, p, 0).rgb : source.rgb;
                 }
-                vec3 hdrGain = source.rgb;
                 if (uResample != 0) {
                     ivec2 size = textureSize(uTexture, 0);
                     vec3 scaled = uLanczosQ6 != 0 ? sampleV25Output() :
                         sampleLanczosRgb(vTexCoord * vec2(size) - vec2(0.5));
-                    sdr = clamp(scaled, 0.0, 1.0);
-                    source = vec4(sdr, 1.0);
-                }
-                if (uApplyHdrGain != 0) {
-                    // Use exactly the same reconstructed SDR as the display branch. The smooth
-                    // HDR ratio stays bilinear; sharpening/Lanczos must not ring that gain field.
-                    source = vec4(srgbToLinear(sdr) * hdrGain, 1.0);
+                    vec3 clamped = uUnclampedLinearOutput != 0
+                        ? max(scaled, vec3(0.0))
+                        : clamp(scaled, 0.0, 1.0);
+                    source = vec4(clamped, 1.0);
                 }
                 fragColor = source;
             }

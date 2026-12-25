@@ -160,43 +160,11 @@ internal object OppoMasterToneShader {
                 return uOutputTransform * oppoMasterHlgToSdrLinear(h, light);
             }
         """.trimIndent(),
-        nativeHdrGainFunctions = """
-            vec3 applyEngineHdrGain(
-                vec3 sdrEngineColor,
-                vec3 longEngineColor,
-                float sceneExposureGain,
-                float droMidtoneScale
-            ) {
-                vec3 hSdr = oppoMasterHlg(sdrEngineColor);
-                vec3 sdrLight = oppoMasterHlgToHdrLinear(hSdr);
-                vec3 sdrLinear = max(uOutputTransform * oppoMasterHlgToSdrLinear(hSdr, sdrLight), vec3(0.0));
-
-                vec3 hdrLight = sdrLight;
-                if (sceneExposureGain > 0.0) {
-                    float sdrPeak = max(max(sdrEngineColor.r, sdrEngineColor.g), sdrEngineColor.b);
-                    float alignedLongPeak = max(
-                        max(longEngineColor.r, longEngineColor.g),
-                        longEngineColor.b
-                    ) * droMidtoneScale;
-                    float droWeight = smoothstep(
-                        ${RawHdrReferenceMath.HDR_DRO_HIGHLIGHT_START},
-                        ${RawHdrReferenceMath.HDR_DRO_HIGHLIGHT_FULL},
-                        sdrPeak
-                    );
-                    float hdrPeak = mix(sdrPeak, max(sdrPeak, alignedLongPeak), droWeight);
-                    if (hdrPeak > sdrPeak) {
-                        vec3 hdrEngineColor = sdrPeak > 1e-6
-                            ? sdrEngineColor * (hdrPeak / sdrPeak)
-                            : longEngineColor * droMidtoneScale;
-                        hdrLight = oppoMasterHlgToHdrLinear(oppoMasterHlg(hdrEngineColor));
-                    }
-                }
-
-                // Match libOPAlgoCamHDRTransformCamera's HLG-to-SDR gainmask kernel:
-                // per-channel linear ratio clamped to [1.0, 1000/203], keeping black HDR pixels unboosted.
-                vec3 hdrLinear = max(uOutputTransform * (hdrLight * OPPO_HDR_PEAK_RATIO), vec3(0.0));
-                vec3 ratio = clamp(hdrLinear / (sdrLinear + vec3(1e-6)), vec3(1.0), vec3(OPPO_HDR_PEAK_RATIO));
-                return mix(vec3(1.0), ratio, greaterThan(hdrLinear, vec3(1e-6)));
+        hdrToneFunctions = """
+            vec3 applyEngineHdrTone(vec3 color) {
+                vec3 h = oppoMasterHlg(color);
+                vec3 light = oppoMasterHlgToHdrLinear(h);
+                return max(uOutputTransform * (light * OPPO_HDR_PEAK_RATIO), vec3(0.0));
             }
         """.trimIndent(),
     )

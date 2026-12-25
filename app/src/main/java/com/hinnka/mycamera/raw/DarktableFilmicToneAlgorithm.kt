@@ -63,7 +63,7 @@ internal object DarktableFilmicToneShader {
 
         float darktableFilmicRgbScalar(float value) {
             float encoded = darktableFilmicLogEncode(value);
-            float curved = clamp(darktableFilmicSpline(encoded), 0.0, DT_FILMIC_DISPLAY_WHITE);
+            float curved = clamp(darktableFilmicSpline(encoded), 0.0, uFilmicCurveWhite);
             return pow(max(curved, 0.0), DT_FILMIC_OUTPUT_POWER);
         }
 
@@ -72,7 +72,7 @@ internal object DarktableFilmicToneShader {
             float curved = clamp(
                 darktableFilmicSpline(encoded),
                 DT_FILMIC_DISPLAY_BLACK,
-                DT_FILMIC_DISPLAY_WHITE
+                uFilmicCurveWhite
             );
             return pow(max(curved, 0.0), DT_FILMIC_OUTPUT_POWER);
         }
@@ -337,7 +337,7 @@ internal object DarktableFilmicToneShader {
             float y = clamp(
                 0.5 * (ychIn.x + ychBrightened.x),
                 DT_FILMIC_Y_1931_TO_2006 * DT_FILMIC_DISPLAY_BLACK,
-                DT_FILMIC_Y_1931_TO_2006 * DT_FILMIC_DISPLAY_WHITE
+                DT_FILMIC_Y_1931_TO_2006 * uFilmicDisplayWhite
             );
 
             vec3 rowR = useSrgb ? DT_FILMIC_LMS_TO_SRGB_R : DT_FILMIC_LMS_TO_BT2020_R;
@@ -347,7 +347,7 @@ internal object DarktableFilmicToneShader {
                 rowR,
                 rowG,
                 rowB,
-                DT_FILMIC_DISPLAY_WHITE,
+                uFilmicDisplayWhite,
                 y,
                 ychIn.z,
                 ychIn.w,
@@ -357,7 +357,7 @@ internal object DarktableFilmicToneShader {
             return clamp(
                 darktableFilmicYchToProfileRgb(vec4(y, newChroma, ychIn.z, ychIn.w), useSrgb),
                 0.0,
-                DT_FILMIC_DISPLAY_WHITE
+                uFilmicDisplayWhite
             );
         }
 
@@ -371,7 +371,7 @@ internal object DarktableFilmicToneShader {
             ychFinal.x = clamp(
                 ychFinal.x,
                 DT_FILMIC_Y_1931_TO_2006 * DT_FILMIC_DISPLAY_BLACK,
-                DT_FILMIC_Y_1931_TO_2006 * DT_FILMIC_DISPLAY_WHITE
+                DT_FILMIC_Y_1931_TO_2006 * uFilmicDisplayWhite
             );
             ychFinal = darktableFilmicDesaturateV4(ychOriginal, ychFinal, 0.0);
             ychFinal = darktableFilmicGamutCheckYrg(ychFinal);
@@ -390,6 +390,12 @@ internal object DarktableFilmicToneShader {
         engineUniforms = RawEngineTonePass.OUTPUT_TRANSFORM_COMBINED_UNIFORMS,
         engineFunctions = DARKTABLE_FILMIC_COMBINED_FUNCTIONS,
         includeAdobeProfilePipeline = false,
+        // HDR pass binds HDR-solved uFilmic* uniforms (whiteDisplay = HDR_PEAK, extended whiteSource).
+        hdrToneFunctions = """
+            vec3 applyEngineHdrTone(vec3 color) {
+                return applyEngineTone(color);
+            }
+        """.trimIndent(),
     )
 }
 

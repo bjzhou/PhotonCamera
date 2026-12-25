@@ -15,6 +15,8 @@ object RawToneMappingGl {
         val inputMax: Float,
         val latitudeMin: Float,
         val latitudeMax: Float,
+        val curveWhite: Float,
+        val displayWhite: Float,
         val m1: FloatArray,
         val m2: FloatArray,
         val m3: FloatArray,
@@ -35,6 +37,7 @@ object RawToneMappingGl {
         engine: RawRenderingEngine,
         params: RawToneMappingParameters,
         location: (String) -> Int,
+        hdrMode: Boolean = false,
     ) {
         when (engine) {
             RawRenderingEngine.AgX -> {
@@ -45,7 +48,11 @@ object RawToneMappingGl {
                 GLES30.glUniform1f(location("uAgxShoulder"), normalized.agxShoulder)
             }
             RawRenderingEngine.DarktableFilmic -> {
-                val filmic = computeFilmicToneCurveUniforms(params.normalized())
+                val filmic = if (hdrMode) {
+                    computeFilmicHdrToneCurveUniforms(params.normalized())
+                } else {
+                    computeFilmicToneCurveUniforms(params.normalized())
+                }
                 GLES30.glUniform1f(location("uFilmicBlackRelativeExposure"), filmic.blackRelativeExposure)
                 GLES30.glUniform1f(location("uFilmicWhiteRelativeExposure"), filmic.whiteRelativeExposure)
                 GLES30.glUniform1f(location("uFilmicDynamicRange"), filmic.dynamicRange)
@@ -53,6 +60,8 @@ object RawToneMappingGl {
                 GLES30.glUniform1f(location("uFilmicInputMax"), filmic.inputMax)
                 GLES30.glUniform1f(location("uFilmicLatitudeMin"), filmic.latitudeMin)
                 GLES30.glUniform1f(location("uFilmicLatitudeMax"), filmic.latitudeMax)
+                GLES30.glUniform1f(location("uFilmicCurveWhite"), filmic.curveWhite)
+                GLES30.glUniform1f(location("uFilmicDisplayWhite"), filmic.displayWhite)
                 GLES30.glUniform3fv(location("uFilmicM1"), 1, filmic.m1, 0)
                 GLES30.glUniform3fv(location("uFilmicM2"), 1, filmic.m2, 0)
                 GLES30.glUniform3fv(location("uFilmicM3"), 1, filmic.m3, 0)
@@ -85,7 +94,25 @@ object RawToneMappingGl {
         matrix[2], matrix[5], matrix[8]
     )
 
-    private fun computeFilmicToneCurveUniforms(params: RawToneMappingParameters): FilmicToneCurveUniforms {
+    private fun computeFilmicHdrToneCurveUniforms(params: RawToneMappingParameters): FilmicToneCurveUniforms {
+        val displayWhite = RawHdrReferenceMath.HDR_PEAK_RATIO
+        val curveWhite = displayWhite.pow(1f / FILMIC_OUTPUT_POWER)
+        val greyDisplay = FILMIC_GREY_SOURCE.pow(1f / FILMIC_OUTPUT_POWER)
+        val contrastPerEv = FILMIC_DEFAULT_CONTRAST / FILMIC_DEFAULT_DYNAMIC_RANGE
+        val minWhiteEv = ((curveWhite - greyDisplay) / contrastPerEv) * 1.25f
+        val hdrWhiteEv = max(params.filmicWhiteRelativeExposure + 2f * 2.30045f, minWhiteEv)
+        return computeFilmicToneCurveUniforms(
+            params = params.copy(filmicWhiteRelativeExposure = hdrWhiteEv),
+            displayWhite = displayWhite,
+            curveWhite = curveWhite,
+        )
+    }
+
+    private fun computeFilmicToneCurveUniforms(
+        params: RawToneMappingParameters,
+        displayWhite: Float = 1f,
+        curveWhite: Float = 1f,
+    ): FilmicToneCurveUniforms {
         val blackSource = min(
             params.filmicBlackRelativeExposure,
             params.filmicWhiteRelativeExposure - RawToneMappingParameters.MIN_DYNAMIC_RANGE_EV
@@ -99,7 +126,7 @@ object RawToneMappingGl {
         val inputMax = 2.0f.pow(whiteSource) * FILMIC_GREY_SOURCE
 
         val blackDisplay = FILMIC_DISPLAY_BLACK.pow(1f / FILMIC_OUTPUT_POWER)
-        val whiteDisplay = 1f
+        val whiteDisplay = curveWhite
         val greyDisplay = FILMIC_GREY_SOURCE.pow(1f / FILMIC_OUTPUT_POWER)
         val greyLog = (abs(blackSource) / dynamicRange).coerceIn(0.001f, 0.999f)
 
@@ -110,12 +137,15 @@ object RawToneMappingGl {
         contrast = contrast.coerceIn(minContrast + FILMIC_SAFETY_MARGIN, 100f)
 
         val linearIntercept = greyDisplay - contrast * greyLog
-        val displayRange = whiteDisplay - blackDisplay
+        // Keep toe safety margin identical to SDR (anchored to [blackDisplay, 1.0]) so the
+        // entire shadow/toe polynomial in EV space matches SDR identically.
+        val sdrDisplayRange = 1f - blackDisplay
+        val hdrDisplayRange = whiteDisplay - blackDisplay
         val xmin = (
-            blackDisplay + FILMIC_SAFETY_MARGIN * displayRange - linearIntercept
+            blackDisplay + FILMIC_SAFETY_MARGIN * sdrDisplayRange - linearIntercept
             ) / contrast
         val xmax = (
-            whiteDisplay - FILMIC_SAFETY_MARGIN * displayRange - linearIntercept
+            whiteDisplay - FILMIC_SAFETY_MARGIN * hdrDisplayRange - linearIntercept
             ) / contrast
 
         val toeLog = ((1f - FILMIC_LATITUDE) * greyLog + FILMIC_LATITUDE * xmin)
@@ -164,6 +194,8 @@ object RawToneMappingGl {
             inputMax = max(inputMax, inputMin + 1e-8f),
             latitudeMin = toeLog,
             latitudeMax = shoulderLog,
+            curveWhite = curveWhite,
+            displayWhite = displayWhite,
             m1 = m1,
             m2 = m2,
             m3 = m3,

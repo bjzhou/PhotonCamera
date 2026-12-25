@@ -73,6 +73,7 @@ internal class RawEngineTonePass(
     data class HdrCoordinateInput(
         val textureId: Int,
         val profileToEngineTransform: FloatArray,
+        val exposureLinearGain: Float = 1f,
     )
 
     private val adobeCurveAlgorithm = AdobeCurveToneAlgorithm(quad, dcpTextures, curveTextures)
@@ -132,22 +133,23 @@ internal class RawEngineTonePass(
 
     fun renderHdrReference(
         input: Input,
-        sceneExposureGain: Float?,
+        enableShadowMatch: Boolean,
         coordinateInput: HdrCoordinateInput?,
-        droMidtoneScale: Float? = null,
-    ): Output? = if (input.colorEngine.isFotufilm) {
-        // Fotufilm delivers an SDR print (upstream: paper output is SDR); no HDR reference exists.
-        error("Fotufilm has no HDR reference rendering")
-    } else algorithmFor(input.colorEngine).renderHdrReference(
-        input = input,
-        sceneExposureGain = sceneExposureGain,
-        coordinateInput = coordinateInput,
-        droMidtoneScale = droMidtoneScale,
-    )
+        shadowMatchGain: Float? = null,
+    ): Output? {
+        if (!input.colorEngine.supportsHdrReference(input.toneMappingParameters)) {
+            return null
+        }
+        return algorithmFor(input.colorEngine).renderHdrReference(
+            input = input,
+            enableShadowMatch = enableShadowMatch,
+            coordinateInput = coordinateInput,
+            shadowMatchGain = shadowMatchGain,
+        )
+    }
 
-    internal fun sampleHdrDroAlignment(
+    internal fun sampleHdrShadowMatch(
         input: Input,
-        sceneExposureGain: Float,
         coordinateInput: HdrCoordinateInput?,
         windowX: Int,
         windowY: Int,
@@ -155,19 +157,19 @@ internal class RawEngineTonePass(
         windowHeight: Int,
         sampleWidth: Int,
         sampleHeight: Int,
-        accumulator: RawHdrReferenceMath.DroMidtoneAccumulator,
-    ): Boolean = !input.colorEngine.isFotufilm && algorithmFor(input.colorEngine).sampleHdrDroAlignment(
-        input = input,
-        sceneExposureGain = sceneExposureGain,
-        coordinateInput = coordinateInput,
-        windowX = windowX,
-        windowY = windowY,
-        windowWidth = windowWidth,
-        windowHeight = windowHeight,
-        sampleWidth = sampleWidth,
-        sampleHeight = sampleHeight,
-        accumulator = accumulator,
-    )
+        matcher: RawHdrReferenceMath.ShadowLevelMatcher,
+    ): Boolean = input.colorEngine.supportsHdrReference(input.toneMappingParameters) &&
+        algorithmFor(input.colorEngine).sampleHdrShadowMatch(
+            input = input,
+            coordinateInput = coordinateInput,
+            windowX = windowX,
+            windowY = windowY,
+            windowWidth = windowWidth,
+            windowHeight = windowHeight,
+            sampleWidth = sampleWidth,
+            sampleHeight = sampleHeight,
+            matcher = matcher,
+        )
 
     fun release() {
         adobeCurveAlgorithm.release()
@@ -208,18 +210,10 @@ internal class RawEngineTonePass(
             return fragmentShader(shaderDefinitionFor(colorEngine))
         }
 
-        fun hdrReferenceFragmentShaderFor(colorEngine: RawRenderingEngine): String {
-            return hdrReferenceFragmentShader(
-                shaderDefinition = shaderDefinitionFor(colorEngine),
-                isHncs = colorEngine.isHncs,
-            )
-        }
-
-        fun hdrBaseCurveFragmentShaderFor(colorEngine: RawRenderingEngine): String {
-            return hdrBaseCurveFragmentShader(
-                shaderDefinition = shaderDefinitionFor(colorEngine),
-                isHncs = colorEngine.isHncs,
-            )
+        fun hdrReferenceFragmentShaderFor(colorEngine: RawRenderingEngine): String? {
+            val def = shaderDefinitionFor(colorEngine)
+            if (def.hdrToneFunctions == null) return null
+            return hdrReferenceFragmentShader(def)
         }
 
         internal fun fragmentShader(shaderDefinition: RawEngineToneShaderDefinition): String {
@@ -246,287 +240,125 @@ internal class RawEngineTonePass(
 
         internal fun hdrReferenceFragmentShader(
             shaderDefinition: RawEngineToneShaderDefinition,
-            isHncs: Boolean,
         ): String {
+            val hdrToneFunctions = requireNotNull(shaderDefinition.hdrToneFunctions) {
+                "Engine does not define native HDR tone rendering"
+            }
             val source = combinedFragmentShader(shaderDefinition)
             val cutoff = source.indexOf("const vec3 BW_LUMA")
                 .takeIf { it >= 0 }
                 ?: source.indexOf("void main()").takeIf { it >= 0 }
                 ?: error("Unable to find combined shader adjustment section")
-            val prepareLongExposureInput = if (shaderDefinition.includeAdobeProfilePipeline) {
-                """
-                color = applyDcpHueSatMap(color, true);
-                if (uProfileExposureRampEnabled) {
-                    // Retain the profile's exposure ramp. It already applies the render exposure,
-                    // so enter it with the relative gain for the calibrated long exposure.
-                    color = applyProfileExposureRamp(color * (longGain / uProfileExposureLinearGain), true);
-                    color = applyDcpLookTable(color, true);
-                } else {
-                    color = applyDcpLookTable(color, true) * longGain;
-                }
-                return uProfileToEngineTransform * color;
-                """.trimIndent()
+            val prepareHdrEngineInput = if (shaderDefinition.includeAdobeProfilePipeline) {
+                "return uProfileToEngineTransform * applyAdobeProfilePipeline(hdrProfileColor, true);"
             } else {
-                "return uProfileToEngineTransform * (color * longGain);"
-            }
-            val openMappedProfileFallback = if (shaderDefinition.includeAdobeProfilePipeline) {
-                """
-                else if (!prepared) {
-                    // Keep PGTM and the profile look. Open the Adobe ramp's highlight ceiling
-                    // even when the RAW has no calibrated long exposure.
-                    longEngineColor = uProfileToEngineTransform * applyAdobeProfilePipeline(mappedProfileColor, true);
-                }
-                """.trimIndent()
-            } else {
-                ""
-            }
-            val nativeHdrGainFunctions = shaderDefinition.nativeHdrGainFunctions
-            if (nativeHdrGainFunctions != null) {
-                return source.substring(0, cutoff) + """
-
-            ${DngProfileGainTableRenderShader.GLSL}
-
-            vec3 prepareLongExposureInput(vec3 color, float longGain) {
-                $prepareLongExposureInput
-            }
-
-            uniform highp sampler2D uHdrCoordinateTexture;
-            uniform int uHdrInputIsPreparedEngineRgb;
-            uniform mat3 uHdrCoordinateProfileToEngineTransform;
-            uniform float uHdrSceneExposureGain;
-            uniform float uHdrDroMidtoneScale;
-
-            $nativeHdrGainFunctions
-
-            void main() {
-                vec3 profileColor = texture(uInputTexture, vTexCoord).rgb;
-                bool prepared = uHdrInputIsPreparedEngineRgb != 0;
-                vec3 mappedProfileColor = prepared ? profileColor : applyProfileGainTableMap(profileColor);
-                vec3 sdrEngineColor = prepared ? mappedProfileColor : prepareEngineInput(mappedProfileColor);
-                vec3 longEngineColor = sdrEngineColor;
-                if (uHdrSceneExposureGain > 0.0) {
-                    if (prepared) {
-                        vec3 rawProfileColor = texture(uHdrCoordinateTexture, vTexCoord).rgb;
-                        longEngineColor = uHdrCoordinateProfileToEngineTransform *
-                            (rawProfileColor * uHdrSceneExposureGain);
-                    } else {
-                        longEngineColor = prepareLongExposureInput(profileColor, uHdrSceneExposureGain);
-                    }
-                }
-                $openMappedProfileFallback
-
-                vec3 gain = applyEngineHdrGain(
-                    sdrEngineColor,
-                    longEngineColor,
-                    uHdrSceneExposureGain,
-                    uHdrDroMidtoneScale
-                );
-                fragColor = vec4(gain, 1.0);
-            }
-                """.trimIndent()
+                "return uProfileToEngineTransform * (hdrProfileColor * uProfileExposureLinearGain);"
             }
             return source.substring(0, cutoff) + """
 
             ${DngProfileGainTableRenderShader.GLSL}
 
-            ${hdrNeutralResponseGlsl(isHncs)}
-
-            vec3 prepareLongExposureInput(vec3 color, float longGain) {
-                $prepareLongExposureInput
-            }
-
-            uniform highp sampler2D uHdrBaseCurveTexture;
             uniform highp sampler2D uHdrCoordinateTexture;
             uniform int uHdrInputIsPreparedEngineRgb;
             uniform mat3 uHdrCoordinateProfileToEngineTransform;
-            uniform float uHdrSceneExposureGain;
-            uniform float uHdrDroMidtoneScale;
-            uniform float uHdrCurveJoinInput;
-            uniform float uHdrCurveJoinOutput;
-            uniform float uHdrCurveJoinSlope;
+            uniform float uHdrCoordinateExposureGain;
+            uniform int uHdrShadowMatchEnabled;
+            uniform float uHdrShadowMatchGain;
+            ${shaderDefinition.hdrEngineUniforms}
 
-            const float HDR_EPSILON = 0.000001;
-            const float HDR_BASE_CURVE_SIZE = ${RawHdrReferenceMath.BASE_CURVE_SAMPLE_COUNT}.0;
-            const float HDR_DRO_HIGHLIGHT_START = ${RawHdrReferenceMath.HDR_DRO_HIGHLIGHT_START};
-            const float HDR_DRO_HIGHLIGHT_FULL = ${RawHdrReferenceMath.HDR_DRO_HIGHLIGHT_FULL};
-            const float HDR_OPEN_CURVE_CEILING = ${RawHdrReferenceMath.HDR_OPEN_CURVE_CEILING};
+            const float HDR_SHADOW_ANCHOR_LOW = ${RawHdrReferenceMath.SHADOW_ANCHOR_LOW};
+            const float HDR_SHADOW_ANCHOR_HIGH = ${RawHdrReferenceMath.SHADOW_ANCHOR_HIGH};
 
-            float sampleHdrBaseCurve(float inputValue) {
-                if (inputValue > uHdrBaseCurveMaxInput) {
-                    return hdrNeutralResponse(inputValue);
-                }
-                float normalized = log2(1.0 + max(inputValue, 0.0)) / log2(1.0 + uHdrBaseCurveMaxInput);
-                float coordinate = normalized *
-                    ((HDR_BASE_CURVE_SIZE - 1.0) / HDR_BASE_CURVE_SIZE) +
-                    (0.5 / HDR_BASE_CURVE_SIZE);
-                return texture(
-                    uHdrBaseCurveTexture,
-                    vec2(coordinate, 0.5)
-                ).r;
-            }
-
-            float applyHdrOpenCurve(float inputValue) {
-                if (inputValue <= uHdrCurveJoinInput) {
-                    return sampleHdrBaseCurve(inputValue);
-                }
-                float raw = uHdrCurveJoinOutput + uHdrCurveJoinSlope * (inputValue - uHdrCurveJoinInput);
-                if (raw <= 1.0) {
-                    return raw;
-                }
-                // C1-continuous Reinhard roll-off above SDR diffuse white toward ITU-R BT.2408 peak.
-                float headroom = max(HDR_OPEN_CURVE_CEILING - 1.0, 0.5);
-                float excess = raw - 1.0;
-                return 1.0 + headroom * (excess / (excess + headroom));
-            }
-
-            float maxChannel(vec3 color) {
+            float hdrMaxChannel(vec3 color) {
                 return max(max(color.r, color.g), color.b);
             }
 
+            vec3 applyHdrShadowMatch(vec3 rawProfileColor, vec3 mappedProfileColor) {
+                if (uHdrShadowMatchEnabled == 0) {
+                    return mappedProfileColor;
+                }
+                // Anchor deep shadows to LTM/HDRNet; outside shadows apply constant linear gain
+                // with a lower bound at the SDR anchor so HDR never darkens locally lifted areas.
+                vec3 linearCandidate = rawProfileColor * uHdrShadowMatchGain;
+                float anchorPeak = hdrMaxChannel(mappedProfileColor);
+                float linearPeak = hdrMaxChannel(linearCandidate);
+                vec3 protectedLinear = (linearPeak >= anchorPeak) ? linearCandidate : mappedProfileColor;
+                float anchorScenePeak = anchorPeak * max(uProfileGainBaselineGain, 1e-6);
+                float nonShadowWeight = smoothstep(
+                    HDR_SHADOW_ANCHOR_LOW,
+                    HDR_SHADOW_ANCHOR_HIGH,
+                    anchorScenePeak
+                );
+                return mix(mappedProfileColor, protectedLinear, nonShadowWeight);
+            }
+
+            vec3 prepareHdrEngineInput(vec3 hdrProfileColor) {
+                $prepareHdrEngineInput
+            }
+
+            $hdrToneFunctions
+
             void main() {
-                vec3 profileColor = texture(uInputTexture, vTexCoord).rgb;
-                // Filmic's main input already contains PGTM and its engine-domain reconstruction.
-                bool prepared = uHdrInputIsPreparedEngineRgb != 0;
-                vec3 mappedProfileColor = prepared ? profileColor : applyProfileGainTableMap(profileColor);
-                vec3 sdrEngineColor = prepared ? mappedProfileColor : prepareEngineInput(mappedProfileColor);
-                vec3 longEngineColor = sdrEngineColor;
-                if (uHdrSceneExposureGain > 0.0) {
-                    if (prepared) {
+                vec3 hdrEngineColor;
+                if (uHdrInputIsPreparedEngineRgb != 0) {
+                    vec3 sdrEngineColor = texture(uInputTexture, vTexCoord).rgb;
+                    if (uHdrShadowMatchEnabled != 0) {
                         vec3 rawProfileColor = texture(uHdrCoordinateTexture, vTexCoord).rgb;
-                        longEngineColor = uHdrCoordinateProfileToEngineTransform *
-                            (rawProfileColor * uHdrSceneExposureGain);
+                        vec3 mappedProfileColor = applyProfileGainTableMap(rawProfileColor);
+                        float anchorScenePeak = hdrMaxChannel(mappedProfileColor) *
+                            max(uProfileGainBaselineGain, 1e-6);
+                        float nonShadowWeight = smoothstep(
+                            HDR_SHADOW_ANCHOR_LOW,
+                            HDR_SHADOW_ANCHOR_HIGH,
+                            anchorScenePeak
+                        );
+                        vec3 linearEngineColor = uHdrCoordinateProfileToEngineTransform *
+                            (rawProfileColor * uHdrShadowMatchGain * uHdrCoordinateExposureGain);
+                        vec3 protectedLinear = (hdrMaxChannel(linearEngineColor) >= hdrMaxChannel(sdrEngineColor))
+                            ? linearEngineColor
+                            : sdrEngineColor;
+                        hdrEngineColor = mix(sdrEngineColor, protectedLinear, nonShadowWeight);
                     } else {
-                        longEngineColor = prepareLongExposureInput(profileColor, uHdrSceneExposureGain);
+                        hdrEngineColor = sdrEngineColor;
                     }
+                } else {
+                    vec3 profileColor = texture(uInputTexture, vTexCoord).rgb;
+                    vec3 mappedProfileColor = applyProfileGainTableMap(profileColor);
+                    vec3 hdrProfileColor = applyHdrShadowMatch(profileColor, mappedProfileColor);
+                    hdrEngineColor = prepareHdrEngineInput(hdrProfileColor);
                 }
-                $openMappedProfileFallback
-
-                float sdrPeak = maxChannel(sdrEngineColor);
-                float longPeak = maxChannel(longEngineColor);
-                float hdrPeak = longPeak;
-                if (uHdrSceneExposureGain > 0.0) {
-                    // Keep DRO's shadows, dehaze, and midtone exposure anchored to SDR.
-                    // Release only compressed highlight headroom above the midtone/shoulder knee.
-                    float alignedLongPeak = longPeak * uHdrDroMidtoneScale;
-                    float droWeight = smoothstep(
-                        max(uHdrCurveJoinInput, HDR_DRO_HIGHLIGHT_START),
-                        max(uHdrCurveJoinInput + 0.40, HDR_DRO_HIGHLIGHT_FULL),
-                        sdrPeak
-                    );
-                    hdrPeak = mix(sdrPeak, max(sdrPeak, alignedLongPeak), droWeight);
-                }
-
-                float sdrResponse = sampleHdrBaseCurve(sdrPeak);
-                float openResponse = applyHdrOpenCurve(hdrPeak);
-                // A is the SDR response with PGTM. B opens its shoulder on the same input.
-                // C takes the open curve to the highlight-aligned long exposure.
-                // A black SDR response has no recoverable signal in this multiplicative reference.
-                float gain = sdrResponse > HDR_EPSILON ? openResponse / sdrResponse : 1.0;
-                fragColor = vec4(vec3(gain), 1.0);
+                vec3 hdrLinearSrgb = applyEngineHdrTone(hdrEngineColor);
+                fragColor = vec4(hdrLinearSrgb, 1.0);
             }
             """.trimIndent()
         }
 
-        internal fun hdrDroAlignmentFragmentShader(
-            shaderDefinition: RawEngineToneShaderDefinition,
-        ): String {
-            val source = combinedFragmentShader(shaderDefinition)
-            val cutoff = source.indexOf("const vec3 BW_LUMA")
-                .takeIf { it >= 0 }
-                ?: source.indexOf("void main()").takeIf { it >= 0 }
-                ?: error("Unable to find combined shader adjustment section")
-            val prepareLongExposureInput = if (shaderDefinition.includeAdobeProfilePipeline) {
-                """
-                color = applyDcpHueSatMap(color, true);
-                if (uProfileExposureRampEnabled) {
-                    color = applyProfileExposureRamp(color * (longGain / uProfileExposureLinearGain), true);
-                    color = applyDcpLookTable(color, true);
-                } else {
-                    color = applyDcpLookTable(color, true) * longGain;
-                }
-                return uProfileToEngineTransform * color;
-                """.trimIndent()
-            } else {
-                "return uProfileToEngineTransform * (color * longGain);"
-            }
-            return source.substring(0, cutoff) + """
+        internal fun hdrShadowMatchFragmentShader(): String = """
+            #version 300 es
+            precision highp float;
+            precision highp int;
+            precision highp sampler2D;
+
+            in vec2 vTexCoord;
+            out vec4 fragColor;
+
+            uniform sampler2D uInputTexture;
+            uniform sampler2D uHdrCoordinateTexture;
+            uniform int uHdrInputIsPreparedEngineRgb;
 
             ${DngProfileGainTableRenderShader.GLSL}
 
-            vec3 prepareLongExposureInput(vec3 color, float longGain) {
-                $prepareLongExposureInput
-            }
-
-            uniform highp sampler2D uHdrCoordinateTexture;
-            uniform int uHdrInputIsPreparedEngineRgb;
-            uniform mat3 uHdrCoordinateProfileToEngineTransform;
-            uniform float uHdrSceneExposureGain;
-
             void main() {
-                vec3 profileColor = texture(uInputTexture, vTexCoord).rgb;
-                bool prepared = uHdrInputIsPreparedEngineRgb != 0;
-                vec3 mappedProfileColor = prepared ? profileColor : applyProfileGainTableMap(profileColor);
-                vec3 sdrEngineColor = prepared ? mappedProfileColor : prepareEngineInput(mappedProfileColor);
-                vec3 longEngineColor = sdrEngineColor;
-                if (uHdrSceneExposureGain > 0.0) {
-                    if (prepared) {
-                        vec3 rawProfileColor = texture(uHdrCoordinateTexture, vTexCoord).rgb;
-                        longEngineColor = uHdrCoordinateProfileToEngineTransform *
-                            (rawProfileColor * uHdrSceneExposureGain);
-                    } else {
-                        longEngineColor = prepareLongExposureInput(profileColor, uHdrSceneExposureGain);
-                    }
-                }
-                float sdrPeak = max(max(sdrEngineColor.r, sdrEngineColor.g), sdrEngineColor.b);
-                float longPeak = max(max(longEngineColor.r, longEngineColor.g), longEngineColor.b);
-                fragColor = vec4(max(sdrPeak, 0.0), max(longPeak, 0.0), 0.0, 1.0);
+                vec3 rawProfileColor = (uHdrInputIsPreparedEngineRgb != 0)
+                    ? texture(uHdrCoordinateTexture, vTexCoord).rgb
+                    : texture(uInputTexture, vTexCoord).rgb;
+                vec3 mappedProfileColor = applyProfileGainTableMap(rawProfileColor);
+                float baseline = max(uProfileGainBaselineGain, 1e-6);
+                float anchorScenePeak = max(max(mappedProfileColor.r, mappedProfileColor.g), mappedProfileColor.b) * baseline;
+                float rawScenePeak = max(max(rawProfileColor.r, rawProfileColor.g), rawProfileColor.b) * baseline;
+                fragColor = vec4(max(anchorScenePeak, 0.0), max(rawScenePeak, 0.0), 0.0, 1.0);
             }
-            """.trimIndent()
-        }
-
-        internal fun hdrBaseCurveFragmentShader(
-            shaderDefinition: RawEngineToneShaderDefinition,
-            isHncs: Boolean,
-        ): String {
-            val source = combinedFragmentShader(shaderDefinition)
-            val cutoff = source.indexOf("const vec3 BW_LUMA")
-                .takeIf { it >= 0 }
-                ?: source.indexOf("void main()").takeIf { it >= 0 }
-                ?: error("Unable to find combined shader adjustment section")
-            return source.substring(0, cutoff) + """
-
-            ${hdrNeutralResponseGlsl(isHncs)}
-
-            uniform float uHdrBaseCurveSampleCount;
-
-            void main() {
-                float sampleIndex = floor(gl_FragCoord.x);
-                float position = sampleIndex / max(uHdrBaseCurveSampleCount - 1.0, 1.0);
-                float inputValue = exp2(position * log2(1.0 + uHdrBaseCurveMaxInput)) - 1.0;
-                fragColor = vec4(hdrNeutralResponse(inputValue), 0.0, 0.0, 1.0);
-            }
-            """.trimIndent()
-        }
-
-        private fun hdrNeutralResponseGlsl(isHncs: Boolean): String {
-            val engineOutputToLinearSrgb = if (isHncs) {
-                "uHdrEngineToLinearSrgb * pow(max(engineOutput, vec3(0.0)), vec3(2.2))"
-            } else {
-                "engineOutput"
-            }
-            return """
-            uniform mat3 uHdrEngineToLinearSrgb;
-            uniform float uHdrBaseCurveMaxInput;
-
-            const vec3 HDR_LUMA = vec3(0.2126, 0.7152, 0.0722);
-
-            float hdrNeutralResponse(float inputValue) {
-                vec3 engineOutput = applyEngineTone(vec3(inputValue));
-                vec3 linearSrgb = $engineOutputToLinearSrgb;
-                return max(dot(linearSrgb, HDR_LUMA), 0.0);
-            }
-            """.trimIndent()
-        }
+        """.trimIndent().trimStart()
 
         fun combinedFragmentShaderFor(colorEngine: RawRenderingEngine): String {
             return combinedFragmentShader(shaderDefinition = shaderDefinitionFor(colorEngine))
@@ -680,6 +512,8 @@ internal class RawEngineTonePass(
         uniform float uFilmicInputMax;
         uniform float uFilmicLatitudeMin;
         uniform float uFilmicLatitudeMax;
+        uniform float uFilmicCurveWhite;
+        uniform float uFilmicDisplayWhite;
         uniform vec3 uFilmicM1;
         uniform vec3 uFilmicM2;
         uniform vec3 uFilmicM3;

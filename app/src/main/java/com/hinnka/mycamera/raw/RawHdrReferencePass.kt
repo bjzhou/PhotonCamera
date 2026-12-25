@@ -1,20 +1,20 @@
 package com.hinnka.mycamera.raw
 
 /**
- * Coordinates HDR-reference rendering through the same engine pipeline used by SDR.
+ * Coordinates native HDR-reference rendering through the selected engine's own HDR tone path.
  *
- * The engine pass owns the shader and all engine-specific resources. This wrapper keeps the HDR
- * branch explicit at the processor level without duplicating DCP, exposure, PGTM, or tone logic.
- * The output is a per-channel (or scalar) HDR/SDR ratio; RawOutputPass applies it to the finalized SDR color.
+ * Stage 1 aligns the uncompressed linear scene to the LTM/HDRNet anchor via ShadowLevelMatching
+ * (strictly linear gain outside shadows); Stage 2 runs the engine's native HDR curve/LUT/HLG LUT
+ * and outputs extended linear sRGB directly.
  */
 internal class RawHdrReferencePass(
     private val engineTonePass: RawEngineTonePass,
 ) {
     data class Input(
         val engineInput: RawEngineTonePass.Input,
-        val sceneExposureGain: Float?,
+        val enableShadowMatch: Boolean,
         val coordinateInput: RawEngineTonePass.HdrCoordinateInput? = null,
-        val droMidtoneScale: Float? = null,
+        val shadowMatchGain: Float? = null,
     )
 
     data class Output(val textureId: Int, val width: Int, val height: Int)
@@ -24,9 +24,9 @@ internal class RawHdrReferencePass(
     fun render(input: Input): Output? {
         return engineTonePass.renderHdrReference(
             input = input.engineInput,
-            sceneExposureGain = input.sceneExposureGain,
+            enableShadowMatch = input.enableShadowMatch,
             coordinateInput = input.coordinateInput,
-            droMidtoneScale = input.droMidtoneScale,
+            shadowMatchGain = input.shadowMatchGain,
         )?.let { Output(it.textureId, it.width, it.height) }
     }
 

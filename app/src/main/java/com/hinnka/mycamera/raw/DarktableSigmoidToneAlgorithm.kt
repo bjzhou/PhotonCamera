@@ -129,10 +129,43 @@ internal object DarktableSigmoidToneShader {
         }
     """.trimIndent()
 
+    val DARKTABLE_SIGMOID_HDR_FUNCTIONS = """
+        const float DT_SIGMOID_HDR_WHITE_TARGET = ${RawHdrReferenceMath.HDR_PEAK_RATIO};
+        const float DT_SIGMOID_HDR_PIVOT_X = 0.18;
+
+        float darktableSigmoidHdrScalar(float value) {
+            float clampedValue = max(value, 0.0);
+            if (clampedValue <= DT_SIGMOID_HDR_PIVOT_X) {
+                return darktableSigmoidScalar(clampedValue);
+            }
+            float pivotTerm = pow(DT_SIGMOID_FILM_FOG + DT_SIGMOID_HDR_PIVOT_X, DT_SIGMOID_FILM_POWER);
+            float pivotY = pivotTerm / (DT_SIGMOID_PAPER_EXPOSURE + pivotTerm);
+            float hdrPower = DT_SIGMOID_FILM_POWER * (1.0 - pivotY) /
+                (1.0 - pivotY / DT_SIGMOID_HDR_WHITE_TARGET);
+            float hdrPivotTerm = pow(DT_SIGMOID_FILM_FOG + DT_SIGMOID_HDR_PIVOT_X, hdrPower);
+            float hdrPaperExposure = hdrPivotTerm * (DT_SIGMOID_HDR_WHITE_TARGET / pivotY - 1.0);
+            float filmResponse = pow(DT_SIGMOID_FILM_FOG + clampedValue, hdrPower);
+            float paperResponse = DT_SIGMOID_HDR_WHITE_TARGET *
+                (filmResponse / (hdrPaperExposure + filmResponse));
+            return clamp(paperResponse, 0.0, DT_SIGMOID_HDR_WHITE_TARGET);
+        }
+
+        vec3 applyEngineHdrTone(vec3 color) {
+            vec3 positiveColor = desaturateNegativeValues(color);
+            vec3 perChannel = vec3(
+                darktableSigmoidHdrScalar(positiveColor.r),
+                darktableSigmoidHdrScalar(positiveColor.g),
+                darktableSigmoidHdrScalar(positiveColor.b)
+            );
+            return uOutputTransform * preserveSigmoidHueAndEnergy(positiveColor, perChannel);
+        }
+    """.trimIndent()
+
     val DEFINITION = RawEngineToneShaderDefinition(
         engineUniforms = RawEngineTonePass.OUTPUT_TRANSFORM_COMBINED_UNIFORMS,
         engineFunctions = DARKTABLE_SIGMOID_COMBINED_FUNCTIONS,
         includeAdobeProfilePipeline = false,
+        hdrToneFunctions = DARKTABLE_SIGMOID_HDR_FUNCTIONS,
     )
 }
 

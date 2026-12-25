@@ -167,10 +167,44 @@ internal object HncsToneShader {
         }
     """.trimIndent()
 
+    val HNCS_HDR_UNIFORMS = """
+        uniform mat3 uHncsToLinearOutput;
+        uniform vec3 uHncsHdrCurveJoin;
+    """.trimIndent()
+
+    val HNCS_HDR_FUNCTIONS = """
+        const float HNCS_HDR_PEAK = ${RawHdrReferenceMath.HDR_PEAK_RATIO};
+
+        float hncsHdrFilmCurveChannel(float value) {
+            float x = max(value, 0.0);
+            if (x <= uHncsHdrCurveJoin.x) {
+                return pow(max(hncsSampleFilmCurve(x), 0.0), 2.2);
+            }
+            float headroom = max(HNCS_HDR_PEAK - uHncsHdrCurveJoin.y, 0.25);
+            float delta = max(uHncsHdrCurveJoin.z, 0.0) * (x - uHncsHdrCurveJoin.x);
+            return uHncsHdrCurveJoin.y + headroom * (delta / (headroom + delta));
+        }
+
+        vec3 applyEngineHdrTone(vec3 color) {
+            color = uHncsTargetCameraToHncs * color;
+            color = hncsApplyCameraColorMap(color);
+            float gain = max(uHncsFilmCurveGain, HNCS_EPSILON);
+            vec3 source = max(color, vec3(0.0)) / gain;
+            vec3 linearHncs = vec3(
+                hncsHdrFilmCurveChannel(source.r),
+                hncsHdrFilmCurveChannel(source.g),
+                hncsHdrFilmCurveChannel(source.b)
+            );
+            return uHncsToLinearOutput * linearHncs;
+        }
+    """.trimIndent()
+
     val DEFINITION = RawEngineToneShaderDefinition(
         engineUniforms = HNCS_COMBINED_UNIFORMS,
         engineFunctions = HNCS_COMBINED_FUNCTIONS,
         includeAdobeProfilePipeline = false,
+        hdrEngineUniforms = HNCS_HDR_UNIFORMS,
+        hdrToneFunctions = HNCS_HDR_FUNCTIONS,
     )
 }
 
@@ -263,6 +297,21 @@ internal class HncsToneAlgorithm(quad: RawFullscreenQuad) :
             GLES30.glGetUniformLocation(program, "uHncsHdrRgbLimit"),
             renderPlan.gamma.hdrRgbLimit,
         )
+        val hdrOutputLoc = GLES30.glGetUniformLocation(program, "uHncsToLinearOutput")
+        if (hdrOutputLoc >= 0) {
+            GLES30.glUniformMatrix3fv(
+                hdrOutputLoc,
+                1,
+                false,
+                transpose3x3(input.outputTransform),
+                0,
+            )
+        }
+        val hdrJoinLoc = GLES30.glGetUniformLocation(program, "uHncsHdrCurveJoin")
+        if (hdrJoinLoc >= 0) {
+            val ext = renderPlan.hdrCurveExtension
+            GLES30.glUniform3f(hdrJoinLoc, ext.joinInput, ext.joinOutput, ext.joinSlope)
+        }
         RawGlesProgram.logErrors("HncsToneAlgorithm.bindEngineResources")
     }
 
