@@ -390,6 +390,7 @@ internal class GlesMgcRawStacker(
     private val uniformLocations = HashMap<Int, HashMap<String, Int>>()
     private val textureSpecs = HashMap<Int, TextureSpec>()
     private val noiseLutCache = HashMap<List<Int>, CachedNoiseLut>()
+    private val sabreNoiseLutCache = HashMap<List<Int>, CachedNoiseLut>()
     private val validatedRenderTargetSpecs = HashSet<List<TextureSpec>>()
     private val temporalScratchTextures = SequentialScratchTextures()
     private var activeSequentialScratchTextures: SequentialScratchTextures? = null
@@ -403,6 +404,7 @@ internal class GlesMgcRawStacker(
     private var downsample4Program = 0
     private var alignmentGradientProductsProgram = 0
     private var upsampleAlignmentProgram = 0
+    private var upsampleAlignmentUsesCompute = false
     private var medianAlignmentProgram = 0
     private var globalAlignment: GlesSpatialGlobalAlignment? = null
     private var blockLucasKanadeProgram = 0
@@ -411,6 +413,7 @@ internal class GlesMgcRawStacker(
     private var strengthAlignmentProgram = 0
     private var strengthRejectionProgram = 0
     private var unblockerProgram = 0
+    private var unblockerUsesCompute = false
     private var unblockerBlurProgram = 0
     private var rejectionProgram = 0
     private var rejectionAcceptanceProgram = 0
@@ -433,6 +436,8 @@ internal class GlesMgcRawStacker(
     private var mergeBayerProgram = 0
     private var sabreMergeBayerProgram = 0
     private var sabreExtractBayerProgram = 0
+    private var sabreExtractBayerWithQuadSumProgram = 0
+    private var rawToGrayFromQuadSumProgram = 0
     private var sabreGuideAndCovarianceProgram = 0
     private var sabreBaseFrameReferenceColorProgram = 0
     private var sabreMergeProgram = 0
@@ -468,6 +473,11 @@ internal class GlesMgcRawStacker(
     private var noiseStrengthPackProgram = 0
     private var hotPixelDetectProgram = 0
     private var hotPixelSuppressProgram = 0
+    private var hotPixelSparseRepairProgram = 0
+    private var hotPixelSparseScatterProgram = 0
+    private var hotPixelCoordsBuffer = 0
+    private var hotPixelRepairedBuffer = 0
+    private var hotPixelSparseCount = -1
     private var hotPixelReference: HotPixelReference? = null
     /** Sensor-coordinate mask from the base-frame detector, applied to every frame. */
     private var hotPixelMask = 0
@@ -1793,7 +1803,6 @@ internal class GlesMgcRawStacker(
             val coverageWidth = ceilDiv(extractedWidth, 2)
             val coverageHeight = ceilDiv(extractedHeight, 2)
             val referenceRaw = createTexture(width, height, GLES30.GL_R16UI, GLES30.GL_NEAREST)
-            val currentRaw = createTexture(width, height, GLES30.GL_R16UI, GLES30.GL_NEAREST)
             val referenceExtracted = createTexture(
                 extractedWidth,
                 extractedHeight,
@@ -1923,7 +1932,19 @@ internal class GlesMgcRawStacker(
             uploadRaw(frames.first().image, referenceRaw, "Sabre reference")
             // The upload copies the pixels into GL textures. Release the camera and unpacked RAW buffers now.
             frames.first().image.close()
-            renderSabreExtract(referenceRaw, referenceExtracted, extractedWidth, extractedHeight)
+            val referenceQuadSum = createTexture(
+                extractedWidth,
+                extractedHeight,
+                GLES30.GL_R32UI,
+                GLES30.GL_NEAREST,
+            )
+            renderSabreExtractWithQuadSum(
+                referenceRaw,
+                referenceExtracted,
+                referenceQuadSum,
+                extractedWidth,
+                extractedHeight,
+            )
             val referenceNoise = createSabreNoiseLut(
                 referenceCalibration,
                 referenceCalibration,
@@ -1947,7 +1968,10 @@ internal class GlesMgcRawStacker(
                 guideWidth = extractedWidth,
                 guideHeight = extractedHeight,
             )
-            val referenceGrayPyramid = buildGrayPyramid(referenceRaw, referenceCalibration)
+            val referenceGrayPyramid = buildGrayPyramidFromQuadSum(
+                referenceQuadSum,
+                referenceCalibration,
+            )
             val referenceAlignmentProducts = buildReferenceAlignmentProducts(referenceGrayPyramid)
             val zeroFlow = ConvertedAlignment.constant(createZeroFlowTexture())
             val identityWeight = createIdentityWeightTexture()
@@ -2033,6 +2057,11 @@ internal class GlesMgcRawStacker(
             )
             GlesGpuScheduler.yieldToUiRenderer()
 
+            val currentRawFallback = if (isSparseHotPixelActive()) {
+                0
+            } else {
+                createTexture(width, height, GLES30.GL_R16UI, GLES30.GL_NEAREST)
+            }
             val sabrePreUnpacker = RawBurstPreUnpacker(
                 images = if (frames.size > 1) frames.subList(1, frames.size).map { it.image } else emptyList(),
                 workerCount = 2,
@@ -2046,9 +2075,25 @@ internal class GlesMgcRawStacker(
                     val calibration = calibrations[index]
                     beginTemporalScratchFrame()
                     try {
-                        uploadRaw(frame.image, currentRaw, "Sabre frame $index")
+                        val frameRaw = uploadRawForSabreFrame(
+                            frame.image,
+                            currentRawFallback,
+                            "Sabre frame $index",
+                        )
                         frame.image.close()
-                        renderSabreExtract(currentRaw, currentExtracted, extractedWidth, extractedHeight)
+                        val currentQuadSum = createTexture(
+                            extractedWidth,
+                            extractedHeight,
+                            GLES30.GL_R32UI,
+                            GLES30.GL_NEAREST,
+                        )
+                        renderSabreExtractWithQuadSum(
+                            frameRaw,
+                            currentExtracted,
+                            currentQuadSum,
+                            extractedWidth,
+                            extractedHeight,
+                        )
                         val noiseTexture = createSabreNoiseLut(referenceCalibration, calibration)
                         renderSabreGuideAndCovariance(
                             extracted = currentExtracted,
@@ -2060,7 +2105,10 @@ internal class GlesMgcRawStacker(
                             guideHeight = extractedHeight,
                             kernelParameters = sabreKernelParameters,
                         )
-                        val currentGrayPyramid = buildGrayPyramid(currentRaw, calibration)
+                        val currentGrayPyramid = buildGrayPyramidFromQuadSum(
+                            currentQuadSum,
+                            calibration,
+                        )
                         val alignment = alignPyramids(
                             referenceGrayPyramid,
                             currentGrayPyramid,
@@ -2078,7 +2126,7 @@ internal class GlesMgcRawStacker(
                             GLES30.GL_LINEAR,
                         )
                         renderUnblocker(
-                            currentRaw,
+                            frameRaw,
                             calibration,
                             unblocker,
                             unblockerWidth,
@@ -2116,7 +2164,7 @@ internal class GlesMgcRawStacker(
                         renderDilation(reverseWeight, temporalWeight)
                         val frameWeight = if (frame.role == RawBurstFrameRole.SHADOW_LONG) {
                             renderSabreShadowWeight(
-                                currentRaw, flow, calibration, temporalWeight, referenceHighlightMask,
+                                frameRaw, flow, calibration, temporalWeight, referenceHighlightMask,
                                 coverageWidth, coverageHeight,
                             )
                         } else {
@@ -3033,6 +3081,24 @@ internal class GlesMgcRawStacker(
         draw(sabreExtractBayerProgram, extractedWidth, extractedHeight, intArrayOf(output))
     }
 
+    private fun renderSabreExtractWithQuadSum(
+        raw: Int,
+        output: Int,
+        quadSumOutput: Int,
+        extractedWidth: Int,
+        extractedHeight: Int,
+    ) {
+        GLES30.glUseProgram(sabreExtractBayerWithQuadSumProgram)
+        bindTexture(sabreExtractBayerWithQuadSumProgram, "uRaw", 0, raw)
+        uniform2i(sabreExtractBayerWithQuadSumProgram, "uRawSize", width, height)
+        draw(
+            sabreExtractBayerWithQuadSumProgram,
+            extractedWidth,
+            extractedHeight,
+            intArrayOf(output, quadSumOutput),
+        )
+    }
+
     private fun renderSabreGuideAndCovariance(
         extracted: Int,
         noiseTexture: Int,
@@ -3695,6 +3761,14 @@ internal class GlesMgcRawStacker(
             GlesMgcRawSabreShaders.extractBayer,
             "mgc_sabre_extract_bayer",
         )
+        sabreExtractBayerWithQuadSumProgram = linkProgram(
+            GlesMgcRawSabreShaders.extractBayerWithQuadSum,
+            "mgc_sabre_extract_bayer_quad_sum",
+        )
+        rawToGrayFromQuadSumProgram = linkProgram(
+            GlesMgcFusionSharedShaders.rawToGrayFromQuadSum,
+            "mgc_sabre_raw_to_gray_quad_sum",
+        )
         sabreGuideAndCovarianceProgram = linkProgram(
             GlesMgcRawSabreShaders.guideAndCovariance,
             "mgc_sabre_guide_covariance",
@@ -3704,7 +3778,7 @@ internal class GlesMgcRawStacker(
             "mgc_sabre_base_frame_reference_color",
         )
         initSabreAlignmentPrograms(GlesMgcFusionSharedShaders.rawToGray, "mgc_sabre")
-        unblockerProgram = linkProgram(GlesMgcFusionSharedShaders.unblocker, "mgc_sabre_unblocker")
+        initUnblocker("mgc_sabre_unblocker")
         unblockerBlurProgram = linkProgram(
             GlesMgcFusionSharedShaders.unblockerBlur,
             "mgc_sabre_unblocker_blur",
@@ -3799,22 +3873,60 @@ internal class GlesMgcRawStacker(
     }
 
     private fun initMergeUpsampleAlignment(): Int {
+        upsampleAlignmentUsesCompute = false
         if (supportsComputePrograms) {
             val reduction = GlesSpatialGlobalAlignment(cpuCompatibleMean = true)
             try {
                 reduction.init()
-                val program = linkProgram(
-                    GlesMgcFusionSharedShaders.rawUpsampleAlignment,
-                    "mgc_upsample_alignment_gpu_candidate",
-                )
+                val program = try {
+                    linkComputeProgram(
+                        GlesMgcFusionSharedShaders.rawUpsampleAlignmentCompute,
+                        "mgc_upsample_alignment_compute",
+                    ).also { upsampleAlignmentUsesCompute = true }
+                } catch (computeError: Exception) {
+                    PLog.w(
+                        TAG,
+                        "Compute upsample alignment unavailable; using fragment path: $computeError",
+                    )
+                    linkProgram(
+                        GlesMgcFusionSharedShaders.rawUpsampleAlignment,
+                        "mgc_upsample_alignment_gpu_candidate",
+                    )
+                }
                 globalAlignment = reduction
+                DngCaptureDiagnostics.put(
+                    "merge.upsampleDispatch",
+                    if (upsampleAlignmentUsesCompute) "compute-tile-sad-64" else "fragment-serial",
+                )
                 return program
             } catch (error: Exception) {
                 reduction.release()
                 PLog.w(TAG, "GPU global alignment unavailable; using CPU histogram: $error")
             }
         }
+        DngCaptureDiagnostics.put("merge.upsampleDispatch", "fragment-serial")
         return linkProgram(GlesMgcFusionSharedShaders.upsampleAlignment, "mgc_upsample_alignment")
+    }
+
+    private fun initUnblocker(name: String) {
+        unblockerUsesCompute = false
+        unblockerProgram = if (supportsComputePrograms) {
+            try {
+                linkComputeProgram(
+                    GlesMgcFusionSharedShaders.unblockerCompute,
+                    "${name}_compute",
+                ).also { unblockerUsesCompute = true }
+            } catch (error: Exception) {
+                PLog.w(TAG, "Compute unblocker unavailable; using fragment path: $error")
+                linkProgram(GlesMgcFusionSharedShaders.unblocker, name)
+            }
+        } else {
+            linkProgram(GlesMgcFusionSharedShaders.unblocker, name)
+        }
+        DngCaptureDiagnostics.put(
+            "merge.unblockerDispatch",
+            if (unblockerUsesCompute) "compute-tile-8x8" else "fragment-serial",
+        )
     }
 
     private fun initSpatialPrograms(
@@ -3862,7 +3974,7 @@ internal class GlesMgcRawStacker(
             "mgc_strength_rejection",
         )
         if (includeTemporalProcessing) {
-            unblockerProgram = linkProgram(GlesMgcRawSpatialShaders.unblocker, "mgc_unblocker")
+            initUnblocker("mgc_unblocker")
             unblockerBlurProgram = linkProgram(
                 GlesMgcRawSpatialShaders.unblockerBlur,
                 "mgc_unblocker_blur",
@@ -4408,6 +4520,27 @@ internal class GlesMgcRawStacker(
         return downsampleGrayPyramid(firstTexture, finestWidth, finestHeight)
     }
 
+    private fun buildGrayPyramidFromQuadSum(
+        quadSumTexture: Int,
+        calibration: FrameCalibration,
+    ): List<TextureLevel> {
+        val finestWidth = ceilDiv(width, 2)
+        val finestHeight = ceilDiv(height, 2)
+        val firstTexture = createTexture(
+            finestWidth,
+            finestHeight,
+            GLES30.GL_R16I,
+            GLES30.GL_NEAREST,
+        )
+        GLES30.glUseProgram(rawToGrayFromQuadSumProgram)
+        bindTexture(rawToGrayFromQuadSumProgram, "uQuadSum", 0, quadSumTexture)
+        uniform2i(rawToGrayFromQuadSumProgram, "uGraySize", finestWidth, finestHeight)
+        uniform4fv(rawToGrayFromQuadSumProgram, "uBlackLevels", calibration.blackLevels)
+        uniform1f(rawToGrayFromQuadSumProgram, "uGain", calibration.alignmentGain)
+        draw(rawToGrayFromQuadSumProgram, finestWidth, finestHeight, intArrayOf(firstTexture))
+        return downsampleGrayPyramid(firstTexture, finestWidth, finestHeight)
+    }
+
     private fun downsampleGrayPyramid(
         firstTexture: Int,
         finestWidth: Int,
@@ -4714,6 +4847,7 @@ internal class GlesMgcRawStacker(
                 "finalSupport=$finalTileSupport " +
                 "schedule=${schedule.joinToString(" -> ")}",
         )
+        GlesGpuScheduler.yieldToUiRenderer()
         return alignment
     }
 
@@ -4786,13 +4920,22 @@ internal class GlesMgcRawStacker(
         } else {
             uniform2f(upsampleAlignmentProgram, "uGlobalCandidate", globalCandidate?.x ?: 0f, globalCandidate?.y ?: 0f)
         }
-        draw(
-            upsampleAlignmentProgram,
-            targetGridWidth,
-            targetGridHeight,
-            intArrayOf(output),
-        )
-        GlesGpuScheduler.yieldToUiRenderer()
+        if (upsampleAlignmentUsesCompute) {
+            val targetTileShift = if (targetTileSize and (targetTileSize - 1) == 0) {
+                Integer.numberOfTrailingZeros(targetTileSize)
+            } else {
+                -1
+            }
+            uniform1i(upsampleAlignmentProgram, "uTargetTileShift", targetTileShift)
+            dispatchUpsampleAlignment(output, targetGridWidth, targetGridHeight)
+        } else {
+            draw(
+                upsampleAlignmentProgram,
+                targetGridWidth,
+                targetGridHeight,
+                intArrayOf(output),
+            )
+        }
         return Alignment(
             texture = output,
             gridWidth = targetGridWidth,
@@ -4991,7 +5134,6 @@ internal class GlesMgcRawStacker(
                     intArrayOf(output),
                 )
             }
-            GlesGpuScheduler.yieldToUiRenderer()
             input = Alignment(
                 texture = output,
                 gridWidth = gridWidth,
@@ -5002,6 +5144,34 @@ internal class GlesMgcRawStacker(
             )
         }
         return checkNotNull(input)
+    }
+
+    /** One 64-lane work group per alignment tile; [output] is an immutable RGBA32F alignment texture. */
+    private fun dispatchUpsampleAlignment(output: Int, gridWidth: Int, gridHeight: Int) {
+        check(gridWidth in 1..65535 && gridHeight in 1..65535) {
+            "Upsample alignment grid ${gridWidth}x$gridHeight exceeds the GLES 3.1 dispatch baseline"
+        }
+        GLES31.glBindImageTexture(
+            0,
+            output,
+            0,
+            false,
+            0,
+            GLES31.GL_WRITE_ONLY,
+            GLES30.GL_RGBA32F,
+        )
+        GLES31.glDispatchCompute(gridWidth, gridHeight, 1)
+        GlesGpuScheduler.memoryBarrier()
+        GLES31.glBindImageTexture(
+            0,
+            0,
+            0,
+            false,
+            0,
+            GLES31.GL_WRITE_ONLY,
+            GLES30.GL_RGBA32F,
+        )
+        checkGlError("MGC upsample alignment compute ${gridWidth}x$gridHeight")
     }
 
     /** One work group per LK tile; [output] is an immutable RGBA32F scratch alignment. */
@@ -5254,7 +5424,7 @@ internal class GlesMgcRawStacker(
         val preBlurTexture = createTexture(
             paddedWidth,
             paddedHeight,
-            GLES30.GL_R8,
+            if (unblockerUsesCompute) GLES30.GL_RGBA8 else GLES30.GL_R8,
             GLES30.GL_NEAREST,
         )
         GLES30.glUseProgram(unblockerProgram)
@@ -5282,12 +5452,39 @@ internal class GlesMgcRawStacker(
         uniform1f(unblockerProgram, "uNoiseOffset", greenRead)
         uniform1f(unblockerProgram, "uOutputScale", UNBLOCKER_OUTPUT_SCALE)
         uniform1f(unblockerProgram, "uOutputOffset", UNBLOCKER_OUTPUT_OFFSET)
-        draw(
-            unblockerProgram,
-            paddedWidth,
-            paddedHeight,
-            intArrayOf(preBlurTexture),
-        )
+        if (unblockerUsesCompute) {
+            check(paddedWidth in 1..65535 && paddedHeight in 1..65535) {
+                "Unblocker grid ${paddedWidth}x$paddedHeight exceeds the GLES 3.1 dispatch baseline"
+            }
+            GLES31.glBindImageTexture(
+                0,
+                preBlurTexture,
+                0,
+                false,
+                0,
+                GLES31.GL_WRITE_ONLY,
+                GLES30.GL_RGBA8,
+            )
+            GLES31.glDispatchCompute(paddedWidth, paddedHeight, 1)
+            GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT)
+            GLES31.glBindImageTexture(
+                0,
+                0,
+                0,
+                false,
+                0,
+                GLES31.GL_WRITE_ONLY,
+                GLES30.GL_RGBA8,
+            )
+            checkGlError("MGC unblocker compute ${paddedWidth}x$paddedHeight")
+        } else {
+            draw(
+                unblockerProgram,
+                paddedWidth,
+                paddedHeight,
+                intArrayOf(preBlurTexture),
+            )
+        }
 
         GLES30.glUseProgram(unblockerBlurProgram)
         bindTexture(unblockerBlurProgram, "uPreBlur", 0, preBlurTexture)
@@ -8040,20 +8237,32 @@ internal class GlesMgcRawStacker(
         reference: FrameCalibration,
         current: FrameCalibration,
     ): Int {
+        val key = buildList {
+            for (noise in arrayOf(reference.shotNoise, reference.readNoise, current.shotNoise, current.readNoise)) {
+                require(noise.size >= MgcSabreNoiseEstimatesLut.CHANNELS)
+                for (channel in 0 until MgcSabreNoiseEstimatesLut.CHANNELS) add(noise[channel].toRawBits())
+            }
+        }
+        sabreNoiseLutCache[key]?.let { cached ->
+            if (textureSpecs[cached.texture] === cached.allocation) return cached.texture
+        }
         val values = MgcSabreNoiseEstimatesLut.create(
             referenceShotNoise = reference.shotNoise,
             referenceReadNoise = reference.readNoise,
             currentShotNoise = current.shotNoise,
             currentReadNoise = current.readNoise,
         )
-        return createFloatTexture(
+        val texture = createFloatTexture(
             width = MgcSabreNoiseEstimatesLut.WIDTH,
             height = MgcSabreNoiseEstimatesLut.ROWS,
             internalFormat = GLES30.GL_RGBA16F,
             format = GLES30.GL_RGBA,
             values = values,
             filter = GLES30.GL_LINEAR,
+            persistent = true,
         )
+        sabreNoiseLutCache[key] = CachedNoiseLut(texture, checkNotNull(textureSpecs[texture]))
+        return texture
     }
 
     private fun createZeroFlowTexture(): Int = createFloatTexture(
@@ -8210,14 +8419,10 @@ internal class GlesMgcRawStacker(
         return output
     }
 
-    /**
-     * Uploads one RAW frame with sensor defects suppressed. The first upload of a run must be the
-     * reference frame: it produces the defect mask that every later upload, including the
-     * reference itself, is repaired with before any alignment, rejection or merge reads it.
-     */
-    private fun uploadRaw(image: SafeImage, texture: Int, label: String) {
-        // Both slots are allocated with the reference upload, ahead of every per-frame transient
-        // texture range, so index-based transient releases can never reclaim a staging slot.
+    private fun isSparseHotPixelActive(): Boolean =
+        hotPixelMask != 0 && hotPixelSparseCount in 0..MAX_SPARSE_HOT_PIXELS
+
+    private fun ensureHotPixelStagingSlots() {
         if (hotPixelStagingRaw[0] == 0) {
             for (index in hotPixelStagingRaw.indices) {
                 hotPixelStagingRaw[index] = allocateTexture(
@@ -8229,6 +8434,24 @@ internal class GlesMgcRawStacker(
                     ),
                 )
             }
+        }
+    }
+
+    /**
+     * Uploads one RAW frame with sensor defects suppressed. The first upload of a run must be the
+     * reference frame: it produces the defect mask that every later upload, including the
+     * reference itself, is repaired with before any alignment, rejection or merge reads it.
+     */
+    private fun uploadRaw(image: SafeImage, texture: Int, label: String) {
+        // Both slots are allocated with the reference upload, ahead of every per-frame transient
+        // texture range, so index-based transient releases can never reclaim a staging slot.
+        ensureHotPixelStagingSlots()
+        if (hotPixelMask != 0 && isSparseHotPixelActive()) {
+            uploadRawPlane(image, texture, label)
+            if (hotPixelSparseCount > 0) {
+                applySparseHotPixelRepair(texture, label)
+            }
+            return
         }
         val slot = hotPixelStagingSlot
         hotPixelStagingSlot = 1 - slot
@@ -8242,6 +8465,118 @@ internal class GlesMgcRawStacker(
         bindTexture(hotPixelSuppressProgram, "uHotPixelMask", 1, hotPixelMask)
         uniform2i(hotPixelSuppressProgram, "uImageSize", width, height)
         draw(hotPixelSuppressProgram, width, height, intArrayOf(texture))
+    }
+
+    /**
+     * Uploads a sequential Sabre frame directly into the alternating ping-pong staging slot and
+     * repairs sparse defects in-place, eliminating the full-resolution R16UI copy pass.
+     */
+    private fun uploadRawForSabreFrame(image: SafeImage, fallbackTarget: Int, label: String): Int {
+        ensureHotPixelStagingSlots()
+        val slot = hotPixelStagingSlot
+        hotPixelStagingSlot = 1 - slot
+        val staging = hotPixelStagingRaw[slot]
+        uploadRawPlane(image, staging, label)
+        if (isSparseHotPixelActive()) {
+            if (hotPixelSparseCount > 0) {
+                applySparseHotPixelRepair(staging, label)
+            }
+            return staging
+        }
+        check(fallbackTarget != 0) { "$label missing fallback RAW target" }
+        GLES30.glUseProgram(hotPixelSuppressProgram)
+        bindTexture(hotPixelSuppressProgram, "uRaw", 0, staging)
+        bindTexture(hotPixelSuppressProgram, "uHotPixelMask", 1, hotPixelMask)
+        uniform2i(hotPixelSuppressProgram, "uImageSize", width, height)
+        draw(hotPixelSuppressProgram, width, height, intArrayOf(fallbackTarget))
+        return fallbackTarget
+    }
+
+    private fun applySparseHotPixelRepair(texture: Int, label: String) {
+        val count = hotPixelSparseCount
+        if (count <= 0) return
+        val repairGroups = ceilDiv(count, 64)
+        check(repairGroups in 1..65535) {
+            "$label sparse hot-pixel repair group count=$repairGroups exceeds baseline"
+        }
+
+        GLES30.glUseProgram(hotPixelSparseRepairProgram)
+        bindTexture(hotPixelSparseRepairProgram, "uRaw", 0, texture)
+        bindTexture(hotPixelSparseRepairProgram, "uHotPixelMask", 1, hotPixelMask)
+        uniform2i(hotPixelSparseRepairProgram, "uImageSize", width, height)
+        uniform1i(hotPixelSparseRepairProgram, "uCount", count)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, hotPixelCoordsBuffer)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, hotPixelRepairedBuffer)
+        GLES31.glDispatchCompute(repairGroups, 1, 1)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, 0)
+        GLES31.glMemoryBarrier(
+            GLES31.GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT or GLES31.GL_SHADER_STORAGE_BARRIER_BIT,
+        )
+
+        bindRenderTargets(intArrayOf(texture), "$label sparse hot-pixel scatter")
+        GLES30.glViewport(0, 0, width, height)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glUseProgram(hotPixelSparseScatterProgram)
+        uniform2i(hotPixelSparseScatterProgram, "uImageSize", width, height)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, hotPixelCoordsBuffer)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribIPointer(0, 1, GLES30.GL_UNSIGNED_INT, 0, Int.SIZE_BYTES)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, hotPixelRepairedBuffer)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribIPointer(1, 1, GLES30.GL_UNSIGNED_INT, 0, 0)
+        GLES30.glDrawArrays(GLES30.GL_POINTS, 0, count)
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        checkGlError("$label sparse hot-pixel repair ($count)")
+    }
+
+    private fun ensureHotPixelSparseResources(): Boolean {
+        if (width > 65535 || height > 65535) return false
+        val requiredBytes = (1L + MAX_SPARSE_HOT_PIXELS) * Int.SIZE_BYTES
+        if (maxShaderStorageBlockBytes < requiredBytes) return false
+        val bindings = IntArray(1)
+        GLES30.glGetIntegerv(GLES31.GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, bindings, 0)
+        if (bindings[0] < 2) return false
+        if (hotPixelCoordsBuffer == 0) {
+            val ids = IntArray(2)
+            GLES30.glGenBuffers(2, ids, 0)
+            check(ids[0] != 0 && ids[1] != 0) { "glGenBuffers failed for hot-pixel sparse lists" }
+            hotPixelCoordsBuffer = ids[0]
+            hotPixelRepairedBuffer = ids[1]
+            buffers += hotPixelCoordsBuffer
+            buffers += hotPixelRepairedBuffer
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, hotPixelCoordsBuffer)
+            GLES31.glBufferData(
+                GLES31.GL_SHADER_STORAGE_BUFFER,
+                (1 + MAX_SPARSE_HOT_PIXELS) * Int.SIZE_BYTES,
+                null,
+                GLES30.GL_DYNAMIC_DRAW,
+            )
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, hotPixelRepairedBuffer)
+            GLES31.glBufferData(
+                GLES31.GL_SHADER_STORAGE_BUFFER,
+                MAX_SPARSE_HOT_PIXELS * Int.SIZE_BYTES,
+                null,
+                GLES30.GL_DYNAMIC_DRAW,
+            )
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
+            checkGlError("allocate hot-pixel sparse SSBOs")
+        }
+        if (hotPixelSparseRepairProgram == 0) {
+            hotPixelSparseRepairProgram = linkComputeProgram(
+                GlesMgcRawHotPixelShaders.sparseRepairCompute,
+                "mgc_raw_hot_pixel_sparse_repair",
+            )
+            hotPixelSparseScatterProgram = linkGraphicsProgram(
+                GlesMgcRawHotPixelShaders.sparseScatterVertex,
+                GlesMgcRawHotPixelShaders.sparseScatterFragment,
+                "mgc_raw_hot_pixel_sparse_scatter",
+            )
+        }
+        return true
     }
 
     private fun beginHotPixelSuppression(reference: RawStackFrame, noiseModel: RawNoiseModel) {
@@ -8264,6 +8599,7 @@ internal class GlesMgcRawStacker(
             noiseModel = noiseModel,
         )
         hotPixelMask = 0
+        hotPixelSparseCount = -1
     }
 
     /** Run-scoped textures that phase arenas must keep while RAW frames can still be uploaded. */
@@ -8281,6 +8617,7 @@ internal class GlesMgcRawStacker(
         }
         hotPixelReference = null
         hotPixelMask = 0
+        hotPixelSparseCount = -1
         hotPixelStagingRaw.fill(0)
         hotPixelStagingSlot = 0
     }
@@ -8291,6 +8628,20 @@ internal class GlesMgcRawStacker(
         }
         check(image === reference.image) {
             "$label: the hot-pixel mask must be detected on the reference frame"
+        }
+        val sparseReady = try {
+            ensureHotPixelSparseResources()
+        } catch (error: Exception) {
+            PLog.w(TAG, "Sparse hot-pixel repair unavailable; using full-frame suppress: $error")
+            false
+        }
+        if (sparseReady) {
+            val zeroCount = ByteBuffer.allocateDirect(Int.SIZE_BYTES)
+                .order(ByteOrder.nativeOrder())
+                .apply { putInt(0); rewind() }
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, hotPixelCoordsBuffer)
+            GLES31.glBufferSubData(GLES31.GL_SHADER_STORAGE_BUFFER, 0, Int.SIZE_BYTES, zeroCount)
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
         }
         val packedWidth = ceilDiv(width, 4)
         val mask = allocateTexture(
@@ -8335,19 +8686,52 @@ internal class GlesMgcRawStacker(
             phaseThresholdOffsetQ8,
             0,
         )
+        GLES30.glUniform1ui(
+            uniformLocation(program, "uMaxSparseCount"),
+            if (sparseReady) MAX_SPARSE_HOT_PIXELS else 0,
+        )
+        if (hotPixelCoordsBuffer != 0) {
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, hotPixelCoordsBuffer)
+        }
         GLES31.glBindImageTexture(
             0, mask, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA8UI,
         )
         GLES31.glDispatchCompute(groupsX, groupsY, 1)
-        // The suppression pass consumes the detector output through a sampler.
-        GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT)
+        // The suppression pass consumes the detector output through a sampler; sparse repair
+        // reads the recorded list via SSBO and CPU maps the 4-byte count once on the base frame.
+        GLES31.glMemoryBarrier(
+            GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
+                GLES31.GL_SHADER_STORAGE_BARRIER_BIT or
+                GLES31.GL_BUFFER_UPDATE_BARRIER_BIT,
+        )
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_READ_ONLY, GLES30.GL_RGBA8UI)
+        if (hotPixelCoordsBuffer != 0) {
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, 0)
+        }
+        hotPixelSparseCount = if (sparseReady) {
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, hotPixelCoordsBuffer)
+            val mapped = GLES30.glMapBufferRange(
+                GLES31.GL_SHADER_STORAGE_BUFFER,
+                0,
+                Int.SIZE_BYTES,
+                GLES30.GL_MAP_READ_BIT,
+            ) as? ByteBuffer
+            val detected = mapped?.order(ByteOrder.nativeOrder())?.getInt(0) ?: -1
+            if (mapped != null) {
+                GLES30.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
+            }
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
+            if (detected in 0..MAX_SPARSE_HOT_PIXELS) detected else -1
+        } else {
+            -1
+        }
         checkGlError("$label hot-pixel detection")
         hotPixelMask = mask
         PLog.i(
             TAG,
             "MGC RAW hot-pixel mask method=v25-max2 input=$label size=${width}x$height " +
-                "white=$sensorWhiteLevelCode phaseBlack=${phaseBlack.contentToString()} " +
+                "white=$sensorWhiteLevelCode sparseCount=$hotPixelSparseCount " +
+                "phaseBlack=${phaseBlack.contentToString()} " +
                 "gainQ8=${phaseGainQ8.contentToString()} " +
                 "offsetQ8=${phaseThresholdOffsetQ8.contentToString()}",
         )
@@ -8781,7 +9165,9 @@ internal class GlesMgcRawStacker(
             GLES30.GL_R16I,
             GLES30.GL_R16UI -> 2
             GLES30.GL_R32F,
+            GLES30.GL_R32UI,
             GLES30.GL_RG16F,
+            GLES30.GL_RGBA8,
             GLES30.GL_RGBA8UI,
             GLES30.GL_RGB10_A2 -> 4
             GLES30.GL_RGB16UI -> 6
@@ -8919,8 +9305,18 @@ internal class GlesMgcRawStacker(
         return locations.getOrPut(name) { GLES30.glGetUniformLocation(program, name) }
     }
 
-    private fun linkProgram(fragmentSource: String, name: String): Int {
-        val vertexSource = GlesGraphicsShaderSources.fullscreenVertexFor(fragmentSource)
+    private fun linkProgram(fragmentSource: String, name: String): Int =
+        linkGraphicsProgram(
+            GlesGraphicsShaderSources.fullscreenVertexFor(fragmentSource),
+            fragmentSource,
+            name,
+        )
+
+    private fun linkGraphicsProgram(
+        vertexSource: String,
+        fragmentSource: String,
+        name: String,
+    ): Int {
         val vertex = compileShader(GLES30.GL_VERTEX_SHADER, vertexSource, "$name vertex")
         val fragment = try {
             compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentSource, "$name fragment")
@@ -9168,6 +9564,9 @@ internal class GlesMgcRawStacker(
     private fun release() {
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
             noiseLutCache.clear()
+            sabreNoiseLutCache.clear()
+            upsampleAlignmentUsesCompute = false
+            unblockerUsesCompute = false
             globalAlignment?.release()
             globalAlignment = null
             rgbOutputAssembler?.release()
@@ -9218,6 +9617,11 @@ internal class GlesMgcRawStacker(
         sourceChromaClassifyProgram = 0
         hotPixelDetectProgram = 0
         hotPixelSuppressProgram = 0
+        hotPixelSparseRepairProgram = 0
+        hotPixelSparseScatterProgram = 0
+        hotPixelCoordsBuffer = 0
+        hotPixelRepairedBuffer = 0
+        hotPixelSparseCount = -1
         hotPixelReference = null
         hotPixelMask = 0
         hotPixelStagingRaw.fill(0)
@@ -9287,6 +9691,7 @@ internal class GlesMgcRawStacker(
         const val SABRE_SIGNAL_ROW_STEP = 8
         const val EGL_OPENGL_ES3_BIT_KHR = 0x00000040
         const val RAW_BYTES_PER_PIXEL = 2
+        const val MAX_SPARSE_HOT_PIXELS = 65536
         const val RGB_TEXTURE_ADVISORY_BYTES = 640L * 1024L * 1024L
         const val ALIGN_TARGET_FINEST_DIMENSION = 256
         const val ALIGN_MIN_TILE_SIZE = 8

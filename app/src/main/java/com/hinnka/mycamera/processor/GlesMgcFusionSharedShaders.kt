@@ -702,6 +702,60 @@ internal object GlesMgcFusionSharedShaders {
         }
     """.trimIndent()
 
+    /**
+     * Bit-identical [rawToGray] that reads precomputed 2x2 quad sums emitted by
+     * [GlesMgcRawSabreShaders.extractBayerWithQuadSum], reducing 36 full-res RAW fetches per
+     * output pixel to 9 half-res quad-sum fetches.
+     */
+    val rawToGrayFromQuadSum = """
+        #version 300 es
+        precision highp float;
+        precision highp int;
+        precision highp usampler2D;
+        uniform highp usampler2D uQuadSum;
+        uniform ivec2 uGraySize;
+        uniform vec4 uBlackLevels;
+        uniform float uGain;
+        layout(location = 0) out highp int oGray;
+
+        uint quadSum(ivec2 q) {
+            return texelFetch(
+                uQuadSum,
+                clamp(q, ivec2(0), uGraySize - ivec2(1)),
+                0
+            ).r;
+        }
+
+        uint hadd(uint a, uint b) {
+            return (a + b) >> 1;
+        }
+
+        uint rhadd(uint a, uint b) {
+            return (a + b + 1u) >> 1;
+        }
+
+        uint verticalAt(ivec2 q) {
+            return rhadd(
+                hadd(quadSum(q + ivec2(0, -1)), quadSum(q + ivec2(0, 1))),
+                quadSum(q)
+            );
+        }
+
+        void main() {
+            ivec2 q = ivec2(gl_FragCoord.xy);
+            uint filtered = hadd(
+                rhadd(verticalAt(q + ivec2(-1, 0)), verticalAt(q + ivec2(1, 0))),
+                verticalAt(q)
+            );
+            float scale = uGain * 0.25;
+            float blackSum = ((uBlackLevels.x + uBlackLevels.y) +
+                uBlackLevels.z) + uBlackLevels.w;
+            float offset = 0.5 - scale * blackSum;
+            float value = offset + scale * float(filtered);
+            oGray = int(clamp(value, -16383.0, 16383.0));
+        }
+    """.trimIndent()
+
     val grayDownsample = buildGrayDownsample(linearOutput = false)
 
     val yuvGrayDownsample = buildGrayDownsample(linearOutput = true)
@@ -1030,6 +1084,205 @@ internal object GlesMgcFusionSharedShaders {
                 }
             }
             oAlignment = vec4(bestFlow, bestCost, candidateIndex);
+        }
+    """.trimIndent()
+
+    /**
+     * Compute form of [rawUpsampleAlignment]: one 64-lane work group evaluates one target tile.
+     * Lane 0 resolves and deduplicates the rounded integer candidate displacements so each
+     * reference pixel is read once across up to four unique candidates, then 64 lanes accumulate
+     * exact Int32 SAD totals and reduce in shared memory before lane 0 selects the winner using
+     * the exact nearest -> nextX -> nextY -> global strict less-than tie-breaking order.
+     */
+    val rawUpsampleAlignmentCompute = """
+        #version 310 es
+        precision highp float;
+        precision highp sampler2D;
+        precision highp int;
+        precision highp isampler2D;
+
+        layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+        layout(rgba32f, binding = 0) writeonly uniform highp image2D uOutput;
+
+        uniform highp isampler2D uReference;
+        uniform highp isampler2D uCurrent;
+        uniform highp sampler2D uInitialAlignment;
+        uniform highp sampler2D uGlobalCandidateTexture;
+        uniform ivec2 uImageSize;
+        uniform ivec2 uInitialGridSize;
+        uniform int uInitialGridMin;
+        uniform int uTargetGridMin;
+        uniform int uInitialTileStride;
+        uniform int uTargetTileStride;
+        uniform int uTargetTileSize;
+        uniform int uTargetTileShift;
+        uniform ivec2 uTargetImageOffset;
+        uniform float uInitialScale;
+        uniform int uHasGlobalCandidate;
+
+        shared ivec2 sUniqueDisplacements[4];
+        shared vec2 sCandidateFlows[4];
+        shared int sCandidateSlot[4];
+        shared int sUniqueCount;
+        shared ivec4 sCost[64];
+
+        ivec2 boundedInitialTile(ivec2 p) {
+            return clamp(p, ivec2(0), uInitialGridSize - ivec2(1));
+        }
+
+        vec2 candidateFlow(ivec2 p) {
+            return texelFetch(uInitialAlignment, boundedInitialTile(p), 0).xy * uInitialScale;
+        }
+
+        void main() {
+            ivec2 targetTile = ivec2(gl_WorkGroupID.xy);
+            int lane = int(gl_LocalInvocationIndex);
+            ivec2 targetLogicalTile = targetTile + ivec2(uTargetGridMin);
+
+            if (lane == 0) {
+                vec2 targetCenter =
+                    (vec2(targetLogicalTile) + vec2(0.5)) * float(uTargetTileStride);
+                vec2 initialGrid =
+                    targetCenter / (uInitialScale * float(uInitialTileStride)) -
+                    vec2(float(uInitialGridMin) + 0.5);
+
+                vec2 nearestPosition = roundEven(initialGrid);
+                ivec2 nearest = ivec2(nearestPosition);
+                ivec2 nextX = nearest + ivec2(initialGrid.x < nearestPosition.x ? -1 : 1, 0);
+                ivec2 nextY = nearest + ivec2(0, initialGrid.y < nearestPosition.y ? -1 : 1);
+
+                vec2 flow0 = candidateFlow(nearest);
+                vec2 flow1 = candidateFlow(nextX);
+                vec2 flow2 = candidateFlow(nextY);
+                vec2 flow3 = uHasGlobalCandidate != 0
+                    ? texelFetch(uGlobalCandidateTexture, ivec2(0), 0).xy * uInitialScale
+                    : flow0;
+
+                sCandidateFlows[0] = flow0;
+                sCandidateFlows[1] = flow1;
+                sCandidateFlows[2] = flow2;
+                sCandidateFlows[3] = flow3;
+
+                ivec2 disp0 = ivec2(roundEven(flow0));
+                ivec2 disp1 = ivec2(roundEven(flow1));
+                ivec2 disp2 = ivec2(roundEven(flow2));
+                ivec2 disp3 = ivec2(roundEven(flow3));
+
+                int uniqueCount = 1;
+                sUniqueDisplacements[0] = disp0;
+                sCandidateSlot[0] = 0;
+
+                if (disp1 == disp0) {
+                    sCandidateSlot[1] = 0;
+                } else {
+                    sUniqueDisplacements[uniqueCount] = disp1;
+                    sCandidateSlot[1] = uniqueCount;
+                    uniqueCount += 1;
+                }
+
+                if (disp2 == disp0) {
+                    sCandidateSlot[2] = 0;
+                } else if (disp2 == disp1) {
+                    sCandidateSlot[2] = sCandidateSlot[1];
+                } else {
+                    sUniqueDisplacements[uniqueCount] = disp2;
+                    sCandidateSlot[2] = uniqueCount;
+                    uniqueCount += 1;
+                }
+
+                if (uHasGlobalCandidate != 0) {
+                    if (disp3 == disp0) {
+                        sCandidateSlot[3] = 0;
+                    } else if (disp3 == disp1) {
+                        sCandidateSlot[3] = sCandidateSlot[1];
+                    } else if (disp3 == disp2) {
+                        sCandidateSlot[3] = sCandidateSlot[2];
+                    } else {
+                        sUniqueDisplacements[uniqueCount] = disp3;
+                        sCandidateSlot[3] = uniqueCount;
+                        uniqueCount += 1;
+                    }
+                } else {
+                    sCandidateSlot[3] = 0;
+                }
+                sUniqueCount = uniqueCount;
+            }
+            memoryBarrierShared();
+            barrier();
+
+            int uniqueCount = sUniqueCount;
+            ivec2 disp0 = sUniqueDisplacements[0];
+            ivec2 disp1 = sUniqueDisplacements[1];
+            ivec2 disp2 = sUniqueDisplacements[2];
+            ivec2 disp3 = sUniqueDisplacements[3];
+            ivec2 origin = targetLogicalTile * uTargetTileStride - uTargetImageOffset;
+            int tileSize = uTargetTileSize;
+            int tileShift = uTargetTileShift;
+            int tileMask = tileSize - 1;
+            int pixelCount = tileSize * tileSize;
+            ivec2 maxCoord = uImageSize - ivec2(1);
+            ivec4 cost = ivec4(0);
+
+            for (int i = lane; i < pixelCount; i += 64) {
+                ivec2 local = tileShift >= 0
+                    ? ivec2(i & tileMask, i >> tileShift)
+                    : ivec2(i % tileSize, i / tileSize);
+                ivec2 p = origin + local;
+                int refVal = texelFetch(uReference, clamp(p, ivec2(0), maxCoord), 0).r;
+                cost.x += abs(refVal - texelFetch(uCurrent, clamp(p + disp0, ivec2(0), maxCoord), 0).r);
+                if (uniqueCount > 1) {
+                    cost.y += abs(refVal - texelFetch(uCurrent, clamp(p + disp1, ivec2(0), maxCoord), 0).r);
+                }
+                if (uniqueCount > 2) {
+                    cost.z += abs(refVal - texelFetch(uCurrent, clamp(p + disp2, ivec2(0), maxCoord), 0).r);
+                }
+                if (uniqueCount > 3) {
+                    cost.w += abs(refVal - texelFetch(uCurrent, clamp(p + disp3, ivec2(0), maxCoord), 0).r);
+                }
+            }
+
+            sCost[lane] = cost;
+            memoryBarrierShared();
+            barrier();
+
+            for (int stride = 32; stride > 0; stride >>= 1) {
+                if (lane < stride) {
+                    sCost[lane] += sCost[lane + stride];
+                }
+                memoryBarrierShared();
+                barrier();
+            }
+
+            if (lane == 0) {
+                vec4 normalizedCosts = vec4(sCost[0]) / float(pixelCount);
+                vec2 bestFlow = sCandidateFlows[0];
+                float bestCost = normalizedCosts.x;
+                float candidateIndex = 0.0;
+
+                float costX = normalizedCosts[sCandidateSlot[1]];
+                if (costX < bestCost) {
+                    bestFlow = sCandidateFlows[1];
+                    bestCost = costX;
+                    candidateIndex = 1.0;
+                }
+
+                float costY = normalizedCosts[sCandidateSlot[2]];
+                if (costY < bestCost) {
+                    bestFlow = sCandidateFlows[2];
+                    bestCost = costY;
+                    candidateIndex = 2.0;
+                }
+
+                if (uHasGlobalCandidate != 0) {
+                    float globalCost = normalizedCosts[sCandidateSlot[3]];
+                    if (globalCost < bestCost) {
+                        bestFlow = sCandidateFlows[3];
+                        bestCost = globalCost;
+                        candidateIndex = 3.0;
+                    }
+                }
+                imageStore(uOutput, targetTile, vec4(bestFlow, bestCost, candidateIndex));
+            }
         }
     """.trimIndent()
 
@@ -1435,6 +1688,197 @@ internal object GlesMgcFusionSharedShaders {
             // The AOT converts with fcvtzs before storing U8. Quantize explicitly so the
             // normalized GL_R8 conversion cannot round a boundary upward.
             oUnblocker = floor(clamp(mapped, 0.0, 1.0) * 255.0) / 255.0;
+        }
+    """.trimIndent()
+
+    /**
+     * Compute form of [unblocker]: one 8x8 work group evaluates one 8x8 Bayer-quad tile.
+     * Only the two green CFA sites per quad are fetched, the 10x10 averaged-green patch
+     * (8x8 interior + 1-quad halo) is cached in shared memory to avoid 20x redundant RAW
+     * fetches, and exact 64-bit integer moment sums are reduced in shared memory before
+     * lane 0 writes the quantized UNORM8 value to RGBA8.r.
+     */
+    val unblockerCompute = """
+        #version 310 es
+        precision highp float;
+        precision highp int;
+        precision highp usampler2D;
+
+        layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+        layout(rgba8, binding = 0) writeonly uniform highp image2D uOutput;
+
+        uniform highp usampler2D uRaw;
+        uniform ivec2 uRawSize;
+        uniform ivec2 uGridSize;
+        uniform ivec2 uTileOffset;
+        uniform int uCfaPattern;
+        uniform float uBlackLevelGreen;
+        uniform float uNoiseQuadratic;
+        uniform float uNoiseScale;
+        uniform float uNoiseOffset;
+        uniform float uOutputScale;
+        uniform float uOutputOffset;
+
+        shared uint sAvgGreen[100];
+        shared uint sPreSum[64];
+        shared uvec2 sPreSq[64];
+        shared uint sPostSum[64];
+        shared uvec2 sPostSq[64];
+
+        int mirrorQuadAxis(int v, int halfSize) {
+            if (v >= 0 && v < halfSize) return v;
+            int period = halfSize * 2;
+            v = v < 0 ? v + period : v;
+            if (v < 0 || v >= period) v = (v % period + period) % period;
+            return min(v, period - 1 - v);
+        }
+
+        uvec2 greensAtMirrored(ivec2 q, ivec2 halfSize, ivec2 gOff0, ivec2 gOff1) {
+            ivec2 p = ivec2(
+                mirrorQuadAxis(q.x, halfSize.x),
+                mirrorQuadAxis(q.y, halfSize.y)
+            ) * 2;
+            return uvec2(
+                texelFetch(uRaw, p + gOff0, 0).r,
+                texelFetch(uRaw, p + gOff1, 0).r
+            );
+        }
+
+        uint verticalAt(int sx, int sy) {
+            uint outer = (sAvgGreen[(sy - 1) * 10 + sx] + sAvgGreen[(sy + 1) * 10 + sx]) >> 1u;
+            return (outer + sAvgGreen[sy * 10 + sx] + 1u) >> 1u;
+        }
+
+        uvec2 addWide(uvec2 a, uvec2 b) {
+            uint low = a.x + b.x;
+            return uvec2(low, a.y + b.y + (low < a.x ? 1u : 0u));
+        }
+
+        float roundedVariance(uint sum, uvec2 squareSum, uint countShift) {
+            uvec2 numerator = uvec2(
+                squareSum.x << countShift,
+                (squareSum.y << countShift) | (squareSum.x >> (32u - countShift))
+            );
+            uint lo16 = sum & 65535u;
+            uint hi16 = sum >> 16u;
+            uint cross = 2u * lo16 * hi16;
+            uvec2 squared = addWide(
+                uvec2(lo16 * lo16, hi16 * hi16),
+                uvec2(cross << 16u, cross >> 16u)
+            );
+            numerator = uvec2(
+                numerator.x - squared.x,
+                numerator.y - squared.y - (numerator.x < squared.x ? 1u : 0u)
+            );
+            uint divisorShift = countShift * 2u;
+            numerator = addWide(numerator, uvec2(1u << (divisorShift - 1u), 0u));
+            return float((numerator.x >> divisorShift) |
+                (numerator.y << (32u - divisorShift)));
+        }
+
+        void main() {
+            ivec2 outCoord = ivec2(gl_WorkGroupID.xy);
+            ivec2 origin = (outCoord + uTileOffset) * 8;
+            int lx = int(gl_LocalInvocationID.x);
+            int ly = int(gl_LocalInvocationID.y);
+            int lane = ly * 8 + lx;
+
+            ivec2 halfSize = uRawSize >> 1;
+            bool diag0 = (uCfaPattern == 0 || uCfaPattern == 3);
+            ivec2 gOff0 = diag0 ? ivec2(1, 0) : ivec2(0, 0);
+            ivec2 gOff1 = diag0 ? ivec2(0, 1) : ivec2(1, 1);
+
+            bool interior = (origin.x >= 1 && origin.y >= 1 &&
+                origin.x + 8 < halfSize.x && origin.y + 8 < halfSize.y);
+
+            uvec2 g;
+            if (interior) {
+                ivec2 p = (origin + ivec2(lx, ly)) * 2;
+                g = uvec2(
+                    texelFetch(uRaw, p + gOff0, 0).r,
+                    texelFetch(uRaw, p + gOff1, 0).r
+                );
+                sAvgGreen[(ly + 1) * 10 + (lx + 1)] = (g.x + g.y + 1u) >> 1u;
+                if (lane < 36) {
+                    int hx;
+                    int hy;
+                    if (lane < 10) { hx = lane; hy = 0; }
+                    else if (lane < 20) { hx = lane - 10; hy = 9; }
+                    else if (lane < 28) { hx = 0; hy = lane - 19; }
+                    else { hx = 9; hy = lane - 27; }
+                    ivec2 hp = (origin + ivec2(hx - 1, hy - 1)) * 2;
+                    uint h0 = texelFetch(uRaw, hp + gOff0, 0).r;
+                    uint h1 = texelFetch(uRaw, hp + gOff1, 0).r;
+                    sAvgGreen[hy * 10 + hx] = (h0 + h1 + 1u) >> 1u;
+                }
+            } else {
+                g = greensAtMirrored(origin + ivec2(lx, ly), halfSize, gOff0, gOff1);
+                sAvgGreen[(ly + 1) * 10 + (lx + 1)] = (g.x + g.y + 1u) >> 1u;
+                if (lane < 36) {
+                    int hx;
+                    int hy;
+                    if (lane < 10) { hx = lane; hy = 0; }
+                    else if (lane < 20) { hx = lane - 10; hy = 9; }
+                    else if (lane < 28) { hx = 0; hy = lane - 19; }
+                    else { hx = 9; hy = lane - 27; }
+                    uvec2 hg = greensAtMirrored(
+                        origin + ivec2(hx - 1, hy - 1), halfSize, gOff0, gOff1
+                    );
+                    sAvgGreen[hy * 10 + hx] = (hg.x + hg.y + 1u) >> 1u;
+                }
+            }
+
+            memoryBarrierShared();
+            barrier();
+
+            int sx = lx + 1;
+            int sy = ly + 1;
+            uint vL = verticalAt(sx - 1, sy);
+            uint vC = verticalAt(sx, sy);
+            uint vR = verticalAt(sx + 1, sy);
+            uint b = (((vL + vR + 1u) >> 1u) + vC) >> 1u;
+
+            sPreSum[lane] = g.x + g.y;
+            sPreSq[lane] = addWide(uvec2(g.x * g.x, 0u), uvec2(g.y * g.y, 0u));
+            sPostSum[lane] = b;
+            sPostSq[lane] = uvec2(b * b, 0u);
+
+            memoryBarrierShared();
+            barrier();
+
+            for (int stride = 32; stride > 0; stride >>= 1) {
+                if (lane < stride) {
+                    sPreSum[lane] += sPreSum[lane + stride];
+                    sPreSq[lane] = addWide(sPreSq[lane], sPreSq[lane + stride]);
+                    sPostSum[lane] += sPostSum[lane + stride];
+                    sPostSq[lane] = addWide(sPostSq[lane], sPostSq[lane + stride]);
+                }
+                memoryBarrierShared();
+                barrier();
+            }
+
+            if (lane == 0) {
+                float preMean = float((sPreSum[0] + 64u) >> 7u);
+                float preVariance = roundedVariance(sPreSum[0], sPreSq[0], 7u);
+                float postVariance = roundedVariance(sPostSum[0], sPostSq[0], 6u);
+                float signal = max(preMean - uBlackLevelGreen, 0.0);
+                float predictedNoise =
+                    (uNoiseQuadratic * signal + uNoiseScale) * signal +
+                    uNoiseOffset;
+                float correctedVariance = max(
+                    preVariance - 4.0 * predictedNoise,
+                    0.0
+                );
+                float denominator = postVariance * (128.0 / 9.0);
+                float ratio = denominator > 0.0
+                    ? correctedVariance / denominator
+                    : 0.0;
+                float mapped = denominator > 0.0
+                    ? uOutputScale * (sqrt(max(ratio, 0.0)) - uOutputOffset)
+                    : (correctedVariance > 0.0 ? uOutputScale : 0.0);
+                float quantized = floor(clamp(mapped, 0.0, 1.0) * 255.0) / 255.0;
+                imageStore(uOutput, outCoord, vec4(quantized, 0.0, 0.0, 1.0));
+            }
         }
     """.trimIndent()
 

@@ -39,6 +39,51 @@ internal object GlesMgcRawSabreShaders {
         }
     """.trimIndent()
 
+    /**
+     * MRT variant of [extractBayer] that also outputs the exact U32 2x2 Bayer quad sum consumed
+     * by [GlesMgcFusionSharedShaders.rawToGrayFromQuadSum], cutting rawToGray's full-res RAW
+     * texture reads from 36 per quad down to 9 half-res reads with bit-identical integer results.
+     */
+    val extractBayerWithQuadSum = """
+        #version 300 es
+        precision highp float;
+        precision highp sampler2D;
+        precision highp int;
+        precision highp usampler2D;
+        uniform highp usampler2D uRaw;
+        uniform ivec2 uRawSize;
+        layout(location = 0) out vec4 oExtractedBayer;
+        layout(location = 1) out highp uint oQuadSum;
+
+        uint rawUAt(ivec2 p) {
+            return texelFetch(uRaw, clamp(p, ivec2(0), uRawSize - ivec2(1)), 0).r;
+        }
+
+        void main() {
+            ivec2 q = ivec2(gl_FragCoord.xy);
+            ivec2 p = q * 2;
+            uint r00 = rawUAt(p);
+            uint r10 = rawUAt(p + ivec2(1, 0));
+            uint r01 = rawUAt(p + ivec2(0, 1));
+            uint r11 = rawUAt(p + ivec2(1, 1));
+            oExtractedBayer = vec4(
+                float(r00),
+                float(r10),
+                float(r01),
+                float(r11)
+            ) + vec4(1.0e-4);
+            ivec2 clampedOrigin = clamp(p, ivec2(0), uRawSize - ivec2(2));
+            if (clampedOrigin == p) {
+                oQuadSum = r00 + r10 + r01 + r11;
+            } else {
+                oQuadSum = rawUAt(clampedOrigin) +
+                    rawUAt(clampedOrigin + ivec2(1, 0)) +
+                    rawUAt(clampedOrigin + ivec2(0, 1)) +
+                    rawUAt(clampedOrigin + ivec2(1, 1));
+            }
+        }
+    """.trimIndent()
+
     val guideAndCovariance = """
         #version 300 es
         precision highp float;
