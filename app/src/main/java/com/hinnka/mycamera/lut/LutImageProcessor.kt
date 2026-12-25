@@ -15,6 +15,7 @@ import androidx.core.graphics.createBitmap
 import com.hinnka.mycamera.gallery.PostEditGeometry
 import com.hinnka.mycamera.hdr.GpuReferenceGainmapProducer
 import com.hinnka.mycamera.hdr.HdrLutStack
+import com.hinnka.mycamera.hdr.isEncodedSrgbFamily
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.processor.GlesComputeWorkGroup
 import com.hinnka.mycamera.processor.DenoiseStrength
@@ -999,12 +1000,6 @@ class LutImageProcessor(context: Context? = null) {
             }
             throw failure
         }
-    }
-
-    private fun ColorSpace?.isEncodedSrgbFamily(): Boolean {
-        val colorSpaceId = this?.id ?: return false
-        return colorSpaceId == ColorSpace.get(ColorSpace.Named.SRGB).id ||
-            colorSpaceId == ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB).id
     }
 
     private fun createLutLuminanceGainMap(

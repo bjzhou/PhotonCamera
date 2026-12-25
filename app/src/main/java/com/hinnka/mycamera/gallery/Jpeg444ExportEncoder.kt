@@ -112,10 +112,18 @@ object Jpeg444ExportEncoder {
                 )
             }
             val success = bytes > 0
+            val gainmapSummary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && gainmap != null) {
+                val gm = gainmap.gainmapContents
+                ", gainmapSize=${gm.width}x${gm.height}(${gm.config})" +
+                    ", ratio=${gainmap.ratioMin[0]}..${gainmap.ratioMax[0]}" +
+                    ", capacity=${gainmap.minDisplayRatioForHdrTransition}..${gainmap.displayRatioForFullHdr}"
+            } else {
+                ""
+            }
             PLog.d(
                 TAG,
                 "JPEG 4:4:4 export encode result=$success, " +
-                    "size=${source.width}x${source.height}, gainmap=${gainmap != null}, " +
+                    "size=${source.width}x${source.height}, gainmap=${gainmap != null}$gainmapSummary, " +
                     "bytes=$bytes"
             )
             success

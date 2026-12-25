@@ -25,6 +25,7 @@ import com.hinnka.mycamera.hdr.RawHdrSidecarEncoding
 import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
 import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
 import com.hinnka.mycamera.hdr.SourceKind
+import com.hinnka.mycamera.hdr.isEncodedSrgbFamily
 import com.hinnka.mycamera.lut.ColorCorrectionPipelineResolver
 import com.hinnka.mycamera.lut.LivePreviewGeometry
 import com.hinnka.mycamera.lut.LutImageProcessor
@@ -489,7 +490,7 @@ class PhotoProcessor(
             forDetailTiles = forDetailTiles,
         )
         val luminanceGain = rendered.luminanceGainMap
-        if (luminanceGain == null || rendered.bitmap.colorSpace?.isSrgb != true) {
+        if (luminanceGain == null || !rendered.bitmap.colorSpace.isEncodedSrgbFamily()) {
             luminanceGain?.recycle()
             if (rendered.bitmap !== sdrBitmap) rendered.bitmap.recycle()
             return null

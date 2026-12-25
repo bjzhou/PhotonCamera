@@ -7,6 +7,7 @@ import android.opengl.GLES30
 import android.opengl.GLES31
 import android.opengl.GLUtils
 import android.os.SystemClock
+import com.hinnka.mycamera.hdr.isEncodedSrgbFamily
 import com.hinnka.mycamera.lut.GlUtils
 import com.hinnka.mycamera.lut.Shaders
 import com.hinnka.mycamera.ml.RelativeDepthMap
@@ -245,7 +246,7 @@ class OglBokehProcessor {
                     LensBlurFocalMatte.estimate(originalImage, lowResDepthMap, focalRange)
                         ?.let { layer ->
                             val rgbEncoding = when {
-                                colorSpace == null || colorSpace.isSrgb -> 1
+                                colorSpace == null || colorSpace.isEncodedSrgbFamily() -> 1
                                 linearInput || colorSpace.id == ColorSpace.get(ColorSpace.Named.LINEAR_SRGB).id -> 2
                                 else -> 0
                             }

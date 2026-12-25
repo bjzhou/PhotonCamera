@@ -43,8 +43,8 @@ class GpuReferenceGainmapProducer : GainmapProducer {
             return null
         }
         val sdrBase = source.sdrBase
-        if (sdrBase.isRecycled || sdrBase.colorSpace?.isSrgb != true) {
-            PLog.e(TAG, "Rejecting RAW gainmap input outside encoded sRGB")
+        if (sdrBase.isRecycled || !sdrBase.colorSpace.isEncodedSrgbFamily()) {
+            PLog.e(TAG, "Rejecting RAW gainmap input outside encoded sRGB: ${sdrBase.colorSpace?.name}")
             return null
         }
         val expectedColorSpace = ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB)
@@ -1047,7 +1047,7 @@ class GpuReferenceGainmapProducer : GainmapProducer {
             const vec3 LINEAR_SRGB_LUMA = vec3(0.2126, 0.7152, 0.0722);
 
             float srgbToLinear(float value) {
-                float safeValue = max(value, 0.0);
+                float safeValue = clamp(value, 0.0, 1.0);
                 return safeValue <= 0.04045
                     ? safeValue / 12.92
                     : pow((safeValue + 0.055) / 1.055, 2.4);

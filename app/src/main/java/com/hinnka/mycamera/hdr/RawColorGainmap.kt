@@ -102,8 +102,9 @@ internal object RawColorGainmap {
         uniform ivec2 uDrawSize;
 
         vec3 toLinear(vec3 encoded) {
-            return mix(encoded / 12.92, pow((encoded + 0.055) / 1.055, vec3(2.4)),
-                greaterThan(encoded, vec3(0.04045)));
+            vec3 clamped = clamp(encoded, 0.0, 1.0);
+            return mix(clamped / 12.92, pow((clamped + 0.055) / 1.055, vec3(2.4)),
+                greaterThan(clamped, vec3(0.04045)));
         }
 
         float luma(vec3 rgb) {

@@ -1681,18 +1681,23 @@ object GalleryManager {
                 bitmap, outputFile, quality, gainmapResult, captureInfo, use444Base = preferJpeg444,
             )
         }
-        if (preferJpeg444) {
+        if (preferJpeg444 || (gainmapResult != null && Jpeg444ExportEncoder.isSupported)) {
             val encoded = Jpeg444ExportEncoder.write(
                 bitmap = bitmap,
                 outputFile = outputFile,
                 quality = quality,
                 gainmapResult = gainmapResult,
                 captureInfo = captureInfo,
+                use444Base = preferJpeg444,
             )
             if (encoded) {
                 return true
             }
-            PLog.w(TAG, "JPEG 4:4:4 export failed, falling back to standard JPEG")
+            PLog.w(
+                TAG,
+                if (preferJpeg444) "JPEG 4:4:4 export failed, falling back to standard JPEG"
+                else "Ultra HDR EXIF-first JPEG export failed, falling back to standard JPEG",
+            )
         }
 
         val encoded = FileOutputStream(outputFile).use { outputStream ->

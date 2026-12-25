@@ -5,6 +5,7 @@ import android.graphics.ColorSpace
 import android.opengl.GLES30
 import android.util.Half
 import com.hinnka.mycamera.color.TransferCurve
+import com.hinnka.mycamera.hdr.isEncodedSrgbFamily
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.raw.MgcGlesSurfaces
 import com.hinnka.mycamera.raw.RawFullscreenQuad
@@ -317,7 +318,7 @@ internal class HdrLutRenderPass {
             for (row in 0..2) matrix[column * 3 + row] = rgb[row] - origin[row]
         }
         GLES30.glUniformMatrix3fv(uniform(program, "uOutputToSrgb"), 1, false, matrix, 0)
-        val srgbTransfer = output.isSrgb || output.id == ColorSpace.get(ColorSpace.Named.DISPLAY_P3).id
+        val srgbTransfer = output.isEncodedSrgbFamily() || output.id == ColorSpace.get(ColorSpace.Named.DISPLAY_P3).id
         GLES30.glUniform1i(uniform(program, "uOutputSrgbTransfer"), if (srgbTransfer) 1 else 0)
         val samples = ByteBuffer.allocateDirect(2 * TRANSFER_SAMPLES).order(ByteOrder.nativeOrder()).asShortBuffer()
         for (index in 0 until TRANSFER_SAMPLES) {

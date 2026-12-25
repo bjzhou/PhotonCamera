@@ -1,6 +1,7 @@
 package com.hinnka.mycamera.hdr
 
 import android.graphics.Bitmap
+import android.graphics.ColorSpace
 import android.graphics.Gainmap
 import com.hinnka.mycamera.lut.LutImageProcessor
 import com.hinnka.mycamera.lut.LutRenderLayer
@@ -61,3 +62,13 @@ data class GainmapResult(
     val sourceKind: SourceKind,
     val confidence: Float = 1.0f,
 )
+
+/**
+ * Matches nonlinear sRGB-encoded bitmaps, including [ColorSpace.Named.EXTENDED_SRGB] (`scRGB-nl`)
+ * which Android assigns to `RGBA_F16` bitmaps created with sRGB.
+ */
+internal fun ColorSpace?.isEncodedSrgbFamily(): Boolean {
+    val colorSpace = this ?: return false
+    return colorSpace.isSrgb ||
+        colorSpace.id == ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB).id
+}
