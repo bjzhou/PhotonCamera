@@ -1,6 +1,7 @@
 package com.hinnka.mycamera.raw.fotufilm
 
 import android.content.Context
+import com.hinnka.mycamera.raw.fotufilm.FotufilmConfigLayout as L
 import com.hinnka.mycamera.utils.PLog
 import java.io.File
 import java.nio.ByteBuffer
@@ -33,6 +34,12 @@ object FotufilmRuntime {
     private var lastFilmTilesKey: String? = null
     private var lastFilmTiles: FloatArray? = null
 
+    /** Every stage that reads a neighbourhood, plus grain and the glare measurement. */
+    internal const val FLAT_PREVIEW_SPATIAL_STAGES = L.FRAME_FLARE or L.FRAME_FLARE_MEASURE or L.FRAME_MTF or
+        L.FRAME_MTF_LUMA or L.FRAME_HALATION or L.FRAME_HALATION_ANNULAR or L.FRAME_ADJACENCY or
+        L.FRAME_COUPLER_DIFFUSION or L.FRAME_GRAIN or L.FRAME_GRAIN_MOTTLE or L.FRAME_PRINT_MTF or
+        L.FRAME_DIFFUSION
+
     private data class FrameKey(
         val documentJson: String,
         val width: Int,
@@ -41,6 +48,7 @@ object FotufilmRuntime {
         val sourceIdentity: String?,
         val metering: FotufilmMetering?,
         val measureFlareOnDevice: Boolean,
+        val bindsFilmGrain: Boolean,
     )
 
     /** Installs the resources on first use; later calls return at once. */
@@ -105,6 +113,7 @@ object FotufilmRuntime {
         meteringWidth: Int = 0,
         meteringHeight: Int = 0,
         measureFlareOnDevice: Boolean = true,
+        bindsFilmGrain: Boolean = true,
         metering: FotufilmMetering? = null,
         sourceIdentity: String? = null,
     ): FotufilmBuildResult {
@@ -114,34 +123,61 @@ object FotufilmRuntime {
         val cacheable = meteringBuffer == null || sourceIdentity != null
         val key = FrameKey(
             documentJson, width, height, frameIndex,
-            sourceIdentity.takeIf { meteringBuffer != null }, metering, measureFlareOnDevice,
+            sourceIdentity.takeIf { meteringBuffer != null }, metering, measureFlareOnDevice, bindsFilmGrain,
         )
         val tilesKey: String?
         val tiles: FloatArray?
         synchronized(cacheLock) {
             if (cacheable) frameCache[key]?.let { return it }
-            tilesKey = lastFilmTilesKey
-            tiles = lastFilmTiles
+            tilesKey = if (bindsFilmGrain) lastFilmTilesKey else null
+            tiles = if (bindsFilmGrain) lastFilmTiles else null
         }
         val started = System.nanoTime()
         val result = FotufilmNativeBridge.buildFrame(
             document.stockId, documentJson, width, height, frameIndex,
-            meteringBuffer, meteringWidth, meteringHeight, measureFlareOnDevice,
+            meteringBuffer, meteringWidth, meteringHeight, measureFlareOnDevice, bindsFilmGrain,
             metering?.toArray(), tilesKey, tiles,
         )
         PLog.d(
             TAG,
             "Built ${document.stockId} ${width}x$height in ${(System.nanoTime() - started) / 1_000_000} ms " +
-                "metered=${result.metering != null} filmTiles=${result.frame.filmTilesKey}",
+                "metered=${result.metering != null} grain=$bindsFilmGrain filmTiles=${result.frame.filmTilesKey}",
         )
         synchronized(cacheLock) {
-            result.frame.filmTiles?.let {
-                lastFilmTilesKey = result.frame.filmTilesKey
-                lastFilmTiles = it
+            if (bindsFilmGrain) {
+                result.frame.filmTiles?.let {
+                    lastFilmTilesKey = result.frame.filmTilesKey
+                    lastFilmTiles = it
+                }
             }
             if (cacheable) frameCache[key] = result
         }
         return result
+    }
+
+    /**
+     * Builds the flat-field frame used to bake the viewfinder's pointwise 65³ atlas: skips film
+     * grain tile preparation and strips all spatial stages so the atlas matches smooth regions.
+     */
+    fun buildFlatPreviewFrame(
+        context: Context,
+        document: FotufilmDocument,
+        width: Int,
+        height: Int,
+    ): FotufilmFrame {
+        val built = buildFrame(
+            context = context,
+            document = document,
+            width = width,
+            height = height,
+            measureFlareOnDevice = false,
+            bindsFilmGrain = false,
+        ).frame
+        return built.copy(
+            featureMask = built.featureMask and FLAT_PREVIEW_SPATIAL_STAGES.inv(),
+            filmTiles = null,
+            filmTilesKey = null,
+        )
     }
 
     /** Drops cached frames and the retained film grain bank (the disk cache stays). */

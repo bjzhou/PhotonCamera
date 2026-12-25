@@ -53,7 +53,11 @@ internal class RawEnginePreviewGl {
         }
         if (program == 0 || !ensureTarget()) return false
         val fotufilm = plan.resources.fotufilm
-        if (fotufilm != null && !fotufilmBake.ensureTargets(ATLAS_WIDTH, ATLAS_HEIGHT)) return false
+        if (fotufilm != null) {
+            if (!fotufilmBake.ensureTargets(ATLAS_WIDTH, ATLAS_HEIGHT)) return false
+        } else {
+            fotufilmBake.release()
+        }
         GLES30.glUseProgram(program)
         if (!sceneLinearInput) {
             // Unit 4 is the RAW HDR reference curve's slot, unused by SDR engine resources.
@@ -237,9 +241,9 @@ internal class RawEnginePreviewGl {
         private val WHITE = floatArrayOf(1f, 1f, 1f)
 
         const val GRID_SIZE = 65
-        private const val TILES_PER_ROW = 9
-        private const val ATLAS_WIDTH = GRID_SIZE * TILES_PER_ROW
-        private const val ATLAS_HEIGHT = GRID_SIZE * ((GRID_SIZE + TILES_PER_ROW - 1) / TILES_PER_ROW)
+        internal const val TILES_PER_ROW = 9
+        internal const val ATLAS_WIDTH = GRID_SIZE * TILES_PER_ROW
+        internal const val ATLAS_HEIGHT = GRID_SIZE * ((GRID_SIZE + TILES_PER_ROW - 1) / TILES_PER_ROW)
         // Pin nominal white at node 48; the remaining 16 intervals cover four EV above it.
         private const val SCENE_WHITE_COORDINATE = 0.75
         private const val SCENE_HIGHLIGHT_SCALE = (1.0 - SCENE_WHITE_COORDINATE) / 4.0

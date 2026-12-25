@@ -373,7 +373,7 @@ extern "C" JNIEXPORT jobject JNICALL
 Java_com_hinnka_mycamera_raw_fotufilm_FotufilmNativeBridge_buildFrame(
     JNIEnv* env, jobject, jstring stockId, jstring documentJson, jint width, jint height, jlong frameIndex,
     jobject meteringBuffer, jint meteringWidth, jint meteringHeight, jboolean measureFlareOnDevice,
-    jfloatArray sceneMetering, jstring cachedFilmTilesKey, jfloatArray cachedFilmTiles) {
+    jboolean bindsFilmGrain, jfloatArray sceneMetering, jstring cachedFilmTilesKey, jfloatArray cachedFilmTiles) {
     std::shared_lock<std::shared_mutex> lock(runtimeMutex);
     try {
         requireInstalled();
@@ -384,6 +384,7 @@ Java_com_hinnka_mycamera_raw_fotufilm_FotufilmNativeBridge_buildFrame(
         request.width = width;
         request.height = height;
         request.frameIndex = static_cast<uint64_t>(frameIndex);
+        request.bindsFilmGrain = bindsFilmGrain == JNI_TRUE;
         if (sceneMetering) {
             if (env->GetArrayLength(sceneMetering) != 7) throw std::invalid_argument("Scene metering holds 7 floats");
             float readings[7];
@@ -412,7 +413,9 @@ Java_com_hinnka_mycamera_raw_fotufilm_FotufilmNativeBridge_buildFrame(
             builder.measureFlareOnDevice();
         }
         const fotufilm::FotufilmFrame frame = builder.frame();
-        persistGrain(builder.invocation());
+        if (request.bindsFilmGrain) {
+            persistGrain(builder.invocation());
+        }
 
         jobject frameValue = frameObject(env, frame, cachedFilmTilesKey, cachedFilmTiles);
         jobject meteringValue = meteringObject(env, frame);

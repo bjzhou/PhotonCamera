@@ -69,6 +69,8 @@ public:
         int height = 0;
         /// Advances the grain seed per video frame; 0 for stills.
         uint64_t frameIndex = 0;
+        /// False skips preparing the Film grain tile bank (flat-field previews and support probes).
+        bool bindsFilmGrain = true;
         /// Throws to cancel the (possibly seconds-long) film grain preparation.
         CheckCancellation checkCancellation;
     };

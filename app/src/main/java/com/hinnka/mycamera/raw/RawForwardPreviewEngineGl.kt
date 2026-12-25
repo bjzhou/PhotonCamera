@@ -2,6 +2,7 @@ package com.hinnka.mycamera.raw
 
 import android.content.Context
 import android.opengl.GLES30
+import com.hinnka.mycamera.lut.FotufilmForwardPreviewGl
 import com.hinnka.mycamera.lut.VideoRenderTiming
 import com.hinnka.mycamera.lut.cpu
 import com.hinnka.mycamera.utils.PLog
@@ -208,7 +209,13 @@ internal class RawForwardPreviewEngineGl(
                     profileToEngineTransform = IDENTITY,
                 )
             }
-            val output = gl.pass("raw.develop.tone") { gl.engine.render(input) } ?: return@cpu 0
+            val output = gl.pass("raw.develop.tone") {
+                if (input.colorEngine.isFotufilm) {
+                    gl.fotufilmPreview.render(input)
+                } else {
+                    gl.engine.render(input)
+                }
+            } ?: return@cpu 0
             val linearOutput = if (input.colorEngine.isHncs) {
                 gl.postTone.ensure(output.width, output.height)
                 val outputInput = HncsOutputLinearPass.Input(
@@ -379,6 +386,7 @@ internal class RawForwardPreviewEngineGl(
         val linear = RawLinearRcdPass(quad)
         var engine = RawEngineTonePass(quad, dcp, curves)
             private set
+        val fotufilmPreview = FotufilmForwardPreviewGl(quad)
         val hncs = HncsOutputLinearPass(quad)
         val adjustment = RawAdjustmentPass(quad, logDiagnostics = false)
         private val filmic = DarktableFilmicHighlightReconstructionAlgorithm(quad)
@@ -404,6 +412,7 @@ internal class RawForwardPreviewEngineGl(
             if (previous == next) return
             if (previous != null) {
                 if (previous == RawRenderingEngine.DarktableFilmic) filmic.release()
+                if (previous == RawRenderingEngine.Fotufilm) fotufilmPreview.release()
                 engine.release()
                 curves.release()
                 dcp.release()
@@ -450,6 +459,7 @@ internal class RawForwardPreviewEngineGl(
 
         fun release() {
             filmic.release()
+            fotufilmPreview.release()
             hncs.release()
             adjustment.release()
             engine.release()

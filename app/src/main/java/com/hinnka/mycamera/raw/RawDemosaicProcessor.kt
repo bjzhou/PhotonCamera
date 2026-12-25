@@ -2842,6 +2842,7 @@ class RawDemosaicProcessor {
                 FotufilmRuntime.buildFrame(
                     request.context, request.document, actualWidth, actualHeight,
                     measureFlareOnDevice = false,
+                    bindsFilmGrain = false,
                 ).frame.spatialSupport
             } ?: 0
             val spektrafilmSupport = spektrafilmLut?.let { lut ->
@@ -4478,6 +4479,7 @@ class RawDemosaicProcessor {
                 val probe = FotufilmRuntime.buildFrame(
                     request.context, request.document, config.fullWidth, config.fullHeight,
                     measureFlareOnDevice = false,
+                    bindsFilmGrain = false,
                 )
                 if (!probe.wantsSceneMetering && !probe.wantsFlareMean) {
                     request

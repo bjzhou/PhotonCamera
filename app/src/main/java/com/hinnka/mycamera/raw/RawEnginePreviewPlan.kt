@@ -1,7 +1,9 @@
 package com.hinnka.mycamera.raw
 
 import android.content.Context
+import com.hinnka.mycamera.lut.RawEnginePreviewGl
 import com.hinnka.mycamera.raw.fotufilm.FotufilmDocument
+import com.hinnka.mycamera.raw.fotufilm.FotufilmRuntime
 import kotlin.math.abs
 
 /** Latest physical-camera color state. Value equality suppresses unchanged frame metadata. */
@@ -84,10 +86,20 @@ internal class RawEnginePreviewAssets(private val context: Context, val settings
     private val spectral = if (engine == RawRenderingEngine.Spektrafilm) requireNotNull(
         SpectralFilmProfile.loadCombinedLut(context, settings.filmStock, settings.filmPrint, settings.filmTuning),
     ) { "Unable to load Spektrafilm preview stages" } else null
-    private val fotufilm = if (engine.isFotufilm) FotufilmRenderRequest(
-        context.applicationContext,
-        requireNotNull(settings.fotufilmDocument) { "Fotufilm preview needs a document" },
-    ) else null
+    private val fotufilm = if (engine.isFotufilm) {
+        val document = requireNotNull(settings.fotufilmDocument) { "Fotufilm preview needs a document" }
+        val appContext = context.applicationContext
+        FotufilmRenderRequest(
+            context = appContext,
+            document = document,
+            flatPreviewFrame = FotufilmRuntime.buildFlatPreviewFrame(
+                context = appContext,
+                document = document,
+                width = RawEnginePreviewGl.ATLAS_WIDTH,
+                height = RawEnginePreviewGl.ATLAS_HEIGHT,
+            ),
+        )
+    } else null
     private val hncsManager = if (engine.isHncs) HncsProfileManager(context) else null
     private val canon = if (engine.isCanon) CanonProfile.createRenderPlan(context, tone.canonPictureStyle) else null
     private val leica = if (engine.isLeica) LeicaProfile.createRenderPlan(context) else null

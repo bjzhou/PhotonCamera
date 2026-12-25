@@ -63,7 +63,7 @@ Fotufilm 交付 SDR 印放，处理器对其不生成 HDR 参考。
 
 ### 取景器（`lut/FotufilmPreviewBake.kt`）
 
-取景器沿用 App 对所有引擎的逐点 65³ 图集。Fotufilm 的逐点响应即其平坦区域响应：清除读取邻域的阶段（MTF、halation、glare、镜头扩散、耦合扩散、邻接）与颗粒后，用同一渲染图开发图集格点。拍摄与编辑渲染完整渲染图。
+YUV 取景器与 RAW 实时取景器均使用逐点 65³ 图集（RAW 取景器为带 6 EV 高光余量的线性 Rec.2020 图集）。Fotufilm 的逐点响应即其平坦区域响应：在后台线程以 `bindsFilmGrain = false` 构建平坦帧（跳过颗粒库合成与所有邻域阶段：MTF、halation、glare、镜头扩散、耦合扩散、邻接）并开发图集格点，单帧预览仅查表采样。拍摄与编辑渲染完整渲染图。
 
 ### 控件（`ui/components/FotufilmControls.kt`）
 

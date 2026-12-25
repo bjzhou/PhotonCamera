@@ -47,6 +47,7 @@ internal object FotufilmNativeBridge {
         meteringWidth: Int,
         meteringHeight: Int,
         measureFlareOnDevice: Boolean,
+        bindsFilmGrain: Boolean,
         sceneMetering: FloatArray?,
         cachedFilmTilesKey: String?,
         cachedFilmTiles: FloatArray?,

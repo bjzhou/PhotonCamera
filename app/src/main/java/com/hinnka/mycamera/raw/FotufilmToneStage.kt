@@ -36,6 +36,8 @@ internal data class FotufilmRenderRequest(
     val document: FotufilmDocument,
     /** Required when the tone stage sees a tile of a frame whose development meters the scene. */
     val metering: FotufilmMeteringImage? = null,
+    /** Prebuilt flat-field frame for the viewfinder's 65³ atlas, prepared off the GL thread. */
+    val flatPreviewFrame: FotufilmFrame? = null,
 )
 
 /**

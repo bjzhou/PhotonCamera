@@ -16,7 +16,7 @@ FilmStock FotufilmFrameBuilder::stockNamed(const std::string& id) {
 
 FotufilmFrameBuilder::FotufilmFrameBuilder(const Request& request)
     : invocation_(stockNamed(request.stockID), request.options, request.width, request.height, request.frameIndex,
-                  false, true, request.checkCancellation),
+                  false, request.bindsFilmGrain, request.checkCancellation),
       width_(request.width),
       height_(request.height) {}
 
