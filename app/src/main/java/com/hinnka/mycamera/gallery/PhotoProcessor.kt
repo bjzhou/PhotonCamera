@@ -515,12 +515,16 @@ class PhotoProcessor(
         chromaNoiseReduction: Float = 0f,
         applyMirror: Boolean = false,
         preparedSdrBitmap: Bitmap? = null,
+        preparedGuideBitmap: Bitmap? = null,
         persistBokeh: Boolean = true,
         forDetailTiles: Boolean = false,
     ): GainmapSourceSet? = withContext(Dispatchers.IO) {
         rawResult.hdrSidecarTexture?.let {
             prepareRawHdrSidecarSource(
-                preparedSdrBitmap ?: rawResult.sdrBitmap, metadata, texture = it, forDetailTiles = forDetailTiles,
+                preparedSdrBitmap ?: preparedGuideBitmap ?: rawResult.sdrBitmap,
+                metadata,
+                texture = it,
+                forDetailTiles = forDetailTiles,
             )?.let { prepared -> return@withContext prepared }
         }
         val rawReference = rawResult.hdrReferenceBitmap ?: return@withContext null
@@ -528,7 +532,11 @@ class PhotoProcessor(
         val owned = mutableSetOf<Bitmap>()
         var result: GainmapSourceSet? = null
         fun retain(bitmap: Bitmap): Bitmap {
-            if (bitmap !== rawResult.sdrBitmap && bitmap !== rawReference && bitmap !== preparedSdrBitmap) {
+            if (bitmap !== rawResult.sdrBitmap &&
+                bitmap !== rawReference &&
+                bitmap !== preparedSdrBitmap &&
+                bitmap !== preparedGuideBitmap
+            ) {
                 owned.add(bitmap)
             }
             return bitmap
@@ -542,27 +550,34 @@ class PhotoProcessor(
         }
         try {
             val mirror = applyMirror && metadata.isMirrored
-            val guide = if (mirror) retain(BitmapUtils.flipHorizontal(rawResult.sdrBitmap)) else rawResult.sdrBitmap
-            var sdr = preparedSdrBitmap ?: guide
-            var hdr = retain(normalizeRawHdrReferenceForGainmap(rawResult, rawResult.sdrBitmap, rawReference))
+            val needsGuide = preparedSdrBitmap == null || metadata.computationalAperture != null
+            val guide: Bitmap? = if (needsGuide) {
+                preparedGuideBitmap
+                    ?: if (mirror) retain(BitmapUtils.flipHorizontal(rawResult.sdrBitmap)) else rawResult.sdrBitmap
+            } else {
+                preparedGuideBitmap
+            }
+            var sdr = preparedSdrBitmap ?: checkNotNull(guide)
+            var hdr = retain(normalizeRawHdrReferenceForGainmap(rawResult, guide ?: sdr, rawReference))
             if (mirror) hdr = replace(hdr, BitmapUtils.flipHorizontal(hdr))
 
             metadata.computationalAperture?.let { aperture ->
+                val bokehGuide = checkNotNull(guide)
                 suspend fun renderBokeh(input: Bitmap): Bitmap = retain(depthBokehProcessor.applyHighQualityBokeh(
                     context, photoId, input, metadata.focusPointX, metadata.focusPointY, aperture,
                     BokehStyle.fromPersistedName(metadata.computationalBokehStyle),
                     depthModel = metadata.bokehDepthModel,
-                    guideImage = guide,
+                    guideImage = bokehGuide,
                 ))
                 if (preparedSdrBitmap == null) {
-                    sdr = renderBokeh(guide)
-                    if (persistBokeh && photoId != null && sdr !== guide) {
+                    sdr = renderBokeh(bokehGuide)
+                    if (persistBokeh && photoId != null && sdr !== bokehGuide) {
                         GalleryManager.saveBokehPhoto(context, photoId, sdr, metadata)
                     }
                 }
                 hdr = replace(hdr, renderBokeh(hdr))
             }
-            if (guide !== sdr) releaseOwned(guide)
+            if (guide != null && guide !== sdr) releaseOwned(guide)
             hdr = replace(hdr, alignHdrReferenceSizeToSdr(sdr, hdr, "raw_pre_crop"))
             sdr = replace(sdr, lutImageProcessor.applyLutStack(
                 sdr, colorCorrection.baselineLayer, colorCorrection.creativeLayer, forDetailTiles,
