@@ -37,8 +37,18 @@ class SafeImage private constructor(private val shared: SharedImage) : AutoClose
         get() = image.height
     val format: Int
         get() = if (shared.packedRaw) ImageFormat.RAW_SENSOR else sourceFormat
+    internal data class PackedRawPlane(
+        val sourceFormat: Int,
+        val buffer: ByteBuffer,
+        val rowStride: Int,
+        val width: Int,
+        val height: Int,
+    )
+
     internal val isPackedRaw: Boolean
         get() = shared.packedRaw
+    internal val hasUnpackedPlanes: Boolean
+        get() = synchronized(shared) { !closed && shared.hasUnpackedPlanes }
     val planes: Array<Plane>
         get() = synchronized(shared) {
             check(!closed) { "Image is already closed" }
@@ -59,11 +69,22 @@ class SafeImage private constructor(private val shared: SharedImage) : AutoClose
         shared.validateBufferLayout()
     }
 
-    /** Eagerly unpacks packed RAW10/RAW12 on a background worker; safe to call concurrently per frame. */
-    internal fun preUnpackRawIfNeeded(): Boolean = synchronized(shared) {
-        if (closed || !shared.packedRaw || shared.hasUnpackedPlanes) return false
-        shared.processingPlanes()
-        true
+    /**
+     * Returns a direct read-only view of the packed RAW10/RAW12 camera plane without allocating
+     * or caching a full unpacked uint16 buffer.
+     */
+    internal fun packedRawPlaneOrNull(): PackedRawPlane? = synchronized(shared) {
+        check(!closed) { "Image is already closed" }
+        if (!shared.packedRaw) return null
+        shared.validateBufferLayout()
+        val plane = image.planes.single()
+        PackedRawPlane(
+            sourceFormat = shared.sourceFormat,
+            buffer = plane.buffer.duplicate(),
+            rowStride = plane.rowStride,
+            width = image.width,
+            height = image.height,
+        )
     }
 
     internal fun requireUltraHighResolutionRawReadout(blackLevel: Int) = synchronized(shared) {

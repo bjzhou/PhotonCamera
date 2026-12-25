@@ -9,6 +9,8 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.opengl.GLES31
+import com.hinnka.mycamera.raw.RawPackedUnpacker
+import com.hinnka.mycamera.utils.LargeDirectBuffer
 import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -65,6 +67,19 @@ internal class GlesMgcRawBaseFrameSelector(
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var ownsEglContext = false
     private var maxShaderStorageBlockBytes = 0L
+    private var maxTextureSize = 0
+    private var packedUnpackScratch: ByteBuffer? = null
+
+    private class RawRingSlot(
+        var texture: Int = 0,
+        var internalFormat: Int = 0,
+        var width: Int = 0,
+    )
+
+    private data class UploadPacking(
+        val groupShift: Int,
+        val packedXOffset: Int,
+    )
 
     fun select(frames: List<RawStackFrame>): GlesMgcRawBaseFrameSelection? {
         val normalIndices = frames.indices.filter { frames[it].role == RawBurstFrameRole.NORMAL }
@@ -168,26 +183,21 @@ internal class GlesMgcRawBaseFrameSelector(
         val scratchBuffer = createBuffer(partialBufferBytes, "sharpness partial B")
         val resultBuffer = createBuffer(resultBufferBytes, "sharpness result")
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        val rawTextures = IntArray(minOf(RAW_TEXTURE_RING_SIZE, normalIndices.size)) {
-            createRawTexture()
-        }
-        val rawTextureFences = LongArray(rawTextures.size)
-        val preUnpacker = RawBurstPreUnpacker(
-            images = normalIndices.map { frames[it].image },
-            workerCount = 4,
-        )
+        val rawSlots = Array(minOf(RAW_TEXTURE_RING_SIZE, normalIndices.size)) { RawRingSlot() }
+        val rawTextureFences = LongArray(rawSlots.size)
 
         try {
             normalIndices.forEachIndexed { measurementIndex, frameIndex ->
-                val ringIndex = measurementIndex % rawTextures.size
+                val ringIndex = measurementIndex % rawSlots.size
                 retireRawTextureFence(
                     fences = rawTextureFences,
                     ringIndex = ringIndex,
                     label = "reuse RAW selector texture $ringIndex",
                 )
                 val frame = frames[frameIndex]
-                val rawTexture = rawTextures[ringIndex]
-                uploadRaw(frame, rawTexture, "base candidate ${frame.frameNumber}")
+                val slot = rawSlots[ringIndex]
+                val uploadPacking = uploadRaw(frame, slot, "base candidate ${frame.frameNumber}")
+                val rawTexture = slot.texture
                 val blackLevel = canonicalBlackLevelForFrame(frame)
                 val noiseModel = RawNoiseModelResolver.resolve(
                     selection = noiseProfileSelection,
@@ -210,6 +220,11 @@ internal class GlesMgcRawBaseFrameSelector(
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, rawTexture)
                 GLES31.glUniform1i(uniformLocation(measureProgram, "uRaw"), 0)
+                GLES31.glUniform2i(
+                    uniformLocation(measureProgram, "uRawPacking"),
+                    uploadPacking.groupShift,
+                    uploadPacking.packedXOffset,
+                )
                 GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, partialBuffer)
                 GLES31.glUniform2i(
                     uniformLocation(measureProgram, "uCropOrigin"),
@@ -293,7 +308,8 @@ internal class GlesMgcRawBaseFrameSelector(
                 totalSampleCount = Math.multiplyExact(sampleGridWidth, sampleGridHeight),
             )
         } finally {
-            preUnpacker.close()
+            LargeDirectBuffer.free(packedUnpackScratch)
+            packedUnpackScratch = null
             rawTextureFences.forEach { sync ->
                 if (sync != 0L) GLES30.glDeleteSync(sync)
             }
@@ -303,7 +319,7 @@ internal class GlesMgcRawBaseFrameSelector(
             GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, 0)
             GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
             GLES31.glUseProgram(0)
-            releaseTextures(rawTextures)
+            releaseTextures(rawSlots.mapNotNull { it.texture.takeIf { id -> id != 0 } }.toIntArray())
         }
     }
 
@@ -414,7 +430,7 @@ internal class GlesMgcRawBaseFrameSelector(
         }
     }
 
-    private fun uploadRaw(frame: RawStackFrame, texture: Int, label: String) {
+    private fun uploadRaw(frame: RawStackFrame, slot: RawRingSlot, label: String): UploadPacking {
         val image = frame.image
         require(image.format == ImageFormat.RAW_SENSOR) {
             "$label format=${image.format}, expected RAW_SENSOR"
@@ -425,6 +441,99 @@ internal class GlesMgcRawBaseFrameSelector(
         ) {
             "$label source=${image.width}x${image.height} crop=$sourceBounds " +
                 "expected=${width}x$height"
+        }
+        if (image.isPackedRaw && !image.hasUnpackedPlanes) {
+            val packed = image.packedRawPlaneOrNull()
+                ?: error("$label missing packed RAW plane")
+            val groupShift = when (packed.sourceFormat) {
+                ImageFormat.RAW10 -> 2
+                ImageFormat.RAW12 -> 1
+                else -> error("$label unsupported packed RAW format=${packed.sourceFormat}")
+            }
+            val groupPixels = 1 shl groupShift
+            val groupBytes = groupPixels + 1
+            require(packed.width % groupPixels == 0 && packed.height % 2 == 0) {
+                "$label invalid packed RAW size=${packed.width}x${packed.height}"
+            }
+            val fullRowBytes = (packed.width shr groupShift).toLong() * groupBytes
+            require(packed.rowStride >= fullRowBytes) {
+                "$label invalid packed rowStride=${packed.rowStride}, min=$fullRowBytes"
+            }
+            val leftByte = (sourceBounds.left shr groupShift) * groupBytes
+            val rightByte = ((sourceBounds.right + groupPixels - 1) shr groupShift) * groupBytes
+            val packedWidth = rightByte - leftByte
+            val packedXOffset = sourceBounds.left and (groupPixels - 1)
+            val source = packed.buffer.duplicate()
+            val start = source.position().toLong() +
+                sourceBounds.top.toLong() * packed.rowStride + leftByte.toLong()
+            val end = start + (height - 1L) * packed.rowStride.toLong() + packedWidth.toLong()
+            require(start in 0..Int.MAX_VALUE.toLong() && end <= source.limit().toLong()) {
+                "$label packed RAW plane limit=${source.limit()} required=$end"
+            }
+            if (packedWidth <= maxTextureSize && height <= maxTextureSize) {
+                val texture = ensureRingSlotTexture(slot, GLES30.GL_R8UI, packedWidth)
+                source.position(start.toInt())
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, packed.rowStride)
+                try {
+                    GLES30.glTexSubImage2D(
+                        GLES30.GL_TEXTURE_2D,
+                        0,
+                        0,
+                        0,
+                        packedWidth,
+                        height,
+                        GLES30.GL_RED_INTEGER,
+                        GLES30.GL_UNSIGNED_BYTE,
+                        source,
+                    )
+                } finally {
+                    GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0)
+                    GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+                }
+                checkGlError("upload packed $label")
+                return UploadPacking(groupShift = groupShift, packedXOffset = packedXOffset)
+            }
+            // Fallback when packed row bytes exceed GL_MAX_TEXTURE_SIZE: unpack into a single
+            // reusable scratch buffer rather than caching unpacked planes on every SafeImage.
+            val alignedLeft = sourceBounds.left and -groupPixels
+            val alignedTop = sourceBounds.top and -2
+            val alignedBottom = (sourceBounds.bottom + 1) and -2
+            val alignedWidth = ((sourceBounds.right + groupPixels - 1) and -groupPixels) - alignedLeft
+            val alignedHeight = alignedBottom - alignedTop
+            val scratchBytes = alignedWidth.toLong() * alignedHeight * RAW_BYTES_PER_PIXEL
+            val scratch = packedUnpackScratch?.takeIf { it.capacity().toLong() >= scratchBytes }
+                ?: run {
+                    LargeDirectBuffer.free(packedUnpackScratch)
+                    packedUnpackScratch = null
+                    checkNotNull(LargeDirectBuffer.allocate(scratchBytes, "RAW selector unpack scratch"))
+                        .also { packedUnpackScratch = it }
+                }
+            val packedInput = packed.buffer.duplicate()
+            packedInput.position(
+                packedInput.position() +
+                    alignedTop * packed.rowStride +
+                    (alignedLeft shr groupShift) * groupBytes,
+            )
+            RawPackedUnpacker.unpackInto(
+                packed.sourceFormat,
+                packedInput.slice(),
+                alignedWidth,
+                alignedHeight,
+                packed.rowStride,
+                scratch,
+            )
+            val pixels = scratch.duplicate().order(ByteOrder.nativeOrder())
+            pixels.position(
+                ((sourceBounds.top - alignedTop) * alignedWidth +
+                    (sourceBounds.left - alignedLeft)) * RAW_BYTES_PER_PIXEL,
+            )
+            val texture = ensureRingSlotTexture(slot, GLES30.GL_R16UI, width)
+            uploadUnpackedTexture(texture, pixels, alignedWidth, label)
+            return UploadPacking(groupShift = 0, packedXOffset = 0)
         }
         val plane = image.planes.firstOrNull() ?: error("$label has no RAW plane")
         require(plane.pixelStride == RAW_BYTES_PER_PIXEL) {
@@ -448,13 +557,21 @@ internal class GlesMgcRawBaseFrameSelector(
             "$label RAW plane limit=${source.limit()} required=$requiredEnd"
         }
         source.position(sourceOffset.toInt())
+        val texture = ensureRingSlotTexture(slot, GLES30.GL_R16UI, width)
+        uploadUnpackedTexture(texture, source, plane.rowStride / RAW_BYTES_PER_PIXEL, label)
+        return UploadPacking(groupShift = 0, packedXOffset = 0)
+    }
+
+    private fun uploadUnpackedTexture(
+        texture: Int,
+        source: ByteBuffer,
+        rowLengthPixels: Int,
+        label: String,
+    ) {
         GLES30.glBindBuffer(GLES30.GL_PIXEL_UNPACK_BUFFER, 0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
-        GLES30.glPixelStorei(
-            GLES30.GL_UNPACK_ROW_LENGTH,
-            plane.rowStride / RAW_BYTES_PER_PIXEL,
-        )
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, rowLengthPixels)
         try {
             GLES30.glTexSubImage2D(
                 GLES30.GL_TEXTURE_2D,
@@ -475,6 +592,24 @@ internal class GlesMgcRawBaseFrameSelector(
         checkGlError("upload $label")
     }
 
+    private fun ensureRingSlotTexture(
+        slot: RawRingSlot,
+        internalFormat: Int,
+        textureWidth: Int,
+    ): Int {
+        if (slot.texture != 0 && slot.internalFormat == internalFormat && slot.width == textureWidth) {
+            return slot.texture
+        }
+        if (slot.texture != 0) {
+            releaseTextures(intArrayOf(slot.texture))
+        }
+        val texture = createRawTexture(internalFormat, textureWidth, height)
+        slot.texture = texture
+        slot.internalFormat = internalFormat
+        slot.width = textureWidth
+        return texture
+    }
+
     private fun retireRawTextureFence(
         fences: LongArray,
         ringIndex: Int,
@@ -490,7 +625,11 @@ internal class GlesMgcRawBaseFrameSelector(
         }
     }
 
-    private fun createRawTexture(): Int {
+    private fun createRawTexture(
+        internalFormat: Int,
+        textureWidth: Int,
+        textureHeight: Int,
+    ): Int {
         val ids = IntArray(1)
         GLES30.glGenTextures(1, ids, 0)
         val texture = ids[0]
@@ -509,7 +648,7 @@ internal class GlesMgcRawBaseFrameSelector(
             GLES30.GL_TEXTURE_WRAP_T,
             GLES30.GL_CLAMP_TO_EDGE,
         )
-        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_R16UI, width, height)
+        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, internalFormat, textureWidth, textureHeight)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         checkGlError("allocate MGC RAW selector texture")
         return texture
@@ -662,6 +801,7 @@ internal class GlesMgcRawBaseFrameSelector(
                 "ssboBlock=${maxBlockSize[0]}"
         }
         maxShaderStorageBlockBytes = maxBlockSize[0]
+        this.maxTextureSize = maxTextureSize[0]
         PLog.i(
             TAG,
             "MGC RAW selector GL vendor=${GLES30.glGetString(GLES30.GL_VENDOR).orEmpty()} " +
@@ -802,6 +942,9 @@ internal class GlesMgcRawBaseFrameSelector(
                 EGL14.eglTerminate(eglDisplay)
             }
         }
+        LargeDirectBuffer.free(packedUnpackScratch)
+        packedUnpackScratch = null
+        maxTextureSize = 0
         programs.clear()
         textures.clear()
         buffers.clear()

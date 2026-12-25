@@ -9,6 +9,8 @@ internal object GlesMgcRawBaseFrameShaders {
 
         layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
         uniform highp usampler2D uRaw;
+        // X is log2(pixels per group) (2 for RAW10, 1 for RAW12, 0 for unpacked R16UI); Y is crop X phase.
+        uniform ivec2 uRawPacking;
         layout(std430, binding = 0) writeonly buffer GroupMetrics {
             vec4 values[];
         } uOutput;
@@ -26,6 +28,23 @@ internal object GlesMgcRawBaseFrameShaders {
 
         shared vec4 sMetrics[64];
 
+        uint sampleRaw(ivec2 p) {
+            int groupShift = uRawPacking.x;
+            if (groupShift == 0) {
+                return texelFetch(uRaw, p, 0).r;
+            }
+            int groupPixels = 1 << groupShift;
+            int lowBitCount = 8 >> groupShift;
+            int x = p.x + uRawPacking.y;
+            int groupStart = (x >> groupShift) * (groupPixels + 1);
+            int siteIndex = x & (groupPixels - 1);
+            uint highByte = texelFetch(uRaw, ivec2(groupStart + siteIndex, p.y), 0).r;
+            uint lowByte = texelFetch(uRaw, ivec2(groupStart + groupPixels, p.y), 0).r;
+            uint lowMask = (1u << lowBitCount) - 1u;
+            uint lowBits = (lowByte >> uint(siteIndex * lowBitCount)) & lowMask;
+            return (highByte << uint(lowBitCount)) | lowBits;
+        }
+
         bool greenSignal(
             ivec2 blockPosition,
             ivec2 phase,
@@ -33,7 +52,7 @@ internal object GlesMgcRawBaseFrameShaders {
             out float signal
         ) {
             ivec2 rawOrigin = blockPosition * 2;
-            uint rawValue = texelFetch(uRaw, rawOrigin + phase, 0).r;
+            uint rawValue = sampleRaw(rawOrigin + phase);
             if (rawValue >= uWhiteLevel) {
                 signal = 0.0;
                 return false;

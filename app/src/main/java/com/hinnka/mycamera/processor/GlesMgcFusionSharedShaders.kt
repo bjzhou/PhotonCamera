@@ -2,6 +2,33 @@ package com.hinnka.mycamera.processor
 
 /** Guide, alignment and mask stages shared by the RAW and YUV fusion pipelines. */
 internal object GlesMgcFusionSharedShaders {
+    val unpackPackedRawFragment = """
+        #version 300 es
+        precision highp float;
+        precision highp int;
+        precision highp usampler2D;
+
+        uniform highp usampler2D uPackedRaw;
+        // X is log2(pixels per group) (2 for RAW10, 1 for RAW12); Y is crop X phase.
+        uniform ivec2 uRawPacking;
+        out uint fragValue;
+
+        void main() {
+            ivec2 p = ivec2(gl_FragCoord.xy);
+            int groupShift = uRawPacking.x;
+            int groupPixels = 1 << groupShift;
+            int lowBitCount = 8 >> groupShift;
+            int x = p.x + uRawPacking.y;
+            int groupStart = (x >> groupShift) * (groupPixels + 1);
+            int siteIndex = x & (groupPixels - 1);
+            uint highByte = texelFetch(uPackedRaw, ivec2(groupStart + siteIndex, p.y), 0).r;
+            uint lowByte = texelFetch(uPackedRaw, ivec2(groupStart + groupPixels, p.y), 0).r;
+            uint lowMask = (1u << lowBitCount) - 1u;
+            uint lowBits = (lowByte >> uint(siteIndex * lowBitCount)) & lowMask;
+            fragValue = (highByte << uint(lowBitCount)) | lowBits;
+        }
+    """.trimIndent()
+
     val guide = """
         #version 300 es
         precision highp float;
