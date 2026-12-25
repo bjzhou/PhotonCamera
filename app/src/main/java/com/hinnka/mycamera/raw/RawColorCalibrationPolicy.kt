@@ -300,6 +300,51 @@ internal object RawColorCalibrationPolicy {
         }
     }
 
+    /**
+     * Resolves canonical [R, Gr, Gb, B] RAW white balance gains matching the DNG AsShotNeutral
+     * contract: manual/ISP-derived neutral first, then Camera2 SENSOR_NEUTRAL_COLOR_POINT, and
+     * finally COLOR_CORRECTION_GAINS as fallback. Some Camera2 HALs report unity or omit
+     * COLOR_CORRECTION_GAINS under AWB while providing the true scene neutral in
+     * SENSOR_NEUTRAL_COLOR_POINT.
+     */
+    fun resolveCaptureWhiteBalanceGains(
+        captureResult: CaptureResult,
+        calibration: CameraCalibration,
+        camera2Gains: RggbChannelVector?,
+    ): FloatArray? {
+        val synthesizedNeutral = calibration.asShotNeutral
+        if (synthesizedNeutral != null && synthesizedNeutral.size >= 3 &&
+            synthesizedNeutral.take(3).all { it.isFinite() && it > 0f }
+        ) {
+            return neutralToWhiteBalanceGains(
+                synthesizedNeutral[0].toDouble(),
+                synthesizedNeutral[1].toDouble(),
+                synthesizedNeutral[2].toDouble(),
+            )
+        }
+
+        val neutralColorPoint = captureResult.readMetadataOrNull(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)
+        if (neutralColorPoint != null && neutralColorPoint.size >= 3) {
+            val r = neutralColorPoint[0].toDouble()
+            val g = neutralColorPoint[1].toDouble()
+            val b = neutralColorPoint[2].toDouble()
+            if (r.isFinite() && r > 0.0 && g.isFinite() && g > 0.0 && b.isFinite() && b > 0.0) {
+                neutralToWhiteBalanceGains(r, g, b)?.let { return it }
+            }
+        }
+
+        return camera2Gains?.takeIf { it.hasValidGains() }?.let { gains ->
+            floatArrayOf(gains.red, gains.greenEven, gains.greenOdd, gains.blue)
+        }
+    }
+
+    private fun neutralToWhiteBalanceGains(r: Double, g: Double, b: Double): FloatArray? {
+        val rGain = (g / r).toFloat()
+        val bGain = (g / b).toFloat()
+        if (!rGain.isFinite() || rGain <= 0f || !bGain.isFinite() || bGain <= 0f) return null
+        return floatArrayOf(rGain, 1f, 1f, bGain)
+    }
+
     private fun CaptureRequest.usesManualMatrixWhiteBalance(): Boolean =
         get(CaptureRequest.CONTROL_AWB_MODE) == CaptureRequest.CONTROL_AWB_MODE_OFF &&
             get(CaptureRequest.COLOR_CORRECTION_MODE) == CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX &&

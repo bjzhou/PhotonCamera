@@ -453,26 +453,18 @@ data class RawMetadata(
                 else -> positionBlackLevel
             }
 
-            // 4. 获取白平衡增益
+            // 4. 获取校准矩阵与白平衡增益（与 DNG AsShotNeutral 保持一致，优先使用 SENSOR_NEUTRAL_COLOR_POINT）
+            val captureCalibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult)
             val wbGains = RawColorCalibrationPolicy.readCaptureWhiteBalanceGains(characteristics, captureResult)
-            val whiteBalanceGains = if (wbGains != null) {
-                // Android 顺序为 [R, G_even, G_odd, B]
-                // 无论 CFA 模式如何，G_even 始终定义为与 R 同行的绿像素 (Gr)，G_odd 始终定义为与 B 同行的绿像素 (Gb)
-                // 因此顺序始终对应 [R, Gr, Gb, B]
-                floatArrayOf(
-                    wbGains.red,
-                    wbGains.greenEven, // Gr
-                    wbGains.greenOdd,  // Gb
-                    wbGains.blue
-                )
-            } else {
-                // 默认：无增益调整
-                floatArrayOf(1f, 1f, 1f, 1f)
-            }
+            val resolvedWhiteBalanceGains = RawColorCalibrationPolicy.resolveCaptureWhiteBalanceGains(
+                captureResult = captureResult,
+                calibration = captureCalibration,
+                camera2Gains = wbGains,
+            )
+            val whiteBalanceGains = resolvedWhiteBalanceGains ?: floatArrayOf(1f, 1f, 1f, 1f)
 
             // 5. 同一次拍摄的色彩和白点计算使用同一套校准矩阵。
-            val cameraCalibration = RawColorCalibrationPolicy.fromCapture(characteristics, captureResult)
-                .toRawCalibration()
+            val cameraCalibration = captureCalibration.toRawCalibration()
             val captureColor = DngSdkColorSpec.resolveCaptureColor(cameraCalibration, whiteBalanceGains, colorSpace)
             val colorCorrectionMatrix = captureColor?.cameraToWorking ?: run {
                 PLog.d(TAG, "No ForwardMatrix/ColorMatrix available, using identity matrix")
@@ -497,7 +489,7 @@ data class RawMetadata(
             val camera2ColorCorrectionMode = captureResult
                 .get(CaptureResult.COLOR_CORRECTION_MODE)
             val cameraWhite = captureColor?.cameraWhite ?: floatArrayOf(1f, 1f, 1f)
-            val whitePointXy = if (wbGains != null) captureColor?.whiteXy else null
+            val whitePointXy = if (resolvedWhiteBalanceGains != null) captureColor?.whiteXy else null
             val colorTemperature = whitePointXy?.let(DngSdkColorSpec::colorTemperatureForXy)
 
             // 6. 获取镜头阴影校正
