@@ -29,6 +29,14 @@ internal data class GalleryEditLook(
         return copy(recipe = params, edits = edits.copy(photoFields = photoFields))
     }
 
+    fun withSyncedLutRecipe(): GalleryEditLook {
+        val snapshot = recipe.snapshot()
+        return copy(
+            recipe = snapshot,
+            edits = PhotoColorRecipeEdits(base = snapshot, photoFields = emptySet()),
+        )
+    }
+
     fun withLutRecipeUpdate(newBase: ColorRecipeParams, changedFields: Set<String>): GalleryEditLook {
         val baseSnapshot = newBase.snapshot()
         val remainingPhotoFields = edits.photoFields - changedFields

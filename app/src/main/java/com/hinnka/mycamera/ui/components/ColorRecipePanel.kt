@@ -460,7 +460,7 @@ fun ColorRecipePanel(
                 .padding(start = 10.dp, top = 10.dp, end = 10.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 宿主可选场景开关栏（如相册编辑的实况视频开关），独立成行不挤压导航
+            // 宿主可选场景开关栏（如相册编辑的“同步到滤镜/实况视频”），独立成行不挤压导航
             headerControls?.let { controls ->
                 Row(
                     modifier = Modifier

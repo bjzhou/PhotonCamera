@@ -566,6 +566,8 @@
     <string name="color_recipe">Color Recipe</string>
     <string name="effects_title">Effects</string>
     <string name="color_recipe_reset_all">Reset</string>
+    <string name="edit_sync_lut_recipe">Sync LUT</string>
+    <string name="edit_sync_lut_recipe_description">Color, effects, and LUT intensity are also saved to the selected LUT.</string>
     <string name="edit_select_lut_hint">Select a LUT before adjusting color and effects.</string>
     <string name="edit_color_and_effects">Adjust color and effects</string>
 

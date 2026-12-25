@@ -384,6 +384,7 @@ fun GalleryEditScreen(
     var showBaselineLutEditSheet by remember { mutableStateOf(false) }
     var baselineLutEditId by remember { mutableStateOf<String?>(null) }
     var showRawBaselineLutSelectorSheet by remember { mutableStateOf(false) }
+    val syncAdjustmentsToLut = viewModel.editSyncAdjustmentsToLut
 
     BackHandler {
         pendingDepthModel = null
@@ -2220,6 +2221,9 @@ fun GalleryEditScreen(
                                     EDIT_TAB_ADJUSTMENTS -> {
                                         Spacer(modifier = Modifier.height(6.dp))
                                         val applyEffectsToVideo by viewModel.editApplyEffectsToVideo.collectAsState()
+                                        val canSyncAdjustmentsToLut = editLutId != null &&
+                                            editLutId != "none" &&
+                                            !PhotoColorMatch.isId(editLutId)
 
                                         ColorRecipePanel(
                                             currentParams = effectiveRecipe,
@@ -2255,17 +2259,36 @@ fun GalleryEditScreen(
                                                     params = effects.applyTo(effectiveRecipe)
                                                 )
                                             },
-                                            headerControls = if (currentPhoto.isMotionPhoto) {
+                                            headerControls = if (
+                                                canSyncAdjustmentsToLut || currentPhoto.isMotionPhoto
+                                            ) {
                                                 {
-                                                    CompactToggleChip(
-                                                        title = stringResource(
-                                                            R.string.settings_use_live_photo
-                                                        ),
-                                                        checked = applyEffectsToVideo,
-                                                        onCheckedChange = {
-                                                            viewModel.setApplyEffectsToVideo(it)
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        if (canSyncAdjustmentsToLut) {
+                                                            CompactToggleChip(
+                                                                title = stringResource(
+                                                                    R.string.edit_sync_lut_recipe
+                                                                ),
+                                                                checked = syncAdjustmentsToLut,
+                                                                onCheckedChange = viewModel::setSyncAdjustmentsToLut
+                                                            )
                                                         }
-                                                    )
+
+                                                        if (currentPhoto.isMotionPhoto) {
+                                                            CompactToggleChip(
+                                                                title = stringResource(
+                                                                    R.string.settings_use_live_photo
+                                                                ),
+                                                                checked = applyEffectsToVideo,
+                                                                onCheckedChange = {
+                                                                    viewModel.setApplyEffectsToVideo(it)
+                                                                }
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             } else {
                                                 null

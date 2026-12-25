@@ -311,6 +311,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     var editActivePresetId = MutableStateFlow<String?>(null)
         private set
 
+    var editSyncAdjustmentsToLut by mutableStateOf(false)
+        private set
+
     var editApplyEffectsToVideo = MutableStateFlow(false)
         private set
 
@@ -2272,6 +2275,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
 
         isEditing = true
+        editSyncAdjustmentsToLut = false
         editActivePresetId.value = null
         publishEditLook(restoreEditLook(currentMediaMetadata), targetPhoto.isVideo)
         val defaultSharpening = if (isRawMedia(targetPhoto) && currentMediaMetadata?.hasAiDenoisedBase != true) {
@@ -2494,6 +2498,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         editVideoSourceProfile = null
         editVideoProfileDetected = false
         editVideoProfileOverride = null
+        editSyncAdjustmentsToLut = false
         editActivePresetId.value = null
         editLutLoadJob?.cancel()
         _editLook.value = GalleryEditLook()
@@ -2529,6 +2534,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         editRawSpectralFilmPrint.value = null
         editRawSpectralFilmTuning.value = SpectralFilmTuning.DEFAULT
         editRawFotufilmDocument.value = null
+    }
+
+    fun setSyncAdjustmentsToLut(enabled: Boolean) {
+        val lutId = editLook.value.lutId
+        editSyncAdjustmentsToLut = enabled && lutId != null && lutId != "none" && !PhotoColorMatch.isId(lutId)
     }
 
     suspend fun loadLutRecipe(lutId: String): ColorRecipeParams =
@@ -2684,6 +2694,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (lutId != null && isVideo &&
             (editVideoSourceProfile == null || selectableEditLuts.none { it.id == lutId })
         ) return
+        editSyncAdjustmentsToLut = false
         publishEditLook(look.switchLut(lutId, loadEditLutRecipe(lutId)), isVideo)
     }
 
@@ -2892,6 +2903,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val presetRecipe = preset.effects.applyTo(preset.colorRecipe).deepCopy()
+        editSyncAdjustmentsToLut = false
         editActivePresetId.value = preset.id
         publishEditLook(GalleryEditLook.fromPreset(lutId, presetRecipe), loadConfig = isVideo)
 
@@ -3129,6 +3141,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val copied = copiedEditSettings ?: return null
         val settings = copied.metadata
         val canPasteBokeh = canPasteBokehSettings(settings)
+
+        editSyncAdjustmentsToLut = false
 
         publishEditLook(restoreEditLook(settings), getCurrentPhoto()?.isVideo == true)
         editFrameId.value = settings.frameId
@@ -4714,8 +4728,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun saveEditMetadata(photo: MediaData, onComplete: (Boolean) -> Unit = {}) {
         if (isSavingEditMetadata) return
         val look = editLook.value
+        val syncLutId = look.lutId?.takeIf {
+            editSyncAdjustmentsToLut && it != "none" && !PhotoColorMatch.isId(it)
+        }
+        val savedLook = if (syncLutId != null) {
+            look.withSyncedLutRecipe()
+        } else {
+            look
+        }
         // 检查 VIP 权限
-        val currentLut = availableLuts.find { it.id == look.lutId }
+        val currentLut = availableLuts.find { it.id == savedLook.lutId }
         if (currentLut?.isVip == true && !isPurchased.value) {
             showPaymentDialog = true
             onComplete(false)
@@ -4734,7 +4756,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         val importedId = GalleryManager.importPhoto(
                             context,
                             photo.uri,
-                            look.lutId
+                            savedLook.lutId
                         )
                         if (importedId != null) {
                             photo.metadata = GalleryManager.loadMetadata(context, importedId)
@@ -4781,7 +4803,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val spectralFilmTuning = editRawSpectralFilmTuning.value
                 val success = GalleryManager.updateMetadata(context, targetPhotoId) { current ->
                     current.copy(
-                        lutId = look.lutId,
+                        lutId = savedLook.lutId,
                         frameId = editFrameId.value,
                         customProperties = RawMgcTuningSnr.preserveCaptureProperties(
                             original = current.customProperties,
@@ -4793,8 +4815,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                 }
                             },
                         ),
-                        colorRecipeParams = look.recipe,
-                        photoColorRecipeEdits = look.edits.toJson(),
+                        colorRecipeParams = savedLook.recipe,
+                        photoColorRecipeEdits = savedLook.edits.toJson(),
                         sharpening = editSharpening.value,
                         noiseReduction = editNoiseReduction.value,
                         chromaNoiseReduction = editChromaNoiseReduction.value,
@@ -4841,6 +4863,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 if (success != null) {
+                    if (syncLutId != null) {
+                        contentRepository.lutManager.saveColorRecipeParams(syncLutId, savedLook.recipe)
+                    }
                     withContext(Dispatchers.IO) {
                         GalleryManager.patchDngCorrections(context, targetPhotoId, success)
                         if ((success.computationalAperture ?: 0f) <= 0f) {

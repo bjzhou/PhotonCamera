@@ -227,6 +227,8 @@
     
     <!-- Color Recipe Tabs -->
     <string name="color_recipe_reset_all">リセット</string>
+    <string name="edit_sync_lut_recipe">LUT を同期</string>
+    <string name="edit_sync_lut_recipe_description">カラー、エフェクト、LUT 強度も選択中の LUT に保存します。</string>
     <string name="edit_select_lut_hint">カラーとエフェクトを調整する前に LUT を選択してください。</string>
     <string name="edit_color_and_effects">カラーとエフェクトを調整</string>
     <string name="recipe_param_primary_blue_lightness">青プライマリ・明度</string>
