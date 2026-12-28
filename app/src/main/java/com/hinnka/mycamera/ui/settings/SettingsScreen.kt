@@ -1344,7 +1344,8 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(24.dp))
 
                     SettingsSection(
-                        title = stringResource(R.string.settings_focus_lens_group_virtual_lens_depth)
+                        title = stringResource(R.string.settings_focus_lens_group_virtual_lens_depth),
+                        infoText = stringResource(R.string.settings_info_isz_virtual_lenses)
                     ) {
                         NavigationSettingItem(
                             title = stringResource(R.string.depth_model_download_title),
@@ -1456,7 +1457,8 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(24.dp))
 
                     SettingsSection(
-                        title = stringResource(R.string.settings_focus_lens_group_camera2_extensions)
+                        title = stringResource(R.string.settings_focus_lens_group_camera2_extensions),
+                        infoText = stringResource(R.string.settings_info_camera2_extensions)
                     ) {
                         NavigationSettingItem(
                             title = stringResource(R.string.settings_custom_vendor_keys),
@@ -1540,7 +1542,8 @@ fun SettingsScreen(
                                 6 to "6"
                             ),
                             currentLevel = multipleExposureCount,
-                            onLevelSelected = { multipleExposureCount = it }
+                            onLevelSelected = { multipleExposureCount = it },
+                            infoText = stringResource(R.string.settings_info_multiple_exposure)
                         )
 
                         HorizontalDivider(
@@ -1570,7 +1573,8 @@ fun SettingsScreen(
                                 title = stringResource(R.string.settings_use_heic_export),
                                 description = stringResource(R.string.settings_use_heic_export_description),
                                 checked = useHeicExport,
-                                onCheckedChange = { preferencesRepository.updateAsync { this.useHeicExport = it } }
+                                onCheckedChange = { preferencesRepository.updateAsync { this.useHeicExport = it } },
+                                infoText = stringResource(R.string.settings_info_heic_export)
                             )
                         }
 
@@ -1584,7 +1588,8 @@ fun SettingsScreen(
                                 title = stringResource(R.string.settings_use_jpeg_444_export),
                                 description = stringResource(R.string.settings_use_jpeg_444_export_description),
                                 checked = useJpeg444Export,
-                                onCheckedChange = { preferencesRepository.updateAsync { this.useJpeg444Export = it } }
+                                onCheckedChange = { preferencesRepository.updateAsync { this.useJpeg444Export = it } },
+                                infoText = stringResource(R.string.settings_info_jpeg_444)
                             )
                         }
 
@@ -1647,7 +1652,8 @@ fun SettingsScreen(
                             title = stringResource(R.string.settings_auto_save),
                             description = stringResource(R.string.settings_auto_save_description),
                             checked = autoSaveAfterCapture,
-                            onCheckedChange = { autoSaveAfterCapture = it }
+                            onCheckedChange = { autoSaveAfterCapture = it },
+                            infoText = stringResource(R.string.settings_info_auto_save)
                         )
 
                         HorizontalDivider(
@@ -1743,6 +1749,7 @@ fun SettingsScreen(
                                     ?.first?.let { videoInputMode = it }
                             },
                             enabled = videoSettingsEnabled && !eisRequiresYuv,
+                            infoText = stringResource(R.string.settings_info_video_input_mode),
                         )
 
                         HorizontalDivider(
@@ -1957,7 +1964,8 @@ fun SettingsScreen(
                             title = stringResource(R.string.settings_separate_video_lut),
                             description = stringResource(R.string.settings_separate_video_lut_description),
                             checked = separateVideoLutEnabled,
-                            onCheckedChange = viewModel::setSeparateVideoLutEnabled
+                            onCheckedChange = viewModel::setSeparateVideoLutEnabled,
+                            infoText = stringResource(R.string.settings_info_separate_video_lut)
                         )
 
                         if (separateVideoLutEnabled) {
@@ -2102,7 +2110,8 @@ fun SettingsScreen(
                             levels = PhotoCaptureTemplate.entries.map { it to stringResource(it.labelRes) },
                             currentLevel = photoCaptureTemplate,
                             onLevelSelected = { photoCaptureTemplate = it },
-                            isLevelEnabled = { it in photoCaptureCapabilities.templates }
+                            isLevelEnabled = { it in photoCaptureCapabilities.templates },
+                            infoText = stringResource(R.string.settings_info_photo_capture_template)
                         )
 
                         HorizontalDivider(
@@ -2116,7 +2125,8 @@ fun SettingsScreen(
                             levels = PhotoCaptureIntent.entries.map { it to stringResource(it.labelRes) },
                             currentLevel = photoCaptureIntent,
                             onLevelSelected = { photoCaptureIntent = it },
-                            isLevelEnabled = { it in photoCaptureCapabilities.intents }
+                            isLevelEnabled = { it in photoCaptureCapabilities.intents },
+                            infoText = stringResource(R.string.settings_info_photo_capture_intent)
                         )
 
                         HorizontalDivider(
@@ -2141,7 +2151,8 @@ fun SettingsScreen(
                                     jpgMultiFrameDenoiseCountSliderValue.roundToInt()
                                 )
                             },
-                            valueTextFormatter = { it.roundToInt().toString() }
+                            valueTextFormatter = { it.roundToInt().toString() },
+                            infoText = stringResource(R.string.settings_info_multi_frame_denoise)
                         )
 
                         val jpgOutputScaleValueFormat = stringResource(R.string.settings_jpg_multi_frame_denoise_output_scale_value)
@@ -2163,7 +2174,8 @@ fun SettingsScreen(
                             onValueChangeFinished = {
                                 viewModel.setJpgMultiFrameDenoiseOutputScale(jpgMultiFrameDenoiseOutputScaleUi)
                             },
-                            valueTextFormatter = { scale -> String.format(jpgOutputScaleValueFormat, scale) }
+                            valueTextFormatter = { scale -> String.format(jpgOutputScaleValueFormat, scale) },
+                            infoText = stringResource(R.string.settings_info_multi_frame_output_scale)
                         )
 
                         HorizontalDivider(
@@ -2213,7 +2225,8 @@ fun SettingsScreen(
                                 title = stringResource(R.string.settings_use_p010),
                                 description = stringResource(R.string.settings_use_p010_description),
                                 checked = useP010,
-                                onCheckedChange = { useP010 = it }
+                                onCheckedChange = { useP010 = it },
+                                infoText = stringResource(R.string.settings_info_p010)
                             )
                         }
 
@@ -2227,7 +2240,8 @@ fun SettingsScreen(
                                 title = stringResource(R.string.settings_use_p3_color_space),
                                 description = stringResource(R.string.settings_use_p3_color_space_description),
                                 checked = useP3ColorSpace,
-                                onCheckedChange = { viewModel.setUseP3ColorSpace(it) }
+                                onCheckedChange = { viewModel.setUseP3ColorSpace(it) },
+                                infoText = stringResource(R.string.settings_info_p3_color_space)
                             )
                         }
 
@@ -2271,6 +2285,7 @@ fun SettingsScreen(
                             ),
                             currentLevel = rawProcessingMode,
                             onLevelSelected = viewModel::setRawProcessingMode,
+                            infoText = stringResource(R.string.settings_info_raw_processing_mode),
                         )
 
                         if (isMultiFrameProMode) {
@@ -2305,6 +2320,7 @@ fun SettingsScreen(
                                 description = stringResource(R.string.settings_hdr_plus_bracket_exposure_description),
                                 checked = hdrPlusBracketExposureEnabled,
                                 onCheckedChange = viewModel::setHdrPlusBracketExposureEnabled,
+                                infoText = stringResource(R.string.settings_info_hdr_plus_bracket),
                             )
                         } else {
                             HorizontalDivider(
@@ -2325,6 +2341,7 @@ fun SettingsScreen(
                                 ),
                                 currentLevel = rawDemosaicAlgorithm,
                                 onLevelSelected = viewModel::setRawDemosaicAlgorithm,
+                                infoText = stringResource(R.string.settings_info_raw_demosaic),
                             )
                         }
 
@@ -2343,6 +2360,7 @@ fun SettingsScreen(
                             ),
                             currentLevel = userPreferences.rawPreviewStream,
                             onLevelSelected = viewModel::setRawPreviewStream,
+                            infoText = stringResource(R.string.settings_info_raw_preview_stream),
                         )
 
                         HorizontalDivider(
@@ -2787,6 +2805,7 @@ fun SettingsScreen(
                                 ),
                                 checked = ultraHdrGainMapEnabled,
                                 onCheckedChange = { preferencesRepository.updateAsync { this.ultraHdrGainMapEnabled = it } },
+                                infoText = stringResource(R.string.settings_info_ultra_hdr),
                             )
 
                             HorizontalDivider(
@@ -2804,6 +2823,7 @@ fun SettingsScreen(
                             ),
                             currentLevel = exportDngWithRawExport,
                             onLevelSelected = { exportDngWithRawExport = it },
+                            infoText = stringResource(R.string.settings_info_export_dng),
                         )
                     }
 
@@ -2830,6 +2850,7 @@ fun SettingsScreen(
                             ),
                             currentLevel = rawColorCalibrationMode,
                             onLevelSelected = { preferencesRepository.updateAsync { this.rawColorCalibrationMode = it } },
+                            infoText = stringResource(R.string.settings_info_raw_color_calibration),
                         )
 
                         HorizontalDivider(
@@ -2841,7 +2862,8 @@ fun SettingsScreen(
                             title = stringResource(R.string.settings_raw_lens_shading_correction),
                             description = stringResource(R.string.settings_raw_lens_shading_correction_description),
                             checked = rawLensShadingCorrectionEnabled,
-                            onCheckedChange = { rawLensShadingCorrectionEnabled = it }
+                            onCheckedChange = { rawLensShadingCorrectionEnabled = it },
+                            infoText = stringResource(R.string.settings_info_raw_lens_shading)
                         )
 
                         HorizontalDivider(
@@ -3150,7 +3172,8 @@ fun SettingsScreen(
                         NavigationSettingItem(
                             title = stringResource(R.string.settings_filter_management),
                             description = stringResource(R.string.settings_filter_management_description),
-                            onClick = onFilterManagementClick
+                            onClick = onFilterManagementClick,
+                            infoText = stringResource(R.string.settings_info_filter_management)
                         )
 
                         HorizontalDivider(
@@ -3161,7 +3184,8 @@ fun SettingsScreen(
                         NavigationSettingItem(
                             title = stringResource(R.string.settings_frame_management),
                             description = stringResource(R.string.settings_frame_management_description),
-                            onClick = onFrameManagementClick
+                            onClick = onFrameManagementClick,
+                            infoText = stringResource(R.string.settings_info_frame_management)
                         )
 
                         HorizontalDivider(
@@ -3172,7 +3196,8 @@ fun SettingsScreen(
                         NavigationSettingItem(
                             title = stringResource(R.string.settings_preset_management),
                             description = stringResource(R.string.settings_preset_management_description),
-                            onClick = onPresetManagementClick
+                            onClick = onPresetManagementClick,
+                            infoText = stringResource(R.string.settings_info_preset_management)
                         )
                     }
                 }
@@ -3296,6 +3321,7 @@ fun SettingsScreen(
                             },
                             enabled = backupOperation == null && pendingBackupCategories == null,
                             showProgress = backupOperation == BackupOperation.BACKUP,
+                            infoText = stringResource(R.string.settings_info_backup_restore),
                             onClick = {
                                 coroutineScope.launch {
                                     val categories = BackupManager.availableCategories(context).map { it.name }
@@ -3667,6 +3693,7 @@ private fun SettingsCategoryOverview(
                 stringResource(R.string.settings_nr_level),
                 stringResource(R.string.settings_edge_level)
             ).joinToString(" · "),
+            infoText = stringResource(R.string.settings_info_photo_mode),
             onClick = { onPageSelected(SettingsPage.PHOTO_MODE) }
         )
 
@@ -3682,6 +3709,7 @@ private fun SettingsCategoryOverview(
                 stringResource(R.string.settings_raw_group_capture_output),
                 stringResource(R.string.settings_raw_group_sensor_correction),
             ).joinToString(" · "),
+            infoText = stringResource(R.string.settings_info_professional_mode),
             onClick = { onPageSelected(SettingsPage.PROFESSIONAL_MODE) }
         )
 
@@ -3693,6 +3721,7 @@ private fun SettingsCategoryOverview(
                 stringResource(R.string.settings_monochrome_frame_count),
                 stringResource(R.string.monochrome_optical_filter),
             ).joinToString(" · "),
+            infoText = stringResource(R.string.settings_info_monochrome_mode),
             onClick = { onPageSelected(SettingsPage.MONOCHROME_MODE) }
         )
 
@@ -3748,6 +3777,7 @@ private fun SettingsCategoryOverview(
                 stringResource(R.string.settings_frame_management),
                 stringResource(R.string.settings_preset_management)
             ).joinToString(" · "),
+            infoText = stringResource(R.string.settings_info_content_management),
             onClick = { onPageSelected(SettingsPage.CONTENT_MANAGEMENT) }
         )
 
@@ -3808,6 +3838,7 @@ fun SettingsSection(
     isExpandable: Boolean = false,
     isExpanded: Boolean = true,
     onToggleExpand: () -> Unit = {},
+    infoText: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
@@ -3816,13 +3847,24 @@ fun SettingsSection(
 
     Column(modifier = modifier) {
         if (showTitle && !isExpandable) {
-            Text(
-                text = title,
-                color = if (isM3Style) colorScheme.primary else Color.White.copy(alpha = 0.6f),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 12.dp)
-            )
+            ) {
+                Text(
+                    text = title,
+                    color = if (isM3Style) colorScheme.primary else Color.White.copy(alpha = 0.6f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (infoText != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SettingInfoButton(
+                        title = title,
+                        body = infoText
+                    )
+                }
+            }
         }
 
         Column(
@@ -4203,6 +4245,7 @@ fun SwitchSettingItem(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    infoText: String? = null,
 ) {
     Row(
         modifier = modifier
@@ -4213,12 +4256,23 @@ fun SwitchSettingItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = Color.White.copy(alpha = if (enabled) 1f else 0.38f),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Normal
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    color = Color.White.copy(alpha = if (enabled) 1f else 0.38f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (infoText != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SettingInfoButton(
+                        title = title,
+                        body = infoText,
+                        enabled = enabled
+                    )
+                }
+            }
             if (description != null) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -4362,6 +4416,7 @@ fun DropdownSettingItem(
     onExpanded: () -> Unit,
     onOptionSelected: (String) -> Unit,
     enabled: Boolean = true,
+    infoText: String? = null,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -4379,12 +4434,23 @@ fun DropdownSettingItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = Color.White.copy(alpha = alpha),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Normal
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    color = Color.White.copy(alpha = alpha),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (infoText != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SettingInfoButton(
+                        title = title,
+                        body = infoText,
+                        enabled = enabled
+                    )
+                }
+            }
             if (description != null) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -4474,6 +4540,7 @@ fun NavigationSettingItem(
     onClick: () -> Unit,
     enabled: Boolean = true,
     showProgress: Boolean = false,
+    infoText: String? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -4485,12 +4552,23 @@ fun NavigationSettingItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = Color.White.copy(alpha = if (enabled || showProgress) 1f else 0.5f),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Normal
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    color = Color.White.copy(alpha = if (enabled || showProgress) 1f else 0.5f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (infoText != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SettingInfoButton(
+                        title = title,
+                        body = infoText,
+                        enabled = enabled
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = description,
@@ -6297,17 +6375,31 @@ fun <T> QualityLevelSetting(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     isLevelEnabled: (T) -> Boolean = { true },
+    infoText: String? = null,
 ) {
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (title != null) {
-            Text(
-                text = title,
-                color = Color.White.copy(alpha = if (enabled) 1f else 0.38f),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Normal,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 4.dp)
-            )
+            ) {
+                Text(
+                    text = title,
+                    color = Color.White.copy(alpha = if (enabled) 1f else 0.38f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (infoText != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SettingInfoButton(
+                        title = title,
+                        body = infoText,
+                        enabled = enabled
+                    )
+                }
+            }
         }
         if (description != null) {
             Text(

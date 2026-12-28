@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hinnka.mycamera.ui.settings.SettingInfoButton
 
 /**
  * 滑块设置项
@@ -40,6 +41,7 @@ fun SliderSettingItem(
     toggleValue: Boolean? = null,
     onToggleChange: (Boolean) -> Unit = {},
     enabled: Boolean = toggleValue ?: true,
+    infoText: String? = null,
     modifier: Modifier = Modifier
 ) {
     val shouldShowSlider = enabled || toggleValue == null
@@ -58,6 +60,15 @@ fun SliderSettingItem(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Normal
             )
+
+            if (infoText != null) {
+                Spacer(modifier = Modifier.width(4.dp))
+                SettingInfoButton(
+                    title = title,
+                    body = infoText,
+                    enabled = enabled,
+                )
+            }
 
             if (toggleValue != null) {
                 Spacer(modifier = Modifier.width(8.dp))
