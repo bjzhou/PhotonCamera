@@ -21,7 +21,7 @@ enum class VideoStabilizationMode(val displayName: String) {
 enum class CaptureMode(val isAvailable: Boolean = true) {
     PHOTO,
     VIDEO,
-    PORTRAIT(isAvailable = false);
+    PORTRAIT;
 
     val isPhoto: Boolean
         get() = this != VIDEO
