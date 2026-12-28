@@ -2742,9 +2742,7 @@ fun GalleryEditScreen(
                                                     updated.monochromeFilter != editRawToneMappingParameters.monochromeFilter
                                                 viewModel.saveRawToneMappingParameters(currentEditSourcePhoto, updated) {
                                                     if (monochromeFilterChanged) {
-                                                        requestRawPreviewRefresh(
-                                                            forceRegeneratePhotonPgtm = updated.adaptiveExposureMode.generatesProfileGainTableMap,
-                                                        )
+                                                        requestRawPreviewRefresh()
                                                     }
                                                 }
                                             },

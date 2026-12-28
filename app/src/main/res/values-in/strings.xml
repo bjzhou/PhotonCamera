@@ -686,5 +686,5 @@
     <string name="monochrome_filter_orange">Oranye</string>
     <string name="monochrome_filter_red">Merah</string>
     <string name="monochrome_filter_green">Hijau</string>
-    <string name="monochrome_dedicated_curve_summary">Kurva monokrom khusus · DRO terbatas · Tanpa denoise spasial</string>
+    <string name="monochrome_dedicated_curve_summary">Kurva monokrom khusus · Eksposur otomatis · Tanpa denoise spasial</string>
 </resources>

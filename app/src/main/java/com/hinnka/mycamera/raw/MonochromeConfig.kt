@@ -13,23 +13,11 @@ object MonochromeConfig {
     const val MAX_FRAME_COUNT = 20
     const val DEFAULT_FRAME_COUNT = 8
 
-    /**
-     * Constrains local dynamic-range compression (PGTM / Adaptive Exposure) in Monochrome mode to
-     * ~1.58 EV (vs. ~3.3 EV in color mode), preserving deep blacks and crisp tonal separation
-     * while still protecting highlights in high-contrast scenes.
-     */
-    const val MAX_HDR_RATIO = 3.0f
-
     /** Default Clarity boost (+25 in UI -100..+100 scale). */
     const val DEFAULT_CLARITY = 0.25f
 
     fun normalizeFrameCount(frameCount: Int): Int =
         frameCount.coerceIn(MIN_FRAME_COUNT, MAX_FRAME_COUNT)
-
-    fun effectiveMaxHdrRatio(configuredMaxHdrRatio: Float): Float {
-        val normalized = RawSceneExposureMath.normalizeConfiguredMaxHdrRatio(configuredMaxHdrRatio)
-        return normalized.coerceAtMost(MAX_HDR_RATIO)
-    }
 
     fun isMonochromeCaptureMode(captureMode: String?): Boolean =
         captureMode.equals(CAPTURE_MODE_ID, ignoreCase = true)

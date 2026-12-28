@@ -1631,5 +1631,5 @@
     <string name="monochrome_filter_orange">橙</string>
     <string name="monochrome_filter_red">紅</string>
     <string name="monochrome_filter_green">綠</string>
-    <string name="monochrome_dedicated_curve_summary">獨立黑白曲線 · 動態範圍限幅 · 無空間降噪</string>
+    <string name="monochrome_dedicated_curve_summary">獨立黑白曲線 · 自動曝光 · 無空間降噪</string>
 </resources>

@@ -687,5 +687,5 @@
     <string name="monochrome_filter_orange">주황</string>
     <string name="monochrome_filter_red">빨강</string>
     <string name="monochrome_filter_green">초록</string>
-    <string name="monochrome_dedicated_curve_summary">전용 흑백 커브 · 제한된 DRO · 공간 노이즈 제거 없음</string>
+    <string name="monochrome_dedicated_curve_summary">전용 흑백 커브 · 자동 노출 · 공간 노이즈 제거 없음</string>
 </resources>

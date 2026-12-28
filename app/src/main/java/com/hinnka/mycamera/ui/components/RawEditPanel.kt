@@ -168,27 +168,29 @@ fun RawEditPanel(
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         if (showAdaptiveExposureControl) {
-            val modeOptions = listOf(
-                RawAdaptiveExposureMode.HDR_NET.persistedValue to
-                    stringResource(R.string.settings_raw_adaptive_exposure_mode_hdrnet),
-                RawAdaptiveExposureMode.GOOGLE_LTM.persistedValue to
-                    stringResource(R.string.settings_raw_adaptive_exposure_mode_google_ltm),
-                RawAdaptiveExposureMode.OFF.persistedValue to
-                    stringResource(R.string.video_option_off),
-            )
-            RawChoiceSetting(
-                title = stringResource(R.string.settings_raw_adaptive_exposure_mode),
-                description = stringResource(R.string.settings_raw_adaptive_exposure_mode_description),
-                levels = modeOptions,
-                currentLevel = rawAdaptiveExposureMode.persistedValue,
-                onLevelSelected = { selected ->
-                    onRawAdaptiveExposureModeChange(
-                        RawAdaptiveExposureMode.fromPersistedValue(selected)
-                    )
-                },
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            if (rawAdaptiveExposureMode == RawAdaptiveExposureMode.OFF) {
+            if (!rawToneMappingParameters.monochromeMode) {
+                val modeOptions = listOf(
+                    RawAdaptiveExposureMode.HDR_NET.persistedValue to
+                        stringResource(R.string.settings_raw_adaptive_exposure_mode_hdrnet),
+                    RawAdaptiveExposureMode.GOOGLE_LTM.persistedValue to
+                        stringResource(R.string.settings_raw_adaptive_exposure_mode_google_ltm),
+                    RawAdaptiveExposureMode.OFF.persistedValue to
+                        stringResource(R.string.video_option_off),
+                )
+                RawChoiceSetting(
+                    title = stringResource(R.string.settings_raw_adaptive_exposure_mode),
+                    description = stringResource(R.string.settings_raw_adaptive_exposure_mode_description),
+                    levels = modeOptions,
+                    currentLevel = rawAdaptiveExposureMode.persistedValue,
+                    onLevelSelected = { selected ->
+                        onRawAdaptiveExposureModeChange(
+                            RawAdaptiveExposureMode.fromPersistedValue(selected)
+                        )
+                    },
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+            if (rawToneMappingParameters.monochromeMode || rawAdaptiveExposureMode == RawAdaptiveExposureMode.OFF) {
                 RawSwitchSettingItem(
                     title = stringResource(R.string.settings_raw_auto_exposure),
                     description = stringResource(R.string.settings_raw_auto_exposure_description),

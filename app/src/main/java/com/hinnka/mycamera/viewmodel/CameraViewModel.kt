@@ -233,16 +233,16 @@ private fun UserPreferences.resolveRawAdaptivePreviewSettings(
     sensorSizeGroup: PhotonSensorSizeGroup?,
     monochromeMode: Boolean = false,
 ): RawAdaptivePreviewSettings {
-    val mode = rawAdaptiveExposureModeForLens(cameraId, sensorSizeGroup)
-    val effectiveMaxHdrRatio = if (monochromeMode) {
-        MonochromeConfig.effectiveMaxHdrRatio(mlAeMaxHdrRatio)
+    val mode = if (monochromeMode) {
+        RawAdaptiveExposureMode.OFF
     } else {
-        mlAeMaxHdrRatio
+        rawAdaptiveExposureModeForLens(cameraId, sensorSizeGroup)
     }
+    val autoExposure = if (monochromeMode) true else rawAutoExposureEnabled
     return RawAdaptivePreviewSettings(
         mode = mode,
-        autoExposureEnabled = rawAutoExposureEnabled,
-        maxHdrRatio = effectiveMaxHdrRatio,
+        autoExposureEnabled = autoExposure,
+        maxHdrRatio = mlAeMaxHdrRatio,
         meteringTuning = rawTuningConfiguration.imagingForLens(cameraId, sensorSizeGroup).profile.exposureMetering,
         dehazeOptions = if (mode.usesGoogleLtm) googleLtmDehazeOptions else RawGoogleLtmDehazeOptions.DEFAULT,
     )
@@ -261,8 +261,13 @@ private data class RawSpectralFilmSettings(
 private fun resolveEffectiveRawAutoExposure(
     userPrefs: UserPreferences? = null,
     adaptiveExposureMode: RawAdaptiveExposureMode = RawAdaptiveExposureMode.DEFAULT,
-): Boolean = adaptiveExposureMode == RawAdaptiveExposureMode.OFF &&
-    (userPrefs?.rawAutoExposureEnabled ?: true)
+    monochromeMode: Boolean = false,
+): Boolean = if (monochromeMode) {
+    true
+} else {
+    adaptiveExposureMode == RawAdaptiveExposureMode.OFF &&
+        (userPrefs?.rawAutoExposureEnabled ?: true)
+}
 
 private fun rawProcessingMetadataProperties(
     userPrefs: UserPreferences?,
@@ -1309,9 +1314,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         monochromeFilter: MonochromeOpticalFilter = userPrefs?.monochromeOpticalFilter ?: MonochromeOpticalFilter.DEFAULT,
     ): RawToneMappingParameters {
         val prefs = userPrefs ?: return RawToneMappingParameters.DEFAULT.withMonochrome(monochromeMode, monochromeFilter)
-        return prefs.rawToneMappingParameters.withAdaptiveExposureMode(
-            prefs.rawAdaptiveExposureModeForLens(cameraId, sensorSizeGroup),
-        ).withMonochrome(monochromeMode, monochromeFilter)
+        val adaptiveMode = if (monochromeMode) {
+            RawAdaptiveExposureMode.OFF
+        } else {
+            prefs.rawAdaptiveExposureModeForLens(cameraId, sensorSizeGroup)
+        }
+        return prefs.rawToneMappingParameters
+            .withAdaptiveExposureMode(adaptiveMode)
+            .withMonochrome(monochromeMode, monochromeFilter)
     }
 
     fun savePreset(preset: com.hinnka.mycamera.model.CameraPreset) {
@@ -3116,8 +3126,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             userPrefs = userPrefs,
         )
         val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(
-            userPrefs,
-            rawToneMappingParameters.adaptiveExposureMode,
+            userPrefs = userPrefs,
+            adaptiveExposureMode = rawToneMappingParameters.adaptiveExposureMode,
+            monochromeMode = isMonochrome,
         )
 
         val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
@@ -5785,8 +5796,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
             val baselineMetadata = if (isMonochromeCapture) null else resolveBaselineMetadata(baselineTarget, userPrefs)
             val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(
-                userPrefs,
-                rawToneMappingParameters.adaptiveExposureMode,
+                userPrefs = userPrefs,
+                adaptiveExposureMode = rawToneMappingParameters.adaptiveExposureMode,
+                monochromeMode = isMonochromeCapture,
             )
             val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
             val captureExposureBias = settings.state.exposureBias
@@ -6227,8 +6239,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
             val baselineMetadata = if (isMonochromeStack) null else resolveBaselineMetadata(baselineTarget, userPrefs)
             val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(
-                userPrefs,
-                rawToneMappingParameters.adaptiveExposureMode,
+                userPrefs = userPrefs,
+                adaptiveExposureMode = rawToneMappingParameters.adaptiveExposureMode,
+                monochromeMode = isMonochromeStack,
             )
             val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
             val captureExposureBias = settings.state.exposureBias

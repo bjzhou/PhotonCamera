@@ -29,7 +29,11 @@ data class RawToneMappingParameters(
     val monochromeFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
 ) {
     val adaptiveExposureMode: RawAdaptiveExposureMode
-        get() = RawAdaptiveExposureMode.resolve(usePhotonHdr, useQualcommAdrc, useGoogleLtm)
+        get() = if (monochromeMode) {
+            RawAdaptiveExposureMode.OFF
+        } else {
+            RawAdaptiveExposureMode.resolve(usePhotonHdr, useQualcommAdrc, useGoogleLtm)
+        }
 
     /** Explicit engine adjustment, applied once after PGTM with the shared render exposure. */
     fun engineExposureCompensationEv(engine: RawRenderingEngine): Float =
@@ -92,6 +96,7 @@ data class RawToneMappingParameters(
             filmicWhiteRelativeExposure = maxOf(whiteFilmic, blackFilmic + MIN_DYNAMIC_RANGE_EV),
             usePhotonHdr = adaptiveExposureMode.usesHdrNet,
             useQualcommAdrc = adaptiveExposureMode.usesQualcommAdrc,
+            useGoogleLtm = adaptiveExposureMode.usesGoogleLtm,
         )
     }
 
@@ -139,6 +144,9 @@ data class RawToneMappingParameters(
         return copy(
             monochromeMode = enabled,
             monochromeFilter = filter,
+            usePhotonHdr = if (enabled) false else usePhotonHdr,
+            useQualcommAdrc = if (enabled) false else useQualcommAdrc,
+            useGoogleLtm = if (enabled) false else useGoogleLtm,
         ).normalized()
     }
 

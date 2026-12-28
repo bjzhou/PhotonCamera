@@ -1528,5 +1528,5 @@
     <string name="monochrome_filter_orange">橙</string>
     <string name="monochrome_filter_red">赤</string>
     <string name="monochrome_filter_green">緑</string>
-    <string name="monochrome_dedicated_curve_summary">専用モノクロカーブ · 制限付きDRO · 空間ノイズ除去なし</string>
+    <string name="monochrome_dedicated_curve_summary">専用モノクロカーブ · 自動露出 · 空間ノイズ除去なし</string>
 </resources>

@@ -155,8 +155,8 @@ internal enum class CameraShootingMode {
     PROFESSIONAL,
     VIDEO,
     PHOTO,
-    MONOCHROME,
     PORTRAIT,
+    MONOCHROME,
     ULTRA_HIGH_RESOLUTION
 }
 

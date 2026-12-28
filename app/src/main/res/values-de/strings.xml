@@ -686,5 +686,5 @@
     <string name="monochrome_filter_orange">Orange</string>
     <string name="monochrome_filter_red">Rot</string>
     <string name="monochrome_filter_green">Grün</string>
-    <string name="monochrome_dedicated_curve_summary">Eigene Monochrom-Kurve · Begrenztes DRO · Keine räumliche Rauschunterdrückung</string>
+    <string name="monochrome_dedicated_curve_summary">Eigene Monochrom-Kurve · Automatikbelichtung · Keine räumliche Rauschunterdrückung</string>
 </resources>

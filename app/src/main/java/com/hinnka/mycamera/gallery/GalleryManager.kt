@@ -5860,9 +5860,14 @@ object GalleryManager {
         val preferences = ContentRepository.getInstance(context).userPreferencesRepository.userPreferences.firstOrNull()
         val mlAeMaxHdrRatio = preferences?.mlAeMaxHdrRatio ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
         val googleLtmDehazeOptions = preferences?.googleLtmDehazeOptions ?: RawGoogleLtmDehazeOptions.DEFAULT
-        val exposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode
+        val exposureMode = if (metadata.isMonochromeCapture) {
+            RawAdaptiveExposureMode.OFF
+        } else {
+            metadata.rawToneMappingParameters.adaptiveExposureMode
+        }
         val generatePhotonPgtm = exposureMode.generatesProfileGainTableMap
-        val autoExposureEnabled = exposureMode == RawAdaptiveExposureMode.OFF && metadata.rawAutoExposure == true
+        val autoExposureEnabled = exposureMode == RawAdaptiveExposureMode.OFF &&
+            (metadata.rawAutoExposure == true || metadata.isMonochromeCapture)
         val blackBorderDefaultCrop =
             RawDefaultCropOverride.resolveRawBlackBorderDefaultCrop(
                 width = width,
@@ -5897,11 +5902,7 @@ object GalleryManager {
                     ),
                     rawBlackBorderCrop = metadata.rawBlackBorderCrop,
                     rawNoiseProfileId = resolveRawNoiseProfileId(context, metadata),
-                    maxHdrRatio = if (metadata.isMonochromeCapture) {
-                        MonochromeConfig.effectiveMaxHdrRatio(mlAeMaxHdrRatio)
-                    } else {
-                        mlAeMaxHdrRatio
-                    },
+                    maxHdrRatio = mlAeMaxHdrRatio,
                     googleLtmDehazeOptions = googleLtmDehazeOptions,
                     rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(metadata.customProperties),
                     monochromeMode = metadata.isMonochromeCapture,

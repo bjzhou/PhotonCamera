@@ -1683,5 +1683,5 @@
     <string name="monochrome_filter_orange">Оранж.</string>
     <string name="monochrome_filter_red">Красный</string>
     <string name="monochrome_filter_green">Зелёный</string>
-    <string name="monochrome_dedicated_curve_summary">Отдельная Ч/Б кривая · Ограниченный DRO · Без пространственного шумодава</string>
+    <string name="monochrome_dedicated_curve_summary">Отдельная Ч/Б кривая · Автоэкспозиция · Без пространственного шумодава</string>
 </resources>

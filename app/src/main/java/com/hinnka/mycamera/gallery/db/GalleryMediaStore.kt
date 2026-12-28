@@ -418,11 +418,18 @@ object GalleryMediaStore {
         val monochromeFilter = MonochromeOpticalFilter.fromId(
             decodedCustomProperties[MonochromeConfig.CUSTOM_PROPERTY_FILTER],
         )
-        val rawExposureMode = RawAdaptiveExposureMode.parsePersistedValue(rawAutoExposureMode)
+        val rawExposureMode = if (isMonochromeMode) {
+            RawAdaptiveExposureMode.OFF
+        } else {
+            RawAdaptiveExposureMode.parsePersistedValue(rawAutoExposureMode)
+        }
         val isGoogleLtmMode = rawExposureMode == RawAdaptiveExposureMode.GOOGLE_LTM
         val isQualcommAdrcMode = rawExposureMode == RawAdaptiveExposureMode.QUALCOMM_ADRC
-        val resolvedRawAutoExposure =
+        val resolvedRawAutoExposure = if (isMonochromeMode) {
+            rawAutoExposure != false
+        } else {
             rawAutoExposure == true && rawExposureMode == RawAdaptiveExposureMode.OFF
+        }
         return MediaMetadata(
             version = version.takeIf { it > 0 } ?: MediaMetadata().version,
             mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.IMAGE),

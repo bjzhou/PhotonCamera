@@ -1715,5 +1715,5 @@
     <string name="monochrome_filter_orange">橙</string>
     <string name="monochrome_filter_red">红</string>
     <string name="monochrome_filter_green">绿</string>
-    <string name="monochrome_dedicated_curve_summary">独立黑白曲线 · 动态范围限幅 · 无空域降噪</string>
+    <string name="monochrome_dedicated_curve_summary">独立黑白曲线 · 自动曝光 · 无空域降噪</string>
 </resources>

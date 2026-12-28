@@ -1683,5 +1683,5 @@
     <string name="monochrome_filter_orange">Naranja</string>
     <string name="monochrome_filter_red">Rojo</string>
     <string name="monochrome_filter_green">Verde</string>
-    <string name="monochrome_dedicated_curve_summary">Curva monocroma dedicada · DRO limitado · Sin reducción de ruido espacial</string>
+    <string name="monochrome_dedicated_curve_summary">Curva monocroma dedicada · Exposición automática · Sin reducción de ruido espacial</string>
 </resources>

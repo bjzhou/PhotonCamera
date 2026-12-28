@@ -1888,11 +1888,7 @@ class RawDemosaicProcessor {
                     .withMonochrome(monochromeMode, monochromeFilter),
                 rawBlackBorderCrop = rawBlackBorderCrop,
                 rawDemosaicAlgorithm = if (monochromeMode) RawDemosaicAlgorithm.SABRE_RESOLVE else rawDemosaicAlgorithm,
-                captureHdrNetMaxRatio = if (monochromeMode) {
-                    MonochromeConfig.effectiveMaxHdrRatio(hdrNetMaxRatio)
-                } else {
-                    hdrNetMaxRatio
-                },
+                captureHdrNetMaxRatio = hdrNetMaxRatio,
                 captureProfilePreparationRequested = true,
                 captureExposureMode = exposureMode,
                 captureAutoExposureEnabled = autoExposureEnabled,
@@ -3402,11 +3398,7 @@ class RawDemosaicProcessor {
                 )
                 val dcpBaselineExposureOffsetEv =
                     dcpBaselineExposureOffsetOrZero(activeDcpRenderPlan)
-                val effectiveCaptureMaxHdrRatio = if (isMonochromePipeline) {
-                    MonochromeConfig.effectiveMaxHdrRatio(captureHdrNetMaxRatio)
-                } else {
-                    captureHdrNetMaxRatio
-                }
+                val effectiveCaptureMaxHdrRatio = captureHdrNetMaxRatio
                 val captureProfileOutput = capturePgtmMode?.let { mode ->
                     generateProfileGainTableMapOnGpu(
                         mode = mode,
@@ -3520,12 +3512,7 @@ class RawDemosaicProcessor {
                 } else {
                     null
                 }
-                val configuredMaxHdrRatio = preferences?.mlAeMaxHdrRatio ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
-                val maxHdrRatio = if (isMonochromePipeline) {
-                    MonochromeConfig.effectiveMaxHdrRatio(configuredMaxHdrRatio)
-                } else {
-                    configuredMaxHdrRatio
-                }
+                val maxHdrRatio = preferences?.mlAeMaxHdrRatio ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
                 val regeneratedPhotonPgtm = generateProfileGainTableMapOnGpu(
                     mode = mode,
                     context = context.applicationContext,
@@ -3576,13 +3563,8 @@ class RawDemosaicProcessor {
                 val resolvedLongGain = persistedAutoExposureLongGain ?: if (needsLiveMlAutoExposure) {
                     val preferences = ContentRepository.getInstance(context)
                         .userPreferencesRepository.userPreferences.firstOrNull()
-                    val configuredMaxHdrRatio = preferences?.mlAeMaxHdrRatio
+                    val maxHdrRatio = preferences?.mlAeMaxHdrRatio
                         ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
-                    val maxHdrRatio = if (isMonochromePipeline) {
-                        MonochromeConfig.effectiveMaxHdrRatio(configuredMaxHdrRatio)
-                    } else {
-                        configuredMaxHdrRatio
-                    }
                     profileGainTableAlgorithm.solveMlExposure(
                         context = context.applicationContext,
                         linearRgbTextureId = demosaicTextureId,
