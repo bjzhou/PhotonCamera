@@ -143,6 +143,7 @@ internal data class M3QuickSettingsUiState(
     val photoPreviewStabilizationEnabled: Boolean,
     val photoPreviewStabilizationAvailable: Boolean,
     val showHistogram: Boolean,
+    val simpleModeEnabled: Boolean = false,
     val showGrid: Boolean,
     val gridStyle: GridStyle,
     val showLevelIndicator: Boolean,
@@ -196,6 +197,7 @@ internal class M3QuickSettingsActions(
     var onPresetManageClick: () -> Unit,
     var onToolboxClick: () -> Unit,
     var onHistogramChange: (Boolean) -> Unit,
+    var onSimpleModeChange: (Boolean) -> Unit = {},
     var onGridStyleChange: (GridStyle?) -> Unit,
     var onLevelIndicatorChange: (Boolean) -> Unit,
     var onMoreSettingsClick: () -> Unit,
@@ -456,9 +458,9 @@ private fun M3QuickSettingsSheetContent(
 
                 M3QuickTileRow {
                     M3ExpressiveToggleCard(
-                        title = stringResource(R.string.histogram),
-                        checked = uiState.showHistogram,
-                        onCheckedChange = actions.onHistogramChange,
+                        title = stringResource(R.string.settings_simple_mode),
+                        checked = uiState.simpleModeEnabled,
+                        onCheckedChange = actions.onSimpleModeChange,
                         modifier = Modifier.weight(1f)
                     )
                     M3ExpressiveToggleCard(
@@ -467,6 +469,17 @@ private fun M3QuickSettingsSheetContent(
                         onCheckedChange = actions.onLevelIndicatorChange,
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                if (!uiState.simpleModeEnabled) {
+                    M3QuickTileRow {
+                        M3ExpressiveToggleCard(
+                            title = stringResource(R.string.histogram),
+                            checked = uiState.showHistogram,
+                            onCheckedChange = actions.onHistogramChange,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 if (!uiState.isMonochromeMode && !(uiState.useRaw && uiState.isRawSupported)) {

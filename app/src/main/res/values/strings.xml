@@ -1758,4 +1758,10 @@
     <string name="monochrome_filter_red">Red</string>
     <string name="monochrome_filter_green">Green</string>
     <string name="monochrome_dedicated_curve_summary">Dedicated monochrome curve · Auto exposure · No spatial denoise</string>
+
+    <!-- Simple / Auto Mode -->
+    <string name="settings_simple_mode">Simple Auto Mode</string>
+    <string name="settings_simple_mode_description">Clean point-and-shoot viewfinder: resets exposure, white balance, and focus to Auto and hides manual controls while keeping zoom, flash, and presets.</string>
+    <string name="simple_mode_badge">AUTO</string>
+    <string name="simple_mode_exit_cd">Simple Auto Mode active. Tap to restore full camera controls.</string>
 </resources>

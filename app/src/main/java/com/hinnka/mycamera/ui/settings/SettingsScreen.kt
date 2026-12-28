@@ -3035,6 +3035,19 @@ fun SettingsScreen(
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
 
+                        SwitchSettingItem(
+                            title = stringResource(R.string.settings_simple_mode),
+                            description = stringResource(R.string.settings_simple_mode_description),
+                            checked = userPreferences.simpleModeEnabled,
+                            onCheckedChange = viewModel::setSimpleModeEnabled
+                        )
+
+                        HorizontalDivider(
+                            color = if (isM3Style) m3ColorScheme.outlineVariant.copy(alpha = 0.6f)
+                            else Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
                         AppLanguageSetting()
 
                         if (!isM3Style) {
@@ -3732,6 +3745,7 @@ private fun SettingsCategoryOverview(
         NavigationSettingItem(
             title = stringResource(R.string.settings_section_interface),
             description = listOf(
+                stringResource(R.string.settings_simple_mode),
                 stringResource(R.string.settings_background),
                 stringResource(R.string.settings_widget_theme),
                 stringResource(R.string.settings_develop_animation)

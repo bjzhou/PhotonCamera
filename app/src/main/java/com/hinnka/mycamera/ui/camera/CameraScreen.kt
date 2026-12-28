@@ -296,6 +296,7 @@ fun CameraScreen(
     val ultraHdrEnabled by preferenceValue { it.ultraHdrGainMapEnabled }
     val enableDevelopAnimation by preferenceValue { it.enableDevelopAnimation }
     var showHistogram by rememberPreference(UserPreferences::showHistogram)
+    val simpleModeEnabled by preferenceValue { it.simpleModeEnabled }
     var videoTorchEnabled by rememberPreference(UserPreferences::videoTorchEnabled)
     var videoAudioInputId by rememberPreference(UserPreferences::videoAudioInputId)
     val developAnimationStyle by preferenceValue { it.developAnimationStyle }
@@ -456,7 +457,8 @@ fun CameraScreen(
     ) {
         mutableStateOf(false)
     }
-    val isProShootingMode = state.captureMode != CaptureMode.VIDEO &&
+    val isProShootingMode = !simpleModeEnabled &&
+        state.captureMode != CaptureMode.VIDEO &&
         !(state.captureMode == CaptureMode.PORTRAIT && CaptureMode.PORTRAIT.isAvailable) &&
         !state.ultraHighResolutionEnabled &&
         !state.monochromeModeEnabled &&
@@ -466,13 +468,17 @@ fun CameraScreen(
         state.useRaw,
         state.ultraHighResolutionEnabled,
         state.monochromeModeEnabled,
+        simpleModeEnabled,
     ) {
         mutableStateOf(false)
     }
     var classicControlsParameter by remember { mutableStateOf(CameraParameter.EXPOSURE_COMPENSATION) }
-    LaunchedEffect(isProShootingMode, isM3Ui, activePanel, state.countdownValue) {
-        if (isProShootingMode || isM3Ui || activePanel != ActivePanel.NONE || state.countdownValue > 0) {
+    LaunchedEffect(isProShootingMode, simpleModeEnabled, isM3Ui, activePanel, state.countdownValue) {
+        if (isProShootingMode || simpleModeEnabled || isM3Ui || activePanel != ActivePanel.NONE || state.countdownValue > 0) {
             showClassicControlsSheet = false
+        }
+        if (simpleModeEnabled) {
+            showParameterRuler = false
         }
     }
     var isVirtualApertureExpanded by remember(state.captureMode) { mutableStateOf(false) }
@@ -822,6 +828,14 @@ fun CameraScreen(
     }
 
     fun setShootingModeWithPreviewTransition(mode: CameraShootingMode) {
+        if (simpleModeEnabled && (
+                mode == CameraShootingMode.PROFESSIONAL ||
+                    mode == CameraShootingMode.MONOCHROME ||
+                    mode == CameraShootingMode.ULTRA_HIGH_RESOLUTION
+                )
+        ) {
+            viewModel.setSimpleModeEnabled(false)
+        }
         if ((mode == CameraShootingMode.PROFESSIONAL || mode == CameraShootingMode.MONOCHROME) &&
             !state.isRawSupported
         ) return
@@ -1201,7 +1215,7 @@ fun CameraScreen(
                     onZoomStopClick = { animateZoomStopWithPreviewTransition(it) },
                     onLensSwitch = { lensId -> switchToLensWithPreviewTransition(lensId) },
                     onMeteringModeChange = ::updateMeteringMode,
-                    trailingAction = if (!isProShootingMode) {
+                    trailingAction = if (!isProShootingMode && !simpleModeEnabled) {
                         {
                             val isActive = showClassicControlsSheet || state.hasNonProManualAdjustments()
                             IconButton(
@@ -1673,7 +1687,7 @@ fun CameraScreen(
                         }
 
                         // 实时直方图 (Overlaid on preview if enabled)
-                        if (isPhotoStyleMode && state.histogram != null && showHistogram) {
+                        if (isPhotoStyleMode && state.histogram != null && showHistogram && !simpleModeEnabled) {
                             HistogramView(
                                 histogram = state.histogram,
                                 modifier = Modifier
@@ -1685,6 +1699,51 @@ fun CameraScreen(
                                     .align(Alignment.TopStart)
                                     .autoRotate(dx = -20.dp, dy = 20.dp)
                             )
+                        }
+
+                        if (simpleModeEnabled && showShootingControls && !isXpan) {
+                            val badgeShape = RoundedCornerShape(999.dp)
+                            val badgeBg = if (isM3Ui) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.88f)
+                            } else {
+                                Color.Black.copy(alpha = 0.56f)
+                            }
+                            val badgeText = if (isM3Ui) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                AccentColor
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(start = 10.dp, top = overlayTopPadding + 10.dp)
+                                    .clip(badgeShape)
+                                    .background(badgeBg)
+                                    .border(
+                                        width = 0.75.dp,
+                                        color = if (isM3Ui) {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                        } else {
+                                            AccentColor.copy(alpha = 0.45f)
+                                        },
+                                        shape = badgeShape
+                                    )
+                                    .clickable(
+                                        onClickLabel = stringResource(R.string.simple_mode_exit_cd)
+                                    ) {
+                                        viewModel.setSimpleModeEnabled(false)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.simple_mode_badge),
+                                    color = badgeText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.6.sp
+                                )
+                            }
                         }
 
                         // 网格线覆盖
@@ -1886,7 +1945,7 @@ fun CameraScreen(
                                 onParameterClick = onParameterClick,
                                 onWhiteBalanceLongClick = onWhiteBalanceLongClick,
                             )
-                        } else {
+                        } else if (!simpleModeEnabled) {
                             val isActive = showClassicControlsSheet || state.hasNonProManualAdjustments()
                             IconButton(
                                 onClick = onToggleClassicControlsSheet,
@@ -2185,6 +2244,8 @@ fun CameraScreen(
                 onRawToneMappingParametersChange = { preferencesRepository.updateAsync { this.rawToneMappingParameters = it } },
                 showHistogram = showHistogram,
                 onHistogramChange = { showHistogram = it },
+                simpleModeEnabled = simpleModeEnabled,
+                onSimpleModeChange = viewModel::setSimpleModeEnabled,
                 onGridStyleChange = { style ->
                     preferencesRepository.updateAsync {
                         if (style != null) gridStyle = style
@@ -2318,7 +2379,7 @@ fun CameraScreen(
             )
 
             M3CameraControlsSheet(
-                visible = !isProShootingMode && showClassicControlsSheet,
+                visible = !isProShootingMode && !simpleModeEnabled && showClassicControlsSheet,
                 state = state,
                 viewModel = viewModel,
                 selectedParameter = classicControlsParameter,
@@ -2405,6 +2466,8 @@ fun CameraScreen(
             },
             showHistogram = showHistogram,
             onHistogramChange = { showHistogram = it },
+            simpleModeEnabled = simpleModeEnabled,
+            onSimpleModeChange = viewModel::setSimpleModeEnabled,
             showGrid = state.showGrid,
             gridStyle = state.gridStyle,
             onGridStyleChange = { style ->

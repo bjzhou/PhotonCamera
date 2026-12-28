@@ -212,6 +212,8 @@ internal fun M3CameraLayout(
     onRawToneMappingParametersChange: (RawToneMappingParameters) -> Unit,
     showHistogram: Boolean,
     onHistogramChange: (Boolean) -> Unit,
+    simpleModeEnabled: Boolean = false,
+    onSimpleModeChange: (Boolean) -> Unit = {},
     onGridStyleChange: (GridStyle?) -> Unit,
     showLevelIndicator: Boolean,
     onLevelIndicatorChange: (Boolean) -> Unit,
@@ -223,7 +225,8 @@ internal fun M3CameraLayout(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val isVideoMode = state.captureMode == CaptureMode.VIDEO
-    val isProShootingMode = state.captureMode != CaptureMode.VIDEO &&
+    val isProShootingMode = !simpleModeEnabled &&
+        state.captureMode != CaptureMode.VIDEO &&
         !(state.captureMode == CaptureMode.PORTRAIT && CaptureMode.PORTRAIT.isAvailable) &&
         !state.ultraHighResolutionEnabled &&
         !state.monochromeModeEnabled &&
@@ -235,11 +238,12 @@ internal fun M3CameraLayout(
         state.useRaw,
         state.ultraHighResolutionEnabled,
         state.monochromeModeEnabled,
+        simpleModeEnabled,
     ) { mutableStateOf(false) }
     var controlsSheetParameter by remember { mutableStateOf(CameraParameter.EXPOSURE_COMPENSATION) }
 
-    LaunchedEffect(isProShootingMode, activePanel, state.countdownValue) {
-        if (isProShootingMode || activePanel != ActivePanel.NONE || state.countdownValue > 0) {
+    LaunchedEffect(isProShootingMode, simpleModeEnabled, activePanel, state.countdownValue) {
+        if (isProShootingMode || simpleModeEnabled || activePanel != ActivePanel.NONE || state.countdownValue > 0) {
             showControlsSheet = false
         }
     }
@@ -423,7 +427,7 @@ internal fun M3CameraLayout(
                                 onParameterClick = onParameterClick,
                                 onWhiteBalanceLongClick = onWhiteBalanceLongClick
                             )
-                        } else {
+                        } else if (!simpleModeEnabled) {
                             M3ControlsTriggerButton(
                                 isExpanded = showControlsSheet,
                                 hasManualAdjustments = state.hasNonProManualAdjustments(),
@@ -621,7 +625,7 @@ internal fun M3CameraLayout(
                             onZoomStopClick = onZoomStopClick,
                             onLensSwitch = onLensSwitch,
                             onMeteringModeChange = onMeteringModeChange,
-                            trailingAction = if (!isProShootingMode) {
+                            trailingAction = if (!isProShootingMode && !simpleModeEnabled) {
                                 {
                                     M3ControlsTriggerButton(
                                         isExpanded = showControlsSheet,
@@ -818,7 +822,7 @@ internal fun M3CameraLayout(
 
         // Layer 4b: Non-Pro Mode Material 3 Controls Sheet (defaults to EV, switches to Tv/Av/ISO/AF/AWB)
         M3CameraControlsSheet(
-            visible = !isProShootingMode && showControlsSheet,
+            visible = !isProShootingMode && !simpleModeEnabled && showControlsSheet,
             state = state,
             viewModel = viewModel,
             selectedParameter = controlsSheetParameter,
@@ -851,6 +855,7 @@ internal fun M3CameraLayout(
         photoPreviewStabilizationAvailable = !state.ultraHighResolutionEnabled &&
             viewModel.realtimeStabilizationCoordinator.isCurrentCameraSupported,
         showHistogram = showHistogram,
+        simpleModeEnabled = simpleModeEnabled,
         showGrid = state.showGrid,
         gridStyle = state.gridStyle,
         showLevelIndicator = showLevelIndicator,
@@ -913,6 +918,7 @@ internal fun M3CameraLayout(
                 onToolboxClick()
             },
             onHistogramChange = onHistogramChange,
+            onSimpleModeChange = onSimpleModeChange,
             onGridStyleChange = onGridStyleChange,
             onLevelIndicatorChange = onLevelIndicatorChange,
             onMoreSettingsClick = {
@@ -950,6 +956,7 @@ internal fun M3CameraLayout(
             onToolboxClick()
         }
         quickSettingsActions.onHistogramChange = onHistogramChange
+        quickSettingsActions.onSimpleModeChange = onSimpleModeChange
         quickSettingsActions.onGridStyleChange = onGridStyleChange
         quickSettingsActions.onLevelIndicatorChange = onLevelIndicatorChange
         quickSettingsActions.onMoreSettingsClick = {

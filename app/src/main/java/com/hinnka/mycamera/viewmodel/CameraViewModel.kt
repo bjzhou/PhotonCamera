@@ -4311,6 +4311,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
+     * Toggles Simple / Auto Mode. When enabled, resets manual exposure, white balance, focus, and
+     * EV bias back to Auto and switches Pro/RAW photo sub-modes back to standard Auto Photo mode.
+     */
+    fun setSimpleModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            userPreferencesRepository.update {
+                simpleModeEnabled = enabled
+            }
+        }
+        if (enabled) {
+            setAutoExposure(true)
+            setExposureCompensation(0)
+            setAwbMode(android.hardware.camera2.CameraMetadata.CONTROL_AWB_MODE_AUTO)
+            setAutoFocus(true)
+            val current = state.value
+            if (current.captureMode == CaptureMode.PHOTO &&
+                (current.useRaw || current.ultraHighResolutionEnabled || current.monochromeModeEnabled)
+            ) {
+                setShootingMode(
+                    mode = CaptureMode.PHOTO,
+                    useRaw = false,
+                    ultraHighResolution = false,
+                    monochrome = false,
+                )
+            }
+        }
+    }
+
+    /**
      * 设置白平衡色温
      */
     fun setAwbTemperature(kelvin: Int) {

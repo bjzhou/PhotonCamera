@@ -155,6 +155,8 @@ fun CameraTopSheet(
     onToolboxClick: () -> Unit,
     showHistogram: Boolean,
     onHistogramChange: (Boolean) -> Unit,
+    simpleModeEnabled: Boolean = false,
+    onSimpleModeChange: (Boolean) -> Unit = {},
     showGrid: Boolean,
     gridStyle: GridStyle,
     onGridStyleChange: (GridStyle?) -> Unit,
@@ -272,9 +274,9 @@ fun CameraTopSheet(
                     Spacer(Modifier.height(12.dp))
                     QuickSettingGrid(columns = 2) { itemModifier ->
                         QuickSettingToggle(
-                            title = stringResource(R.string.histogram),
-                            checked = showHistogram,
-                            onCheckedChange = onHistogramChange,
+                            title = stringResource(R.string.settings_simple_mode),
+                            checked = simpleModeEnabled,
+                            onCheckedChange = onSimpleModeChange,
                             modifier = itemModifier
                         )
                         QuickSettingToggle(
@@ -283,6 +285,18 @@ fun CameraTopSheet(
                             onCheckedChange = onLevelIndicatorChange,
                             modifier = itemModifier
                         )
+                    }
+
+                    if (!simpleModeEnabled) {
+                        Spacer(Modifier.height(8.dp))
+                        QuickSettingGrid(columns = 2) { itemModifier ->
+                            QuickSettingToggle(
+                                title = stringResource(R.string.histogram),
+                                checked = showHistogram,
+                                onCheckedChange = onHistogramChange,
+                                modifier = itemModifier
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(8.dp))
