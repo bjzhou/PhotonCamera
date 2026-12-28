@@ -439,7 +439,7 @@ private fun PresetManagementItem(
     val shape = RoundedCornerShape(if (isM3Style) 16.dp else 12.dp)
     val cardColor = when {
         isDragging -> if (isM3Style) colorScheme.surfaceContainerHighest else Color.White.copy(alpha = 0.14f)
-        isActive -> if (isM3Style) colorScheme.secondaryContainer.copy(alpha = 0.55f) else AccentColor.copy(alpha = 0.12f)
+        isActive -> if (isM3Style) colorScheme.secondaryContainer.copy(alpha = 0.55f) else accent.copy(alpha = 0.12f)
         else -> if (isM3Style) colorScheme.surfaceContainerLow else Color.White.copy(alpha = 0.055f)
     }
     val borderColor = when {
