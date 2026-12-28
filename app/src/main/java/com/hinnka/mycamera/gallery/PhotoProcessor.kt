@@ -936,6 +936,7 @@ class PhotoProcessor(
         rotation = metadata.rotation,
         exposureBias = metadata.exposureBias ?: 0f,
         rawExposureCompensation = metadata.rawExposureCompensation ?: 0f,
+        rawAutoExposure = metadata.rawAutoExposure == true,
         rawHighlightsAdjustment = metadata.rawHighlightsAdjustment ?: 0f,
         rawShadowsAdjustment = metadata.rawShadowsAdjustment ?: 0f,
         rawBlackPointCorrection = metadata.rawBlackPointCorrection ?: 0f,
@@ -983,8 +984,15 @@ class PhotoProcessor(
         onRawMetadata: ((RawMetadata) -> Unit)? = null,
     ): Bitmap? {
         val cropRegion = metadata.cropRegion
-        val embeddedHdrRatio = metadata.rawEmbeddedDngProfileId?.let {
+        val embeddedHdrRatio = if (metadata.rawEmbeddedDngProfileId != null || metadata.rawAutoExposure == true) {
             RawPhotonHdrMetadata.read(metadata.customProperties)
+        } else {
+            null
+        }
+        val embeddedSourceToShortGain = if (metadata.rawAutoExposure == true) {
+            RawPhotonHdrMetadata.readFinalShortGain(metadata.customProperties)
+        } else {
+            null
         }
         return RawDemosaicProcessor.getInstance().process(
             context,
@@ -994,6 +1002,7 @@ class PhotoProcessor(
             metadata.rotation,
             metadata.exposureBias ?: 0f,
             rawExposureCompensation = metadata.rawExposureCompensation ?: 0f,
+            rawAutoExposure = metadata.rawAutoExposure == true,
             rawHighlightsAdjustment = metadata.rawHighlightsAdjustment ?: 0f,
             rawShadowsAdjustment = metadata.rawShadowsAdjustment ?: 0f,
             rawBlackPointCorrection = metadata.rawBlackPointCorrection ?: 0f,
@@ -1017,6 +1026,7 @@ class PhotoProcessor(
             rawRenderingEngine = metadata.rawRenderingEngine,
             rawToneMappingParameters = metadata.rawToneMappingParameters,
             photonHdrRatio = embeddedHdrRatio,
+            photonSourceToShortGain = embeddedSourceToShortGain,
             rawCfaCorrectionMode = metadata.rawCfaCorrectionMode,
             rawBlackBorderCrop = metadata.rawBlackBorderCrop,
             rawOutputScale = RawOutputScaling.read(metadata.customProperties),

@@ -226,7 +226,8 @@ object GalleryMediaStore {
             rawDenoiseValue = metadata.rawDenoiseValue,
             rawChromaDenoiseValue = metadata.rawChromaDenoiseValue,
             rawExposureCompensation = metadata.rawExposureCompensation,
-            rawAutoExposure = false,
+            rawAutoExposure = metadata.rawAutoExposure == true &&
+                metadata.rawToneMappingParameters.adaptiveExposureMode == RawAdaptiveExposureMode.OFF,
             rawAutoExposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode.persistedValue,
             rawHighlightsAdjustment = metadata.rawHighlightsAdjustment,
             rawShadowsAdjustment = metadata.rawShadowsAdjustment,
@@ -420,7 +421,8 @@ object GalleryMediaStore {
         val rawExposureMode = RawAdaptiveExposureMode.parsePersistedValue(rawAutoExposureMode)
         val isGoogleLtmMode = rawExposureMode == RawAdaptiveExposureMode.GOOGLE_LTM
         val isQualcommAdrcMode = rawExposureMode == RawAdaptiveExposureMode.QUALCOMM_ADRC
-        val resolvedRawAutoExposure = false
+        val resolvedRawAutoExposure =
+            rawAutoExposure == true && rawExposureMode == RawAdaptiveExposureMode.OFF
         return MediaMetadata(
             version = version.takeIf { it > 0 } ?: MediaMetadata().version,
             mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.IMAGE),

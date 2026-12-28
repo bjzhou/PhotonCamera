@@ -1599,6 +1599,7 @@ class RawDemosaicProcessor {
         rotation: Int,
         exposureBias: Float = 0f,
         rawExposureCompensation: Float = 0f,
+        rawAutoExposure: Boolean = false,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -1652,6 +1653,7 @@ class RawDemosaicProcessor {
                 rotation = rotation,
                 exposureBias = exposureBias,
                 rawExposureCompensation = rawExposureCompensation,
+                rawAutoExposure = rawAutoExposure,
                 rawHighlightsAdjustment = rawHighlightsAdjustment,
                 rawShadowsAdjustment = rawShadowsAdjustment,
                 rawBlackPointCorrection = rawBlackPointCorrection,
@@ -1802,6 +1804,7 @@ class RawDemosaicProcessor {
         rotation: Int,
         hdrNetMaxRatio: Float,
         exposureMode: RawAdaptiveExposureMode,
+        autoExposureEnabled: Boolean = false,
         googleLtmDehazeOptions: RawGoogleLtmDehazeOptions,
         statsBounds: Rect?,
         rawBlackPointCorrection: Float = 0f,
@@ -1816,7 +1819,8 @@ class RawDemosaicProcessor {
         var preparedResult: RawDngCaptureProfileResult? = null
         try {
             val captureMetadata = input.metadata
-            val singleCfa = exposureMode.generatesProfileGainTableMap && captureMetadata.captureCfaMeter == null &&
+            val singleCfa = (exposureMode.generatesProfileGainTableMap || autoExposureEnabled) &&
+                captureMetadata.captureCfaMeter == null &&
                 input.samplesPerPixel == 1 &&
                 captureMetadata.cfaPattern in RawMetadata.CFA_RGGB..RawMetadata.CFA_QUAD_8X8_BGGR
             val captureCfaMeter = if (singleCfa) {
@@ -1891,6 +1895,7 @@ class RawDemosaicProcessor {
                 },
                 captureProfilePreparationRequested = true,
                 captureExposureMode = exposureMode,
+                captureAutoExposureEnabled = autoExposureEnabled,
                 captureGoogleLtmDehazeOptions = googleLtmDehazeOptions,
                 captureProfileStatsBounds = statsBounds,
                 onCaptureProfilePrepared = { preparedResult = it },
@@ -1909,6 +1914,7 @@ class RawDemosaicProcessor {
         rotation: Int,
         exposureBias: Float = 0f,
         rawExposureCompensation: Float = 0f,
+        rawAutoExposure: Boolean = false,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -1967,6 +1973,7 @@ class RawDemosaicProcessor {
                 rotation = rotation,
                 exposureBias = exposureBias,
                 rawExposureCompensation = rawExposureCompensation,
+                rawAutoExposure = rawAutoExposure,
                 rawHighlightsAdjustment = rawHighlightsAdjustment,
                 rawShadowsAdjustment = rawShadowsAdjustment,
                 rawBlackPointCorrection = rawBlackPointCorrection,
@@ -2039,6 +2046,7 @@ class RawDemosaicProcessor {
         rotation: Int,
         exposureBias: Float = 0f,
         rawExposureCompensation: Float = 0f,
+        rawAutoExposure: Boolean = false,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -2142,6 +2150,7 @@ class RawDemosaicProcessor {
                 rotation = rotation,
                 exposureBias = exposureBias,
                 rawExposureCompensation = rawExposureCompensation,
+                rawAutoExposure = rawAutoExposure,
                 rawHighlightsAdjustment = rawHighlightsAdjustment,
                 rawShadowsAdjustment = rawShadowsAdjustment,
                 rawBlackPointCorrection = rawBlackPointCorrection,
@@ -2219,6 +2228,7 @@ class RawDemosaicProcessor {
         rotation: Int,
         exposureBias: Float = 0f,
         rawExposureCompensation: Float = 0f,
+        rawAutoExposure: Boolean = false,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -2266,6 +2276,7 @@ class RawDemosaicProcessor {
         captureHdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
         captureProfilePreparationRequested: Boolean = false,
         captureExposureMode: RawAdaptiveExposureMode = RawAdaptiveExposureMode.OFF,
+        captureAutoExposureEnabled: Boolean = false,
         captureGoogleLtmDehazeOptions: RawGoogleLtmDehazeOptions = RawGoogleLtmDehazeOptions.DEFAULT,
         captureProfileStatsBounds: Rect? = null,
         onCaptureProfilePrepared: ((RawDngCaptureProfileResult?) -> Unit)? = null,
@@ -2738,6 +2749,31 @@ class RawDemosaicProcessor {
             (forceRegeneratePhotonPgtm || !hasReusableQualcommAdrcPgtm)
         val regenerateGoogleLtmPgtm = droAllowed && googleLtmRequested &&
             (forceRegeneratePhotonPgtm || googleLtmProfileMap == null)
+        val autoExposureActive = !captureProfilePass &&
+            rawAutoExposure &&
+            adaptiveExposureMode == RawAdaptiveExposureMode.OFF &&
+            droAllowed
+        val persistedAutoExposureLongGain = if (autoExposureActive) {
+            val ratio = photonHdrRatio?.takeIf { it.isFinite() && it >= 1f }
+            val shortGain = photonSourceToShortGain?.takeIf { it.isFinite() && it > 0f }
+            val canMeterForRefresh = actualMetadata.iso > 0 && actualMetadata.shutterSpeed > 0L &&
+                actualMetadata.aperture.isFinite() && actualMetadata.aperture > 0f &&
+                actualMetadata.exposureCompensation.isFinite()
+            val refreshSource = refreshLegacyExposure && canMeterForRefresh &&
+                DngBaselineExposure.sanitize(actualMetadata.baselineExposure) != 0f
+            if (shortGain != null && ratio != null && !refreshSource) {
+                (shortGain * ratio).takeIf { it.isFinite() && it > 0f }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val needsLiveMlAutoExposure = autoExposureActive &&
+            persistedAutoExposureLongGain == null &&
+            actualMetadata.iso > 0 && actualMetadata.shutterSpeed > 0L &&
+            actualMetadata.aperture.isFinite() && actualMetadata.aperture > 0f &&
+            actualMetadata.exposureCompensation.isFinite()
         val photonPgtmRegenerationTrigger = when {
             !droAllowed -> "profile-pgtm-active"
             !photonHdrRequested -> "disabled"
@@ -2821,7 +2857,10 @@ class RawDemosaicProcessor {
                 (rawPhysicalOutputSize != null &&
                     RawTilePlanner.shouldTile(outputGeometry.width, outputGeometry.height))
         val hasActiveWarp = applicableDngWarpRectilinear?.isNotEmpty() == true
-        val captureNeedsContinuousDemosaic = captureProfilePass && capturePhotonPgtmRequested
+        val captureNeedsContinuousDemosaic = captureProfilePass && (
+            capturePhotonPgtmRequested ||
+                (captureAutoExposureEnabled && actualMetadata.captureCfaMeter == null)
+        )
         val tileBlockingReason = when {
             !highResolutionOutput -> null
             actualSamplesPerPixel !in setOf(1, 3, 4) ->
@@ -2834,6 +2873,8 @@ class RawDemosaicProcessor {
                 "Qualcomm ADRC PGTM regeneration requires continuous linear RGB"
             regenerateGoogleLtmPgtm ->
                 "Google LTM PGTM regeneration requires continuous linear RGB"
+            needsLiveMlAutoExposure ->
+                "ML auto-exposure requires continuous linear RGB"
             hasActiveWarp && !(captureProfilePreparationRequested && !captureNeedsContinuousDemosaic) ->
                 "DNG WarpRectilinear requires a displacement-aware render source region"
             colorEngine == RawRenderingEngine.DarktableFilmic ->
@@ -3361,6 +3402,11 @@ class RawDemosaicProcessor {
                 )
                 val dcpBaselineExposureOffsetEv =
                     dcpBaselineExposureOffsetOrZero(activeDcpRenderPlan)
+                val effectiveCaptureMaxHdrRatio = if (isMonochromePipeline) {
+                    MonochromeConfig.effectiveMaxHdrRatio(captureHdrNetMaxRatio)
+                } else {
+                    captureHdrNetMaxRatio
+                }
                 val captureProfileOutput = capturePgtmMode?.let { mode ->
                     generateProfileGainTableMapOnGpu(
                         mode = mode,
@@ -3374,19 +3420,35 @@ class RawDemosaicProcessor {
                         statsBounds = processingBounds,
                         captureCfaMeter = actualMetadata.captureCfaMeter,
                         rendererBaselineExposureEv = initialBaselineExposureEv + dcpBaselineExposureOffsetEv,
-                        hdrNetMaxRatio = if (isMonochromePipeline) {
-                            MonochromeConfig.effectiveMaxHdrRatio(captureHdrNetMaxRatio)
-                        } else {
-                            captureHdrNetMaxRatio
-                        },
+                        hdrNetMaxRatio = effectiveCaptureMaxHdrRatio,
                         googleLtmDehazeOptions = captureGoogleLtmDehazeOptions,
                         colorCorrectionMatrix = linearColorCorrectionMatrix,
                         warpRectilinear = null,
                     )
                 }
+                val captureMlAutoExposure = if (capturePgtmMode == null && captureAutoExposureEnabled) {
+                    profileGainTableAlgorithm.solveMlExposure(
+                        context = context.applicationContext,
+                        linearRgbTextureId = if (actualMetadata.captureCfaMeter != null) 0 else demosaicTextureId,
+                        width = actualWidth,
+                        height = actualHeight,
+                        linearRgbTextureWidth = demosaicWidth,
+                        linearRgbTextureHeight = demosaicHeight,
+                        metadata = actualMetadata.copy(profileGainTableMap = null),
+                        statsBounds = processingBounds,
+                        hdrNetMaxRatio = effectiveCaptureMaxHdrRatio,
+                        captureCfaMeter = actualMetadata.captureCfaMeter,
+                        colorCorrectionMatrix = linearColorCorrectionMatrix,
+                        warpRectilinear = null,
+                        isNoOpWarp = ::isNoOpWarpRectilinear,
+                    )
+                } else {
+                    null
+                }
                 val captureProfileGainTableMap = captureProfileOutput?.map
-                val selectedCaptureHdrRatio = captureProfileOutput?.hdrRatio
-                val selectedCaptureSourceToShortGain = captureProfileOutput?.sourceToShortGain
+                val selectedCaptureHdrRatio = captureProfileOutput?.hdrRatio ?: captureMlAutoExposure?.hdrRatio
+                val selectedCaptureSourceToShortGain =
+                    captureProfileOutput?.sourceToShortGain ?: captureMlAutoExposure?.shortGain
                 val captureSummaryText = if (
                     selectedCaptureSourceToShortGain != null && selectedCaptureHdrRatio != null
                 ) {
@@ -3510,15 +3572,59 @@ class RawDemosaicProcessor {
             // engine-agnostic DRO runs in scene-linear ProPhoto BEFORE Profile HueSatMap.
             val deferDcpHueSatUntilAfterPgtm = activeGainMap.isDro
 
+            val autoExposureLongEv: Float? = if (autoExposureActive) {
+                val resolvedLongGain = persistedAutoExposureLongGain ?: if (needsLiveMlAutoExposure) {
+                    val preferences = ContentRepository.getInstance(context)
+                        .userPreferencesRepository.userPreferences.firstOrNull()
+                    val configuredMaxHdrRatio = preferences?.mlAeMaxHdrRatio
+                        ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
+                    val maxHdrRatio = if (isMonochromePipeline) {
+                        MonochromeConfig.effectiveMaxHdrRatio(configuredMaxHdrRatio)
+                    } else {
+                        configuredMaxHdrRatio
+                    }
+                    profileGainTableAlgorithm.solveMlExposure(
+                        context = context.applicationContext,
+                        linearRgbTextureId = demosaicTextureId,
+                        width = actualWidth,
+                        height = actualHeight,
+                        linearRgbTextureWidth = demosaicWidth,
+                        linearRgbTextureHeight = demosaicHeight,
+                        metadata = actualMetadata.copy(profileGainTableMap = null),
+                        statsBounds = outputSourceBounds,
+                        hdrNetMaxRatio = maxHdrRatio,
+                        captureCfaMeter = actualMetadata.captureCfaMeter,
+                        colorCorrectionMatrix = linearColorCorrectionMatrix,
+                        warpRectilinear = null,
+                        isNoOpWarp = ::isNoOpWarpRectilinear,
+                    )?.longGain
+                } else {
+                    null
+                }
+                resolvedLongGain?.let { longGain ->
+                    RawProfileExposureGl.longExposureEvFromGain(longGain, actualMetadata.baselineExposure)
+                }
+            } else {
+                null
+            }
+
             // BaselineExposure is source metadata plus an optional classic auto-exposure offset.
             // Photon HDR never changes it. Rendering only applies explicit edit controls.
             val effectiveExposureCompensation = rawExposureCompensation
             val effectiveHighlightsAdjustment = rawHighlightsAdjustment
-            val engineDefaultExposureCompensation = colorEngine.defaultExposureCompensationEv
+            val engineDefaultExposureCompensation = if (isMonochromePipeline) {
+                0f
+            } else {
+                colorEngine.defaultExposureCompensationEv
+            }
+            val preExposureCompensation = RawProfileExposureGl.resolvePreExposureEv(
+                engineDefaultEv = engineDefaultExposureCompensation,
+                autoExposureLongEv = autoExposureLongEv,
+            )
             val engineExposureCompensation =
                 normalizedToneMappingParameters.engineExposureCompensationEv(colorEngine)
             val profileExposureCompensation =
-                effectiveExposureCompensation + engineDefaultExposureCompensation + engineExposureCompensation
+                effectiveExposureCompensation + preExposureCompensation + engineExposureCompensation
             val profileExposureUniforms = computeProfileExposureUniforms(
                 metadata = actualMetadata,
                 profileExposureCompensation = profileExposureCompensation,
@@ -3543,7 +3649,9 @@ class RawDemosaicProcessor {
             PLog.d(
                 TAG,
                 "RAW render exposure: manualEv=$effectiveExposureCompensation " +
-                    "engineDefaultEv=${colorEngine.defaultExposureCompensationEv} " +
+                    "engineDefaultEv=$engineDefaultExposureCompensation " +
+                    "autoExposureLongEv=$autoExposureLongEv " +
+                    "preExposureEv=$preExposureCompensation " +
                     "engineAdjustmentEv=$engineExposureCompensation " +
                     "engineCompensationDomain=${colorEngine.exposureCompensationDomain} " +
                     "profileExposureEv=${profileExposureUniforms.exposureEv} " +

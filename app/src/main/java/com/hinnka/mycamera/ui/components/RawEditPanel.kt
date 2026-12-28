@@ -152,6 +152,8 @@ fun RawEditPanel(
     showAdaptiveExposureControl: Boolean = false,
     rawAdaptiveExposureMode: RawAdaptiveExposureMode = RawAdaptiveExposureMode.DEFAULT,
     onRawAdaptiveExposureModeChange: (RawAdaptiveExposureMode) -> Unit = {},
+    rawAutoExposureEnabled: Boolean = false,
+    onRawAutoExposureChange: (Boolean) -> Unit = {},
     showDngMetadataControls: Boolean = false,
     contentMode: RawEditPanelContentMode = RawEditPanelContentMode.FULL,
     hncsFilmCurveMode: HncsFilmCurveMode = HncsFilmCurveMode.Standard,
@@ -186,6 +188,15 @@ fun RawEditPanel(
                 },
             )
             Spacer(modifier = Modifier.height(16.dp))
+            if (rawAdaptiveExposureMode == RawAdaptiveExposureMode.OFF) {
+                RawSwitchSettingItem(
+                    title = stringResource(R.string.settings_raw_auto_exposure),
+                    description = stringResource(R.string.settings_raw_auto_exposure_description),
+                    checked = rawAutoExposureEnabled,
+                    onCheckedChange = onRawAutoExposureChange,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
         }
 
         if (rawToneMappingParameters.monochromeMode) {

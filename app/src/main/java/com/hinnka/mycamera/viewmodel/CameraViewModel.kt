@@ -77,6 +77,7 @@ import com.hinnka.mycamera.processor.RawStackFrame
 import com.hinnka.mycamera.raw.ColorSpace
 import com.hinnka.mycamera.raw.DcpProfileParser
 import com.hinnka.mycamera.raw.DcpInfo
+import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawEnginePreviewAdjustments
 import com.hinnka.mycamera.raw.RawEnginePreviewPlan
 import com.hinnka.mycamera.raw.RawEnginePreviewResolver
@@ -240,6 +241,7 @@ private fun UserPreferences.resolveRawAdaptivePreviewSettings(
     }
     return RawAdaptivePreviewSettings(
         mode = mode,
+        autoExposureEnabled = rawAutoExposureEnabled,
         maxHdrRatio = effectiveMaxHdrRatio,
         meteringTuning = rawTuningConfiguration.imagingForLens(cameraId, sensorSizeGroup).profile.exposureMetering,
         dehazeOptions = if (mode.usesGoogleLtm) googleLtmDehazeOptions else RawGoogleLtmDehazeOptions.DEFAULT,
@@ -258,7 +260,9 @@ private data class RawSpectralFilmSettings(
 
 private fun resolveEffectiveRawAutoExposure(
     userPrefs: UserPreferences? = null,
-): Boolean = false
+    adaptiveExposureMode: RawAdaptiveExposureMode = RawAdaptiveExposureMode.DEFAULT,
+): Boolean = adaptiveExposureMode == RawAdaptiveExposureMode.OFF &&
+    (userPrefs?.rawAutoExposureEnabled ?: true)
 
 private fun rawProcessingMetadataProperties(
     userPrefs: UserPreferences?,
@@ -2208,7 +2212,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
                 .distinctUntilChanged()
                 .collect { settings ->
-                    val adaptiveMeteringEnabled = settings.mode.generatesProfileGainTableMap
+                    val adaptiveMeteringEnabled = settings.usesMlExposure
                     if (lastAdaptiveMeteringEnabled != adaptiveMeteringEnabled) {
                         lastAdaptiveMeteringEnabled = adaptiveMeteringEnabled
                         cameraController.setRawAdaptiveMeteringEnabled(adaptiveMeteringEnabled)
@@ -3111,7 +3115,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             target = baselineTarget,
             userPrefs = userPrefs,
         )
-        val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(userPrefs)
+        val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(
+            userPrefs,
+            rawToneMappingParameters.adaptiveExposureMode,
+        )
 
         val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
         val baseProperties = rawProcessingMetadataProperties(userPrefs)
@@ -5777,7 +5784,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 userPrefs = userPrefs,
             )
             val baselineMetadata = if (isMonochromeCapture) null else resolveBaselineMetadata(baselineTarget, userPrefs)
-            val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(userPrefs)
+            val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(
+                userPrefs,
+                rawToneMappingParameters.adaptiveExposureMode,
+            )
             val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
             val captureExposureBias = settings.state.exposureBias
             val captureExposureCompensationEv = captureInfo.exposureCompensation ?: 0f
@@ -5940,7 +5950,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val photoQualityValue = userPreferencesRepository.latest().photoQuality
             val userPrefs = userPreferencesRepository.userPreferences.firstOrNull()
             val currentCameraId = captureState.currentCameraId
-            val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(userPrefs)
+            val effectiveRawAutoExposure = false
             val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
             val captureInfo = cameraController.rebuildCaptureInfo(
                 result = null,
@@ -6216,7 +6226,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 userPrefs = userPrefs,
             )
             val baselineMetadata = if (isMonochromeStack) null else resolveBaselineMetadata(baselineTarget, userPrefs)
-            val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(userPrefs)
+            val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(
+                userPrefs,
+                rawToneMappingParameters.adaptiveExposureMode,
+            )
             val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
             val captureExposureBias = settings.state.exposureBias
             val captureExposureCompensationEv = captureInfo.exposureCompensation ?: 0f
@@ -6566,7 +6579,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             userPrefs = userPrefs,
         )
         val baselineMetadata = resolveBaselineMetadata(baselineTarget, userPrefs)
-        val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(userPrefs)
+        val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(
+            userPrefs,
+            rawToneMappingParameters.adaptiveExposureMode,
+        )
         val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
 
         // 创建统一的 PhotoMetadata，包含编辑配置和拍摄信息

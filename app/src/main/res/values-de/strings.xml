@@ -304,6 +304,8 @@
     <string name="settings_google_ltm_dha">Dynamische Lichteranpassung</string>
     <string name="settings_google_ltm_dha_description">Passt die Helligkeit der Lichter automatisch an das Motiv an.</string>
     <string name="settings_raw_adaptive_exposure_mode">Dynamikbereichsoptimierung</string>
+    <string name="settings_raw_auto_exposure">Automatische Belichtung</string>
+    <string name="settings_raw_auto_exposure_description">Misst während der Entwicklung automatisch die linearen RAW-Daten und wendet eine Belichtungskorrektur an.</string>
     <string name="settings_raw_tuning_modified">Geändert</string>
     <string name="settings_raw_tuning_reapply">Erneut anwenden</string>
     <string name="settings_dro_off">Aus</string>

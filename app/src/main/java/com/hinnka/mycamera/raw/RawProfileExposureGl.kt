@@ -1,10 +1,41 @@
 package com.hinnka.mycamera.raw
 
 import android.opengl.GLES30
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.pow
 
 object RawProfileExposureGl {
+    /**
+     * Resolves the engine pre-exposure offset (relative to source DNG BaselineExposure) when
+     * ML AE auto-exposure is active with dynamic range optimization disabled.
+     *
+     * Engines that already include the standard +0.7 EV pre-exposure (AgX, Fotufilm, Spektrafilm,
+     * DarktableSigmoid, DarktableFilmic) replace +0.7 EV with the ML AE long exposure result;
+     * engines without it (Standard, HNCS, Lumix, Canon, Leica, OppoMaster, Monochrome) apply
+     * `longEv - 0.7 EV`.
+     */
+    fun resolvePreExposureEv(
+        engineDefaultEv: Float,
+        autoExposureLongEv: Float?,
+    ): Float {
+        val longEv = autoExposureLongEv?.takeIf(Float::isFinite) ?: return engineDefaultEv
+        return longEv - RAW_RENDERING_ENGINE_DEFAULT_EXPOSURE_EV + engineDefaultEv
+    }
+
+    /**
+     * Converts ML AE's physical long gain (which includes source BaselineExposure) into an EV
+     * offset relative to source BaselineExposure.
+     */
+    fun longExposureEvFromGain(
+        longGain: Float,
+        sourceBaselineEv: Float,
+    ): Float? {
+        if (!longGain.isFinite() || longGain <= 0f) return null
+        val ev = log2(longGain) - DngBaselineExposure.sanitize(sourceBaselineEv)
+        return ev.takeIf(Float::isFinite)
+    }
+
     data class Uniforms(
         val exposureEv: Float,
         val useRamp: Boolean,

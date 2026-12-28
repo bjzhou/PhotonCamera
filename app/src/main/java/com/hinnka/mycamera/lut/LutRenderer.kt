@@ -1836,7 +1836,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             metadata.exposureMetering.inSamplingArea(source.crop.samplingArea)
                 .resolve(source.crop.width, source.crop.height, settings.meteringTuning)
         }
-        val adaptedTexture = adaptivePreview.prepare(
+        val adapted = adaptivePreview.prepare(
             timestampNs = input.timestampNs,
             frame = prepared,
             width = source.width,
@@ -1849,12 +1849,16 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             meteringPlan = meteringPlan,
         )
         if (!channel.isMonitoring(input.sessionGeneration)) return 0
-        if (benchmark && adaptedTexture == 0 && settings.mode != RawAdaptiveExposureMode.OFF) return 0
-        val gainRevision = if (adaptedTexture != 0) adaptivePreview.outputRevision else 0L
+        if (benchmark && adapted.textureId == 0 && settings.mode != RawAdaptiveExposureMode.OFF) return 0
+        val gainRevision = if (adapted.isActive) adaptivePreview.outputRevision else 0L
         return if (lastDevelopedRawInput === prepared && lastDevelopedRawGainRevision == gainRevision) {
             lastDevelopedRawTexture
         } else {
-            rawPreviewEngine.render(prepared, adaptedTexture.takeIf { it != 0 } ?: prepared.textureId).also {
+            rawPreviewEngine.render(
+                prepared = prepared,
+                workingTextureId = adapted.textureId.takeIf { it != 0 } ?: prepared.textureId,
+                autoExposureLongEv = adapted.autoExposureLongEv,
+            ).also {
                 if (it != 0) {
                     lastDevelopedRawInput = prepared
                     lastDevelopedRawGainRevision = gainRevision

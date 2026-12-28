@@ -20,13 +20,25 @@ import com.hinnka.mycamera.utils.PLog
 
 internal data class RawAdaptivePreviewSettings(
     val mode: RawAdaptiveExposureMode = RawAdaptiveExposureMode.DEFAULT,
+    val autoExposureEnabled: Boolean = true,
     val maxHdrRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
     val meteringTuning: PhotonExposureMeteringTuning = PhotonExposureMeteringTuning(),
     val dehazeOptions: RawGoogleLtmDehazeOptions = RawGoogleLtmDehazeOptions.DEFAULT,
-)
+) {
+    val usesMlExposure: Boolean
+        get() = mode != RawAdaptiveExposureMode.OFF || autoExposureEnabled
+}
 
 /** Applies adaptive tone mapping on the GL context that owns the current RAW frame. */
 internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoRenderTiming? = null) {
+    data class Output(
+        val textureId: Int = 0,
+        val autoExposureLongEv: Float? = null,
+    ) {
+        val isActive: Boolean
+            get() = textureId != 0 || autoExposureLongEv != null
+    }
+
     private data class Stream(
         val id: Long,
         val cameraId: String,
@@ -48,11 +60,12 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
     private var renderedFrame: RawForwardPreviewEngineGl.PreparedFrame? = null
     private var renderedMeteringPlan: RawExposureMeteringPlan? = null
     private var renderedTexture = 0
+    private var renderedAutoExposureLongEv: Float? = null
 
     var outputRevision = 0L
         private set
 
-    /** Returns the tone-mapped RAW preview. The profile stores sensor rows bottom to top. */
+    /** Returns the tone-mapped RAW preview or scalar ML auto-exposure. The profile stores sensor rows bottom to top. */
     fun prepare(
         timestampNs: Long,
         frame: RawForwardPreviewEngineGl.PreparedFrame,
@@ -64,26 +77,28 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
         cameraId: String,
         settings: RawAdaptivePreviewSettings,
         meteringPlan: RawExposureMeteringPlan,
-    ): Int {
+    ): Output {
         val mode = settings.mode
-        if (mode == RawAdaptiveExposureMode.OFF) {
+        if (!settings.usesMlExposure) {
             clearStream()
-            return 0
+            return Output()
         }
-        if (timestampNs <= 0L || frame.textureId == 0 || width <= 0 || height <= 0) return 0
+        if (timestampNs <= 0L || frame.textureId == 0 || width <= 0 || height <= 0) return Output()
         val current = Stream(streamId, cameraId, width, height, settings)
         if (stream != current) {
             clearStream()
             stream = current
         }
         if (timestampNs == renderedTimestampNs && renderedFrame === frame && renderedMeteringPlan == meteringPlan) {
-            return renderedTexture
+            return Output(renderedTexture, renderedAutoExposureLongEv)
         }
 
         val rendererBaselineGain = DngBaselineExposure.exactGain(frame.rendererBaselineExposureEv)
         val maxHdrRatio = settings.maxHdrRatio
-        val output = when (mode) {
-            RawAdaptiveExposureMode.QUALCOMM_ADRC -> timing.cpu("raw.adrc.total") {
+        var outputTexture = 0
+        var autoExposureLongEv: Float? = null
+        when (mode) {
+            RawAdaptiveExposureMode.QUALCOMM_ADRC -> outputTexture = timing.cpu("raw.adrc.total") {
                 val sourceBaselineGain = DngBaselineExposure.exactGain(metadata.baselineExposure)
                 val exposureTexture = adrcExposure.prepare(
                     frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
@@ -106,7 +121,7 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
                     frame.textureId, width, height, adrcStats.profileTexture, adrcTmc.curveTexture, rendererBaselineGain,
                 )
             }
-            RawAdaptiveExposureMode.GOOGLE_LTM -> timing.cpu("raw.ltm.total") {
+            RawAdaptiveExposureMode.GOOGLE_LTM -> outputTexture = timing.cpu("raw.ltm.total") {
                 val exposureTexture = googleLtmExposure.prepare(
                     frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
                     meteringPlan = meteringPlan,
@@ -119,7 +134,7 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
                     dehazeOptions = settings.dehazeOptions,
                 )
             }
-            RawAdaptiveExposureMode.HDR_NET -> timing.cpu("raw.hdrnet.total") {
+            RawAdaptiveExposureMode.HDR_NET -> outputTexture = timing.cpu("raw.hdrnet.total") {
                 val solution = hdrNet.prepare(
                     context, frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
                     meteringPlan = meteringPlan,
@@ -127,25 +142,36 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
                 ) ?: return@cpu 0
                 hdrNet.render(solution, frame.textureId, width, height, rendererBaselineGain)
             }
-            RawAdaptiveExposureMode.OFF -> 0
+            RawAdaptiveExposureMode.OFF -> autoExposureLongEv = timing.cpu("raw.ae.total") {
+                val exposureTexture = googleLtmExposure.prepare(
+                    frame.textureId, width, height, frame.profileToLinearSrgb, metadata, maxHdrRatio,
+                    meteringPlan = meteringPlan,
+                    flipSourceRows = true,
+                )
+                if (exposureTexture == 0) return@cpu null
+                googleLtmExposure.readResult()?.longExposureEv(metadata.baselineExposure)
+            }
         }
-        if (output == 0) return 0
+        val result = Output(outputTexture, autoExposureLongEv)
+        if (!result.isActive) return Output()
         val previousPlan = renderedMeteringPlan
         if (previousPlan == null || previousPlan.mode != meteringPlan.mode || previousPlan.target != meteringPlan.target ||
             (previousPlan.local == null) != (meteringPlan.local == null)
         ) {
             PLog.d(
                 "RawAdaptivePreview",
-                "RAW preview metering camera=$cameraId exposure=$mode mode=${meteringPlan.mode} " +
-                    "target=${meteringPlan.target} center=${meteringPlan.local?.center} faces=${meteringPlan.faces.size}",
+                "RAW preview metering camera=$cameraId exposure=$mode autoExposure=${settings.autoExposureEnabled} " +
+                    "mode=${meteringPlan.mode} target=${meteringPlan.target} " +
+                    "center=${meteringPlan.local?.center} faces=${meteringPlan.faces.size}",
             )
         }
         renderedTimestampNs = timestampNs
         renderedFrame = frame
         renderedMeteringPlan = meteringPlan
-        renderedTexture = output
+        renderedTexture = outputTexture
+        renderedAutoExposureLongEv = autoExposureLongEv
         outputRevision++
-        return output
+        return result
     }
 
     fun clearStream() {
@@ -154,6 +180,7 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
         renderedFrame = null
         renderedMeteringPlan = null
         renderedTexture = 0
+        renderedAutoExposureLongEv = null
     }
 
     /** A new GL context owns a new set of names. */

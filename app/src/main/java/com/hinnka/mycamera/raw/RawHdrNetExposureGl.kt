@@ -10,6 +10,17 @@ import com.hinnka.mycamera.utils.PLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+/** Scalar exposure targets solved by Fast Moments ML AE in stored-RAW gain space. */
+internal data class RawMlExposureResult(
+    val shortGain: Float,
+    val hdrRatio: Float,
+    val longGain: Float,
+    val portraitGain: Float,
+) {
+    fun longExposureEv(sourceBaselineEv: Float): Float? =
+        RawProfileExposureGl.longExposureEvFromGain(longGain, sourceBaselineEv)
+}
+
 /** Fast Moments exposure measured from the calibrated linear frame. */
 internal class RawHdrNetExposureGl(
     context: Context,
@@ -28,6 +39,7 @@ internal class RawHdrNetExposureGl(
     private var partialBrightness = 0
     private var sceneBrightness = 0
     private var faceSceneBrightness = 0
+    private var resultBuffer = 0
     private var meterUniforms = IntArray(0)
     private var brightnessMeterUniform = -1
     private var brightnessExposureUniform = -1
@@ -265,18 +277,62 @@ internal class RawHdrNetExposureGl(
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, sceneBrightness)
         // Always bind a valid buffer to every declared SSBO slot across drivers.
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 2, if (faceLongBuffer != 0) faceLongBuffer else heads)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 3, resultBuffer)
         GLES31.glBindImageTexture(0, exposureTexture, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         timing.compute("raw.exposure.finalize") {
             GLES31.glDispatchCompute(1, 1, 1)
             GLES31.glMemoryBarrier(
                 GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or
-                    GLES31.GL_FRAMEBUFFER_BARRIER_BIT,
+                    GLES31.GL_FRAMEBUFFER_BARRIER_BIT or GLES31.GL_SHADER_STORAGE_BARRIER_BIT or
+                    GLES31.GL_BUFFER_UPDATE_BARRIER_BIT,
             )
         }
-        for (binding in 0..2) GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, 0)
+        for (binding in 0..3) GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, binding, 0)
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
         GLES31.glBindImageTexture(0, 0, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA32F)
         return if (checkGl("exposure dispatch")) exposureTexture else 0
+    }
+
+    /** Reads back the 4-float scalar exposure result written by the latest [prepare] / [prepareCaptureCfa]. */
+    fun readResult(): RawMlExposureResult? {
+        if (resultBuffer == 0) return null
+        GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, resultBuffer)
+        return try {
+            val mapped = GLES31.glMapBufferRange(
+                GLES31.GL_SHADER_STORAGE_BUFFER,
+                0,
+                4 * Float.SIZE_BYTES,
+                GLES31.GL_MAP_READ_BIT,
+            ) as? ByteBuffer ?: run {
+                checkGl("exposure result map")
+                return null
+            }
+            val values = FloatArray(4)
+            try {
+                mapped.order(ByteOrder.nativeOrder()).asFloatBuffer().get(values)
+            } finally {
+                GLES31.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
+            }
+            val shortGain = values[0]
+            val hdrRatio = values[1]
+            val longGain = values[2]
+            val portraitGain = values[3]
+            if (!shortGain.isFinite() || shortGain <= 0f ||
+                !hdrRatio.isFinite() || hdrRatio < 1f ||
+                !longGain.isFinite() || longGain <= 0f
+            ) {
+                null
+            } else {
+                RawMlExposureResult(
+                    shortGain = shortGain,
+                    hdrRatio = hdrRatio,
+                    longGain = longGain,
+                    portraitGain = if (portraitGain.isFinite() && portraitGain >= 0f) portraitGain else 0f,
+                )
+            }
+        } finally {
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
+        }
     }
 
     private fun uploadCfa64(existingTexture: Int, rgb: FloatArray, label: String): Int {
@@ -416,14 +472,16 @@ internal class RawHdrNetExposureGl(
             allocateTexture(meterTexture, METER_SIZE)
             allocateTexture(exposureTexture, 1)
             GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
-            val buffers = IntArray(3)
+            val buffers = IntArray(4)
             GLES31.glGenBuffers(buffers.size, buffers, 0)
             partialBrightness = buffers[0]
             sceneBrightness = buffers[1]
             faceSceneBrightness = buffers[2]
+            resultBuffer = buffers[3]
             allocateBuffer(partialBrightness, 64 * Float.SIZE_BYTES)
             allocateBuffer(sceneBrightness, 2 * Float.SIZE_BYTES)
             allocateBuffer(faceSceneBrightness, 2 * Float.SIZE_BYTES)
+            allocateBuffer(resultBuffer, 4 * Float.SIZE_BYTES)
             GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
             if (textures.all { it != 0 } && buffers.all { it != 0 } && checkGl("resource allocation")) return true
         }
@@ -465,6 +523,7 @@ internal class RawHdrNetExposureGl(
         partialBrightness = 0
         sceneBrightness = 0
         faceSceneBrightness = 0
+        resultBuffer = 0
         model.reset()
     }
 
@@ -473,7 +532,7 @@ internal class RawHdrNetExposureGl(
             if (program != 0) GLES31.glDeleteProgram(program)
         }
         GLES31.glDeleteTextures(4, intArrayOf(meterTexture, exposureTexture, captureCfaTexture, captureFaceCfaTexture), 0)
-        GLES31.glDeleteBuffers(3, intArrayOf(partialBrightness, sceneBrightness, faceSceneBrightness), 0)
+        GLES31.glDeleteBuffers(4, intArrayOf(partialBrightness, sceneBrightness, faceSceneBrightness, resultBuffer), 0)
         model.release()
         reset()
     }
@@ -635,6 +694,7 @@ internal class RawHdrNetExposureGl(
                 float highlightPeak;
             };
             layout(std430, binding=2) readonly buffer FaceLongHead { float faceLongLogit; };
+            layout(std430, binding=3) writeonly buffer ResultBuffer { vec4 resultValue; };
             layout(rgba32f, binding=0) writeonly uniform highp image2D uResult;
             uniform vec4 uExposure;
             uniform vec2 uCompensationAndRatio;
@@ -695,9 +755,11 @@ internal class RawHdrNetExposureGl(
             #endif
                 }
                 // Keep sensor TET constraints in metering space and convert the solution back to RAW.
-                imageStore(uResult, ivec2(0), vec4(shortTet / current * uSourceBaselineGain,
+                vec4 packed = vec4(shortTet / current * uSourceBaselineGain,
                     longTet / shortTet, longTet / current * uSourceBaselineGain,
-                    portraitGain * uSourceBaselineGain));
+                    portraitGain * uSourceBaselineGain);
+                imageStore(uResult, ivec2(0), packed);
+                resultValue = packed;
             }
         """.trimIndent().trimStart()
     }

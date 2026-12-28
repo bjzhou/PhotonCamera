@@ -27,7 +27,28 @@ internal class RawForwardPreviewEngineGl(
         val rendererBaselineExposureEv: Float,
         internal val adjustments: RawEnginePreviewAdjustments,
         internal val toneInput: RawEngineTonePass.Input,
-    )
+        private val baseExposureCompensationEv: Float,
+        private val engineDefaultExposureEv: Float,
+        private val sourceBaselineExposureEv: Float,
+        private val dcpBaselineOffsetEv: Float,
+        private val supportOverrange: Boolean,
+        private val useProfileExposureRamp: Boolean,
+    ) {
+        internal fun resolveProfileExposure(autoExposureLongEv: Float?): RawProfileExposureGl.Uniforms {
+            if (autoExposureLongEv == null || !autoExposureLongEv.isFinite()) return toneInput.profileExposure
+            val preExposureEv = RawProfileExposureGl.resolvePreExposureEv(
+                engineDefaultEv = engineDefaultExposureEv,
+                autoExposureLongEv = autoExposureLongEv,
+            )
+            return RawProfileExposureGl.compute(
+                profileExposureCompensation = baseExposureCompensationEv + preExposureEv,
+                dngBaselineExposure = sourceBaselineExposureEv,
+                dcpBaselineExposureOffset = dcpBaselineOffsetEv,
+                supportOverrange = supportOverrange,
+                useRamp = useProfileExposureRamp,
+            )
+        }
+    }
 
     private class Selection(val settings: RawEnginePreviewSettings) {
         @Volatile var assets: RawEnginePreviewAssets? = null
@@ -48,6 +69,12 @@ internal class RawForwardPreviewEngineGl(
         val rendererBaselineExposureEv: Float,
         val adjustments: RawEnginePreviewAdjustments,
         val resources: RawEngineColorResources,
+        val baseExposureCompensationEv: Float,
+        val engineDefaultExposureEv: Float,
+        val sourceBaselineExposureEv: Float,
+        val dcpBaselineOffsetEv: Float,
+        val supportOverrange: Boolean,
+        val useProfileExposureRamp: Boolean,
     )
 
     private val context = context.applicationContext
@@ -186,6 +213,12 @@ internal class RawForwardPreviewEngineGl(
                     fotufilm = resources.fotufilm,
                     bindProfileGainTable = gl::disableProfileGainTable,
                 ),
+                baseExposureCompensationEv = color.baseExposureCompensationEv,
+                engineDefaultExposureEv = color.engineDefaultExposureEv,
+                sourceBaselineExposureEv = color.sourceBaselineExposureEv,
+                dcpBaselineOffsetEv = color.dcpBaselineOffsetEv,
+                supportOverrange = color.supportOverrange,
+                useProfileExposureRamp = color.useProfileExposureRamp,
             )
         } catch (failure: RuntimeException) {
             reportFailure(failure)
@@ -194,11 +227,16 @@ internal class RawForwardPreviewEngineGl(
     }
 
     /** [workingTextureId] is the prepared ProPhoto frame after optional dynamic-range mapping. */
-    fun render(prepared: PreparedFrame, workingTextureId: Int = prepared.textureId): Int = timing.cpu("raw.develop.render") {
+    fun render(
+        prepared: PreparedFrame,
+        workingTextureId: Int = prepared.textureId,
+        autoExposureLongEv: Float? = null,
+    ): Int = timing.cpu("raw.develop.render") {
         try {
             bindDrawState()
             var input = prepared.toneInput.copy(
                 textureId = workingTextureId,
+                profileExposure = prepared.resolveProfileExposure(autoExposureLongEv),
             )
             val isMonochrome = input.toneMappingParameters.monochromeMode
             val isHncs = !isMonochrome && input.colorEngine.isHncs
@@ -314,6 +352,12 @@ internal class RawForwardPreviewEngineGl(
                 rendererBaselineExposureEv = sourceBaselineExposure,
                 adjustments = assets.settings.adjustments,
                 resources = resources,
+                baseExposureCompensationEv = assets.settings.exposureEv,
+                engineDefaultExposureEv = 0f,
+                sourceBaselineExposureEv = sourceBaselineExposure,
+                dcpBaselineOffsetEv = 0f,
+                supportOverrange = false,
+                useProfileExposureRamp = false,
             )
         }
         val dcp = assets.dcp?.let { DcpProfileParser.resolveRenderPlan(it, metadata, ColorSpace.ProPhoto) }
@@ -336,14 +380,16 @@ internal class RawForwardPreviewEngineGl(
             ?: RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.ProPhoto, engine.workingColorSpace)
         val sourceBaselineExposure = DngBaselineExposure.sanitize(metadata.baselineExposure)
         val dcpBaselineOffset = profile?.baselineExposureOffset?.takeIf(Float::isFinite) ?: 0f
-        val exposureCompensation = assets.settings.exposureEv + engine.defaultExposureCompensationEv +
-            tone.engineExposureCompensationEv(engine)
+        val baseExposureCompensation = assets.settings.exposureEv + tone.engineExposureCompensationEv(engine)
+        val exposureCompensation = baseExposureCompensation + engine.defaultExposureCompensationEv
+        val supportOverrange = profile?.supportsOverrange == true
+        val useProfileExposureRamp = engine == RawRenderingEngine.Standard
         val profileExposure = RawProfileExposureGl.compute(
             profileExposureCompensation = exposureCompensation,
             dngBaselineExposure = sourceBaselineExposure,
             dcpBaselineExposureOffset = dcpBaselineOffset,
-            supportOverrange = profile?.supportsOverrange == true,
-            useRamp = engine == RawRenderingEngine.Standard,
+            supportOverrange = supportOverrange,
+            useRamp = useProfileExposureRamp,
         )
         val hncsDomain = if (engine.isHncs) HncsCameraDomain.resolve(
             compositeCameraToWorkingMatrix = cameraToProfile,
@@ -357,6 +403,12 @@ internal class RawForwardPreviewEngineGl(
         return FrameColor(
             cameraToProfile, cameraWhite, profileToEngine, hncsDomain,
             sourceBaselineExposure + dcpBaselineOffset, assets.settings.adjustments, resources,
+            baseExposureCompensationEv = baseExposureCompensation,
+            engineDefaultExposureEv = engine.defaultExposureCompensationEv,
+            sourceBaselineExposureEv = sourceBaselineExposure,
+            dcpBaselineOffsetEv = dcpBaselineOffset,
+            supportOverrange = supportOverrange,
+            useProfileExposureRamp = useProfileExposureRamp,
         )
     }
 

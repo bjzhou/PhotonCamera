@@ -391,6 +391,8 @@ class UserPreferences internal constructor(
     }
     var googleLtmDehazeEnabled: Boolean by bool("google_ltm_dehaze_enabled", false)
     var googleLtmDhaEnabled: Boolean by bool("google_ltm_dha_enabled", false)
+    /** 关闭动态范围优化时，使用 ML AE 的 long AE 作为前置曝光（默认开启）。 */
+    var rawAutoExposureEnabled: Boolean by bool("raw_auto_exposure_enabled", true)
     internal val googleLtmDehazeOptions: RawGoogleLtmDehazeOptions
         get() = RawGoogleLtmDehazeOptions(googleLtmDehazeEnabled, googleLtmDhaEnabled)
 

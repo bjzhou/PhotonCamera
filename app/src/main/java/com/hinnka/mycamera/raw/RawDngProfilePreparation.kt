@@ -73,6 +73,8 @@ data class RawSceneExposureDeviceLimits(
 /** Metadata generated before a RAW buffer is written as DNG. */
 data class RawDngProfilePreparationOptions(
     val adaptiveExposureMode: RawAdaptiveExposureMode = RawAdaptiveExposureMode.OFF,
+    /** Applies ML AE long exposure as engine pre-exposure when [adaptiveExposureMode] is OFF. */
+    val autoExposureEnabled: Boolean = false,
     /** One Bayer-phase-preserving crop shared by AE, Fast Moments, HDRNet and PGTM. */
     val statsBounds: Rect? = null,
     val captureProfilePreparer: RawDngCaptureProfilePreparer? = null,

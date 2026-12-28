@@ -227,6 +227,99 @@ internal class DngPhotonProfileGainTableAlgorithm {
         }
     }
 
+    /**
+     * Runs Fast Moments ML AE without generating a ProfileGainTableMap.
+     * When [captureCfaMeter] is present, meters directly from the 64x64 CFA box means without
+     * requiring a full-resolution demosaiced linear RGB texture.
+     */
+    fun solveMlExposure(
+        context: Context,
+        linearRgbTextureId: Int,
+        width: Int,
+        height: Int,
+        linearRgbTextureWidth: Int = width,
+        linearRgbTextureHeight: Int = height,
+        metadata: RawMetadata,
+        statsBounds: Rect?,
+        hdrNetMaxRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
+        captureCfaMeter: RawCaptureCfaMeter? = null,
+        colorCorrectionMatrix: FloatArray,
+        warpRectilinear: FloatArray? = null,
+        isNoOpWarp: (FloatArray) -> Boolean = { true },
+    ): RawMlExposureResult? {
+        if (width <= 0 || height <= 0) return null
+        val stage3Bounds = sanitizePgtmStatsBounds(statsBounds, width, height) ?: return null
+        val samplingArea = PhotonPgtmSamplingArea(
+            originH = stage3Bounds.left.toDouble() / width,
+            originV = stage3Bounds.top.toDouble() / height,
+            extentH = stage3Bounds.width().toDouble() / width,
+            extentV = stage3Bounds.height().toDouble() / height,
+        )
+        return try {
+            val meter = googleExposure ?: RawHdrNetExposureGl(context).also { googleExposure = it }
+            val tuning = metadata.resolvedPhotonImagingTuning.exposureMetering
+            val exposureTexture = if (captureCfaMeter != null) {
+                val plan = captureCfaMeter.metadata.exposureMetering.resolve(
+                    captureCfaMeter.width, captureCfaMeter.height, tuning,
+                )
+                meter.prepareCaptureCfa(captureCfaMeter, metadata, hdrNetMaxRatio, plan)
+            } else {
+                if (linearRgbTextureId == 0 || linearRgbTextureWidth <= 0 || linearRgbTextureHeight <= 0) {
+                    return null
+                }
+                val sourceBounds = Rect(
+                    floor(stage3Bounds.left.toDouble() * linearRgbTextureWidth / width).toInt(),
+                    floor(stage3Bounds.top.toDouble() * linearRgbTextureHeight / height).toInt(),
+                    ceil(stage3Bounds.right.toDouble() * linearRgbTextureWidth / width).toInt(),
+                    ceil(stage3Bounds.bottom.toDouble() * linearRgbTextureHeight / height).toInt(),
+                )
+                if (!sourceBounds.intersect(Rect(0, 0, linearRgbTextureWidth, linearRgbTextureHeight)) ||
+                    sourceBounds.isEmpty
+                ) return null
+                val colorMatrix = colorCorrectionMatrix.takeIf { matrix ->
+                    matrix.size >= 9 && (0..8).all { matrix[it].isFinite() }
+                } ?: return null
+                val syntheticInput = Input(
+                    mode = Mode.GOOGLE_LTM,
+                    context = context,
+                    linearRgbTextureId = linearRgbTextureId,
+                    width = width,
+                    height = height,
+                    linearRgbTextureWidth = linearRgbTextureWidth,
+                    linearRgbTextureHeight = linearRgbTextureHeight,
+                    metadata = metadata,
+                    statsBounds = statsBounds,
+                    rendererBaselineExposureEv = metadata.baselineExposure,
+                    hdrNetMaxRatio = hdrNetMaxRatio,
+                    captureCfaMeter = null,
+                    colorCorrectionMatrix = colorMatrix,
+                    warpRectilinear = warpRectilinear,
+                    installProfileGainTableTexture = { _, _ -> },
+                    isNoOpWarp = isNoOpWarp,
+                )
+                if (!prepareCaptureInput(syntheticInput, sourceBounds, colorMatrix)) return null
+                val plan = metadata.exposureMetering.inSamplingArea(samplingArea)
+                    .resolve(sourceBounds.width(), sourceBounds.height(), tuning)
+                meter.prepare(
+                    profileTexture = captureInputTexture,
+                    width = CAPTURE_INPUT_WIDTH,
+                    height = CAPTURE_INPUT_HEIGHT,
+                    profileToLinearSrgb = PROFILE_TO_LINEAR_SRGB,
+                    metadata = metadata,
+                    maxHdrRatio = hdrNetMaxRatio,
+                    boxedSourceWidth = sourceBounds.width(),
+                    boxedSourceHeight = sourceBounds.height(),
+                    meteringPlan = plan,
+                )
+            }
+            if (exposureTexture == 0) return null
+            meter.readResult()
+        } catch (error: RuntimeException) {
+            PLog.e(TAG, "ML auto-exposure metering failed", error)
+            null
+        }
+    }
+
     private fun uploadSavedExposure(shortGain: Float, ratio: Float): Int {
         val longGain = shortGain * ratio
         if (!shortGain.isFinite() || shortGain <= 0f || !ratio.isFinite() || ratio < 1f ||

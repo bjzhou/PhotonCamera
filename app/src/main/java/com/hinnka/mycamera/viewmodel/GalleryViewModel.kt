@@ -430,6 +430,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     var editChromaNoiseReduction = MutableStateFlow(0f)
         private set
     var editRawExposureCompensation = MutableStateFlow(0f)
+    var editRawAutoExposure = MutableStateFlow(false)
         private set
     var editRawHighlightsAdjustment = MutableStateFlow(0f)
         private set
@@ -1305,6 +1306,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private fun rawDevelopEditStateMatches(metadata: MediaMetadata?): Boolean {
         if (metadata == null) return false
         return editRawExposureCompensation.value == (metadata.rawExposureCompensation ?: 0f) &&
+            editRawAutoExposure.value == (metadata.rawAutoExposure == true) &&
             editRawHighlightsAdjustment.value == (metadata.rawHighlightsAdjustment ?: 0f) &&
             editRawShadowsAdjustment.value == (metadata.rawShadowsAdjustment ?: 0f) &&
             editRawLensShadingCorrectionEnabled.value == resolveRawLensShadingCorrectionForEdit(metadata) &&
@@ -1588,6 +1590,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 photonDenoiseEditStrengths[it.id] = editNoiseReduction.value to editChromaNoiseReduction.value
             }
             editRawExposureCompensation.value = m.rawExposureCompensation ?: 0f
+            editRawAutoExposure.value = m.rawAutoExposure == true
             editRawHighlightsAdjustment.value = m.rawHighlightsAdjustment ?: 0f
             editRawShadowsAdjustment.value = m.rawShadowsAdjustment ?: 0f
             editRawBlackPointCorrection.value = m.rawBlackPointCorrection ?: 0f
@@ -2202,6 +2205,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun applyRawDevelopMetadataToEditState(metadata: MediaMetadata) {
         editRawExposureCompensation.value = metadata.rawExposureCompensation ?: 0f
+        editRawAutoExposure.value = metadata.rawAutoExposure == true
         editRawHighlightsAdjustment.value = metadata.rawHighlightsAdjustment ?: 0f
         editRawShadowsAdjustment.value = metadata.rawShadowsAdjustment ?: 0f
         editRawLensShadingCorrectionEnabled.value = resolveRawLensShadingCorrectionForEdit(metadata)
@@ -2318,6 +2322,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     metadata.chromaNoiseReduction
                 )
                 editRawExposureCompensation.value = metadata.rawExposureCompensation ?: 0f
+                editRawAutoExposure.value = metadata.rawAutoExposure == true
                 editRawHighlightsAdjustment.value = metadata.rawHighlightsAdjustment ?: 0f
                 editRawShadowsAdjustment.value = metadata.rawShadowsAdjustment ?: 0f
                 editRawBlackPointCorrection.value = metadata.rawBlackPointCorrection ?: 0f
@@ -2348,6 +2353,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 editNoiseReduction.value = 0f
                 editChromaNoiseReduction.value = 0f
                 editRawExposureCompensation.value = 0f
+                editRawAutoExposure.value = false
                 editRawHighlightsAdjustment.value = 0f
                 editRawShadowsAdjustment.value = 0f
                 editRawBlackPointCorrection.value = 0f
@@ -2511,6 +2517,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         editStraightenDegrees.value = 0f
         editMirrorHorizontal.value = false
         editRawExposureCompensation.value = 0f
+        editRawAutoExposure.value = false
         editRawHighlightsAdjustment.value = 0f
         editRawShadowsAdjustment.value = 0f
         editRawBlackPointCorrection.value = 0f
@@ -3295,7 +3302,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         }
                     },
                     rawExposureCompensation = exposure,
-                    rawAutoExposure = false,
+                    rawAutoExposure = editRawAutoExposure.value &&
+                        rawToneMappingParameters.adaptiveExposureMode == RawAdaptiveExposureMode.OFF,
                     rawHighlightsAdjustment = highlights,
                     rawShadowsAdjustment = shadows,
                     rawBlackPointCorrection = blackPoint,
@@ -3369,6 +3377,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         mode: RawAdaptiveExposureMode,
         activeEmbeddedHasPgtm: Boolean = false,
     ) {
+        val previousMode = editRawToneMappingParameters.value.adaptiveExposureMode
         if (mode != RawAdaptiveExposureMode.OFF &&
             editRawRenderingEngine.value == RawRenderingEngine.Standard &&
             editRawDcpId.value == null &&
@@ -3381,6 +3390,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         editRawToneMappingParameters.value = editRawToneMappingParameters.value
             .withAdaptiveExposureMode(mode)
+        if (mode == RawAdaptiveExposureMode.OFF && previousMode != RawAdaptiveExposureMode.OFF) {
+            editRawAutoExposure.value = true
+        } else if (mode != RawAdaptiveExposureMode.OFF) {
+            editRawAutoExposure.value = false
+        }
     }
 
     /** Selects one embedded DNG profile; the caller commits the combined edit state. */
@@ -3392,8 +3406,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             .withProfileToneMapMode(RawProfileToneMapMode.Profile)
         if (hasProfileGainTableMap) {
             updatedToneMapping = updatedToneMapping.withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF)
+            editRawAutoExposure.value = false
         }
         editRawToneMappingParameters.value = updatedToneMapping
+    }
+
+    fun saveRawAutoExposureEnabled(
+        mediaData: MediaData,
+        enabled: Boolean,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        editRawAutoExposure.value = enabled
+        persistRawEditMetadata(mediaData, onComplete)
     }
 
     fun saveRawExposureCompensationValue(mediaData: MediaData, value: Float, onComplete: ((Boolean) -> Unit)? = null) {
@@ -4093,7 +4117,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         noiseReduction = editNoiseReduction.value,
                         chromaNoiseReduction = editChromaNoiseReduction.value,
                         rawExposureCompensation = editRawExposureCompensation.value,
-                        rawAutoExposure = false,
+                        rawAutoExposure = editRawAutoExposure.value &&
+                            editRawToneMappingParameters.value.adaptiveExposureMode == RawAdaptiveExposureMode.OFF,
                         rawHighlightsAdjustment = editRawHighlightsAdjustment.value,
                         rawShadowsAdjustment = editRawShadowsAdjustment.value,
                         rawBlackPointCorrection = editRawBlackPointCorrection.value,
@@ -4952,7 +4977,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         noiseReduction = editNoiseReduction.value,
                         chromaNoiseReduction = editChromaNoiseReduction.value,
                         rawExposureCompensation = editRawExposureCompensation.value,
-                        rawAutoExposure = false,
+                        rawAutoExposure = editRawAutoExposure.value &&
+                            editRawToneMappingParameters.value.adaptiveExposureMode == RawAdaptiveExposureMode.OFF,
                         rawHighlightsAdjustment = editRawHighlightsAdjustment.value,
                         rawShadowsAdjustment = editRawShadowsAdjustment.value,
                         rawBlackPointCorrection = editRawBlackPointCorrection.value,

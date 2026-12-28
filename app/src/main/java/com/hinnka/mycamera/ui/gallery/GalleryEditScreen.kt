@@ -432,6 +432,7 @@ fun GalleryEditScreen(
     val editChromaNoiseReduction by viewModel.editChromaNoiseReduction.collectAsState()
     val editRawImagingTuningJson by viewModel.editRawImagingTuningJson.collectAsState()
     val editRawExposureCompensation by viewModel.editRawExposureCompensation.collectAsState()
+    val editRawAutoExposure by viewModel.editRawAutoExposure.collectAsState()
     val editRawHighlightsAdjustment by viewModel.editRawHighlightsAdjustment.collectAsState()
     val editRawShadowsAdjustment by viewModel.editRawShadowsAdjustment.collectAsState()
     val editRawBlackPointCorrection by viewModel.editRawBlackPointCorrection.collectAsState()
@@ -2599,6 +2600,7 @@ fun GalleryEditScreen(
                                             thumbnail = previewBitmap,
                                             rawExposureCompensation = editRawExposureCompensation,
                                             rawAdaptiveExposureMode = editRawToneMappingParameters.adaptiveExposureMode,
+                                            rawAutoExposureEnabled = editRawAutoExposure,
                                             rawHighlightsAdjustment = editRawHighlightsAdjustment,
                                             rawShadowsAdjustment = editRawShadowsAdjustment,
                                             rawBlackPointCorrection = editRawBlackPointCorrection,
@@ -2680,6 +2682,16 @@ fun GalleryEditScreen(
                                                         requestRawPreviewRefresh(
                                                             forceRegeneratePhotonPgtm = mode.generatesProfileGainTableMap,
                                                         )
+                                                    }
+                                                }
+                                            },
+                                            onRawAutoExposureChange = { enabled ->
+                                                viewModel.saveRawAutoExposureEnabled(
+                                                    currentEditSourcePhoto,
+                                                    enabled,
+                                                ) { success ->
+                                                    if (success) {
+                                                        requestRawPreviewRefresh()
                                                     }
                                                 }
                                             },

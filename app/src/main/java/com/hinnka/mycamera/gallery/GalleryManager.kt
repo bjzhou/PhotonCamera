@@ -3508,6 +3508,7 @@ object GalleryManager {
                 rotation = rotation,
                 exposureBias = exposureBias ?: 0f,
                 rawExposureCompensation = updatedMetadata.rawExposureCompensation ?: 0f,
+                rawAutoExposure = updatedMetadata.rawAutoExposure == true,
                 rawHighlightsAdjustment = updatedMetadata.rawHighlightsAdjustment ?: 0f,
                 rawShadowsAdjustment = updatedMetadata.rawShadowsAdjustment ?: 0f,
                 rawBlackPointCorrection = updatedMetadata.rawBlackPointCorrection ?: 0f,
@@ -5116,6 +5117,7 @@ object GalleryManager {
                         rotation = rotation,
                         exposureBias = exposureBias ?: 0f,
                         rawExposureCompensation = updatedMetadata.rawExposureCompensation ?: 0f,
+                        rawAutoExposure = updatedMetadata.rawAutoExposure == true,
                         rawHighlightsAdjustment = updatedMetadata.rawHighlightsAdjustment ?: 0f,
                         rawShadowsAdjustment = updatedMetadata.rawShadowsAdjustment ?: 0f,
                         rawBlackPointCorrection = updatedMetadata.rawBlackPointCorrection ?: 0f,
@@ -5445,6 +5447,7 @@ object GalleryManager {
             rotation = rotation,
             exposureBias = exposureBias ?: 0f,
             rawExposureCompensation = updatedMetadata.rawExposureCompensation ?: 0f,
+            rawAutoExposure = updatedMetadata.rawAutoExposure == true,
             rawHighlightsAdjustment = updatedMetadata.rawHighlightsAdjustment ?: 0f,
             rawShadowsAdjustment = updatedMetadata.rawShadowsAdjustment ?: 0f,
             rawBlackPointCorrection = updatedMetadata.rawBlackPointCorrection ?: 0f,
@@ -5859,6 +5862,7 @@ object GalleryManager {
         val googleLtmDehazeOptions = preferences?.googleLtmDehazeOptions ?: RawGoogleLtmDehazeOptions.DEFAULT
         val exposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode
         val generatePhotonPgtm = exposureMode.generatesProfileGainTableMap
+        val autoExposureEnabled = exposureMode == RawAdaptiveExposureMode.OFF && metadata.rawAutoExposure == true
         val blackBorderDefaultCrop =
             RawDefaultCropOverride.resolveRawBlackBorderDefaultCrop(
                 width = width,
@@ -5873,13 +5877,14 @@ object GalleryManager {
             userCrop = cropRegion,
             metadataDefaultCrop = blackBorderDefaultCrop ?: defaultCrop,
         ).takeUnless { it.hasSameBounds(Rect(0, 0, width, height)) }
-        val captureProfilePreparer = if (generatePhotonPgtm) {
+        val captureProfilePreparer = if (generatePhotonPgtm || autoExposureEnabled) {
             RawDngCaptureProfilePreparer { input ->
                 RawCaptureProfileCoordinator.prepareCaptureProfile(
                     renderer = RawDemosaicProcessor.getInstance(),
                     context = context,
                     input = input,
                     mode = exposureMode,
+                    autoExposureEnabled = autoExposureEnabled,
                     aspectRatio = aspectRatio,
                     cropRegion = cropRegion,
                     rotation = rotation,
@@ -5909,12 +5914,14 @@ object GalleryManager {
         PLog.i(
             TAG,
             "RAW_ADAPTIVE_EXPOSURE stage=DNG_PREPARE mode=$exposureMode " +
+                "autoExposure=$autoExposureEnabled " +
                 "curve=DEFAULT blackBorderDefaultCrop=$blackBorderDefaultCrop " +
                 "photonPgtm=$generatePhotonPgtm processingBounds=$statsBounds " +
                 "additionalExposureEv=${metadata.rawExposureCompensation ?: 0f}"
         )
         return RawDngProfilePreparationOptions(
             adaptiveExposureMode = exposureMode,
+            autoExposureEnabled = autoExposureEnabled,
             statsBounds = statsBounds,
             captureProfilePreparer = captureProfilePreparer,
         )
@@ -6888,6 +6895,7 @@ object GalleryManager {
                             context,
                             dngFile.absolutePath, null, null, 0,
                             rawExposureCompensation = updatedMetadata.rawExposureCompensation ?: 0f,
+                            rawAutoExposure = updatedMetadata.rawAutoExposure == true,
                             rawHighlightsAdjustment = updatedMetadata.rawHighlightsAdjustment ?: 0f,
                             rawShadowsAdjustment = updatedMetadata.rawShadowsAdjustment ?: 0f,
                             rawBlackPointCorrection = updatedMetadata.rawBlackPointCorrection ?: 0f,
@@ -7070,6 +7078,7 @@ object GalleryManager {
                     includeHdrSidecar = rawMetadata.manualHdrEffectEnabled && supportsRawHdrSidecar(rawMetadata),
                     exposureBias = rawMetadata.exposureBias ?: 0f,
                     rawExposureCompensation = updatedMetadata?.rawExposureCompensation ?: 0f,
+                    rawAutoExposure = updatedMetadata?.rawAutoExposure == true,
                     rawHighlightsAdjustment = updatedMetadata?.rawHighlightsAdjustment ?: 0f,
                     rawShadowsAdjustment = updatedMetadata?.rawShadowsAdjustment ?: 0f,
                     rawBlackPointCorrection = updatedMetadata?.rawBlackPointCorrection ?: 0f,

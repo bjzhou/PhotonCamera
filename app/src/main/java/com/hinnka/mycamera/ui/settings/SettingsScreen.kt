@@ -2415,6 +2415,21 @@ fun SettingsScreen(
                             )
                         }
 
+                        if (effectiveExposureMode == RawAdaptiveExposureMode.OFF) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                            SwitchSettingItem(
+                                title = stringResource(R.string.settings_raw_auto_exposure),
+                                description = stringResource(R.string.settings_raw_auto_exposure_description),
+                                checked = userPreferences.rawAutoExposureEnabled,
+                                onCheckedChange = { enabled ->
+                                    preferencesRepository.updateAsync { rawAutoExposureEnabled = enabled }
+                                },
+                            )
+                        }
+
                         if (effectiveExposureMode != RawAdaptiveExposureMode.OFF) {
                             HorizontalDivider(
                                 color = Color.White.copy(alpha = 0.1f),
