@@ -1716,4 +1716,14 @@
     <string name="monochrome_filter_red">红</string>
     <string name="monochrome_filter_green">绿</string>
     <string name="monochrome_dedicated_curve_summary">独立黑白曲线 · 自动曝光 · 无空域降噪</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">应用图标</string>
+    <string name="settings_app_icon_description">选择桌面启动图标样式，切换后桌面可能需要几秒钟刷新。</string>
+    <string name="settings_app_icon_applied">应用图标已更新</string>
+    <string name="settings_app_icon_default">默认</string>
+    <string name="settings_app_icon_obsidian">曜黑</string>
+    <string name="settings_app_icon_classic_silver">经典银</string>
+    <string name="settings_app_icon_monochrome">黑白</string>
+    <string name="settings_app_icon_film_amber">胶片</string>
 </resources>

@@ -1758,4 +1758,14 @@
     <string name="monochrome_filter_red">Red</string>
     <string name="monochrome_filter_green">Green</string>
     <string name="monochrome_dedicated_curve_summary">Dedicated monochrome curve · Auto exposure · No spatial denoise</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">App Icon</string>
+    <string name="settings_app_icon_description">Choose a launcher icon style. Your home screen launcher may take a moment to update.</string>
+    <string name="settings_app_icon_applied">App icon updated</string>
+    <string name="settings_app_icon_default">Default</string>
+    <string name="settings_app_icon_obsidian">Obsidian</string>
+    <string name="settings_app_icon_classic_silver">Silver</string>
+    <string name="settings_app_icon_monochrome">Mono</string>
+    <string name="settings_app_icon_film_amber">Film</string>
 </resources>

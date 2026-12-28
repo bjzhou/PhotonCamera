@@ -3077,6 +3077,14 @@ fun SettingsScreen(
                         )
 
                         HorizontalDivider(
+                            color = if (isM3Style) m3ColorScheme.outlineVariant.copy(alpha = 0.45f)
+                            else Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
+                        AppIconSetting()
+
+                        HorizontalDivider(
                             color = Color.White.copy(alpha = 0.1f),
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
@@ -3732,6 +3740,7 @@ private fun SettingsCategoryOverview(
         NavigationSettingItem(
             title = stringResource(R.string.settings_section_interface),
             description = listOf(
+                stringResource(R.string.settings_app_icon),
                 stringResource(R.string.settings_background),
                 stringResource(R.string.settings_widget_theme),
                 stringResource(R.string.settings_develop_animation)
