@@ -31,6 +31,24 @@ internal object LutAuthoredCubeStorage {
         cube.samples.forEach { buffer.putFloat(it) }
     }
 
+    fun isValid(buffer: ByteBuffer): Boolean {
+        if (buffer.remaining() < HEADER_SIZE || buffer.int != MAGIC) return false
+        val size = buffer.int
+        if (size !in 2..MAX_SIZE) return false
+        val count = size.toLong() * size * size * 3L
+        if (buffer.remaining().toLong() != (6L + count) * Float.SIZE_BYTES) return false
+        val minimum = FloatArray(3) { buffer.float }
+        val maximum = FloatArray(3) { buffer.float }
+        if ((0..2).any { !minimum[it].isFinite() || !maximum[it].isFinite() || minimum[it] >= maximum[it] }) {
+            return false
+        }
+        for (i in 0 until count.toInt()) {
+            val sample = buffer.float
+            if (!sample.isFinite() || kotlin.math.abs(sample) > 65504f) return false
+        }
+        return true
+    }
+
     fun read(buffer: ByteBuffer, hasRecipe: Boolean): LutAuthoredCube? {
         if (hasRecipe) {
             if (buffer.remaining() < Int.SIZE_BYTES) return null

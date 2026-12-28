@@ -11,6 +11,7 @@ import com.hinnka.mycamera.frame.FrameElement
 import com.hinnka.mycamera.frame.FrameTemplate
 import com.hinnka.mycamera.frame.FrameTemplateParser
 import com.hinnka.mycamera.frame.FrameRenderer
+import com.hinnka.mycamera.lut.LutAuthoredCubeStorage
 import com.hinnka.mycamera.lut.LutConfig
 import com.hinnka.mycamera.lut.LutInfo
 import com.hinnka.mycamera.lut.XmpLutParser
@@ -52,20 +53,31 @@ internal fun isStructurallyValidPresetPlut(bytes: ByteArray): Boolean {
         if (dimension !in 2..PRESET_PLUT_MAX_DIMENSION) return false
         val dataType = buffer.int
         if (dataType !in 0..1) return false
-        if (version >= 2) buffer.int
-        if (version >= 3) buffer.int
+        if (version >= 2) {
+            if (buffer.remaining() < Int.SIZE_BYTES) return false
+            buffer.int
+        }
+        if (version >= 3) {
+            if (buffer.remaining() < Int.SIZE_BYTES) return false
+            buffer.int
+        }
 
         val bytesPerComponent = if (dataType == 1) 2L else 1L
         val payloadBytes = dimension.toLong() * dimension * dimension * 3L * bytesPerComponent
         val payloadEnd = buffer.position().toLong() + payloadBytes
         if (payloadEnd > bytes.size) return false
-        if (version < 4) return payloadEnd == bytes.size.toLong()
-        if (payloadEnd == bytes.size.toLong()) return true
-        if (payloadEnd + Int.SIZE_BYTES > bytes.size) return false
-
         buffer.position(payloadEnd.toInt())
-        val recipeBytes = buffer.int
-        recipeBytes >= 0 && payloadEnd + Int.SIZE_BYTES + recipeBytes == bytes.size.toLong()
+
+        if (version >= 4) {
+            if (!buffer.hasRemaining()) return true
+            if (buffer.remaining() < Int.SIZE_BYTES) return false
+            val recipeBytes = buffer.int
+            if (recipeBytes < 0 || recipeBytes > buffer.remaining()) return false
+            buffer.position(buffer.position() + recipeBytes)
+        }
+
+        if (!buffer.hasRemaining()) return true
+        LutAuthoredCubeStorage.isValid(buffer)
     }.getOrDefault(false)
 }
 
