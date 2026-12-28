@@ -20,6 +20,13 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 
+data class FrameOverlayRenderResult(
+    val overlayBitmap: Bitmap,
+    val outputWidth: Int,
+    val outputHeight: Int,
+    val photoRectNormalized: RectF,
+)
+
 /**
  * 边框渲染器
  * 
@@ -70,6 +77,7 @@ class FrameRenderer(
         metadata: MediaMetadata,
         previewSelection: FramePreviewSelection? = null,
         renderPhoto: Boolean = true,
+        renderPhotoBackground: Boolean = renderPhoto,
     ): Bitmap {
 
 //        PLog.d(TAG, "render: $metadata")
@@ -159,7 +167,7 @@ class FrameRenderer(
             }
         }
         if (layout.position != FramePosition.OVERLAY) {
-            if (renderPhoto && layout.effectiveBackgroundType.usesPhoto) {
+            if (renderPhotoBackground && layout.effectiveBackgroundType.usesPhoto) {
                 drawPhotoBackground(canvas, originalBitmap, layout, outputWidth, outputHeight, dimensions)
             } else {
                 backgroundPaint.color = layout.backgroundColor
@@ -251,13 +259,13 @@ class FrameRenderer(
                 } else null
 
                 if (glassBounds != null) {
-                    if (renderPhoto) {
+                    if (renderPhotoBackground) {
                         drawPhotoBackground(canvas, originalBitmap, layout, outputWidth, outputHeight, dimensions)
                     } else {
                         backgroundPaint.color = layout.backgroundColor
                         canvas.drawPath(FrameGlassOverlay.outline(glassBounds), backgroundPaint)
                     }
-                } else if (renderPhoto && layout.effectiveBackgroundType.usesPhoto) {
+                } else if (renderPhotoBackground && layout.effectiveBackgroundType.usesPhoto) {
                     if (frameHeight > 0) canvas.withSave {
                         clipRect(0f, overlayTop, outputWidth.toFloat(), outputHeight.toFloat())
                         drawPhotoBackground(this, originalBitmap, layout, outputWidth, outputHeight, dimensions)
@@ -1475,6 +1483,84 @@ class FrameRenderer(
             photo.height + top + bottom,
             RectF(left.toFloat(), top.toFloat(), (left + photo.width).toFloat(), (top + photo.height).toFloat())
         )
+    }
+
+    /**
+     * 渲染带透明照片窗口的边框层及归一化照片区域，供编辑页 GPU 实时直出单 Pass 合成使用。
+     */
+    fun renderOverlay(
+        originalBitmap: Bitmap,
+        template: FrameTemplate,
+        metadata: MediaMetadata,
+    ): FrameOverlayRenderResult? {
+        if (originalBitmap.isRecycled || originalBitmap.width <= 0 || originalBitmap.height <= 0) {
+            return null
+        }
+        val layout = template.layout
+        if (layout.position == FramePosition.IMAGE) {
+            return renderImageFrameOverlay(originalBitmap, layout)
+        }
+        val geometry = calculateFrameGeometry(originalBitmap, layout) ?: return null
+        val output = render(
+            originalBitmap = originalBitmap,
+            template = template,
+            metadata = metadata,
+            renderPhoto = false,
+            renderPhotoBackground = true,
+        )
+        if (output === originalBitmap || output.width <= 0 || output.height <= 0) return null
+        return FrameOverlayRenderResult(
+            overlayBitmap = output,
+            outputWidth = geometry.outputWidth,
+            outputHeight = geometry.outputHeight,
+            photoRectNormalized = RectF(
+                geometry.photoRect.left / geometry.outputWidth.toFloat(),
+                geometry.photoRect.top / geometry.outputHeight.toFloat(),
+                geometry.photoRect.right / geometry.outputWidth.toFloat(),
+                geometry.photoRect.bottom / geometry.outputHeight.toFloat(),
+            ),
+        )
+    }
+
+    private fun renderImageFrameOverlay(
+        originalBitmap: Bitmap,
+        layout: FrameLayout,
+    ): FrameOverlayRenderResult? {
+        val frame = loadImageFrameBitmap(layout, maxLongEdge = null) ?: return null
+        try {
+            val aperture = detectTransparentBounds(frame)
+            if (aperture.isEmpty) {
+                PLog.e(TAG, "No transparent area detected in frame image")
+                return null
+            }
+            val geometry = imageFrameGeometry(originalBitmap, frame, aperture, layout)
+            if (geometry.outputWidth <= 0 || geometry.outputHeight <= 0) return null
+            val output = createBitmap(geometry.outputWidth, geometry.outputHeight)
+            val canvas = Canvas(output)
+            val sourceX = intArrayOf(0, aperture.left, aperture.right, frame.width)
+            val sourceY = intArrayOf(0, aperture.top, aperture.bottom, frame.height)
+            val targetX = floatArrayOf(0f, geometry.photoRect.left, geometry.photoRect.right, output.width.toFloat())
+            val targetY = floatArrayOf(0f, geometry.photoRect.top, geometry.photoRect.bottom, output.height.toFloat())
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            for (row in 0..2) for (column in 0..2) {
+                val source = Rect(sourceX[column], sourceY[row], sourceX[column + 1], sourceY[row + 1])
+                val target = RectF(targetX[column], targetY[row], targetX[column + 1], targetY[row + 1])
+                if (!source.isEmpty && !target.isEmpty) canvas.drawBitmap(frame, source, target, paint)
+            }
+            return FrameOverlayRenderResult(
+                overlayBitmap = output,
+                outputWidth = geometry.outputWidth,
+                outputHeight = geometry.outputHeight,
+                photoRectNormalized = RectF(
+                    geometry.photoRect.left / geometry.outputWidth.toFloat(),
+                    geometry.photoRect.top / geometry.outputHeight.toFloat(),
+                    geometry.photoRect.right / geometry.outputWidth.toFloat(),
+                    geometry.photoRect.bottom / geometry.outputHeight.toFloat(),
+                ),
+            )
+        } finally {
+            frame.recycle()
+        }
     }
 
     private fun renderImageFrame(originalBitmap: Bitmap, layout: FrameLayout, renderPhoto: Boolean = true): Bitmap {

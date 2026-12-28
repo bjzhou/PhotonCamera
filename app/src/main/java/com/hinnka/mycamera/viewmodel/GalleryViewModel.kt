@@ -4349,6 +4349,104 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
+     * 准备并上传编辑页带透明照片窗口的边框层到常驻 GPU 纹理；相同基底与参数直接命中显存。
+     */
+    internal suspend fun prepareLivePreviewFrameOverlay(
+        photo: MediaData,
+        frameCustomProperties: Map<String, String>,
+        maxEdge: Int = 1440,
+    ): String? = withContext(Dispatchers.IO) {
+        if (photo.isVideo) return@withContext null
+        val frameId = editFrameId.value ?: run {
+            contentRepository.photoProcessor.clearLivePreviewFrameOverlay()
+            return@withContext null
+        }
+        val context = getApplication<Application>()
+        val isRawPhoto = isRawCapture(context, photo.id)
+        val savedMetadata = currentMediaMetadata ?: photo.metadata ?: GalleryManager.loadMetadata(context, photo.id) ?: MediaMetadata()
+        val baseLiveMetadata = buildLiveEditMetadata(photo)
+        val mergedCustomProperties = if (editRawToneMappingParameters.value.monochromeMode) {
+            frameCustomProperties + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to editRawToneMappingParameters.value.monochromeFilter.id)
+        } else {
+            frameCustomProperties
+        }
+        val cropRegion = editCropRect.value?.let { rectF ->
+            val baseWidth = photo.metadata?.width ?: photo.width
+            val baseHeight = photo.metadata?.height ?: photo.height
+            val (cw, ch) = PostEditGeometry.editedDimensions(
+                baseWidth,
+                baseHeight,
+                editRotationDegrees.value,
+                editStraightenDegrees.value
+            )
+            android.graphics.Rect(
+                (rectF.left * cw).roundToInt(),
+                (rectF.top * ch).roundToInt(),
+                (rectF.right * cw).roundToInt(),
+                (rectF.bottom * ch).roundToInt()
+            )
+        }
+        val overlayMetadata = baseLiveMetadata.copy(
+            frameId = frameId,
+            customProperties = mergedCustomProperties.ifEmpty { savedMetadata.customProperties },
+            postCropRegion = cropRegion,
+            postRotationDegrees = editRotationDegrees.value,
+            postStraightenDegrees = editStraightenDegrees.value,
+            postMirrorHorizontal = editMirrorHorizontal.value,
+        ).keepLegacyBokehCache(savedMetadata)
+
+        val denoise = photonDenoiseEditStrengths[photo.id]
+        val sourceKey = buildPreviewSourceCacheKey(
+            photoId = photo.id,
+            refreshKey = photoRefreshKeys[photo.id] ?: 0L,
+            metadata = overlayMetadata,
+            showOrigin = false,
+            maxEdge = maxEdge,
+            denoise = denoise,
+            includeEdit = true,
+        )
+        val usesPhotoBackground = contentRepository.photoProcessor.isPhotoDependentFrame(frameId)
+        val lookSuffix = if (usesPhotoBackground) {
+            "_${overlayMetadata.lutId}_${overlayMetadata.colorRecipeParams?.toJson()}_" +
+                "${overlayMetadata.baselineLutId}_${overlayMetadata.baselineColorRecipeParams?.toJson()}"
+        } else {
+            ""
+        }
+        val overlayKey = "${sourceKey}_frame_${frameId}_${overlayMetadata.customProperties.hashCode()}_" +
+            "${overlayMetadata.postRotationDegrees}_${overlayMetadata.postStraightenDegrees}_" +
+            "${overlayMetadata.postMirrorHorizontal}_${overlayMetadata.postCropRegion}$lookSuffix"
+
+        val sourceBitmap = previewSourceBitmapCache.get(sourceKey)?.takeUnless { it.isRecycled }
+            ?: loadPreviewInput(
+                context = context,
+                photo = photo,
+                metadata = overlayMetadata,
+                showOrigin = false,
+                isRaw = isRawPhoto,
+                denoise = denoise,
+                includeEdit = true,
+            ) { uri ->
+                GalleryManager.loadBitmap(context, uri, maxEdge, preserveHdr = false)
+            }?.also { decoded ->
+                if (!decoded.isRecycled) {
+                    previewSourceBitmapCache.put(sourceKey, decoded)
+                }
+            }
+            ?: return@withContext null
+
+        val uploaded = contentRepository.photoProcessor.uploadLivePreviewFrameOverlay(
+            overlayKey = overlayKey,
+            sourceBitmap = sourceBitmap,
+            metadata = overlayMetadata,
+        )
+        if (uploaded) overlayKey else null
+    }
+
+    internal suspend fun clearLivePreviewFrameOverlay() {
+        contentRepository.photoProcessor.clearLivePreviewFrameOverlay()
+    }
+
+    /**
      * 执行一帧 60fps 编辑页 GPU 直出渲染（零回读、零 Bitmap 分配）。
      */
     internal suspend fun renderLivePreviewFrame(
@@ -4358,6 +4456,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         surfaceHeight: Int,
         sourceKey: String,
         geometry: LivePreviewGeometry,
+        frameOverlayKey: String? = null,
         showOrigin: Boolean,
     ): Boolean {
         val metadata = buildLiveEditMetadata(photo)
@@ -4370,6 +4469,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             baselineLayer = colorCorrection.baselineLayer,
             creativeLayer = colorCorrection.creativeLayer,
             geometry = geometry,
+            frameOverlayKey = frameOverlayKey,
             showOrigin = showOrigin,
         )
     }

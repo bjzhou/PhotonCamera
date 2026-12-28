@@ -3,6 +3,7 @@ package com.hinnka.mycamera.lut
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -120,6 +121,12 @@ class LutImageProcessor(context: Context? = null) {
     private var liveBaselineWidth = 0
     private var liveBaselineHeight = 0
     private var liveBaselineCacheKey: Triple<String?, LutConfig?, ColorRecipeParams?>? = null
+    private var liveFrameOverlayTextureId = 0
+    private var liveFramePlaceholderTextureId = 0
+    private var liveFrameOverlayKey: String? = null
+    private var liveFrameOverlayWidth = 0
+    private var liveFrameOverlayHeight = 0
+    private var liveFramePhotoRect = RectF(0f, 0f, 1f, 1f)
     private var liveBlitProgram = 0
     private val basicToneTextures = BasicToneGlTextures()
     private val logInput = LogInputGl()
@@ -1262,9 +1269,75 @@ class LutImageProcessor(context: Context? = null) {
     }
 
     /**
+     * 检查当前常驻 GPU 边框层是否已匹配目标 [overlayKey]，命中时可直接跳过重复渲染与上传。
+     */
+    suspend fun hasLivePreviewFrameOverlay(overlayKey: String): Boolean {
+        if (isReleased) return false
+        return withContext(glDispatcher) {
+            liveFrameOverlayTextureId != 0 &&
+                liveFrameOverlayKey == overlayKey &&
+                liveFrameOverlayWidth > 0 &&
+                liveFrameOverlayHeight > 0
+        }
+    }
+
+    /**
+     * 将带透明照片窗口的边框层上传到常驻 GPU 纹理，供实时直出单 Pass 合成。
+     */
+    suspend fun uploadLivePreviewFrameOverlay(
+        overlayKey: String,
+        overlayBitmap: Bitmap,
+        photoRectNormalized: RectF,
+    ): Boolean {
+        if (isReleased || overlayBitmap.isRecycled) return false
+        val rectCopy = RectF(photoRectNormalized)
+        return withContext(glDispatcher) {
+            if (!isInitialized && !initialize()) return@withContext false
+            if (!supportsWindowSurface) return@withContext false
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                return@withContext false
+            }
+            if (liveFrameOverlayTextureId != 0 &&
+                liveFrameOverlayKey == overlayKey &&
+                liveFrameOverlayWidth == overlayBitmap.width &&
+                liveFrameOverlayHeight == overlayBitmap.height
+            ) {
+                liveFramePhotoRect = rectCopy
+                return@withContext true
+            }
+            if (liveFrameOverlayTextureId == 0) {
+                val ids = IntArray(1)
+                GLES30.glGenTextures(1, ids, 0)
+                liveFrameOverlayTextureId = ids[0]
+            }
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            uploadBitmapTexture(liveFrameOverlayTextureId, overlayBitmap)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            liveFrameOverlayWidth = overlayBitmap.width
+            liveFrameOverlayHeight = overlayBitmap.height
+            liveFramePhotoRect = rectCopy
+            liveFrameOverlayKey = overlayKey
+            true
+        }
+    }
+
+    /**
+     * 清除当前编辑页实时预览的边框层纹理状态。
+     */
+    suspend fun clearLivePreviewFrameOverlay() {
+        if (isReleased) return
+        withContext(glDispatcher) {
+            if (!isInitialized) return@withContext
+            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+            releaseLiveFrameOverlayTarget()
+        }
+    }
+
+    /**
      * 编辑页 60fps GPU 实时直出渲染：
      * - 零磁盘解码、零源图重传、零 3D LUT 重传、零 glReadPixels
      * - 直接通过 EGLWindowSurface + eglSwapBuffers 上屏到 TextureView
+     * - 支持带边框透明窗口层的单 Pass 实时合成
      */
     suspend fun renderLivePreviewToSurface(
         surfaceTexture: SurfaceTexture,
@@ -1274,6 +1347,7 @@ class LutImageProcessor(context: Context? = null) {
         baselineLayer: LutRenderLayer?,
         creativeLayer: LutRenderLayer?,
         geometry: LivePreviewGeometry,
+        frameOverlayKey: String? = null,
         showOrigin: Boolean = false,
     ): Boolean {
         if (isReleased || surfaceWidth <= 0 || surfaceHeight <= 0) return false
@@ -1282,6 +1356,16 @@ class LutImageProcessor(context: Context? = null) {
             if (!isInitialized && !initialize()) return@withContext false
             if (!supportsWindowSurface) return@withContext false
             if (liveSourceTextureId == 0 || liveSourceKey != sourceKey || liveSourceWidth <= 0 || liveSourceHeight <= 0) {
+                return@withContext false
+            }
+            val hasFrameOverlay = frameOverlayKey != null
+            if (hasFrameOverlay && (
+                    liveFrameOverlayTextureId == 0 ||
+                        liveFrameOverlayKey != frameOverlayKey ||
+                        liveFrameOverlayWidth <= 0 ||
+                        liveFrameOverlayHeight <= 0
+                    )
+            ) {
                 return@withContext false
             }
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
@@ -1327,6 +1411,7 @@ class LutImageProcessor(context: Context? = null) {
                     surfaceWidth = surfaceWidth,
                     surfaceHeight = surfaceHeight,
                     geometry = geometry,
+                    hasFrameOverlay = hasFrameOverlay,
                 )
                 val swapped = EGL14.eglSwapBuffers(eglDisplay, liveWindowSurface)
                 if (!swapped) {
@@ -1518,6 +1603,10 @@ precision highp int;
 in vec2 vOutUv;
 out vec4 fragColor;
 uniform highp sampler2D uTexture;
+uniform highp sampler2D uFrameOverlayTexture;
+uniform vec2 uPhotoRectOrigin;
+uniform vec2 uPhotoRectSize;
+uniform int uHasFrameOverlay;
 uniform vec2 uCropOrigin;
 uniform vec2 uCropSize;
 uniform vec2 uExpSize;
@@ -1530,32 +1619,73 @@ void main() {
         fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
-    vec2 expCoord = (uCropOrigin + vOutUv * uCropSize - 0.5) * uExpSize;
-    vec2 mirrored = vec2(
-        expCoord.x * uStraightenCosSin.x + expCoord.y * uStraightenCosSin.y,
-        -expCoord.x * uStraightenCosSin.y + expCoord.y * uStraightenCosSin.x
-    );
-    vec2 rotated = vec2(mirrored.x * uMirrorX, mirrored.y);
-    vec2 srcCentered;
-    if (uRotStep == 1) {
-        srcCentered = vec2(rotated.y, -rotated.x);
-    } else if (uRotStep == 2) {
-        srcCentered = vec2(-rotated.x, -rotated.y);
-    } else if (uRotStep == 3) {
-        srcCentered = vec2(-rotated.y, rotated.x);
-    } else {
-        srcCentered = rotated;
+    vec2 photoUv = (vOutUv - uPhotoRectOrigin) / uPhotoRectSize;
+    vec4 photoColor = vec4(0.0, 0.0, 0.0, 1.0);
+    if (photoUv.x >= 0.0 && photoUv.x <= 1.0 && photoUv.y >= 0.0 && photoUv.y <= 1.0) {
+        vec2 expCoord = (uCropOrigin + photoUv * uCropSize - 0.5) * uExpSize;
+        vec2 mirrored = vec2(
+            expCoord.x * uStraightenCosSin.x + expCoord.y * uStraightenCosSin.y,
+            -expCoord.x * uStraightenCosSin.y + expCoord.y * uStraightenCosSin.x
+        );
+        vec2 rotated = vec2(mirrored.x * uMirrorX, mirrored.y);
+        vec2 srcCentered;
+        if (uRotStep == 1) {
+            srcCentered = vec2(rotated.y, -rotated.x);
+        } else if (uRotStep == 2) {
+            srcCentered = vec2(-rotated.x, -rotated.y);
+        } else if (uRotStep == 3) {
+            srcCentered = vec2(-rotated.y, rotated.x);
+        } else {
+            srcCentered = rotated;
+        }
+        vec2 srcUv = srcCentered / uSrcSize + 0.5;
+        if (srcUv.x >= 0.0 && srcUv.x <= 1.0 && srcUv.y >= 0.0 && srcUv.y <= 1.0) {
+            photoColor = texture(uTexture, srcUv);
+        }
     }
-    vec2 srcUv = srcCentered / uSrcSize + 0.5;
-    if (srcUv.x < 0.0 || srcUv.x > 1.0 || srcUv.y < 0.0 || srcUv.y > 1.0) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    if (uHasFrameOverlay != 0) {
+        vec4 overlay = texture(uFrameOverlayTexture, vOutUv);
+        fragColor = vec4(overlay.rgb + photoColor.rgb * (1.0 - overlay.a), 1.0);
     } else {
-        fragColor = texture(uTexture, srcUv);
+        fragColor = photoColor;
     }
 }
 """
         liveBlitProgram = createFragmentProgram(vs, fs, "livePreviewBlit")
         return liveBlitProgram != 0
+    }
+
+    private fun ensureLiveFramePlaceholderTexture(): Int {
+        if (liveFramePlaceholderTextureId != 0) return liveFramePlaceholderTextureId
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        liveFramePlaceholderTextureId = ids[0]
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, liveFramePlaceholderTextureId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        val transparentPixel = ByteBuffer.allocateDirect(4).apply {
+            put(0)
+            put(0)
+            put(0)
+            put(0)
+            position(0)
+        }
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D,
+            0,
+            GLES30.GL_RGBA,
+            1,
+            1,
+            0,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            transparentPixel,
+        )
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        return liveFramePlaceholderTextureId
     }
 
     private fun blitTextureToWindowSurface(
@@ -1565,6 +1695,7 @@ void main() {
         surfaceWidth: Int,
         surfaceHeight: Int,
         geometry: LivePreviewGeometry,
+        hasFrameOverlay: Boolean,
     ) {
         val queriedSize = IntArray(2)
         val eglW = if (EGL14.eglQuerySurface(eglDisplay, liveWindowSurface, EGL14.EGL_WIDTH, queriedSize, 0) &&
@@ -1587,7 +1718,11 @@ void main() {
         val cropW = ((cropR - cropL) * expW).coerceAtLeast(1f)
         val cropH = ((cropB - cropT) * expH).coerceAtLeast(1f)
 
-        val displayAspect = cropW / cropH
+        val displayAspect = if (hasFrameOverlay && liveFrameOverlayWidth > 0 && liveFrameOverlayHeight > 0) {
+            liveFrameOverlayWidth.toFloat() / liveFrameOverlayHeight.toFloat()
+        } else {
+            cropW / cropH
+        }
         val targetWf = eglW.toFloat().coerceAtLeast(1f)
         val targetHf = eglH.toFloat().coerceAtLeast(1f)
         val viewAspect = targetWf / targetHf
@@ -1637,6 +1772,10 @@ void main() {
         val rad = Math.toRadians(straighten.toDouble())
         val cosS = cos(rad).toFloat()
         val sinS = sin(rad).toFloat()
+        val photoRectOriginX = if (hasFrameOverlay) liveFramePhotoRect.left else 0f
+        val photoRectOriginY = if (hasFrameOverlay) liveFramePhotoRect.top else 0f
+        val photoRectSizeX = if (hasFrameOverlay) liveFramePhotoRect.width().coerceAtLeast(0.0001f) else 1f
+        val photoRectSizeY = if (hasFrameOverlay) liveFramePhotoRect.height().coerceAtLeast(0.0001f) else 1f
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, eglW, eglH)
@@ -1654,6 +1793,21 @@ void main() {
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(liveBlitProgram, "uTexture"), 0)
+
+        val overlayTextureId = if (hasFrameOverlay) {
+            liveFrameOverlayTextureId
+        } else {
+            ensureLiveFramePlaceholderTexture()
+        }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, overlayTextureId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(liveBlitProgram, "uFrameOverlayTexture"), 1)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uPhotoRectOrigin"), photoRectOriginX, photoRectOriginY)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uPhotoRectSize"), photoRectSizeX, photoRectSizeY)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(liveBlitProgram, "uHasFrameOverlay"), if (hasFrameOverlay) 1 else 0)
+
         GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uSurfaceSize"), targetWf, targetHf)
         GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uBoundsOrigin"), boundsOriginX, boundsOriginY)
         GLES30.glUniform2f(GLES30.glGetUniformLocation(liveBlitProgram, "uBoundsSize"), boundsSizeX, boundsSizeY)
@@ -1678,6 +1832,7 @@ void main() {
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, 6, GLES30.GL_UNSIGNED_SHORT, it)
         }
         if (positionHandle >= 0) GLES30.glDisableVertexAttribArray(positionHandle)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
 
     private fun releaseLiveWindowSurface() {
@@ -1707,8 +1862,24 @@ void main() {
         liveBaselineCacheKey = null
     }
 
+    private fun releaseLiveFrameOverlayTarget() {
+        if (liveFrameOverlayTextureId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(liveFrameOverlayTextureId), 0)
+            liveFrameOverlayTextureId = 0
+        }
+        liveFrameOverlayWidth = 0
+        liveFrameOverlayHeight = 0
+        liveFramePhotoRect = RectF(0f, 0f, 1f, 1f)
+        liveFrameOverlayKey = null
+    }
+
     private fun releaseLivePreviewTextures() {
         releaseLiveBaselineTarget()
+        releaseLiveFrameOverlayTarget()
+        if (liveFramePlaceholderTextureId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(liveFramePlaceholderTextureId), 0)
+            liveFramePlaceholderTextureId = 0
+        }
         if (liveSourceTextureId != 0) {
             GLES30.glDeleteTextures(1, intArrayOf(liveSourceTextureId), 0)
             liveSourceTextureId = 0

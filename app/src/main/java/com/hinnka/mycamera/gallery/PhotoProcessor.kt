@@ -1332,6 +1332,65 @@ class PhotoProcessor(
     internal suspend fun uploadLivePreviewSource(sourceKey: String, bitmap: Bitmap): Boolean =
         lutImageProcessor.uploadLivePreviewSource(sourceKey, bitmap)
 
+    internal suspend fun isPhotoDependentFrame(frameId: String?): Boolean {
+        val id = frameId ?: return false
+        return frameManager.loadTemplate(id)?.layout?.effectiveBackgroundType?.usesPhoto == true
+    }
+
+    internal suspend fun uploadLivePreviewFrameOverlay(
+        overlayKey: String,
+        sourceBitmap: Bitmap,
+        metadata: MediaMetadata,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (lutImageProcessor.hasLivePreviewFrameOverlay(overlayKey)) {
+            return@withContext true
+        }
+        val geometryBitmap = applyPostEditGeometry(
+            sourceBitmap,
+            metadata,
+            "liveFrameOverlay",
+            recycleIntermediates = true,
+        )
+        var coloredBitmap: Bitmap? = null
+        var overlayBitmap: Bitmap? = null
+        try {
+            val resolvedFrame = resolveFrame(geometryBitmap, metadata) ?: return@withContext false
+            val overlayInput = if (resolvedFrame.template.layout.effectiveBackgroundType.usesPhoto) {
+                val colorCorrection = resolveColorCorrection(metadata)
+                lutImageProcessor.applyLutStack(
+                    geometryBitmap,
+                    colorCorrection.baselineLayer,
+                    colorCorrection.creativeLayer,
+                    forDetailTiles = false,
+                ).also { colored ->
+                    if (colored !== geometryBitmap) coloredBitmap = colored
+                }
+            } else {
+                geometryBitmap
+            }
+            val result = frameRenderer.renderOverlay(
+                originalBitmap = overlayInput,
+                template = resolvedFrame.template,
+                metadata = resolvedFrame.metadata,
+            ) ?: return@withContext false
+            overlayBitmap = result.overlayBitmap
+            lutImageProcessor.uploadLivePreviewFrameOverlay(
+                overlayKey = overlayKey,
+                overlayBitmap = result.overlayBitmap,
+                photoRectNormalized = result.photoRectNormalized,
+            )
+        } finally {
+            overlayBitmap?.takeUnless { it.isRecycled }?.recycle()
+            coloredBitmap?.takeUnless { it.isRecycled }?.recycle()
+            if (geometryBitmap !== sourceBitmap && !geometryBitmap.isRecycled) {
+                geometryBitmap.recycle()
+            }
+        }
+    }
+
+    internal suspend fun clearLivePreviewFrameOverlay() =
+        lutImageProcessor.clearLivePreviewFrameOverlay()
+
     internal suspend fun renderLivePreviewToSurface(
         surfaceTexture: SurfaceTexture,
         surfaceWidth: Int,
@@ -1340,6 +1399,7 @@ class PhotoProcessor(
         baselineLayer: LutRenderLayer?,
         creativeLayer: LutRenderLayer?,
         geometry: LivePreviewGeometry,
+        frameOverlayKey: String? = null,
         showOrigin: Boolean = false,
     ): Boolean = lutImageProcessor.renderLivePreviewToSurface(
         surfaceTexture = surfaceTexture,
@@ -1349,6 +1409,7 @@ class PhotoProcessor(
         baselineLayer = baselineLayer,
         creativeLayer = creativeLayer,
         geometry = geometry,
+        frameOverlayKey = frameOverlayKey,
         showOrigin = showOrigin,
     )
 

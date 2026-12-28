@@ -411,6 +411,8 @@ fun GalleryEditScreen(
     var liveSurfaceTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
     var liveSurfaceSize by remember { mutableStateOf(IntSize.Zero) }
     var liveSourceKey by remember(editSourcePhoto?.id) { mutableStateOf<String?>(null) }
+    var liveFrameOverlayKey by remember(editSourcePhoto?.id) { mutableStateOf<String?>(null) }
+    var lastFrameOverlayStructuralKey by remember(editSourcePhoto?.id) { mutableStateOf<Any?>(null) }
     var hasRenderedLiveFrame by remember(editSourcePhoto?.id) { mutableStateOf(false) }
     var keepLiveGpuUntilSettled by remember(editSourcePhoto?.id) { mutableStateOf(false) }
     var previewContentBounds by remember(editSourcePhoto?.id) {
@@ -727,8 +729,14 @@ fun GalleryEditScreen(
         derivedStateOf {
             isEditPhotoStatic &&
                 editTab != EDIT_TAB_CROP &&
-                editFrameId == null &&
                 !showOrigin
+        }
+    }
+    val canUseLiveGpuPreview by remember {
+        derivedStateOf {
+            isLiveGpuPreviewSupported &&
+                liveSourceKey != null &&
+                (editFrameId == null || liveFrameOverlayKey != null)
         }
     }
     val currentFullSignature = currentPreviewSignature()
@@ -739,11 +747,11 @@ fun GalleryEditScreen(
     // 除实时编辑调整外（如刷新 RAW / 切换 LUT / 切换相框 / 长按原图等），不切换至 GPU 渲染图
     LaunchedEffect(
         isLiveAdjusting,
-        isLiveGpuPreviewSupported,
+        canUseLiveGpuPreview,
         isSettledPreviewUpToDate,
         editSourcePhoto?.id,
     ) {
-        if (!isLiveGpuPreviewSupported) {
+        if (!canUseLiveGpuPreview) {
             keepLiveGpuUntilSettled = false
         } else if (isLiveAdjusting) {
             keepLiveGpuUntilSettled = true
@@ -751,14 +759,14 @@ fun GalleryEditScreen(
             keepLiveGpuUntilSettled = false
         }
     }
-    LaunchedEffect(refreshKey, editLutId) {
+    LaunchedEffect(refreshKey, editLutId, editFrameId) {
         if (!isLiveAdjusting) {
             keepLiveGpuUntilSettled = false
         }
     }
     val isLiveGpuSessionActive by remember {
         derivedStateOf {
-            isLiveGpuPreviewSupported && (isLiveAdjusting || keepLiveGpuUntilSettled)
+            canUseLiveGpuPreview && (isLiveAdjusting || keepLiveGpuUntilSettled)
         }
     }
 
@@ -788,16 +796,67 @@ fun GalleryEditScreen(
         }
     }
 
-    // 仅在实时编辑调整会话期间执行 60fps 零回读 GPU 直出渲染
+    // 边框透明窗口层常驻 GPU 纹理（切边框、改边框属性或几何变换时生成一次，拖动滑块期间零重建）
+    LaunchedEffect(
+        editSourcePhoto?.id,
+        refreshKey,
+        liveSourceKey,
+        editFrameId,
+        editFrameCustomProperties,
+        editRotationDegrees,
+        editStraightenDegrees,
+        editMirrorHorizontal,
+        editCropRect,
+        settledFullSignature,
+    ) {
+        val photo = editSourcePhoto ?: return@LaunchedEffect
+        if (photo.isVideo) return@LaunchedEffect
+        if (editFrameId == null) {
+            liveFrameOverlayKey = null
+            lastFrameOverlayStructuralKey = null
+            viewModel.clearLivePreviewFrameOverlay()
+            return@LaunchedEffect
+        }
+        val structuralKey = listOf(
+            photo.id,
+            refreshKey,
+            liveSourceKey,
+            editFrameId,
+            editFrameCustomProperties,
+            editRotationDegrees,
+            editStraightenDegrees,
+            editMirrorHorizontal,
+            editCropRect?.let { android.graphics.RectF(it) },
+        )
+        if (structuralKey != lastFrameOverlayStructuralKey) {
+            liveFrameOverlayKey = null
+            lastFrameOverlayStructuralKey = structuralKey
+        }
+        val uploadedOverlayKey = viewModel.prepareLivePreviewFrameOverlay(
+            photo = photo,
+            frameCustomProperties = editFrameCustomProperties,
+            maxEdge = 1440,
+        )
+        liveFrameOverlayKey = uploadedOverlayKey
+    }
+
+    // 仅在实时编辑调整会话期间执行 60fps 零回读 GPU 直出渲染（含边框单 Pass 合成）
     LaunchedEffect(
         editSourcePhoto?.id,
         liveSourceKey,
+        liveFrameOverlayKey,
+        editFrameId,
         liveSurfaceTexture,
         liveSurfaceSize,
         isLiveGpuSessionActive,
     ) {
         val photo = editSourcePhoto ?: return@LaunchedEffect
         val sourceKey = liveSourceKey ?: return@LaunchedEffect
+        val activeFrameOverlayKey = if (editFrameId != null) {
+            liveFrameOverlayKey ?: return@LaunchedEffect
+        } else {
+            null
+        }
         val surfaceTexture = liveSurfaceTexture ?: return@LaunchedEffect
         if (!isLiveGpuSessionActive || liveSurfaceSize.width <= 0 || liveSurfaceSize.height <= 0) {
             return@LaunchedEffect
@@ -842,6 +901,7 @@ fun GalleryEditScreen(
                     surfaceHeight = liveSurfaceSize.height,
                     sourceKey = sourceKey,
                     geometry = geometry,
+                    frameOverlayKey = activeFrameOverlayKey,
                     showOrigin = false,
                 )
                 if (rendered) {
@@ -862,12 +922,18 @@ fun GalleryEditScreen(
         snapshotFlow {
             if (isLiveAdjusting) null else currentPreviewSignature()
         }
-            .filter { it != null }
             .conflate()
-            .debounce {
-                if (keepLiveGpuUntilSettled) 180L else 0L
+            .debounce { signature ->
+                if (signature == null || signature.isCropTab) {
+                    0L
+                } else if (keepLiveGpuUntilSettled) {
+                    180L
+                } else {
+                    0L
+                }
             }
-            .collectLatest {
+            .collectLatest { signature ->
+                if (signature == null) return@collectLatest
                 renderPreview(photo)
             }
     }
