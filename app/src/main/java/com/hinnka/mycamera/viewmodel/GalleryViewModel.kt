@@ -3377,7 +3377,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         mode: RawAdaptiveExposureMode,
         activeEmbeddedHasPgtm: Boolean = false,
     ) {
-        val previousMode = editRawToneMappingParameters.value.adaptiveExposureMode
         if (mode != RawAdaptiveExposureMode.OFF &&
             editRawRenderingEngine.value == RawRenderingEngine.Standard &&
             editRawDcpId.value == null &&
@@ -3390,11 +3389,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         editRawToneMappingParameters.value = editRawToneMappingParameters.value
             .withAdaptiveExposureMode(mode)
-        if (mode == RawAdaptiveExposureMode.OFF && previousMode != RawAdaptiveExposureMode.OFF) {
-            editRawAutoExposure.value = true
-        } else if (mode != RawAdaptiveExposureMode.OFF) {
-            editRawAutoExposure.value = false
-        }
     }
 
     /** Selects one embedded DNG profile; the caller commits the combined edit state. */
