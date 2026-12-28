@@ -252,6 +252,7 @@ add_library(my-native-lib SHARED
     fotufilm/fotufilm_jni.cpp
     native_runtime.cpp
     native-lib.cpp
+    dng_lens_shading.cpp
     sony_lens_correction.cpp
     spektrafilm/spectral_data.cpp
     spektrafilm/spectral_filming.cpp

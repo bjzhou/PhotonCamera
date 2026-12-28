@@ -35,6 +35,7 @@
 #include "math_utils.h"
 #include "fixed_raw_calibration.h"
 #include "srgb_color_matrix_policy.h"
+#include "dng_lens_shading.h"
 #include "dng_warp_rectilinear.h"
 #include "sony_lens_correction.h"
 
@@ -325,146 +326,7 @@ struct Matrix3x3 {
 };
 
 
-struct DngGainMap {
-  uint32_t top = 0;
-  uint32_t left = 0;
-  uint32_t bottom = 0;
-  uint32_t right = 0;
-  uint32_t plane = 0;
-  uint32_t planes = 0;
-  uint32_t rowPitch = 0;
-  uint32_t colPitch = 0;
-  uint32_t mapPointsV = 0;
-  uint32_t mapPointsH = 0;
-  double mapSpacingV = 0.0;
-  double mapSpacingH = 0.0;
-  double mapOriginV = 0.0;
-  double mapOriginH = 0.0;
-  uint32_t mapPlanes = 0;
-  std::vector<float> mapGain;
-};
-
 static float illuminantToTemp(int illuminant);
-
-static bool parseDngGainMapOpcode(const uint8_t *data, size_t size, size_t &offset,
-                                  DngGainMap &gainMap) {
-  if (offset + 12 > size) {
-    return false;
-  }
-  offset += 12; // skip opcode version, flags and payload size
-
-  auto readUInt = [&](uint32_t &out) -> bool {
-    if (offset + 4 > size) {
-      return false;
-    }
-    out = readBigEndian<uint32_t>(data + offset);
-    offset += 4;
-    return true;
-  };
-  auto readDouble = [&](double &out) -> bool {
-    if (offset + 8 > size) {
-      return false;
-    }
-    out = readBigEndian<double>(data + offset);
-    offset += 8;
-    return true;
-  };
-  auto readFloat = [&](float &out) -> bool {
-    if (offset + 4 > size) {
-      return false;
-    }
-    out = readBigEndian<float>(data + offset);
-    offset += 4;
-    return true;
-  };
-
-  if (!readUInt(gainMap.top) || !readUInt(gainMap.left) || !readUInt(gainMap.bottom) ||
-      !readUInt(gainMap.right) || !readUInt(gainMap.plane) || !readUInt(gainMap.planes) ||
-      !readUInt(gainMap.rowPitch) || !readUInt(gainMap.colPitch) ||
-      !readUInt(gainMap.mapPointsV) || !readUInt(gainMap.mapPointsH) ||
-      !readDouble(gainMap.mapSpacingV) || !readDouble(gainMap.mapSpacingH) ||
-      !readDouble(gainMap.mapOriginV) || !readDouble(gainMap.mapOriginH) ||
-      !readUInt(gainMap.mapPlanes)) {
-    return false;
-  }
-
-  const size_t count = static_cast<size_t>(gainMap.mapPointsV) *
-                       static_cast<size_t>(gainMap.mapPointsH) *
-                       static_cast<size_t>(gainMap.mapPlanes);
-  gainMap.mapGain.resize(count);
-  for (size_t i = 0; i < count; ++i) {
-    if (!readFloat(gainMap.mapGain[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
-static bool parseDngGainMaps(const libraw_dng_rawopcode_t &opcodeData,
-                             std::vector<DngGainMap> &gainMaps) {
-  gainMaps.clear();
-  if (!opcodeData.data || opcodeData.len < 4) {
-    return false;
-  }
-
-  const auto *bytes = static_cast<const uint8_t *>(opcodeData.data);
-  size_t offset = 0;
-  const uint32_t opcodeCount = readBigEndian<uint32_t>(bytes + offset);
-  offset += 4;
-
-  for (uint32_t i = 0; i < opcodeCount && offset + 4 <= opcodeData.len; ++i) {
-    const uint32_t opcode = readBigEndian<uint32_t>(bytes + offset);
-    offset += 4;
-    if (opcode == 9 && gainMaps.size() < 4) {
-      DngGainMap gainMap;
-      if (!parseDngGainMapOpcode(bytes, opcodeData.len, offset, gainMap)) {
-        return false;
-      }
-      gainMaps.push_back(std::move(gainMap));
-    } else {
-      if (offset + 12 > opcodeData.len) {
-        return false;
-      }
-      offset += 8;
-      const uint32_t payloadSize = readBigEndian<uint32_t>(bytes + offset);
-      offset += 4;
-      if (offset + payloadSize > opcodeData.len) {
-        return false;
-      }
-      offset += payloadSize;
-    }
-  }
-
-  return !gainMaps.empty();
-}
-
-static float sampleDngGainMapBilinear(const DngGainMap &gainMap, float x, float y) {
-  const float maxX = static_cast<float>(std::max<int>(0, gainMap.mapPointsH - 1));
-  const float maxY = static_cast<float>(std::max<int>(0, gainMap.mapPointsV - 1));
-  const float fx = std::clamp(x, 0.0f, maxX);
-  const float fy = std::clamp(y, 0.0f, maxY);
-
-  const int x0 = static_cast<int>(std::floor(fx));
-  const int y0 = static_cast<int>(std::floor(fy));
-  const int x1 = std::min(x0 + 1, static_cast<int>(gainMap.mapPointsH) - 1);
-  const int y1 = std::min(y0 + 1, static_cast<int>(gainMap.mapPointsV) - 1);
-  const float tx = fx - static_cast<float>(x0);
-  const float ty = fy - static_cast<float>(y0);
-
-  auto at = [&](int sx, int sy) -> float {
-    const size_t index =
-        (static_cast<size_t>(sy) * gainMap.mapPointsH + static_cast<size_t>(sx)) * gainMap.mapPlanes;
-    return gainMap.mapGain[index];
-  };
-
-  const float v00 = at(x0, y0);
-  const float v10 = at(x1, y0);
-  const float v01 = at(x0, y1);
-  const float v11 = at(x1, y1);
-  const float top = v00 + (v10 - v00) * tx;
-  const float bottom = v01 + (v11 - v01) * tx;
-  return top + (bottom - top) * ty;
-}
 
 static int quadChannelIndexForPattern(int cfaPattern, int col, int row) {
   const int pattern = cfaPattern >= 8 ? cfaPattern - 8
@@ -887,206 +749,74 @@ static bool applyDngBlackLevelDeltas(LibRaw &rawProcessor,
 // Metadata-based black level calculation is now handled by computeEffectiveBlackLevels.
 
 
-static bool applySupportedDngGainMaps(LibRaw &rawProcessor, const float blackLevels[4]) {
-  if (!rawProcessor.imgdata.rawdata.raw_image || !rawProcessor.imgdata.idata.filters) {
-    return false;
-  }
-
-  std::vector<DngGainMap> gainMaps;
-  if (!parseDngGainMaps(rawProcessor.imgdata.color.dng_levels.rawopcodes[1], gainMaps)) {
-    return false;
-  }
-
-  if (gainMaps.size() != 4) {
-    LOGI("dng gain map: unsupported map count=%zu", gainMaps.size());
-    return false;
-  }
-
-  unsigned check = 0;
-  bool isNoOp = true;
-  for (const auto &gainMap : gainMaps) {
-    if (gainMap.rowPitch != 2 || gainMap.colPitch != 2 || gainMap.mapPlanes != 1 ||
-        gainMap.mapGain.empty() ||
-        gainMap.mapGain.size() != static_cast<size_t>(gainMap.mapPointsV) *
-                                     static_cast<size_t>(gainMap.mapPointsH) *
-                                     static_cast<size_t>(gainMap.mapPlanes)) {
-      LOGI("dng gain map: unsupported layout top=%u left=%u rowPitch=%u colPitch=%u mapPlanes=%u size=%zu",
-           gainMap.top, gainMap.left, gainMap.rowPitch, gainMap.colPitch, gainMap.mapPlanes,
-           gainMap.mapGain.size());
-      return false;
-    }
-
-    if ((gainMap.top & 1u) == 0u) {
-      check += ((gainMap.left & 1u) == 0u) ? 1u : 2u;
-    } else {
-      check += ((gainMap.left & 1u) == 0u) ? 4u : 8u;
-    }
-
-    for (float value : gainMap.mapGain) {
-      if (std::abs(value - 1.0f) > 1e-6f) {
-        isNoOp = false;
-        break;
-      }
-    }
-  }
-
-  if (isNoOp || check != 15u) {
-    LOGI("dng gain map: unsupported combination noop=%d check=%u", isNoOp ? 1 : 0, check);
-    return false;
-  }
-
-  const int rawWidth = rawProcessor.imgdata.sizes.raw_width;
-  const int rawHeight = rawProcessor.imgdata.sizes.raw_height;
-  const int rawPitch = rawProcessor.imgdata.sizes.raw_pitch > 0
-                           ? rawProcessor.imgdata.sizes.raw_pitch / static_cast<int>(sizeof(ushort))
-                           : rawWidth;
-  auto *rawImage = rawProcessor.imgdata.rawdata.raw_image;
-
-  const DngGainMap *mapByParity[2][2] = {};
-  for (const auto &gainMap : gainMaps) {
-    mapByParity[gainMap.top & 1u][gainMap.left & 1u] = &gainMap;
-  }
-
-  const int activeWidth = std::max(1, static_cast<int>(rawProcessor.imgdata.sizes.width));
-  const int activeHeight = std::max(1, static_cast<int>(rawProcessor.imgdata.sizes.height));
-  const int leftMargin = static_cast<int>(rawProcessor.imgdata.sizes.left_margin);
-  const int topMargin = static_cast<int>(rawProcessor.imgdata.sizes.top_margin);
-
-  for (int y = 0; y < rawHeight; ++y) {
-    const float rowBlack[2] = {blackLevels[rawProcessor.FC(y, 0)], blackLevels[rawProcessor.FC(y, 1)]};
-    const float normY = (static_cast<float>(y - topMargin) + 0.5f) / static_cast<float>(activeHeight);
-
-    for (int x = 0; x < rawWidth; ++x) {
-      const DngGainMap *gainMap = mapByParity[y & 1][x & 1];
-      if (!gainMap) {
-        continue;
-      }
-
-      const float normX = (static_cast<float>(x - leftMargin) + 0.5f) / static_cast<float>(activeWidth);
-
-      const float spacingH = static_cast<float>(gainMap->mapSpacingH);
-      const float spacingV = static_cast<float>(gainMap->mapSpacingV);
-      const float mapX = spacingH > 0.0f ? (normX - static_cast<float>(gainMap->mapOriginH)) / spacingH : 0.0f;
-      const float mapY = spacingV > 0.0f ? (normY - static_cast<float>(gainMap->mapOriginV)) / spacingV : 0.0f;
-
-      const float gain = sampleDngGainMapBilinear(*gainMap, mapX, mapY);
-      const float black = rowBlack[x & 1];
-      float corrected = (static_cast<float>(rawImage[y * rawPitch + x]) - black) * gain + black;
-      corrected = std::max(corrected, 0.0f);
-      rawImage[y * rawPitch + x] = static_cast<ushort>(std::min(corrected, 65535.0f));
-    }
-  }
-
-  LOGI("dng gain map: applied 4 maps size=%ux%u grid=%ux%u",
-       rawWidth, rawHeight, gainMaps[0].mapPointsH, gainMaps[0].mapPointsV);
-  return true;
-}
-
 static jfloatArray buildDngLensShadingArray(JNIEnv *env, LibRaw &rawProcessor,
                                             int cfaPattern, int activeLeft, int activeTop,
+                                            bool includeStage2,
                                             int &outWidth, int &outHeight,
                                             float outGrid[8]) {
   outWidth = 0;
   outHeight = 0;
+  const int activeWidth = std::max(1, static_cast<int>(rawProcessor.imgdata.sizes.width));
+  const int activeHeight = std::max(1, static_cast<int>(rawProcessor.imgdata.sizes.height));
   outGrid[0] = 0.0f;
   outGrid[1] = 0.0f;
   outGrid[2] = 1.0f;
   outGrid[3] = 1.0f;
   outGrid[4] = 0.0f;
   outGrid[5] = 0.0f;
-  outGrid[6] = static_cast<float>(std::max(1, static_cast<int>(rawProcessor.imgdata.sizes.width)));
-  outGrid[7] = static_cast<float>(std::max(1, static_cast<int>(rawProcessor.imgdata.sizes.height)));
+  outGrid[6] = static_cast<float>(activeWidth);
+  outGrid[7] = static_cast<float>(activeHeight);
 
-  std::vector<DngGainMap> gainMaps;
-  if (!parseDngGainMaps(rawProcessor.imgdata.color.dng_levels.rawopcodes[1], gainMaps) ||
-      gainMaps.size() != 4) {
-    return nullptr;
-  }
-
-  const uint32_t mapWidth = gainMaps[0].mapPointsH;
-  const uint32_t mapHeight = gainMaps[0].mapPointsV;
-  if (mapWidth == 0 || mapHeight == 0) {
-    return nullptr;
-  }
-
-  unsigned check = 0;
-  for (const auto &gainMap : gainMaps) {
-    if (gainMap.mapPointsH != mapWidth || gainMap.mapPointsV != mapHeight ||
-        gainMap.rowPitch != 2 || gainMap.colPitch != 2 ||
-        gainMap.mapPlanes != 1 || gainMap.mapGain.empty() ||
-        gainMap.mapGain.size() != static_cast<size_t>(gainMap.mapPointsV) *
-                                     static_cast<size_t>(gainMap.mapPointsH) *
-                                     static_cast<size_t>(gainMap.mapPlanes)) {
-      LOGI("dng gain map export: incompatible map layout");
-      return nullptr;
-    }
-    if (std::abs(gainMap.mapOriginH - gainMaps[0].mapOriginH) > 1e-9 ||
-        std::abs(gainMap.mapOriginV - gainMaps[0].mapOriginV) > 1e-9 ||
-        std::abs(gainMap.mapSpacingH - gainMaps[0].mapSpacingH) > 1e-9 ||
-        std::abs(gainMap.mapSpacingV - gainMaps[0].mapSpacingV) > 1e-9) {
-      LOGI("dng gain map export: per-channel grid differs");
-      return nullptr;
-    }
-    if ((gainMap.top & 1u) == 0u) {
-      check += ((gainMap.left & 1u) == 0u) ? 1u : 2u;
-    } else {
-      check += ((gainMap.left & 1u) == 0u) ? 4u : 8u;
-    }
-  }
-  if (check != 15u) {
-    LOGI("dng gain map export: unsupported CFA parity combination check=%u", check);
-    return nullptr;
-  }
+  const auto &opcode2 = rawProcessor.imgdata.color.dng_levels.rawopcodes[1];
+  const auto &opcode3 = rawProcessor.imgdata.color.dng_levels.rawopcodes[2];
+  const uint8_t *opcode2Data =
+      includeStage2 ? static_cast<const uint8_t *>(opcode2.data) : nullptr;
+  const size_t opcode2Len = includeStage2 ? static_cast<size_t>(opcode2.len) : 0u;
+  const uint8_t *opcode3Data = static_cast<const uint8_t *>(opcode3.data);
+  const size_t opcode3Len = static_cast<size_t>(opcode3.len);
 
   const bool isQuadBayer = cfaPattern >= 4 && cfaPattern <= 11;
-  std::vector<float> packed(static_cast<size_t>(mapWidth) * mapHeight * 4, 1.0f);
-  for (const auto &gainMap : gainMaps) {
-    int outChannel;
+  auto resolveCfaChannel = [&](uint32_t row, uint32_t col) -> int {
     if (isQuadBayer) {
-      const int relX = static_cast<int>(gainMap.left) - activeLeft;
-      const int relY = static_cast<int>(gainMap.top) - activeTop;
-      outChannel = quadChannelIndexForPattern(cfaPattern, relX, relY);
-    } else {
-      int cfa = rawProcessor.FC(gainMap.top, gainMap.left);
-      if (cfa == 0) {
-        outChannel = 0; // R
-      } else if (cfa == 1) {
-        outChannel = 1; // Gr
-      } else if (cfa == 2) {
-        outChannel = 3; // B in LibRaw CFA order, packed as A
-      } else {
-        outChannel = 2; // Gb
-      }
+      const int relX = static_cast<int>(col) - activeLeft;
+      const int relY = static_cast<int>(row) - activeTop;
+      return quadChannelIndexForPattern(cfaPattern, relX, relY);
     }
+    const int cfa = rawProcessor.FC(static_cast<int>(row), static_cast<int>(col));
+    if (cfa == 0) {
+      return 0; // R
+    }
+    if (cfa == 1) {
+      return 1; // Gr
+    }
+    if (cfa == 2) {
+      return 3; // B in LibRaw CFA order, packed as A
+    }
+    return 2; // Gb
+  };
 
-    for (uint32_t y = 0; y < mapHeight; ++y) {
-      for (uint32_t x = 0; x < mapWidth; ++x) {
-        const size_t src = static_cast<size_t>(y) * mapWidth + x;
-        const size_t dst = src * 4 + static_cast<size_t>(outChannel);
-        packed[dst] = gainMap.mapGain[src];
-      }
-    }
+  photon::DngLensShadingResult lsc;
+  if (!photon::buildDngLensShadingMap(opcode2Data, opcode2Len, opcode3Data, opcode3Len,
+                                      activeWidth, activeHeight, resolveCfaChannel, lsc)) {
+    return nullptr;
   }
 
-  outWidth = static_cast<int>(mapWidth);
-  outHeight = static_cast<int>(mapHeight);
-  outGrid[0] = static_cast<float>(gainMaps[0].mapOriginH);
-  outGrid[1] = static_cast<float>(gainMaps[0].mapOriginV);
-  outGrid[2] = static_cast<float>(gainMaps[0].mapSpacingH);
-  outGrid[3] = static_cast<float>(gainMaps[0].mapSpacingV);
-  outGrid[4] = 0.0f;
-  outGrid[5] = 0.0f;
-  outGrid[6] = static_cast<float>(std::max(1, static_cast<int>(rawProcessor.imgdata.sizes.width)));
-  outGrid[7] = static_cast<float>(std::max(1, static_cast<int>(rawProcessor.imgdata.sizes.height)));
-  jfloatArray result = env->NewFloatArray(static_cast<jsize>(packed.size()));
+  outWidth = lsc.width;
+  outHeight = lsc.height;
+  for (int i = 0; i < 8; ++i) {
+    outGrid[i] = lsc.grid[i];
+  }
+  jfloatArray result = env->NewFloatArray(static_cast<jsize>(lsc.packed.size()));
   if (!result) {
     return nullptr;
   }
-  env->SetFloatArrayRegion(result, 0, static_cast<jsize>(packed.size()), packed.data());
-  LOGI("dng gain map export: %dx%d origin=(%f,%f) spacing=(%f,%f) bounds=(%f,%f,%f,%f) mode=%s",
+  env->SetFloatArrayRegion(result, 0, static_cast<jsize>(lsc.packed.size()), lsc.packed.data());
+  LOGI("dng gain map export: %dx%d origin=(%f,%f) spacing=(%f,%f) bounds=(%f,%f,%f,%f) "
+       "exact=%d stage2Maps=%d stage3Maps=%d stage3Vignettes=%d mode=%s",
        outWidth, outHeight, outGrid[0], outGrid[1], outGrid[2], outGrid[3],
        outGrid[4], outGrid[5], outGrid[6], outGrid[7],
-       isQuadBayer ? "quad-parity" : "dng-parity");
+       lsc.usedExactGrid ? 1 : 0, lsc.stage2GainMapCount, lsc.stage3GainMapCount,
+       lsc.stage3VignetteCount, isQuadBayer ? "quad-parity" : "dng-parity");
   return result;
 }
 
@@ -3483,10 +3213,10 @@ Java_com_hinnka_mycamera_raw_RawDemosaicProcessor_processDngNative(
       0.0f, 0.0f, 1.0f, 1.0f,
       0.0f, 0.0f, static_cast<float>(std::max(1, width)), static_cast<float>(std::max(1, height))};
   jfloatArray exportedLscArray = nullptr;
-  if (!useLinearRawRgb && !dngStage2Applied) {
+  if (!useLinearRawRgb) {
     exportedLscArray = buildDngLensShadingArray(
-        env, RawProcessor, cfaPattern, left, top, exportedLscWidth,
-        exportedLscHeight, exportedLscGrid);
+        env, RawProcessor, cfaPattern, left, top, !dngStage2Applied,
+        exportedLscWidth, exportedLscHeight, exportedLscGrid);
   }
   if (!isDngInput &&
       RawProcessor.imgdata.idata.maker_index == LIBRAW_CAMERAMAKER_Sony) {
@@ -3526,8 +3256,9 @@ Java_com_hinnka_mycamera_raw_RawDemosaicProcessor_processDngNative(
     exportedLscGridArray = env->NewFloatArray(8);
     env->SetFloatArrayRegion(exportedLscGridArray, 0, 8, exportedLscGrid);
   }
-  LOGI("dng gain map: opcode2_len=%u stage2Applied=%d exported=%d",
+  LOGI("dng gain map: opcode2_len=%u opcode3_len=%u stage2Applied=%d exported=%d",
        RawProcessor.imgdata.color.dng_levels.rawopcodes[1].len,
+       RawProcessor.imgdata.color.dng_levels.rawopcodes[2].len,
        dngStage2Applied ? 1 : 0,
        exportedLscArray ? 1 : 0);
 
