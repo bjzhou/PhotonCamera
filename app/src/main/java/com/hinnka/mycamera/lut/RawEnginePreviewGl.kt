@@ -4,6 +4,7 @@ import android.opengl.GLES30
 import android.os.SystemClock
 import com.hinnka.mycamera.lut.creator.OklchConverter
 import com.hinnka.mycamera.raw.DcpTextureResources
+import com.hinnka.mycamera.raw.MonochromeToneShader
 import com.hinnka.mycamera.raw.RawCurveTextureResources
 import com.hinnka.mycamera.raw.RawEnginePreviewPlan
 import com.hinnka.mycamera.raw.RawEngineTonePass
@@ -28,7 +29,7 @@ internal class RawEnginePreviewGl {
     private var engines = newEnginePass()
     private val inverseAcr = LogInputGl()
     private val fotufilmBake = FotufilmPreviewBake(quad)
-    private val programs = mutableMapOf<Pair<RawRenderingEngine, Boolean>, Int>()
+    private val programs = mutableMapOf<Triple<RawRenderingEngine, Boolean, Boolean>, Int>()
     private var texture = 0
     private var framebuffer = 0
     private var lastPlan: RawEnginePreviewPlan? = null
@@ -45,10 +46,11 @@ internal class RawEnginePreviewGl {
             return true
         }
         val startNs = SystemClock.elapsedRealtimeNanos()
-        val program = programs.getOrPut(plan.engine to sceneLinearInput) {
+        val isMonochrome = plan.resources.toneMappingParameters.monochromeMode
+        val program = programs.getOrPut(Triple(plan.engine, sceneLinearInput, isMonochrome)) {
             quad.createProgram(
-                shader(plan.engine, sceneLinearInput = sceneLinearInput),
-                "previewEngineLut${plan.engine}/linear=$sceneLinearInput",
+                shader(plan.engine, sceneLinearInput = sceneLinearInput, monochromeMode = isMonochrome),
+                "previewEngineLut${if (isMonochrome) "Monochrome" else plan.engine}/linear=$sceneLinearInput",
             )
         }
         if (program == 0 || !ensureTarget()) return false
@@ -278,8 +280,13 @@ internal class RawEnginePreviewGl {
             engine: RawRenderingEngine,
             source: PreviewColorTextureSource? = null,
             sceneLinearInput: Boolean = false,
+            monochromeMode: Boolean = false,
         ): String {
-            val definition = RawEngineTonePass.shaderDefinitionFor(engine)
+            val definition = if (monochromeMode) {
+                MonochromeToneShader.DEFINITION
+            } else {
+                RawEngineTonePass.shaderDefinitionFor(engine)
+            }
             val external = source == PreviewColorTextureSource.EXTERNAL_OES
             val prepare = if (definition.includeAdobeProfilePipeline) {
                 val profileColor = if (sceneLinearInput) "max(color, vec3(0.0))" else "clamp(color, 0.0, 1.0)"
@@ -292,7 +299,7 @@ internal class RawEnginePreviewGl {
             } else {
                 "clamp(restored, vec3(0.0), uPreviewCameraWhite)"
             }
-            val output = if (engine.isHncs) {
+            val output = if (!monochromeMode && engine.isHncs) {
                 // Same decoding as HncsOutputLinearPass. HNCS FilmCurve output is companded.
                 "color = uPreviewOutput * pow(max(color, vec3(0.0)), vec3(2.2));"
             } else ""

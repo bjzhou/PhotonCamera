@@ -2659,8 +2659,16 @@ fun GalleryEditScreen(
                                                     requestRawPreviewRefresh()
                                                 }
                                             },
-                                            onRawToneMappingParametersChange = {
-                                                viewModel.saveRawToneMappingParameters(currentEditSourcePhoto, it)
+                                            onRawToneMappingParametersChange = { updated ->
+                                                val monochromeFilterChanged = updated.monochromeMode &&
+                                                    updated.monochromeFilter != editRawToneMappingParameters.monochromeFilter
+                                                viewModel.saveRawToneMappingParameters(currentEditSourcePhoto, updated) {
+                                                    if (monochromeFilterChanged) {
+                                                        requestRawPreviewRefresh(
+                                                            forceRegeneratePhotonPgtm = updated.adaptiveExposureMode.generatesProfileGainTableMap,
+                                                        )
+                                                    }
+                                                }
                                             },
                                             embeddedDngProfiles = embeddedDngProfileUiState.options,
                                             selectedEmbeddedDngProfileId = activeEmbeddedDngProfileId,

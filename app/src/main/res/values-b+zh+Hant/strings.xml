@@ -1620,4 +1620,16 @@
     <string name="settings_photo_resolution_auto">自動</string>
     <string name="settings_photo_resolution_auto_with_size">自動 (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">高畫素</string>
+    <string name="capture_mode_monochrome">黑白</string>
+    <string name="settings_section_monochrome_mode">黑白模式</string>
+    <string name="settings_monochrome_frame_count">多幀融合幀數</string>
+    <string name="settings_monochrome_frame_count_description">僅進行多幀融合不做空間降噪；設為 1 幀時使用單幀亮度優先單色去馬賽克。</string>
+    <string name="settings_frame_count_value">%1$d 幀</string>
+    <string name="monochrome_optical_filter">黑白光學濾鏡</string>
+    <string name="monochrome_filter_standard">標準</string>
+    <string name="monochrome_filter_yellow">黃</string>
+    <string name="monochrome_filter_orange">橙</string>
+    <string name="monochrome_filter_red">紅</string>
+    <string name="monochrome_filter_green">綠</string>
+    <string name="monochrome_dedicated_curve_summary">獨立黑白曲線 · 動態範圍限幅 · 無空間降噪</string>
 </resources>

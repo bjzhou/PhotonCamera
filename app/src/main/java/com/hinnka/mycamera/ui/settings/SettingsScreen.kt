@@ -57,6 +57,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.ripple.RippleAlpha
+import com.hinnka.mycamera.raw.MonochromeConfig
+import com.hinnka.mycamera.raw.MonochromeOpticalFilter
+import com.hinnka.mycamera.ui.camera.MonochromeFrameCountControl
+import com.hinnka.mycamera.ui.camera.MonochromeOpticalFilterSelector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Card
@@ -214,6 +218,7 @@ private enum class SettingsPage {
     VIDEO,
     PHOTO_MODE,
     PROFESSIONAL_MODE,
+    MONOCHROME_MODE,
     ULTRA_HIGH_RESOLUTION_MODE,
     PHANTOM,
     INTERFACE,
@@ -387,6 +392,8 @@ fun SettingsScreen(
     var enableLogicalMultiCameraDiscovery by rememberPreference(UserPreferences::enableLogicalMultiCameraDiscovery)
     val logicalCameraBindingWhitelist by preferenceValue { it.logicalCameraBindingWhitelist }
     val jpgMultiFrameDenoiseFrameCount by preferenceValue { it.jpgMultiFrameDenoiseFrameCount }
+    val monochromeFrameCount by preferenceValue { it.monochromeFrameCount }
+    val monochromeOpticalFilter by preferenceValue { it.monochromeOpticalFilter }
     val jpgMultiFrameDenoiseOutputScale by viewModel.jpgMultiFrameDenoiseOutputScale.collectAsState()
     val hdrPlusBracketExposureEnabled by preferenceValue { it.hdrPlusBracketExposureEnabled }
     val mlAeMaxHdrRatio by preferenceValue { it.mlAeMaxHdrRatio }
@@ -1042,6 +1049,7 @@ fun SettingsScreen(
         SettingsPage.VIDEO -> stringResource(R.string.settings_section_video)
         SettingsPage.PHOTO_MODE -> stringResource(R.string.settings_section_photo_mode)
         SettingsPage.PROFESSIONAL_MODE -> stringResource(R.string.settings_section_professional_mode)
+        SettingsPage.MONOCHROME_MODE -> stringResource(R.string.settings_section_monochrome_mode)
         SettingsPage.ULTRA_HIGH_RESOLUTION_MODE ->
             stringResource(R.string.settings_section_ultra_high_resolution_mode)
         SettingsPage.PHANTOM -> stringResource(R.string.phantom)
@@ -2838,6 +2846,36 @@ fun SettingsScreen(
                     }
                 }
 
+                SettingsPage.MONOCHROME_MODE -> {
+                    SettingsSection(
+                        title = stringResource(R.string.settings_section_monochrome_mode),
+                        showTitle = false,
+                    ) {
+                        MonochromeFrameCountControl(
+                            frameCount = monochromeFrameCount,
+                            onFrameCountChange = viewModel::setMonochromeFrameCount,
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = stringResource(R.string.settings_monochrome_frame_count_description),
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 12.sp,
+                        )
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 16.dp),
+                        )
+
+                        MonochromeOpticalFilterSelector(
+                            selectedFilter = monochromeOpticalFilter,
+                            onFilterSelected = viewModel::setMonochromeOpticalFilter,
+                        )
+                    }
+                }
+
                 SettingsPage.ULTRA_HIGH_RESOLUTION_MODE -> {
                     UltraHighResolutionSettings(
                         lensOptions = rawTuningLensOptions,
@@ -3630,6 +3668,17 @@ private fun SettingsCategoryOverview(
                 stringResource(R.string.settings_raw_group_sensor_correction),
             ).joinToString(" · "),
             onClick = { onPageSelected(SettingsPage.PROFESSIONAL_MODE) }
+        )
+
+        SettingsCategoryDivider()
+
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_section_monochrome_mode),
+            description = listOf(
+                stringResource(R.string.settings_monochrome_frame_count),
+                stringResource(R.string.monochrome_optical_filter),
+            ).joinToString(" · "),
+            onClick = { onPageSelected(SettingsPage.MONOCHROME_MODE) }
         )
 
         if (UltraHighResolutionProfiles.isSupportedDevice()) {

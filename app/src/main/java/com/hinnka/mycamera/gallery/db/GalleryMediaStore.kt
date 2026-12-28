@@ -16,6 +16,8 @@ import com.hinnka.mycamera.hdr.HdrGainmapStrength
 import com.hinnka.mycamera.lut.BaselineColorCorrectionTarget
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
+import com.hinnka.mycamera.raw.MonochromeConfig
+import com.hinnka.mycamera.raw.MonochromeOpticalFilter
 import com.hinnka.mycamera.raw.HncsProfileManager
 import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.CanonPictureStyle
@@ -410,6 +412,11 @@ object GalleryMediaStore {
     }
 
     private fun GalleryMediaEntity.toMetadata(): MediaMetadata {
+        val decodedCustomProperties = GalleryDelimitedCodec.decodeMap(customProperties)
+        val isMonochromeMode = MonochromeConfig.isMonochromeCaptureMode(captureMode)
+        val monochromeFilter = MonochromeOpticalFilter.fromId(
+            decodedCustomProperties[MonochromeConfig.CUSTOM_PROPERTY_FILTER],
+        )
         val rawExposureMode = RawAdaptiveExposureMode.parsePersistedValue(rawAutoExposureMode)
         val isGoogleLtmMode = rawExposureMode == RawAdaptiveExposureMode.GOOGLE_LTM
         val isQualcommAdrcMode = rawExposureMode == RawAdaptiveExposureMode.QUALCOMM_ADRC
@@ -470,7 +477,9 @@ object GalleryMediaStore {
                 useGoogleLtm = isGoogleLtmMode,
                 useQualcommAdrc = isQualcommAdrcMode,
                 usePhotonHdr = !isGoogleLtmMode && !isQualcommAdrcMode &&
-                    (rawExposureMode == RawAdaptiveExposureMode.HDR_NET || rawPhotonHdr || legacyPhotonToneMap)
+                    (rawExposureMode == RawAdaptiveExposureMode.HDR_NET || rawPhotonHdr || legacyPhotonToneMap),
+                monochromeMode = isMonochromeMode,
+                monochromeFilter = monochromeFilter,
             ).normalized(),
             frameId = frameId,
             width = width,
@@ -501,7 +510,7 @@ object GalleryMediaStore {
             hasAudio = hasAudio,
             videoWidth = videoWidth,
             videoHeight = videoHeight,
-            customProperties = GalleryDelimitedCodec.decodeMap(customProperties),
+            customProperties = decodedCustomProperties,
             exportedUris = GalleryDelimitedCodec.decodeList(exportedUris),
             computationalAperture = computationalAperture,
             computationalBokehStyle = computationalBokehStyle,

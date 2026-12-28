@@ -61,6 +61,7 @@ internal class GlesMgcRawStacker(
     private val useCurrentGlContext: Boolean,
     private val exportGpuLinearRgbSource: Boolean,
     private val gpuLinearRgbStorage: GpuLinearRgbStorage = GpuLinearRgbStorage.RGBA16UI,
+    private val monochromeMode: Boolean = false,
 ) {
     private val outputMode = MgcSpatialOutputMode.RGB
     private val mergeMethod = MgcMergeMethod.SABRE
@@ -3809,8 +3810,16 @@ internal class GlesMgcRawStacker(
             "mgc_sabre_resolve_green_at_color",
         )
         sabreResolveOutputProgram = linkProgram(
-            GlesMgcSabreResolveShaders.resolveOutput,
-            "mgc_sabre_resolve_output",
+            if (monochromeMode) {
+                GlesMgcSabreResolveShaders.resolveMonochromeOutput
+            } else {
+                GlesMgcSabreResolveShaders.resolveOutput
+            },
+            if (monochromeMode) {
+                "mgc_sabre_resolve_monochrome_output"
+            } else {
+                "mgc_sabre_resolve_output"
+            },
         )
         if (exportGpuLinearRgbSource && gpuLinearRgbStorage == GpuLinearRgbStorage.RGBA16F
         ) {

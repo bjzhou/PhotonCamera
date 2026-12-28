@@ -37,6 +37,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import com.hinnka.mycamera.raw.MonochromeConfig
+import com.hinnka.mycamera.raw.MonochromeOpticalFilter
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
@@ -153,6 +155,7 @@ internal enum class CameraShootingMode {
     PROFESSIONAL,
     VIDEO,
     PHOTO,
+    MONOCHROME,
     PORTRAIT,
     ULTRA_HIGH_RESOLUTION
 }
@@ -445,17 +448,24 @@ fun CameraScreen(
         meteringModeFeedback.show(mode)
     }
     var selectedParameter by remember { mutableStateOf(CameraParameter.EXPOSURE_COMPENSATION) }
-    var showParameterRuler by remember(state.captureMode, state.useRaw, state.ultraHighResolutionEnabled) {
+    var showParameterRuler by remember(
+        state.captureMode,
+        state.useRaw,
+        state.ultraHighResolutionEnabled,
+        state.monochromeModeEnabled,
+    ) {
         mutableStateOf(false)
     }
     val isProShootingMode = state.captureMode != CaptureMode.VIDEO &&
         !(state.captureMode == CaptureMode.PORTRAIT && CaptureMode.PORTRAIT.isAvailable) &&
         !state.ultraHighResolutionEnabled &&
+        !state.monochromeModeEnabled &&
         state.isProfessionalMode
     var showClassicControlsSheet by remember(
         state.captureMode,
         state.useRaw,
-        state.ultraHighResolutionEnabled
+        state.ultraHighResolutionEnabled,
+        state.monochromeModeEnabled,
     ) {
         mutableStateOf(false)
     }
@@ -812,8 +822,11 @@ fun CameraScreen(
     }
 
     fun setShootingModeWithPreviewTransition(mode: CameraShootingMode) {
-        if (mode == CameraShootingMode.PROFESSIONAL && !state.isRawSupported) return
+        if ((mode == CameraShootingMode.PROFESSIONAL || mode == CameraShootingMode.MONOCHROME) &&
+            !state.isRawSupported
+        ) return
         val targetUltraHighResolution = mode == CameraShootingMode.ULTRA_HIGH_RESOLUTION
+        val targetMonochrome = mode == CameraShootingMode.MONOCHROME
         if (targetUltraHighResolution && !state.ultraHighResolutionSupported) return
         if ((targetUltraHighResolution || state.ultraHighResolutionEnabled) && !state.canChangeUltraHighResolutionMode) {
             return
@@ -822,6 +835,7 @@ fun CameraScreen(
         val targetCaptureMode = when (mode) {
             CameraShootingMode.PROFESSIONAL,
             CameraShootingMode.ULTRA_HIGH_RESOLUTION,
+            CameraShootingMode.MONOCHROME,
             CameraShootingMode.PHOTO -> CaptureMode.PHOTO
             CameraShootingMode.PORTRAIT -> CaptureMode.PORTRAIT
             CameraShootingMode.VIDEO -> CaptureMode.VIDEO
@@ -829,6 +843,7 @@ fun CameraScreen(
         val targetUseRaw = when (mode) {
             CameraShootingMode.PROFESSIONAL -> true
             CameraShootingMode.PHOTO,
+            CameraShootingMode.MONOCHROME,
             CameraShootingMode.PORTRAIT -> false
             CameraShootingMode.ULTRA_HIGH_RESOLUTION,
             CameraShootingMode.VIDEO -> null
@@ -836,6 +851,7 @@ fun CameraScreen(
         if (
             targetCaptureMode == state.captureMode &&
             targetUltraHighResolution == state.ultraHighResolutionEnabled &&
+            targetMonochrome == state.monochromeModeEnabled &&
             (targetUseRaw == null || targetUseRaw == state.useRaw)
         ) {
             return
@@ -845,7 +861,12 @@ fun CameraScreen(
             if (targetCaptureMode == CaptureMode.VIDEO && state.aspectRatio == AspectRatio.XPAN) {
                 viewModel.setAspectRatio(AspectRatio.RATIO_4_3)
             }
-            viewModel.setShootingMode(targetCaptureMode, targetUseRaw, ultraHighResolution = targetUltraHighResolution)
+            viewModel.setShootingMode(
+                targetCaptureMode,
+                targetUseRaw,
+                ultraHighResolution = targetUltraHighResolution,
+                monochrome = targetMonochrome,
+            )
         }
     }
 
@@ -1497,11 +1518,15 @@ fun CameraScreen(
                             lensFacing = if (state.getCurrentCameraInfo()?.lensFacing == android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT) 0 else 1,
                             calibrationOffset = calibrationOffset,
                             frameOpticalInversionResolver = viewModel::isFrameOpticallyInverted,
-                            baselineLut = viewModel.currentBaselineLutConfig,
-                            currentLut = currentLutLook.config,
+                            baselineLut = if (state.isMonochromeMode) null else viewModel.currentBaselineLutConfig,
+                            currentLut = if (state.isMonochromeMode) null else currentLutLook.config,
                             enginePreviewSettings = viewModel.currentEnginePreviewSettings,
-                            baselineColorRecipeParams = currentBaselineRecipeParams,
-                            colorRecipeParams = previewRecipeParams,
+                            baselineColorRecipeParams = if (state.isMonochromeMode) ColorRecipeParams() else currentBaselineRecipeParams,
+                            colorRecipeParams = if (state.isMonochromeMode) {
+                                ColorRecipeParams(clarity = MonochromeConfig.DEFAULT_CLARITY)
+                            } else {
+                                previewRecipeParams
+                            },
                             focusPoint = state.focusPoint,
                             meteringPoint = state.meteringPoint,
                             canMoveMeteringPoint = state.canSetMeteringPoint &&
@@ -1899,6 +1924,19 @@ fun CameraScreen(
             } else displayedThumbnails
             if (filterPanelExpanded) SideEffect { displayedThumbnails = thumbnails }
 
+            if (state.isMonochromeMode) {
+                MonochromeLookPanel(
+                    selectedFilter = state.monochromeOpticalFilter,
+                    frameCount = state.monochromeFrameCount,
+                    onFilterSelected = viewModel::setMonochromeOpticalFilter,
+                    onFrameCountChange = viewModel::setMonochromeFrameCount,
+                    enabled = !state.isCapturing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .pointerInput(Unit) { detectTapGestures { } },
+                )
+            } else {
             LutSelector(
                 availableLuts = viewModel.selectableLutList,
                 currentLutId = currentLutId,
@@ -1966,6 +2004,7 @@ fun CameraScreen(
                     .fillMaxWidth()
                     .pointerInput(Unit) { detectTapGestures { } }
             )
+            }
         }
 
         val onCaptureTapAction: () -> Unit = onCaptureTapAction@{
@@ -2312,6 +2351,11 @@ fun CameraScreen(
             onVideoAudioInputChange = { videoAudioInputId = it },
             useRaw = state.isRawCaptureEnabled,
             isRawSupported = state.isRawSupported || state.ultraHighResolutionEnabled,
+            isMonochromeMode = state.isMonochromeMode,
+            monochromeOpticalFilter = state.monochromeOpticalFilter,
+            monochromeFrameCount = state.monochromeFrameCount,
+            onMonochromeOpticalFilterChange = viewModel::setMonochromeOpticalFilter,
+            onMonochromeFrameCountChange = viewModel::setMonochromeFrameCount,
             rawDcpId = rawDcpId,
             rawCalibrationDcpId = rawCalibrationDcpId,
             rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens,
@@ -2711,6 +2755,7 @@ private fun Controls(
                             state.captureMode == CaptureMode.PORTRAIT && CaptureMode.PORTRAIT.isAvailable ->
                                 CameraShootingMode.PORTRAIT
                             state.ultraHighResolutionEnabled -> CameraShootingMode.ULTRA_HIGH_RESOLUTION
+                            state.isMonochromeMode -> CameraShootingMode.MONOCHROME
                             state.isProfessionalMode -> CameraShootingMode.PROFESSIONAL
                             else -> CameraShootingMode.PHOTO
                         },
@@ -3094,7 +3139,8 @@ private fun CaptureModeSwitcher(
     var positioned by remember { mutableStateOf(false) }
 
     fun isSelectable(mode: CameraShootingMode): Boolean = enabled && when (mode) {
-        CameraShootingMode.PROFESSIONAL -> professionalModeEnabled
+        CameraShootingMode.PROFESSIONAL,
+        CameraShootingMode.MONOCHROME -> professionalModeEnabled
         CameraShootingMode.ULTRA_HIGH_RESOLUTION -> ultraHighResolutionModeEnabled
         else -> true
     }
@@ -3200,6 +3246,7 @@ internal val CameraShootingMode.labelRes: Int
     get() = when (this) {
         CameraShootingMode.PROFESSIONAL -> R.string.capture_mode_professional
         CameraShootingMode.PHOTO -> R.string.capture_mode_photo
+        CameraShootingMode.MONOCHROME -> R.string.capture_mode_monochrome
         CameraShootingMode.PORTRAIT -> R.string.capture_mode_portrait
         CameraShootingMode.ULTRA_HIGH_RESOLUTION -> R.string.capture_mode_ultra_high_resolution
         CameraShootingMode.VIDEO -> R.string.capture_mode_video

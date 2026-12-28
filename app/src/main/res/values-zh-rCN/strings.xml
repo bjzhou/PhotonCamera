@@ -1704,4 +1704,16 @@
     <string name="settings_photo_resolution_auto">自动</string>
     <string name="settings_photo_resolution_auto_with_size">自动 (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">高像素</string>
+    <string name="capture_mode_monochrome">黑白</string>
+    <string name="settings_section_monochrome_mode">黑白模式</string>
+    <string name="settings_monochrome_frame_count">多帧融合帧数</string>
+    <string name="settings_monochrome_frame_count_description">仅作多帧融合不做空域降噪；设为 1 帧时使用单帧亮度优先单色去马赛克。</string>
+    <string name="settings_frame_count_value">%1$d 帧</string>
+    <string name="monochrome_optical_filter">黑白光学滤镜</string>
+    <string name="monochrome_filter_standard">标准</string>
+    <string name="monochrome_filter_yellow">黄</string>
+    <string name="monochrome_filter_orange">橙</string>
+    <string name="monochrome_filter_red">红</string>
+    <string name="monochrome_filter_green">绿</string>
+    <string name="monochrome_dedicated_curve_summary">独立黑白曲线 · 动态范围限幅 · 无空域降噪</string>
 </resources>

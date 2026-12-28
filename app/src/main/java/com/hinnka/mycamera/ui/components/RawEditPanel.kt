@@ -40,6 +40,7 @@ import com.hinnka.mycamera.raw.DcpManager
 import com.hinnka.mycamera.raw.DcpProfileGroup
 import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
+import com.hinnka.mycamera.ui.camera.MonochromeOpticalFilterSelector
 import com.hinnka.mycamera.raw.MeteringSystem
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
@@ -187,6 +188,24 @@ fun RawEditPanel(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
+        if (rawToneMappingParameters.monochromeMode) {
+            MonochromeOpticalFilterSelector(
+                selectedFilter = rawToneMappingParameters.monochromeFilter,
+                onFilterSelected = { filter ->
+                    onRawToneMappingParametersChange(
+                        rawToneMappingParameters.withMonochromeFilter(filter),
+                    )
+                },
+                showHeader = true,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.monochrome_dedicated_curve_summary),
+                color = Color.White.copy(alpha = 0.55f),
+                fontSize = 11.sp,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+        } else {
         RawRenderingEngineSettingsPanel(
             selectedDcpId = selectedDcpId,
             selectedCalibrationDcpId = selectedCalibrationDcpId,
@@ -219,6 +238,7 @@ fun RawEditPanel(
             inlineEngineOptions = false,
             showToneMappingControls = contentMode != RawEditPanelContentMode.QUICK,
         )
+        }
 
         if (contentMode == RawEditPanelContentMode.FULL) {
             var lightAdjustmentsExpanded by remember { mutableStateOf(false) }

@@ -673,4 +673,16 @@
     <string name="settings_photo_resolution_auto">Otomatis</string>
     <string name="settings_photo_resolution_auto_with_size">Otomatis (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">Resolusi tinggi</string>
+    <string name="capture_mode_monochrome">Mono</string>
+    <string name="settings_section_monochrome_mode">Mode Monokrom</string>
+    <string name="settings_monochrome_frame_count">Jumlah Frame Gabungan</string>
+    <string name="settings_monochrome_frame_count_description">Hanya penggabungan multi-frame tanpa reduksi noise spasial. 1 frame memakai demosaik monokrom prioritas luminans.</string>
+    <string name="settings_frame_count_value">%1$d frame</string>
+    <string name="monochrome_optical_filter">Filter Optik</string>
+    <string name="monochrome_filter_standard">Standar</string>
+    <string name="monochrome_filter_yellow">Kuning</string>
+    <string name="monochrome_filter_orange">Oranye</string>
+    <string name="monochrome_filter_red">Merah</string>
+    <string name="monochrome_filter_green">Hijau</string>
+    <string name="monochrome_dedicated_curve_summary">Kurva monokrom khusus · DRO terbatas · Tanpa denoise spasial</string>
 </resources>

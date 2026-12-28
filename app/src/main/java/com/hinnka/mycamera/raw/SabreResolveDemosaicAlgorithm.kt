@@ -255,6 +255,8 @@ internal object SabreResolveDemosaicShaders {
         uniform float uInverseQuantizationScale;
         uniform float uMaxShadedValue;
         uniform vec3 uCalculationGains;
+        uniform int uMonochromeLumaPriority;
+        uniform vec3 uMonochromeWeights;
         uniform bool uLensShadingEnabled;
         uniform bool uLensShadingUsesDngGrid;
         uniform vec2 uLensShadingMapSize;
@@ -329,6 +331,73 @@ internal object SabreResolveDemosaicShaders {
 
         ${GlesMgcGreenDemosaicShaders.chromaOps.prependIndent("        ").trimStart()}
 
+        float localGreenEstimate(int u, int v) {
+            return 0.25 * float(
+                converted(u - 1, v) + converted(u + 1, v) +
+                converted(u, v - 1) + converted(u, v + 1)
+            );
+        }
+
+        // Luma-priority monochrome reconstruction via local low-frequency chroma offset subtraction.
+        // In neutral/low-saturation detail, avgRG and avgBG vanish so every R/G/B site keeps its
+        // native 1:1 physical sample; across colored surfaces, the 2x2 Bayer mosaic cancels cleanly.
+        float reconstructMonochromeLuma(int u, int v, int cfaColor, vec3 demosaiced, float ceiling) {
+            vec3 w = uMonochromeWeights;
+            float baseY = dot(demosaiced, w);
+            float cfaVal = float(converted(u, v)) * uInverseQuantizationScale;
+            float avgRG;
+            float avgBG;
+            float spread;
+
+            if (cfaColor == 1) {
+                float dRG0, dRG1, dBG0, dBG1;
+                if ((v & 1) == 0) {
+                    dRG0 = float(converted(u - 1, v) - green(u - 1, v));
+                    dRG1 = float(converted(u + 1, v) - green(u + 1, v));
+                    dBG0 = float(converted(u, v - 1) - green(u, v - 1));
+                    dBG1 = float(converted(u, v + 1) - green(u, v + 1));
+                } else {
+                    dRG0 = float(converted(u, v - 1) - green(u, v - 1));
+                    dRG1 = float(converted(u, v + 1) - green(u, v + 1));
+                    dBG0 = float(converted(u - 1, v) - green(u - 1, v));
+                    dBG1 = float(converted(u + 1, v) - green(u + 1, v));
+                }
+                avgRG = 0.5 * (dRG0 + dRG1) * uInverseQuantizationScale;
+                avgBG = 0.5 * (dBG0 + dBG1) * uInverseQuantizationScale;
+                spread = max(abs(dRG0 - dRG1), abs(dBG0 - dBG1)) * uInverseQuantizationScale;
+                float sharpY = clamp(cfaVal + w.r * avgRG + w.b * avgBG, 0.0, ceiling);
+                float edgeScale = max(baseY, 0.08);
+                float guard = smoothstep(0.10 * edgeScale, 0.35 * edgeScale, spread);
+                return mix(sharpY, baseY, guard);
+            } else {
+                // Same-color neighbors at +/-2 stay within sConv's 14x14 tile radius [-3, +10].
+                float s0 = float(converted(u - 2, v)) - localGreenEstimate(u - 2, v);
+                float s1 = float(converted(u + 2, v)) - localGreenEstimate(u + 2, v);
+                float s2 = float(converted(u, v - 2)) - localGreenEstimate(u, v - 2);
+                float s3 = float(converted(u, v + 2)) - localGreenEstimate(u, v + 2);
+                float sameAvg = 0.25 * (s0 + s1 + s2 + s3) * uInverseQuantizationScale;
+                float sameSpread = (max(max(s0, s1), max(s2, s3)) - min(min(s0, s1), min(s2, s3))) *
+                    uInverseQuantizationScale;
+
+                // Diagonal opposite-color neighbors at (+/-1, +/-1) stay within sGreen's 10x10 tile.
+                float o0 = float(converted(u - 1, v - 1) - green(u - 1, v - 1));
+                float o1 = float(converted(u + 1, v - 1) - green(u + 1, v - 1));
+                float o2 = float(converted(u - 1, v + 1) - green(u - 1, v + 1));
+                float o3 = float(converted(u + 1, v + 1) - green(u + 1, v + 1));
+                float oppAvg = 0.25 * (o0 + o1 + o2 + o3) * uInverseQuantizationScale;
+                float oppSpread = (max(max(o0, o1), max(o2, o3)) - min(min(o0, o1), min(o2, o3))) *
+                    uInverseQuantizationScale;
+
+                float sharpY = cfaColor == 0
+                    ? clamp(cfaVal - (1.0 - w.r) * sameAvg + w.b * oppAvg, 0.0, ceiling)
+                    : clamp(cfaVal - (1.0 - w.b) * sameAvg + w.r * oppAvg, 0.0, ceiling);
+                spread = max(sameSpread, oppSpread);
+                float edgeScale = max(baseY, 0.08);
+                float guard = smoothstep(0.10 * edgeScale, 0.35 * edgeScale, spread);
+                return mix(sharpY, baseY, guard);
+            }
+        }
+
         vec4 sampleLensShadingMap(ivec2 p) {
             if (!uLensShadingEnabled) return vec4(1.0);
             ivec2 globalPosition = p + uGlobalOrigin;
@@ -395,7 +464,10 @@ internal object SabreResolveDemosaicShaders {
                 vec3(0.0),
                 vec3(ceiling)
             );
-            vec3 cameraRgb = max(demosaiced / max(uCalculationGains, vec3(1e-6)), vec3(0.0));
+            vec3 balancedOut = uMonochromeLumaPriority != 0
+                ? vec3(reconstructMonochromeLuma(u, v, cfaColor, demosaiced, ceiling))
+                : demosaiced;
+            vec3 cameraRgb = max(balancedOut / max(uCalculationGains, vec3(1e-6)), vec3(0.0));
             imageStore(outCameraRgb, outputPos, vec4(cameraRgb, 1.0));
         }
     """.trimIndent()
@@ -417,6 +489,8 @@ internal class SabreResolveDemosaicAlgorithm {
         val hotPixelNoiseSlope: FloatArray,
         val hotPixelNoiseOffset: FloatArray,
         val lensShadingDescription: String,
+        val monochromeLumaPriority: Boolean = false,
+        val monochromeWeights: FloatArray = MonochromeOpticalFilter.DEFAULT.weights,
         val bindLensShading: (programId: Int, globalOriginX: Int, globalOriginY: Int) -> Unit,
     )
 
@@ -694,6 +768,17 @@ internal class SabreResolveDemosaicAlgorithm {
                 calculationGains[0],
                 1f,
                 calculationGains[3],
+            )
+            GLES31.glUniform1i(
+                uniformLocation(resolveProgram, "uMonochromeLumaPriority"),
+                if (input.monochromeLumaPriority) 1 else 0,
+            )
+            val weights = input.monochromeWeights
+            GLES31.glUniform3f(
+                uniformLocation(resolveProgram, "uMonochromeWeights"),
+                weights.getOrElse(0) { MonochromeOpticalFilter.DEFAULT.weightR },
+                weights.getOrElse(1) { MonochromeOpticalFilter.DEFAULT.weightG },
+                weights.getOrElse(2) { MonochromeOpticalFilter.DEFAULT.weightB },
             )
             GLES31.glBindImageTexture(0, input.outputTextureId, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
             GLES31.glDispatchCompute(groupsOutputX, groupsOutputY, 1)

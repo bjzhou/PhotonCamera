@@ -26,6 +26,7 @@ internal class GlesMgcRawSabreProcessor(
     private val useCurrentGlContext: Boolean,
     private val exportGpuLinearRgbSource: Boolean,
     private val gpuLinearRgbStorage: GpuLinearRgbStorage,
+    private val monochromeMode: Boolean = false,
 ) {
     fun processFrames(frames: List<RawStackFrame>): RawStackResult? {
         if (frames.isEmpty()) return null
@@ -60,6 +61,7 @@ internal class GlesMgcRawSabreProcessor(
             useCurrentGlContext = useCurrentGlContext,
             exportGpuLinearRgbSource = exportGpuLinearRgbSource,
             gpuLinearRgbStorage = gpuLinearRgbStorage,
+            monochromeMode = monochromeMode,
         ).processFrames(admitted)
     }
 

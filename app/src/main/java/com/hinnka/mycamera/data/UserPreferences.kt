@@ -42,6 +42,8 @@ import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsProfileManager
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.LumixPhotoStyle
+import com.hinnka.mycamera.raw.MonochromeConfig
+import com.hinnka.mycamera.raw.MonochromeOpticalFilter
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawDemosaicAlgorithm
@@ -517,9 +519,23 @@ class UserPreferences internal constructor(
         val requested = if (hasCurrentMaxPreferences) p[K.USE_RAW_MAX] ?: false else storedUseRaw && legacyMultiFrameEnabled
         requested || storedUseRaw
     }) { p, v -> p[K.USE_RAW_MAX] = v }
-    /** 实际是否走 YUV 多帧：JPGmax 已启用，且不是 RAW、多重曝光。 */
+    /** 实际是否走 YUV 多帧：JPGmax 已启用，且不是 RAW、黑白、多重曝光。 */
     val effectiveUseJpgMax: Boolean
-        get() = useJpgMax && !useRaw && !useMultipleExposure
+        get() = useJpgMax && !useRaw && !monochromeModeEnabled && !useMultipleExposure
+    /** 独立黑白模式开关（与照片 / 专业 / 超清同级，不继承专业模式渲染引擎）。 */
+    var monochromeModeEnabled: Boolean by stored({ p ->
+        p[K.MONOCHROME_MODE_ENABLED] ?: false
+    }) { p, v -> p[K.MONOCHROME_MODE_ENABLED] = v }
+    /** 黑白模式多帧融合帧数（1 = 单帧亮度优先去马赛克，2..20 = Sabre 多帧融合）。 */
+    var monochromeFrameCount: Int by stored({ p ->
+        MonochromeConfig.normalizeFrameCount(
+            p[K.MONOCHROME_FRAME_COUNT] ?: MonochromeConfig.DEFAULT_FRAME_COUNT,
+        )
+    }) { p, v -> p[K.MONOCHROME_FRAME_COUNT] = MonochromeConfig.normalizeFrameCount(v) }
+    /** 黑白模式原生光学滤镜（标准 / 黄 / 橙 / 红 / 绿）。 */
+    var monochromeOpticalFilter: MonochromeOpticalFilter by stored({ p ->
+        MonochromeOpticalFilter.fromId(p[K.MONOCHROME_OPTICAL_FILTER])
+    }) { p, v -> p[K.MONOCHROME_OPTICAL_FILTER] = v.id }
     /** 使用 RAW 格式拍摄。读取结果综合 [useRawMax]/[useJpgMax]；写入只记录 RAW 开关本身。 */
     var useRaw: Boolean
         get() = when {
@@ -1070,6 +1086,9 @@ internal object PreferenceKeys {
     val CUSTOM_VENDOR_KEY_SETTINGS = stringPreferencesKey("custom_vendor_key_settings")
     val CUSTOM_SESSION_MODE_SETTINGS = stringPreferencesKey("custom_session_mode_settings")
     val USE_RAW = booleanPreferencesKey("use_raw")
+    val MONOCHROME_MODE_ENABLED = booleanPreferencesKey("monochrome_mode_enabled")
+    val MONOCHROME_FRAME_COUNT = intPreferencesKey("monochrome_frame_count")
+    val MONOCHROME_OPTICAL_FILTER = stringPreferencesKey("monochrome_optical_filter")
     val METERING_MODE = stringPreferencesKey("metering_mode")
     val FILTER_ORDER = stringPreferencesKey("filter_order")
     val FRAME_ORDER = stringPreferencesKey("frame_order")

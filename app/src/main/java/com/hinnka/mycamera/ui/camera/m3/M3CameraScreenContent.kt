@@ -93,6 +93,7 @@ import com.hinnka.mycamera.ui.camera.LutEditBottomSheet
 import com.hinnka.mycamera.ui.camera.MeteringModeFeedback
 import com.hinnka.mycamera.ui.camera.MeteringModeFeedbackState
 import com.hinnka.mycamera.ui.camera.PanelDismissPreviewOverlay
+import com.hinnka.mycamera.ui.camera.MonochromeLookPanel
 import com.hinnka.mycamera.ui.camera.VideoLogLutModeSelector
 import com.hinnka.mycamera.ui.camera.autoRotate
 import com.hinnka.mycamera.ui.camera.computeFixedShutterLiftForScreen
@@ -225,13 +226,15 @@ internal fun M3CameraLayout(
     val isProShootingMode = state.captureMode != CaptureMode.VIDEO &&
         !(state.captureMode == CaptureMode.PORTRAIT && CaptureMode.PORTRAIT.isAvailable) &&
         !state.ultraHighResolutionEnabled &&
+        !state.monochromeModeEnabled &&
         state.isProfessionalMode
     val density = LocalDensity.current
 
     var showControlsSheet by remember(
         state.captureMode,
         state.useRaw,
-        state.ultraHighResolutionEnabled
+        state.ultraHighResolutionEnabled,
+        state.monochromeModeEnabled,
     ) { mutableStateOf(false) }
     var controlsSheetParameter by remember { mutableStateOf(CameraParameter.EXPOSURE_COMPENSATION) }
 
@@ -506,6 +509,19 @@ internal fun M3CameraLayout(
             } else displayedThumbnails
             if (filterPanelExpanded) SideEffect { displayedThumbnails = thumbnails }
 
+            if (state.isMonochromeMode) {
+                MonochromeLookPanel(
+                    selectedFilter = state.monochromeOpticalFilter,
+                    frameCount = state.monochromeFrameCount,
+                    onFilterSelected = viewModel::setMonochromeOpticalFilter,
+                    onFrameCountChange = viewModel::setMonochromeFrameCount,
+                    enabled = !state.isCapturing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .pointerInput(Unit) { detectTapGestures { } },
+                )
+            } else {
             M3LookPanel(
                 availableLuts = viewModel.selectableLutList,
                 currentLutId = currentLutId,
@@ -567,6 +583,7 @@ internal fun M3CameraLayout(
                     .fillMaxWidth()
                     .pointerInput(Unit) { detectTapGestures { } }
             )
+            }
         }
 
         CameraBottomControlsLayout(
@@ -826,6 +843,9 @@ internal fun M3CameraLayout(
         videoAudioInputOptions = videoAudioInputOptions,
         useRaw = state.isRawCaptureEnabled,
         isRawSupported = state.isRawSupported || state.ultraHighResolutionEnabled,
+        isMonochromeMode = state.isMonochromeMode,
+        monochromeOpticalFilter = state.monochromeOpticalFilter,
+        monochromeFrameCount = state.monochromeFrameCount,
         ultraHdrEnabled = ultraHdrEnabled,
         photoPreviewStabilizationEnabled = state.isPhotoPreviewStabilizationEnabled,
         photoPreviewStabilizationAvailable = !state.ultraHighResolutionEnabled &&
@@ -870,6 +890,8 @@ internal fun M3CameraLayout(
             onImportRawDcp = onImportRawDcp,
             onDeleteRawDcp = onDeleteRawDcp,
             onRawColorEngineChange = { viewModel.setRawColorEngine(it) },
+            onMonochromeOpticalFilterChange = viewModel::setMonochromeOpticalFilter,
+            onMonochromeFrameCountChange = viewModel::setMonochromeFrameCount,
             onRawToneMappingParametersChange = onRawToneMappingParametersChange,
             onRawSpectralFilmSelectionChange = { viewModel.setRawSpectralFilmSelection(it) },
             onRawSpectralFilmPrintChange = { viewModel.setRawSpectralFilmPrint(it) },

@@ -128,9 +128,10 @@ internal class RawForwardPreviewEngineGl(
             timing.cpu("raw.develop.targets") {
                 gl.profile.ensure(width, height)
                 gl.tone.ensure(width, height)
-                gl.enterEngine(resources.colorEngine)
+                gl.enterEngine(resources.colorEngine, resources.toneMappingParameters.monochromeMode)
             }
             bindDrawState()
+            val isMonochrome = resources.toneMappingParameters.monochromeMode
             val profileInput = RawLinearRcdPass.Input(
                 textureId = cameraTextureId,
                 targetFramebufferId = gl.profile.framebuffer,
@@ -144,7 +145,7 @@ internal class RawForwardPreviewEngineGl(
                 hncsInputEv = hncs?.inputEv ?: 1f,
                 hncsHighlightTruncation = hncs?.hrTrunc ?: 1f,
                 hncsHighlightMaximum = hncs?.hrMax ?: 1f,
-                clampProfileRgb = resources.colorEngine == RawRenderingEngine.Standard,
+                clampProfileRgb = !isMonochrome && resources.colorEngine == RawRenderingEngine.Standard,
                 hueSatMapSupportsOverrange = dcp?.supportsOverrange == true,
                 preserveRawExposureCoverage = true,
                 bindHueSatMap = { program ->
@@ -199,7 +200,10 @@ internal class RawForwardPreviewEngineGl(
             var input = prepared.toneInput.copy(
                 textureId = workingTextureId,
             )
-            if (input.colorEngine == RawRenderingEngine.DarktableFilmic) {
+            val isMonochrome = input.toneMappingParameters.monochromeMode
+            val isHncs = !isMonochrome && input.colorEngine.isHncs
+            val isFotufilm = !isMonochrome && input.colorEngine.isFotufilm
+            if (!isMonochrome && input.colorEngine == RawRenderingEngine.DarktableFilmic) {
                 val reconstructed = gl.pass("raw.develop.filmicHighlights") {
                     gl.reconstructFilmicHighlights(input)
                 } ?: return@cpu 0
@@ -210,13 +214,13 @@ internal class RawForwardPreviewEngineGl(
                 )
             }
             val output = gl.pass("raw.develop.tone") {
-                if (input.colorEngine.isFotufilm) {
+                if (isFotufilm) {
                     gl.fotufilmPreview.render(input)
                 } else {
                     gl.engine.render(input)
                 }
             } ?: return@cpu 0
-            val linearOutput = if (input.colorEngine.isHncs) {
+            val linearOutput = if (isHncs) {
                 gl.postTone.ensure(output.width, output.height)
                 val outputInput = HncsOutputLinearPass.Input(
                     textureId = output.textureId,
@@ -233,7 +237,7 @@ internal class RawForwardPreviewEngineGl(
             val adjustments = prepared.adjustments
             val texture = if (adjustments.isActive) {
                 // HNCS already consumed the engine texture while converting to linear sRGB.
-                val target = if (input.colorEngine.isHncs) gl.tone else gl.postTone
+                val target = if (isHncs) gl.tone else gl.postTone
                 target.ensure(output.width, output.height)
                 val adjustmentInput = RawAdjustmentPass.Input(
                     textureId = linearOutput,
@@ -250,7 +254,7 @@ internal class RawForwardPreviewEngineGl(
                     gl.adjustment.render(adjustmentInput)
                 }?.textureId ?: return@cpu 0
             } else {
-                if (!input.colorEngine.isHncs) gl.postTone.release()
+                if (!isHncs) gl.postTone.release()
                 linearOutput
             }
             lastFailure = null
@@ -282,6 +286,36 @@ internal class RawForwardPreviewEngineGl(
     private fun resolveFrameColor(assets: RawEnginePreviewAssets, metadata: RawMetadata): FrameColor {
         val engine = assets.engine
         val tone = assets.tone
+        if (tone.monochromeMode) {
+            val cameraWhite = metadata.cameraWhite
+                .takeIf { white -> white.size == 3 && white.all(Float::isFinite) }
+                ?.let { white -> FloatArray(3) { white[it].coerceIn(0.001f, 1f) } } ?: CAMERA_WHITE
+            val cameraToMonochrome = tone.monochromeFilter.buildCameraToMonochromeMatrix(cameraWhite)
+            val sourceBaselineExposure = DngBaselineExposure.sanitize(metadata.baselineExposure)
+            val profileExposure = RawProfileExposureGl.compute(
+                profileExposureCompensation = assets.settings.exposureEv,
+                dngBaselineExposure = sourceBaselineExposure,
+                dcpBaselineExposureOffset = 0f,
+                supportOverrange = false,
+                useRamp = false,
+            )
+            val resources = assets.colorResources(
+                profile = null,
+                profileExposure = profileExposure,
+                engineWhite = null,
+                iso = metadata.iso,
+                applyDcpHueSatMap = false,
+            )
+            return FrameColor(
+                cameraToProfile = cameraToMonochrome,
+                cameraWhite = cameraWhite,
+                profileToEngine = IDENTITY,
+                hncsCameraDomain = null,
+                rendererBaselineExposureEv = sourceBaselineExposure,
+                adjustments = assets.settings.adjustments,
+                resources = resources,
+            )
+        }
         val dcp = assets.dcp?.let { DcpProfileParser.resolveRenderPlan(it, metadata, ColorSpace.ProPhoto) }
         val profile = if (engine == RawRenderingEngine.Standard) dcp else null
         val target = assets.target?.calibration
@@ -395,6 +429,7 @@ internal class RawForwardPreviewEngineGl(
         val postTone = Target("RAW preview post-tone output")
         private var neutralGain = 0
         private var activeEngine: RawRenderingEngine? = null
+        private var activeMonochrome = false
 
         inline fun <T> pass(stage: String, block: () -> T): T {
             if (timing?.isGpuTimingActive != true) return block()
@@ -407,18 +442,19 @@ internal class RawForwardPreviewEngineGl(
             }
         }
 
-        fun enterEngine(next: RawRenderingEngine) {
+        fun enterEngine(next: RawRenderingEngine, monochrome: Boolean = false) {
             val previous = activeEngine
-            if (previous == next) return
+            if (previous == next && activeMonochrome == monochrome) return
             if (previous != null) {
-                if (previous == RawRenderingEngine.DarktableFilmic) filmic.release()
-                if (previous == RawRenderingEngine.Fotufilm) fotufilmPreview.release()
+                if (!activeMonochrome && previous == RawRenderingEngine.DarktableFilmic) filmic.release()
+                if (!activeMonochrome && previous == RawRenderingEngine.Fotufilm) fotufilmPreview.release()
                 engine.release()
                 curves.release()
                 dcp.release()
                 engine = RawEngineTonePass(quad, dcp, curves)
             }
             activeEngine = next
+            activeMonochrome = monochrome
         }
 
         fun disableProfileGainTable(program: Int) {

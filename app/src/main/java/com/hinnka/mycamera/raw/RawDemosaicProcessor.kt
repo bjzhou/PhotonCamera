@@ -1810,6 +1810,8 @@ class RawDemosaicProcessor {
         rawBlackBorderCrop: RawBlackBorderCrop = RawBlackBorderCrop(),
         rawNoiseProfileId: String = RawNoiseProfileManager.DEFAULT_PROFILE_ID,
         rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
+        monochromeMode: Boolean = false,
+        monochromeFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
     ): RawDngCaptureProfileResult? = withContext(glDispatcher) {
         var preparedResult: RawDngCaptureProfileResult? = null
         try {
@@ -1878,10 +1880,15 @@ class RawDemosaicProcessor {
                 rawRenderingEngine = RawRenderingEngine.Standard,
                 rawToneMappingParameters = RawToneMappingParameters.DEFAULT.withProfileToneMapMode(
                     RawProfileToneMapMode.Default
-                ).withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF),
+                ).withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF)
+                    .withMonochrome(monochromeMode, monochromeFilter),
                 rawBlackBorderCrop = rawBlackBorderCrop,
-                rawDemosaicAlgorithm = rawDemosaicAlgorithm,
-                captureHdrNetMaxRatio = hdrNetMaxRatio,
+                rawDemosaicAlgorithm = if (monochromeMode) RawDemosaicAlgorithm.SABRE_RESOLVE else rawDemosaicAlgorithm,
+                captureHdrNetMaxRatio = if (monochromeMode) {
+                    MonochromeConfig.effectiveMaxHdrRatio(hdrNetMaxRatio)
+                } else {
+                    hdrNetMaxRatio
+                },
                 captureProfilePreparationRequested = true,
                 captureExposureMode = exposureMode,
                 captureGoogleLtmDehazeOptions = googleLtmDehazeOptions,
@@ -2311,15 +2318,30 @@ class RawDemosaicProcessor {
         var dngWarpRectilinear: FloatArray? = null
         var dngWarpRectilinearFlags: IntArray? = null
         var lumixColorCorrectionCoordinate: Int? = null
-        val requestedColorEngine = rawRenderingEngine
         val normalizedRequestedToneParams = rawToneMappingParameters.normalized()
-        val effectiveProfileId = DcpManager.resolveEffectiveProfileId(
-            selectedProfileId = rawDcpId,
-            toneMappingParameters = normalizedRequestedToneParams,
-        )
-        val hasDcpSelection = dcpRenderPlan != null ||
-            effectiveProfileId != null ||
-            rawCalibrationDcpId != null
+        val isMonochromePipeline = normalizedRequestedToneParams.monochromeMode
+        val monochromeFilter = normalizedRequestedToneParams.monochromeFilter
+        val requestedColorEngine = if (isMonochromePipeline) RawRenderingEngine.Standard else rawRenderingEngine
+        val effectiveRawDemosaicAlgorithm = if (isMonochromePipeline) {
+            RawDemosaicAlgorithm.SABRE_RESOLVE
+        } else {
+            rawDemosaicAlgorithm
+        }
+        val effectiveDenoiseValue = if (isMonochromePipeline) 0f else denoiseValue
+        val effectiveChromaDenoiseValue = if (isMonochromePipeline) 0f else chromaDenoiseValue
+        val effectiveProfileId = if (isMonochromePipeline) {
+            null
+        } else {
+            DcpManager.resolveEffectiveProfileId(
+                selectedProfileId = rawDcpId,
+                toneMappingParameters = normalizedRequestedToneParams,
+            )
+        }
+        val hasDcpSelection = !isMonochromePipeline && (
+            dcpRenderPlan != null ||
+                effectiveProfileId != null ||
+                rawCalibrationDcpId != null
+            )
         val profileWorkingColorSpace = ColorSpace.ProPhoto
         val cameraColorMatchingEnabled = rawToneMappingParameters.colorMatchingEnabled(requestedColorEngine)
         val targetCamera = when {
@@ -2658,7 +2680,8 @@ class RawDemosaicProcessor {
 
             else -> requestedColorEngine
         }
-        val hdrReferenceSupported = colorEngine.supportsHdrReference(normalizedRequestedToneParams)
+        val hdrReferenceSupported = isMonochromePipeline ||
+            colorEngine.supportsHdrReference(normalizedRequestedToneParams)
         val normalizedToneMappingParameters = normalizedRequestedToneParams
         val photonHdrRequested = normalizedToneMappingParameters.usePhotonHdr
         val qualcommAdrcRequested = normalizedToneMappingParameters.useQualcommAdrc
@@ -2678,7 +2701,7 @@ class RawDemosaicProcessor {
         }?.profileGainTableMap ?: legacyPhotonProfileMap?.takeIf { photonHdrRatio == null } ?: inMemoryToneMap
         val hasReusablePhotonPgtm = photonProfileGainTableMap != null
         val hasReusableQualcommAdrcPgtm = qualcommAdrcProfileMap != null
-        val useAdobeProfilePipeline = colorEngine == RawRenderingEngine.Standard
+        val useAdobeProfilePipeline = !isMonochromePipeline && colorEngine == RawRenderingEngine.Standard
         val isEmbeddedPhotonProfileOnly = selectedEmbeddedDngProfile?.isPhotonHdr == true &&
             rawEmbeddedDngProfileId != selectedEmbeddedDngProfile.id
         val embeddedProfileDecision = EmbeddedDngProfilePolicy.resolve(
@@ -3056,10 +3079,16 @@ class RawDemosaicProcessor {
         val hueSatMapSupportsOverrange = useAdobeProfilePipeline &&
             activeDcpRenderPlan?.supportsOverrange == true
         val clampProfileRgb = useAdobeProfilePipeline
-        val engineWorkingColorSpace = colorEngine.workingColorSpace
-        val directCameraInput = targetCamera != null &&
+        val engineWorkingColorSpace = if (isMonochromePipeline) ColorSpace.SRGB else colorEngine.workingColorSpace
+        val linearCameraWhite = resolveLinearCameraWhite(
+            metadata = actualMetadata,
+            dcpRenderPlan = activeDcpRenderPlan,
+        )
+        val directCameraInput = !isMonochromePipeline && targetCamera != null &&
             (!cameraColorMatchingEnabled || actualMetadata.cameraCalibration == null)
-        val sourceColorCorrectionMatrix = if (directCameraInput) {
+        val sourceColorCorrectionMatrix = if (isMonochromePipeline) {
+            monochromeFilter.buildCameraToMonochromeMatrix(linearCameraWhite)
+        } else if (directCameraInput) {
             EquivalentCameraCalibration.whiteBalanceTransform(actualMetadata)
         } else if ((colorEngine.usesCameraInputDomain) &&
             actualMetadata.cameraCalibration != null
@@ -3071,13 +3100,17 @@ class RawDemosaicProcessor {
                 dcpRenderPlan = activeDcpRenderPlan,
             )
         }
-        val targetCameraColorTransform = targetCamera?.calibration?.colorTransform(
-            context, requireNotNull(engineWhitePointXy) {
-                "Equivalent camera rendering requires the source white point"
-            },
-        )
+        val targetCameraColorTransform = if (isMonochromePipeline) {
+            null
+        } else {
+            targetCamera?.calibration?.colorTransform(
+                context, requireNotNull(engineWhitePointXy) {
+                    "Equivalent camera rendering requires the source white point"
+                },
+            )
+        }
         // Every shared consumer (HDRNet, PGTM, tiled and continuous rendering)
-        // requires actual linear ProPhoto. Native's WB-only matrix is not that space.
+        // requires actual linear ProPhoto (or equal-channel linear luminance in Monochrome).
         val linearColorCorrectionMatrix = if (directCameraInput) {
             requireNotNull(targetCameraColorTransform).sensorToProPhoto(
                 sourceColorCorrectionMatrix,
@@ -3086,8 +3119,12 @@ class RawDemosaicProcessor {
         // The shared prepass has already applied source calibration and white balance.
         // Map ProPhoto straight to target WB RGB using its ColorMatrix at the scene white.
         // This replaces source-matrix recovery and both inverse-DCP LUT lookups.
-        val cameraInputTransform = targetCameraColorTransform?.proPhotoToWhiteBalancedCamera
-            ?: computeWorkingToOutputTransform(profileWorkingColorSpace, engineWorkingColorSpace)
+        val cameraInputTransform = if (isMonochromePipeline) {
+            identityMatrix3x3()
+        } else {
+            targetCameraColorTransform?.proPhotoToWhiteBalancedCamera
+                ?: computeWorkingToOutputTransform(profileWorkingColorSpace, engineWorkingColorSpace)
+        }
         val profileToEngineTransform = cameraInputTransform
         if (directCameraInput) {
             PLog.i(TAG, "RAW_CAMERA_WORKING_SPACE engine=$colorEngine input=direct-camera-rgb " +
@@ -3144,11 +3181,7 @@ class RawDemosaicProcessor {
         }
         // Headroom clipping uses the source sensor's actual gains and source CCM.
         // Target RGB is already white balanced after the profile-to-camera matrix.
-        val hncsCameraDomainGains = activeHncsCameraGains
-        val linearCameraWhite = resolveLinearCameraWhite(
-            metadata = actualMetadata,
-            dcpRenderPlan = activeDcpRenderPlan
-        )
+        val hncsCameraDomainGains = if (isMonochromePipeline) null else activeHncsCameraGains
         if (colorEngine.isHncs) {
             PLog.i(
                 TAG,
@@ -3264,15 +3297,17 @@ class RawDemosaicProcessor {
                             highlightReconstructionEnabled = rawDomainHighlightReconstructionEnabled
                         )
                     } else {
-                        check(ensureStandardBayerDemosaicPrograms(rawDemosaicAlgorithm)) {
-                            "Unable to initialize Standard Bayer ${rawDemosaicAlgorithm.name} demosaic programs"
+                        check(ensureStandardBayerDemosaicPrograms(effectiveRawDemosaicAlgorithm)) {
+                            "Unable to initialize Standard Bayer ${effectiveRawDemosaicAlgorithm.name} demosaic programs"
                         }
                         runStandardBayerDemosaic(
-                            algorithm = rawDemosaicAlgorithm,
+                            algorithm = effectiveRawDemosaicAlgorithm,
                             metadata = actualMetadata,
                             width = actualWidth,
                             height = actualHeight,
                             highlightReconstructionEnabled = rawDomainHighlightReconstructionEnabled,
+                            monochromeLumaPriority = isMonochromePipeline,
+                            monochromeWeights = monochromeFilter.weights,
                         )
                     }
                 }
@@ -3339,7 +3374,11 @@ class RawDemosaicProcessor {
                         statsBounds = processingBounds,
                         captureCfaMeter = actualMetadata.captureCfaMeter,
                         rendererBaselineExposureEv = initialBaselineExposureEv + dcpBaselineExposureOffsetEv,
-                        hdrNetMaxRatio = captureHdrNetMaxRatio,
+                        hdrNetMaxRatio = if (isMonochromePipeline) {
+                            MonochromeConfig.effectiveMaxHdrRatio(captureHdrNetMaxRatio)
+                        } else {
+                            captureHdrNetMaxRatio
+                        },
                         googleLtmDehazeOptions = captureGoogleLtmDehazeOptions,
                         colorCorrectionMatrix = linearColorCorrectionMatrix,
                         warpRectilinear = null,
@@ -3419,7 +3458,12 @@ class RawDemosaicProcessor {
                 } else {
                     null
                 }
-                val maxHdrRatio = preferences?.mlAeMaxHdrRatio ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
+                val configuredMaxHdrRatio = preferences?.mlAeMaxHdrRatio ?: RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO
+                val maxHdrRatio = if (isMonochromePipeline) {
+                    MonochromeConfig.effectiveMaxHdrRatio(configuredMaxHdrRatio)
+                } else {
+                    configuredMaxHdrRatio
+                }
                 val regeneratedPhotonPgtm = generateProfileGainTableMapOnGpu(
                     mode = mode,
                     context = context.applicationContext,
@@ -3523,7 +3567,7 @@ class RawDemosaicProcessor {
                         samplesPerPixel = actualSamplesPerPixel,
                         isMergedCapture = mgcTuningSnr?.isMergedCapture == true ||
                             actualMetadata.mgcSpatialStrengthMap != null,
-                        rawDemosaicAlgorithm = rawDemosaicAlgorithm,
+                        rawDemosaicAlgorithm = effectiveRawDemosaicAlgorithm,
                         metadata = actualMetadata,
                         tiles = rawRenderTiles,
                         outputSourceBounds = outputSourceBounds,
@@ -3531,8 +3575,8 @@ class RawDemosaicProcessor {
                         rotation = actualRotation,
                         includeHdrReference = renderHdrReference,
                         enableHdrShadowMatch = enableHdrShadowMatch,
-                        chromaDenoiseValue = chromaDenoiseValue,
-                        denoiseValue = denoiseValue,
+                        chromaDenoiseValue = effectiveChromaDenoiseValue,
+                        denoiseValue = effectiveDenoiseValue,
                         sharpeningValue = sharpeningValue,
                         linearColorCorrectionMatrix = linearColorCorrectionMatrix,
                         linearCameraWhite = linearCameraWhite,
@@ -3584,8 +3628,8 @@ class RawDemosaicProcessor {
                 isMergedCapture = mgcTuningSnr?.isMergedCapture == true ||
                     actualMetadata.mgcSpatialStrengthMap != null,
                 demosaicNoiseTransfer = userAdjustmentNoiseTransfer,
-                denoiseValue = denoiseValue,
-                chromaDenoiseValue = chromaDenoiseValue,
+                denoiseValue = effectiveDenoiseValue,
+                chromaDenoiseValue = effectiveChromaDenoiseValue,
                 globalOriginX = 0,
                 globalOriginY = 0,
                 fullImageWidth = actualWidth,
@@ -4265,6 +4309,8 @@ class RawDemosaicProcessor {
                             highlightReconstructionEnabled = true,
                             globalOriginX = working.left,
                             globalOriginY = working.top,
+                            monochromeLumaPriority = config.rawToneMappingParameters.monochromeMode,
+                            monochromeWeights = config.rawToneMappingParameters.monochromeFilter.weights,
                         )
                     }
                 }
@@ -5994,6 +6040,8 @@ class RawDemosaicProcessor {
         rawInputTextureId: Int = rawTextureId,
         linearOutputTargetTextureId: Int = linearOutputTextureId,
         outputTargetTextureId: Int = demosaicTextureId,
+        monochromeLumaPriority: Boolean = false,
+        monochromeWeights: FloatArray = MonochromeOpticalFilter.DEFAULT.weights,
     ) {
         when (algorithm) {
             RawDemosaicAlgorithm.SABRE_RESOLVE -> runStandardBayerSabreResolveDemosaic(
@@ -6005,6 +6053,8 @@ class RawDemosaicProcessor {
                 globalOriginY = globalOriginY,
                 rawInputTextureId = rawInputTextureId,
                 outputTargetTextureId = outputTargetTextureId,
+                monochromeLumaPriority = monochromeLumaPriority,
+                monochromeWeights = monochromeWeights,
             )
             RawDemosaicAlgorithm.VGN -> runStandardBayerVgnDemosaic(
                 metadata = metadata,
@@ -6029,6 +6079,8 @@ class RawDemosaicProcessor {
         globalOriginY: Int = 0,
         rawInputTextureId: Int = rawTextureId,
         outputTargetTextureId: Int = demosaicTextureId,
+        monochromeLumaPriority: Boolean = false,
+        monochromeWeights: FloatArray = MonochromeOpticalFilter.DEFAULT.weights,
     ) {
         val hotPixelNoise = resolveChromaDenoiseNoiseModel(metadata, 1f)
         checkNotNull(
@@ -6055,6 +6107,8 @@ class RawDemosaicProcessor {
                         hotPixelNoise.blueOffset,
                     ),
                     lensShadingDescription = lensShadingLogString(metadata),
+                    monochromeLumaPriority = monochromeLumaPriority,
+                    monochromeWeights = monochromeWeights,
                     bindLensShading = { program, originX, originY ->
                         bindLensShadingForProgram(
                             program = program,

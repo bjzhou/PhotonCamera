@@ -346,6 +346,7 @@ internal fun M3CaptureDock(
                             state.captureMode == CaptureMode.PORTRAIT && CaptureMode.PORTRAIT.isAvailable ->
                                 CameraShootingMode.PORTRAIT
                             state.ultraHighResolutionEnabled -> CameraShootingMode.ULTRA_HIGH_RESOLUTION
+                            state.isMonochromeMode -> CameraShootingMode.MONOCHROME
                             state.isProfessionalMode -> CameraShootingMode.PROFESSIONAL
                             else -> CameraShootingMode.PHOTO
                         },
@@ -867,7 +868,8 @@ private fun M3CaptureModeSwitcher(
     var positioned by remember { mutableStateOf(false) }
 
     fun isSelectable(mode: CameraShootingMode): Boolean = enabled && when (mode) {
-        CameraShootingMode.PROFESSIONAL -> professionalModeEnabled
+        CameraShootingMode.PROFESSIONAL,
+        CameraShootingMode.MONOCHROME -> professionalModeEnabled
         CameraShootingMode.ULTRA_HIGH_RESOLUTION -> ultraHighResolutionModeEnabled
         else -> true
     }

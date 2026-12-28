@@ -24,6 +24,8 @@ internal object RawCaptureProfileCoordinator {
         maxHdrRatio: Float = RawSceneExposureMath.FAST_MOMENTS_MAX_HDR_RATIO,
         googleLtmDehazeOptions: RawGoogleLtmDehazeOptions,
         rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
+        monochromeMode: Boolean = false,
+        monochromeFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
     ): RawDngCaptureProfileResult? {
         return renderer.prepareCaptureProfile(
             context = context,
@@ -41,6 +43,8 @@ internal object RawCaptureProfileCoordinator {
             rawBlackBorderCrop = rawBlackBorderCrop,
             rawNoiseProfileId = rawNoiseProfileId,
             rawDemosaicAlgorithm = rawDemosaicAlgorithm,
+            monochromeMode = monochromeMode,
+            monochromeFilter = monochromeFilter,
         )
     }
 }

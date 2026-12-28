@@ -85,6 +85,8 @@ import com.hinnka.mycamera.raw.RawEnginePreviewSource
 import com.hinnka.mycamera.raw.RawGoogleLtmDehazeOptions
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
+import com.hinnka.mycamera.raw.MonochromeConfig
+import com.hinnka.mycamera.raw.MonochromeOpticalFilter
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.HncsProfileManager
@@ -228,11 +230,17 @@ private fun resolvePreviewBaselineTarget(prefs: UserPreferences, rawCaptureEnabl
 private fun UserPreferences.resolveRawAdaptivePreviewSettings(
     cameraId: String,
     sensorSizeGroup: PhotonSensorSizeGroup?,
+    monochromeMode: Boolean = false,
 ): RawAdaptivePreviewSettings {
     val mode = rawAdaptiveExposureModeForLens(cameraId, sensorSizeGroup)
+    val effectiveMaxHdrRatio = if (monochromeMode) {
+        MonochromeConfig.effectiveMaxHdrRatio(mlAeMaxHdrRatio)
+    } else {
+        mlAeMaxHdrRatio
+    }
     return RawAdaptivePreviewSettings(
         mode = mode,
-        maxHdrRatio = mlAeMaxHdrRatio,
+        maxHdrRatio = effectiveMaxHdrRatio,
         meteringTuning = rawTuningConfiguration.imagingForLens(cameraId, sensorSizeGroup).profile.exposureMetering,
         dehazeOptions = if (mode.usesGoogleLtm) googleLtmDehazeOptions else RawGoogleLtmDehazeOptions.DEFAULT,
     )
@@ -584,6 +592,7 @@ internal fun resolveLutIdForCaptureMode(
 private data class CameraFeatureUpdate(
     val captureMode: SettingValue<CaptureMode>? = null,
     val ultraHighResolution: Boolean? = null,
+    val monochromeMode: SettingValue<Boolean>? = null,
     val preset: SettingValue<CameraPreset?>? = null,
     val aspectRatio: SettingValue<AspectRatio>? = null,
     val useRaw: SettingValue<Boolean>? = null,
@@ -984,18 +993,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             ) return
         }
         var desiredUseRaw = prefs.useRaw
+        var desiredMonochromeMode = prefs.monochromeModeEnabled
         var desiredUseJpgMax = prefs.useJpgMax
         var desiredUseRawMax = prefs.useRawMax
         var desiredUseMultipleExposure = prefs.useMultipleExposure
         var desiredRawRenderingEngine = prefs.rawRenderingEngine
 
         update.useRaw?.let { desiredUseRaw = it.value }
+        update.monochromeMode?.let { desiredMonochromeMode = it.value }
         update.useJpgMax?.let { desiredUseJpgMax = it.value }
         update.useRawMax?.let { desiredUseRawMax = it.value }
         update.useMultipleExposure?.let { desiredUseMultipleExposure = it.value }
         update.rawRenderingEngine?.let { desiredRawRenderingEngine = it.value }
 
+        if (update.monochromeMode?.value == true) {
+            desiredUseRaw = false
+            desiredUseRawMax = false
+            desiredUseJpgMax = false
+            desiredUseMultipleExposure = false
+        }
         if (update.useRaw?.value == true) {
+            desiredMonochromeMode = false
             desiredUseMultipleExposure = false
             desiredUseRawMax = true
         } else if (update.useRaw?.value == false) {
@@ -1003,21 +1021,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (update.useJpgMax?.value == true) {
             desiredUseRaw = false
+            desiredMonochromeMode = false
             desiredUseMultipleExposure = false
             desiredUseRawMax = false
         }
         if (update.useRawMax?.value == true) {
             desiredUseRaw = true
+            desiredMonochromeMode = false
             desiredUseMultipleExposure = false
         }
         if (update.useMultipleExposure?.value == true) {
             desiredUseRaw = false
+            desiredMonochromeMode = false
             desiredUseJpgMax = false
             desiredUseRawMax = false
         }
+        if (update.ultraHighResolution == true) {
+            desiredMonochromeMode = false
+        }
         // 专业模式与 HDR+ 是同一个拍摄能力，不再保留可独立关闭的状态。
         desiredUseRawMax = desiredUseRaw
-        val activeUseJpgMax = desiredUseJpgMax && !desiredUseRaw
+        val activeUseJpgMax = desiredUseJpgMax && !desiredUseRaw && !desiredMonochromeMode
         if (activeUseJpgMax && prefs.useLivePhoto) {
             cameraController.setUseLivePhoto(false)
             userPreferencesRepository.update { useLivePhoto = false }
@@ -1034,11 +1058,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val targetUltraHighResolution = targetCaptureMode == CaptureMode.PHOTO &&
             (update.ultraHighResolution ?: currentState.ultraHighResolutionEnabled)
         val ultraModeWillChange = targetUltraHighResolution != currentState.ultraHighResolutionEnabled
+        val targetMonochromeMode = targetCaptureMode == CaptureMode.PHOTO &&
+            !targetUltraHighResolution &&
+            desiredMonochromeMode
+        val monochromeModeWillChange = targetMonochromeMode != currentState.monochromeModeEnabled
         val persistLutInVideoSlot = currentState.captureMode == CaptureMode.VIDEO && prefs.separateVideoLutEnabled
         val targetAspectRatio = update.aspectRatio?.value
         val needsCameraReopen =
             targetAspectRatio != null && targetAspectRatio != currentState.aspectRatio ||
                 desiredUseRaw != prefs.useRaw ||
+                monochromeModeWillChange ||
                 desiredMultiFrameOutputScale != currentState.multiFrameOutputScale || ultraModeWillChange
 
         val preset = update.preset?.value
@@ -1073,6 +1102,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     reconfigureCameraIfNeeded &&
                         !needsCameraReopen &&
                         !captureModeWillChange
+            )
+        }
+        if (update.monochromeMode != null || monochromeModeWillChange ||
+            targetMonochromeMode != prefs.monochromeModeEnabled
+        ) {
+            cameraController.setMonochromeMode(
+                enabled = targetMonochromeMode,
+                frameCount = prefs.monochromeFrameCount,
+                opticalFilter = prefs.monochromeOpticalFilter,
+                reconfigureCaptureOutputIfNeeded =
+                    reconfigureCameraIfNeeded &&
+                        !needsCameraReopen &&
+                        !captureModeWillChange,
             )
         }
         if (update.useJpgMax != null || update.useRawMax != null ||
@@ -1183,6 +1225,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             update.aspectRatio?.let { aspectRatio = it.value.name }
             if (update.useRaw != null || desiredUseRaw != prefs.useRaw) useRaw = desiredUseRaw
+            if (update.monochromeMode != null || targetMonochromeMode != prefs.monochromeModeEnabled) {
+                monochromeModeEnabled = targetMonochromeMode
+            }
             if (update.useJpgMax != null || desiredUseJpgMax != prefs.useJpgMax) useJpgMax = desiredUseJpgMax
             if (update.useRawMax != null || desiredUseRawMax != prefs.useRawMax) useRawMax = desiredUseRawMax
             update.ultraHdrGainMapEnabled?.let { ultraHdrGainMapEnabled = it.value }
@@ -1256,11 +1301,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         userPrefs: UserPreferences?,
         cameraId: String?,
         sensorSizeGroup: PhotonSensorSizeGroup?,
+        monochromeMode: Boolean = false,
+        monochromeFilter: MonochromeOpticalFilter = userPrefs?.monochromeOpticalFilter ?: MonochromeOpticalFilter.DEFAULT,
     ): RawToneMappingParameters {
-        val prefs = userPrefs ?: return RawToneMappingParameters.DEFAULT
+        val prefs = userPrefs ?: return RawToneMappingParameters.DEFAULT.withMonochrome(monochromeMode, monochromeFilter)
         return prefs.rawToneMappingParameters.withAdaptiveExposureMode(
             prefs.rawAdaptiveExposureModeForLens(cameraId, sensorSizeGroup),
-        )
+        ).withMonochrome(monochromeMode, monochromeFilter)
     }
 
     fun savePreset(preset: com.hinnka.mycamera.model.CameraPreset) {
@@ -1653,7 +1700,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 view.setPreviewRawChannel(cameraController.previewRawChannel)
                 view.setYuvEnginePreview(yuvEnginePreviewPlan)
                 view.setAdaptivePreviewSettings(
-                    prefs.resolveRawAdaptivePreviewSettings(camera.currentCameraId, sensorSizeGroup),
+                    prefs.resolveRawAdaptivePreviewSettings(
+                        cameraId = camera.currentCameraId,
+                        sensorSizeGroup = sensorSizeGroup,
+                        monochromeMode = camera.isMonochromeMode,
+                    ),
                 )
             }
         }
@@ -2146,10 +2197,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             combine(
                 userPreferencesRepository.userPreferences,
                 state.map { camera ->
-                    camera.currentCameraId to camera.getCurrentCameraInfo()?.sensorSizeGroup
+                    Triple(
+                        camera.currentCameraId,
+                        camera.getCurrentCameraInfo()?.sensorSizeGroup,
+                        camera.isMonochromeMode,
+                    )
                 }.distinctUntilChanged(),
-            ) { prefs, (cameraId, sensorGroup) ->
-                prefs.resolveRawAdaptivePreviewSettings(cameraId, sensorGroup)
+            ) { prefs, (cameraId, sensorGroup, monochromeMode) ->
+                prefs.resolveRawAdaptivePreviewSettings(cameraId, sensorGroup, monochromeMode)
             }
                 .distinctUntilChanged()
                 .collect { settings ->
@@ -2168,34 +2223,53 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 contentRepository.availableDcps,
                 state.map { camera ->
                     Triple(
-                        camera.currentCameraId to camera.getCurrentCameraInfo()?.sensorSizeGroup,
-                        camera.isRawMaxEnabled,
-                        camera.isRawCaptureEnabled,
+                        Triple(
+                            camera.currentCameraId to camera.getCurrentCameraInfo()?.sensorSizeGroup,
+                            camera.isRawMaxEnabled,
+                            camera.isRawCaptureEnabled,
+                        ),
+                        camera.isMonochromeMode,
+                        camera.monochromeOpticalFilter,
                     )
                 }.distinctUntilChanged(),
-            ) { prefs, dcps, (lens, isLinearRawCapture, rawCaptureEnabled) ->
+            ) { prefs, dcps, (cameraTriple, isMonochromeMode, monochromeFilter) ->
+                val (lens, isLinearRawCapture, rawCaptureEnabled) = cameraTriple
                 val (lensId, sensorSizeGroup) = lens
-                val settings = if (resolvePreviewBaselineTarget(prefs, rawCaptureEnabled) == null) null else {
+                val settings = if (!isMonochromeMode && resolvePreviewBaselineTarget(prefs, rawCaptureEnabled) == null) null else {
                     val film = resolveRawSpectralFilmSettings(prefs)
-                    val engine = resolveCaptureRawRenderingEngine(prefs)
-                    val tone = resolveCaptureRawToneMappingParameters(prefs, lensId, sensorSizeGroup)
-                    val effectiveProfileId = DcpManager.resolveEffectiveProfileId(
-                        selectedProfileId = prefs.rawDcpId,
-                        toneMappingParameters = tone,
+                    val engine = if (isMonochromeMode) RawRenderingEngine.Standard else resolveCaptureRawRenderingEngine(prefs)
+                    val tone = resolveCaptureRawToneMappingParameters(
+                        userPrefs = prefs,
+                        cameraId = lensId,
+                        sensorSizeGroup = sensorSizeGroup,
+                        monochromeMode = isMonochromeMode,
+                        monochromeFilter = monochromeFilter,
                     )
-                    val effectiveCalibrationId = prefs.rawCalibrationDcpIdForLens(lensId)
+                    val effectiveProfileId = if (isMonochromeMode) {
+                        null
+                    } else {
+                        DcpManager.resolveEffectiveProfileId(
+                            selectedProfileId = prefs.rawDcpId,
+                            toneMappingParameters = tone,
+                        )
+                    }
+                    val effectiveCalibrationId = if (isMonochromeMode) {
+                        null
+                    } else {
+                        prefs.rawCalibrationDcpIdForLens(lensId)
+                    }
                     RawEnginePreviewSettings(
                         engine = engine,
                         dcp = dcps.firstOrNull { it.id == effectiveProfileId }
-                            ?.takeIf { engine == RawRenderingEngine.Standard },
+                            ?.takeIf { !isMonochromeMode && engine == RawRenderingEngine.Standard },
                         calibrationDcp = dcps.firstOrNull { it.id == effectiveCalibrationId }
-                            ?.takeIf { engine == RawRenderingEngine.Standard },
+                            ?.takeIf { !isMonochromeMode && engine == RawRenderingEngine.Standard },
                         exposureEv = prefs.rawExposureCompensation,
                         tone = tone,
                         hncsFilmCurve = prefs.rawHncsFilmCurveMode,
                         filmStock = requireNotNull(film.stock), filmPrint = requireNotNull(film.print), filmTuning = film.tuning,
                         fotufilmDocument = resolveRawFotufilmDocument(prefs)
-                            ?.takeIf { engine == RawRenderingEngine.Fotufilm },
+                            ?.takeIf { !isMonochromeMode && engine == RawRenderingEngine.Fotufilm },
                         adjustments = RawEnginePreviewAdjustments(
                             highlights = prefs.rawHighlightsAdjustment,
                             shadows = prefs.rawShadowsAdjustment,
@@ -3020,23 +3094,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val shouldMirror = lensFacing == CameraCharacteristics.LENS_FACING_FRONT &&
             settings.preferences.mirrorFrontCamera
 
+        val isMonochrome = settings.state.isMonochromeMode
+        val monochromeFilter = settings.state.monochromeOpticalFilter
         val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
-            userPrefs, currentCameraId, settings.sensorSizeGroup,
+            userPrefs = userPrefs,
+            cameraId = currentCameraId,
+            sensorSizeGroup = settings.sensorSizeGroup,
+            monochromeMode = isMonochrome,
+            monochromeFilter = monochromeFilter,
         )
         val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
             hasEmbeddedGainmap = false,
             userPrefs = userPrefs,
         )
-        val baselineMetadata = resolveBaselineMetadata(
+        val baselineMetadata = if (isMonochrome) null else resolveBaselineMetadata(
             target = baselineTarget,
             userPrefs = userPrefs,
         )
         val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(userPrefs)
 
         val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
+        val baseProperties = rawProcessingMetadataProperties(userPrefs)
+        val mergedProperties = if (isMonochrome) {
+            baseProperties + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to monochromeFilter.id)
+        } else {
+            baseProperties
+        }
 
         return MediaMetadata(
-            lutId = lutIdToSave,
+            lutId = if (isMonochrome) null else lutIdToSave,
             frameId = frameIdToSave,
             colorRecipeParams = settings.recipe,
             photoColorRecipeEdits = settings.photoColorRecipeEdits,
@@ -3044,11 +3130,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             baselineLutId = baselineMetadata?.second,
             baselineColorRecipeParams = baselineMetadata?.third,
             sharpening = sharpeningValue,
-            noiseReduction = noiseReductionValue,
-            chromaNoiseReduction = chromaNoiseReductionValue,
+            noiseReduction = if (isMonochrome) 0f else noiseReductionValue,
+            chromaNoiseReduction = if (isMonochrome) 0f else chromaNoiseReductionValue,
             captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
-            rawDcpId = userPrefs?.rawDcpId,
-            rawCalibrationDcpId = userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
+            rawDcpId = if (isMonochrome) null else userPrefs?.rawDcpId,
+            rawCalibrationDcpId = if (isMonochrome) null else userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
             rawHncsProfileId = userPrefs?.rawHncsProfileId,
             rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
                 ?: HncsRenderIntent.Standard,
@@ -3056,7 +3142,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 ?: HncsFilmCurveMode.Standard,
             rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
             rawAutoExposure = effectiveRawAutoExposure,
-            customProperties = rawProcessingMetadataProperties(userPrefs),
+            customProperties = mergedProperties,
             rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
             rawShadowsAdjustment = userPrefs?.rawShadowsAdjustment ?: 0f,
             rawBlackPointCorrection = userPrefs?.rawBlackPointCorrection ?: 0f,
@@ -3102,7 +3188,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             focusPointX = settings.state.focusPoint?.first,
             focusPointY = settings.state.focusPoint?.second,
             manualHdrEffectEnabled = defaultHdrEffectEnabled,
-            captureMode = captureMode,
+            captureMode = if (isMonochrome) MonochromeConfig.CAPTURE_MODE_ID else captureMode,
             multipleExposureFrameCount = multipleExposureFrameCount
         )
     }
@@ -3427,13 +3513,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 (model ?: DepthModel.PORTRAIT_MATTE).persistedName
             }
         } else null
+        val isMonochrome = captureState.isMonochromeMode
+        val effectiveRecipe = if (isMonochrome) {
+            ColorRecipeParams(clarity = MonochromeConfig.DEFAULT_CLARITY)
+        } else {
+            look.recipe
+        }
         return CaptureSettingsSnapshot(
             state = captureState,
             preferences = userPreferencesRepository.current,
-            lutId = look.id,
+            lutId = if (isMonochrome) "none" else look.id,
             frameId = currentFrameId,
-            recipe = look.recipe,
-            photoColorRecipeEdits = look.photoColorRecipeEdits(),
+            recipe = effectiveRecipe,
+            photoColorRecipeEdits = if (isMonochrome) null else look.photoColorRecipeEdits(),
             cameraId = captureState.currentCameraId,
             sensorSizeGroup = captureState.getCurrentCameraInfo()?.sensorSizeGroup,
             sensorOrientation = cameraController.getSensorOrientation(),
@@ -3940,15 +4032,32 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * Applies the base capture mode and its RAW output together before reopening the camera.
      */
-    fun setShootingMode(mode: CaptureMode, useRaw: Boolean?, ultraHighResolution: Boolean = false) {
+    fun setShootingMode(
+        mode: CaptureMode,
+        useRaw: Boolean?,
+        ultraHighResolution: Boolean = false,
+        monochrome: Boolean = false,
+    ) {
         val current = state.value
         if (!mode.isAvailable || !current.canSwitchShootingMode()) return
         if (ultraHighResolution && (mode != CaptureMode.PHOTO || !current.ultraHighResolutionSupported)) return
+        if (monochrome && (mode != CaptureMode.PHOTO || !current.isRawSupported)) return
         shootingModeSwitchJob?.cancel()
-        val standardRaw = useRaw.takeUnless { ultraHighResolution }
+        val targetMonochrome = mode == CaptureMode.PHOTO && !ultraHighResolution && monochrome
+        val standardRaw = when {
+            ultraHighResolution -> null
+            targetMonochrome -> false
+            else -> useRaw
+        }
         val rawNeedsUpdate = standardRaw != null &&
             (current.useRaw != standardRaw || userPreferencesRepository.current.useRaw != standardRaw)
-        if (current.captureMode == mode && current.ultraHighResolutionEnabled == ultraHighResolution && !rawNeedsUpdate) return
+        val monochromeNeedsUpdate = current.monochromeModeEnabled != targetMonochrome ||
+            userPreferencesRepository.current.monochromeModeEnabled != targetMonochrome
+        if (current.captureMode == mode &&
+            current.ultraHighResolutionEnabled == ultraHighResolution &&
+            !rawNeedsUpdate &&
+            !monochromeNeedsUpdate
+        ) return
 
         shootingModeSwitchJob = viewModelScope.launch {
             cameraLookMutex.withLock {
@@ -3956,9 +4065,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     CameraFeatureUpdate(
                         captureMode = SettingValue(mode),
                         ultraHighResolution = ultraHighResolution,
+                        monochromeMode = SettingValue(targetMonochrome),
                         useRaw = standardRaw?.let(::SettingValue),
                     )
                 )
+            }
+        }
+    }
+
+    fun setMonochromeFrameCount(frameCount: Int) {
+        val normalized = MonochromeConfig.normalizeFrameCount(frameCount)
+        cameraController.setMonochromeFrameCount(normalized)
+        viewModelScope.launch {
+            userPreferencesRepository.update {
+                monochromeFrameCount = normalized
+            }
+        }
+    }
+
+    fun setMonochromeOpticalFilter(filter: MonochromeOpticalFilter) {
+        cameraController.setMonochromeOpticalFilter(filter)
+        viewModelScope.launch {
+            userPreferencesRepository.update {
+                monochromeOpticalFilter = filter
             }
         }
     }
@@ -5634,14 +5763,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 null
             }
+            val isMonochromeCapture = isRawCapture && settings.state.isMonochromeMode
+            val monochromeFilter = settings.state.monochromeOpticalFilter
             val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
-                userPrefs, currentCameraId, settings.sensorSizeGroup,
+                userPrefs = userPrefs,
+                cameraId = currentCameraId,
+                sensorSizeGroup = settings.sensorSizeGroup,
+                monochromeMode = isMonochromeCapture,
+                monochromeFilter = monochromeFilter,
             )
             val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
                 hasEmbeddedGainmap = false,
                 userPrefs = userPrefs,
             )
-            val baselineMetadata = resolveBaselineMetadata(baselineTarget, userPrefs)
+            val baselineMetadata = if (isMonochromeCapture) null else resolveBaselineMetadata(baselineTarget, userPrefs)
             val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(userPrefs)
             val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
             val captureExposureBias = settings.state.exposureBias
@@ -5653,10 +5788,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val cfaCorrectionMode = captureInfo.ultraHighResolutionCfaMode
                 ?: userPrefs?.rawCfaCorrectionModes?.get(currentCameraId)
                 ?: RawCfaCorrection.MODE_DEFAULT
+            val baseCustomProps = RawCaptureExposureCompensationMetadata.write(
+                rawProcessingMetadataProperties(userPrefs, includeDemosaicAlgorithm = isRawCapture && !isMonochromeCapture),
+                captureExposureCompensationEv,
+            )
+            val mergedCustomProps = if (isMonochromeCapture) {
+                baseCustomProps + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to monochromeFilter.id)
+            } else {
+                baseCustomProps
+            }
 
             // 创建统一的 PhotoMetadata，包含编辑配置和拍摄信息
             val metadata = MediaMetadata(
-                lutId = lutIdToSave,
+                lutId = if (isMonochromeCapture) null else lutIdToSave,
                 frameId = frameIdToSave,
                 colorRecipeParams = settings.recipe,
                 photoColorRecipeEdits = settings.photoColorRecipeEdits,
@@ -5664,13 +5808,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 baselineLutId = baselineMetadata?.second,
                 baselineColorRecipeParams = baselineMetadata?.third,
                 sharpening = sharpeningValue,
-                noiseReduction = noiseReductionValue,
-                chromaNoiseReduction = chromaNoiseReductionValue,
-                rawDenoiseValue = denoiseStrengths.bakedLuma,
-                rawChromaDenoiseValue = denoiseStrengths.bakedChroma,
+                noiseReduction = if (isMonochromeCapture) 0f else noiseReductionValue,
+                chromaNoiseReduction = if (isMonochromeCapture) 0f else chromaNoiseReductionValue,
+                rawDenoiseValue = if (isMonochromeCapture) 0f else denoiseStrengths.bakedLuma,
+                rawChromaDenoiseValue = if (isMonochromeCapture) 0f else denoiseStrengths.bakedChroma,
                 captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
-                rawDcpId = userPrefs?.rawDcpId,
-            rawCalibrationDcpId = userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
+                rawDcpId = if (isMonochromeCapture) null else userPrefs?.rawDcpId,
+                rawCalibrationDcpId = if (isMonochromeCapture) null else userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
                 rawHncsProfileId = userPrefs?.rawHncsProfileId,
                 rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
                     ?: HncsRenderIntent.Standard,
@@ -5678,10 +5822,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     ?: HncsFilmCurveMode.Standard,
                 rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
                 rawAutoExposure = effectiveRawAutoExposure,
-                customProperties = RawCaptureExposureCompensationMetadata.write(
-                    rawProcessingMetadataProperties(userPrefs, includeDemosaicAlgorithm = isRawCapture),
-                    captureExposureCompensationEv,
-                ),
+                customProperties = mergedCustomProps,
                 rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
                 rawShadowsAdjustment = userPrefs?.rawShadowsAdjustment ?: 0f,
                 rawBlackPointCorrection = userPrefs?.rawBlackPointCorrection ?: 0f,
@@ -5695,7 +5836,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawCfaCorrectionMode = cfaCorrectionMode,
                 cameraId = currentCameraId,
                 rawBlackBorderCrop = settings.blackBorderCrop,
-                rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
+                rawRenderingEngine = if (isMonochromeCapture) RawRenderingEngine.Standard else resolveCaptureRawRenderingEngine(userPrefs),
                 rawToneMappingParameters = rawToneMappingParameters,
                 rawOutputUpscaleMode = RawOutputUpscaleMode.LANCZOS3,
                 spectralFilmStock = spectralFilmSettings.stock,
@@ -5727,6 +5868,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 focusPointX = settings.state.focusPoint?.first,
                 focusPointY = settings.state.focusPoint?.second,
                 manualHdrEffectEnabled = defaultHdrEffectEnabled,
+                captureMode = if (isMonochromeCapture) MonochromeConfig.CAPTURE_MODE_ID else null,
             )
 
             val livePhotoVideoDeferred = settings.livePhotoVideo
@@ -6029,9 +6171,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // 应用方向偏移
             val rotation = (baseRotation + orientationOffset) % 360
 
-            val rawUpscaleMode = settings.rawTuningSettings.rawOutputUpscaleMode
+            val isMonochromeStack = isRawStack && settings.state.isMonochromeMode
+            val monochromeFilter = settings.state.monochromeOpticalFilter
+            val rawUpscaleMode = if (isMonochromeStack) {
+                RawOutputUpscaleMode.LANCZOS3
+            } else {
+                settings.rawTuningSettings.rawOutputUpscaleMode
+            }
             val superResScale = when {
                 captureInfo.isUltraHighResolutionRaw -> 1f
+                isMonochromeStack -> 1f
                 isRawStack && settings.preferences.useRawMax ->
                     settings.rawTuningSettings.rawMaxOutputScale
                 isRawStack -> 1f
@@ -6046,23 +6195,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     TAG,
                     "RAWmax Sabre " +
                         "upscaleMode=${rawUpscaleMode.name} outputScale=$superResScale " +
-                        "superResolution=$useSuperRes",
+                        "superResolution=$useSuperRes monochrome=$isMonochromeStack",
                 )
             }
 
-            val baselineTarget = if (isRawStack) {
+            val baselineTarget = if (isRawStack && !isMonochromeStack) {
                 BaselineColorCorrectionTarget.RAW
             } else {
                 null
             }
             val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
-                userPrefs, currentCameraId, settings.sensorSizeGroup,
+                userPrefs = userPrefs,
+                cameraId = currentCameraId,
+                sensorSizeGroup = settings.sensorSizeGroup,
+                monochromeMode = isMonochromeStack,
+                monochromeFilter = monochromeFilter,
             )
             val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
                 hasEmbeddedGainmap = false,
                 userPrefs = userPrefs,
             )
-            val baselineMetadata = resolveBaselineMetadata(baselineTarget, userPrefs)
+            val baselineMetadata = if (isMonochromeStack) null else resolveBaselineMetadata(baselineTarget, userPrefs)
             val effectiveRawAutoExposure = resolveEffectiveRawAutoExposure(userPrefs)
             val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
             val captureExposureBias = settings.state.exposureBias
@@ -6070,10 +6223,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val cfaCorrectionMode = captureInfo.ultraHighResolutionCfaMode
                 ?: userPrefs?.rawCfaCorrectionModes?.get(currentCameraId)
                 ?: RawCfaCorrection.MODE_DEFAULT
+            val stackBaseCustomProps = RawCaptureExposureCompensationMetadata.write(
+                rawProcessingMetadataProperties(userPrefs),
+                captureExposureCompensationEv,
+            )
+            val stackCustomProps = if (isMonochromeStack) {
+                stackBaseCustomProps + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to monochromeFilter.id)
+            } else {
+                stackBaseCustomProps
+            }
 
             // 创建统一的 PhotoMetadata，包含编辑配置和拍摄信息
             val metadata = MediaMetadata(
-                lutId = lutIdToSave,
+                lutId = if (isMonochromeStack) null else lutIdToSave,
                 frameId = frameIdToSave,
                 colorRecipeParams = settings.recipe,
                 photoColorRecipeEdits = settings.photoColorRecipeEdits,
@@ -6081,13 +6243,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 baselineLutId = baselineMetadata?.second,
                 baselineColorRecipeParams = baselineMetadata?.third,
                 sharpening = sharpeningValue,
-                noiseReduction = noiseReductionValue,
-                chromaNoiseReduction = chromaNoiseReductionValue,
-                rawDenoiseValue = denoiseStrengths.bakedLuma,
-                rawChromaDenoiseValue = denoiseStrengths.bakedChroma,
+                noiseReduction = if (isMonochromeStack) 0f else noiseReductionValue,
+                chromaNoiseReduction = if (isMonochromeStack) 0f else chromaNoiseReductionValue,
+                rawDenoiseValue = if (isMonochromeStack) 0f else denoiseStrengths.bakedLuma,
+                rawChromaDenoiseValue = if (isMonochromeStack) 0f else denoiseStrengths.bakedChroma,
                 captureNoiseReductionLevel = settings.state.photoNoiseReductionLevel,
-                rawDcpId = userPrefs?.rawDcpId,
-            rawCalibrationDcpId = userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
+                rawDcpId = if (isMonochromeStack) null else userPrefs?.rawDcpId,
+                rawCalibrationDcpId = if (isMonochromeStack) null else userPrefs?.rawCalibrationDcpIdForLens(currentCameraId),
                 rawHncsProfileId = userPrefs?.rawHncsProfileId,
                 rawHncsRenderIntent = userPrefs?.rawHncsRenderIntent
                     ?: HncsRenderIntent.Standard,
@@ -6095,10 +6257,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     ?: HncsFilmCurveMode.Standard,
                 rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
                 rawAutoExposure = effectiveRawAutoExposure,
-                customProperties = RawCaptureExposureCompensationMetadata.write(
-                    rawProcessingMetadataProperties(userPrefs),
-                    captureExposureCompensationEv,
-                ),
+                customProperties = stackCustomProps,
                 rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
                 rawShadowsAdjustment = userPrefs?.rawShadowsAdjustment ?: 0f,
                 rawBlackPointCorrection = userPrefs?.rawBlackPointCorrection ?: 0f,
@@ -6112,7 +6271,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 rawCfaCorrectionMode = cfaCorrectionMode,
                 cameraId = currentCameraId,
                 rawBlackBorderCrop = settings.blackBorderCrop,
-                rawRenderingEngine = resolveCaptureRawRenderingEngine(userPrefs),
+                rawRenderingEngine = if (isMonochromeStack) RawRenderingEngine.Standard else resolveCaptureRawRenderingEngine(userPrefs),
                 rawToneMappingParameters = rawToneMappingParameters,
                 rawOutputUpscaleMode = rawUpscaleMode,
                 spectralFilmStock = spectralFilmSettings.stock,
@@ -6144,7 +6303,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 focusPointX = settings.state.focusPoint?.first,
                 focusPointY = settings.state.focusPoint?.second,
                 manualHdrEffectEnabled = defaultHdrEffectEnabled,
-                captureMode = if (isRawStack) null else "jpg_max",
+                captureMode = when {
+                    isMonochromeStack -> MonochromeConfig.CAPTURE_MODE_ID
+                    isRawStack -> null
+                    else -> "jpg_max"
+                },
             )
 
             val livePhotoVideoDeferred = settings.livePhotoVideo
@@ -6645,6 +6808,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun applyPreferredCaptureMode(prefs: UserPreferences) {
+        cameraController.setMonochromeMode(
+            enabled = prefs.captureMode == CaptureMode.PHOTO && prefs.monochromeModeEnabled,
+            frameCount = prefs.monochromeFrameCount,
+            opticalFilter = prefs.monochromeOpticalFilter,
+            reconfigureCaptureOutputIfNeeded = false,
+        )
         cameraController.setCaptureMode(
             prefs.captureMode,
             virtualAperture = resolveDefaultVirtualAperture(prefs.captureMode, prefs.defaultVirtualAperture),

@@ -88,9 +88,14 @@ internal class RawEngineTonePass(
     private val lumixAlgorithm = LumixToneAlgorithm(quad)
     private val canonAlgorithm = CanonToneAlgorithm(quad)
     private val leicaAlgorithm = LeicaToneAlgorithm(quad)
+    private val monochromeAlgorithm = MonochromeToneAlgorithm(quad)
     private val fotufilmStage = FotufilmToneStage(quad)
 
     fun render(input: Input): Output? {
+        if (input.toneMappingParameters.monochromeMode) {
+            spektrafilmGraph.discardInactiveGraph()
+            return monochromeAlgorithm.render(input)
+        }
         if (input.colorEngine == RawRenderingEngine.Spektrafilm && input.spectralFilmLut?.graph != null) {
             return spektrafilmGraph.render(input)
         }
@@ -123,7 +128,11 @@ internal class RawEngineTonePass(
     ): FotufilmMeterCells? = fotufilmStage.meterTile(input, coreLeft, coreTop, coreWidth, coreHeight, cellSize)
 
     internal fun bindColorResources(program: Int, resources: RawEngineColorResources) =
-        algorithmFor(resources.colorEngine).bindColorResources(program, resources)
+        if (resources.toneMappingParameters.monochromeMode) {
+            monochromeAlgorithm.bindColorResources(program, resources)
+        } else {
+            algorithmFor(resources.colorEngine).bindColorResources(program, resources)
+        }
 
     fun prewarm(colorEngine: RawRenderingEngine): Boolean = if (colorEngine.isFotufilm) {
         fotufilmStage.prewarm()
@@ -131,12 +140,22 @@ internal class RawEngineTonePass(
         algorithmFor(colorEngine).prewarm()
     }
 
+    fun prewarmMonochrome(): Boolean = monochromeAlgorithm.prewarm()
+
     fun renderHdrReference(
         input: Input,
         enableShadowMatch: Boolean,
         coordinateInput: HdrCoordinateInput?,
         shadowMatchGain: Float? = null,
     ): Output? {
+        if (input.toneMappingParameters.monochromeMode) {
+            return monochromeAlgorithm.renderHdrReference(
+                input = input,
+                enableShadowMatch = enableShadowMatch,
+                coordinateInput = coordinateInput,
+                shadowMatchGain = shadowMatchGain,
+            )
+        }
         if (!input.colorEngine.supportsHdrReference(input.toneMappingParameters)) {
             return null
         }
@@ -158,8 +177,8 @@ internal class RawEngineTonePass(
         sampleWidth: Int,
         sampleHeight: Int,
         matcher: RawHdrReferenceMath.ShadowLevelMatcher,
-    ): Boolean = input.colorEngine.supportsHdrReference(input.toneMappingParameters) &&
-        algorithmFor(input.colorEngine).sampleHdrShadowMatch(
+    ): Boolean = if (input.toneMappingParameters.monochromeMode) {
+        monochromeAlgorithm.sampleHdrShadowMatch(
             input = input,
             coordinateInput = coordinateInput,
             windowX = windowX,
@@ -170,6 +189,20 @@ internal class RawEngineTonePass(
             sampleHeight = sampleHeight,
             matcher = matcher,
         )
+    } else {
+        input.colorEngine.supportsHdrReference(input.toneMappingParameters) &&
+            algorithmFor(input.colorEngine).sampleHdrShadowMatch(
+                input = input,
+                coordinateInput = coordinateInput,
+                windowX = windowX,
+                windowY = windowY,
+                windowWidth = windowWidth,
+                windowHeight = windowHeight,
+                sampleWidth = sampleWidth,
+                sampleHeight = sampleHeight,
+                matcher = matcher,
+            )
+    }
 
     fun release() {
         adobeCurveAlgorithm.release()
@@ -184,6 +217,7 @@ internal class RawEngineTonePass(
         lumixAlgorithm.release()
         canonAlgorithm.release()
         leicaAlgorithm.release()
+        monochromeAlgorithm.release()
         fotufilmStage.release()
         dcpTextures.release()
         curveTextures.release()

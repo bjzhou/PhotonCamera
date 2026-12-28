@@ -1672,4 +1672,16 @@
     <string name="settings_photo_resolution_auto">Automático</string>
     <string name="settings_photo_resolution_auto_with_size">Automático (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">Alta res.</string>
+    <string name="capture_mode_monochrome">Mono</string>
+    <string name="settings_section_monochrome_mode">Modo Monocromo</string>
+    <string name="settings_monochrome_frame_count">Fotogramas de fusión</string>
+    <string name="settings_monochrome_frame_count_description">Solo fusión multifotograma sin reducción de ruido espacial. 1 fotograma usa demosaico monocromo prioritario de luminancia.</string>
+    <string name="settings_frame_count_value">%1$d fotogramas</string>
+    <string name="monochrome_optical_filter">Filtro óptico</string>
+    <string name="monochrome_filter_standard">Estándar</string>
+    <string name="monochrome_filter_yellow">Amarillo</string>
+    <string name="monochrome_filter_orange">Naranja</string>
+    <string name="monochrome_filter_red">Rojo</string>
+    <string name="monochrome_filter_green">Verde</string>
+    <string name="monochrome_dedicated_curve_summary">Curva monocroma dedicada · DRO limitado · Sin reducción de ruido espacial</string>
 </resources>

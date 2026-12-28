@@ -62,6 +62,7 @@ import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.toEffectParams
 import com.hinnka.mycamera.model.withoutIndependentEffects
 import com.hinnka.mycamera.processor.DenoiseStrength
+import com.hinnka.mycamera.raw.MonochromeConfig
 import com.hinnka.mycamera.processor.BokehStyle
 import com.hinnka.mycamera.raw.CanonPictureStyle
 import com.hinnka.mycamera.raw.DcpInfo
@@ -3286,7 +3287,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     customProperties = RawMgcTuningSnr.writeImagingTuning(
                         current.customProperties,
                         rawImagingTuningJson,
-                    ),
+                    ).let { props ->
+                        if (rawToneMappingParameters.monochromeMode) {
+                            props + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to rawToneMappingParameters.monochromeFilter.id)
+                        } else {
+                            props
+                        }
+                    },
                     rawExposureCompensation = exposure,
                     rawAutoExposure = false,
                     rawHighlightsAdjustment = highlights,
@@ -4110,6 +4117,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         },
                         rawRenderingEngine = editRawRenderingEngine.value,
                         rawToneMappingParameters = editRawToneMappingParameters.value.normalized(),
+                        customProperties = if (editRawToneMappingParameters.value.monochromeMode) {
+                            savedMetadata.customProperties + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to editRawToneMappingParameters.value.monochromeFilter.id)
+                        } else {
+                            savedMetadata.customProperties
+                        },
                         spectralFilmStock = editRawSpectralFilmStock.value,
                         spectralFilmPrint = editRawSpectralFilmPrint.value,
                         spectralFilmParameters = spectralFilmTuning.encodeParameters(),
@@ -4825,6 +4837,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                 if (photo.isVideo) {
                                     remove(VideoColorMetadata.OVERRIDE_KEY)
                                     editVideoProfileOverride?.let { put(VideoColorMetadata.OVERRIDE_KEY, it.name) }
+                                }
+                                if (editRawToneMappingParameters.value.monochromeMode) {
+                                    put(
+                                        MonochromeConfig.CUSTOM_PROPERTY_FILTER,
+                                        editRawToneMappingParameters.value.monochromeFilter.id,
+                                    )
                                 }
                             },
                         ),

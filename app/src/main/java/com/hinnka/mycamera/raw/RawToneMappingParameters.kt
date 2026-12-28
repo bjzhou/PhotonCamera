@@ -23,15 +23,21 @@ data class RawToneMappingParameters(
     /** Apply OPPO Master BasicTone VigTab_Main vignette (Str=2.0) in HLG domain. */
     val oppoMasterVignetteEnabled: Boolean = true,
     val useGoogleLtm: Boolean = RawAdaptiveExposureMode.DEFAULT.usesGoogleLtm && !usePhotonHdr && !useQualcommAdrc,
+    /** Dedicated Monochrome RAW pipeline (independent of Pro-mode rendering engines). */
+    val monochromeMode: Boolean = false,
+    /** Optical glass filter applied in white-balanced linear camera RGB space (no CCM). */
+    val monochromeFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
 ) {
     val adaptiveExposureMode: RawAdaptiveExposureMode
         get() = RawAdaptiveExposureMode.resolve(usePhotonHdr, useQualcommAdrc, useGoogleLtm)
 
     /** Explicit engine adjustment, applied once after PGTM with the shared render exposure. */
     fun engineExposureCompensationEv(engine: RawRenderingEngine): Float =
-        if (engine.isCanon) normalizeCanonExposureCompensation(canonExposureCompensationEv) else 0f
+        if (!monochromeMode && engine.isCanon) normalizeCanonExposureCompensation(canonExposureCompensationEv) else 0f
 
-    fun colorMatchingEnabled(engine: RawRenderingEngine): Boolean = when {
+    fun colorMatchingEnabled(engine: RawRenderingEngine): Boolean = if (monochromeMode) {
+        false
+    } else when {
         engine.isLumix -> lumixColorMatchingEnabled
         engine.isHncs -> hncsColorMatchingEnabled
         engine.isCanon -> !canonUseR5ColorMatrix
@@ -124,6 +130,20 @@ data class RawToneMappingParameters(
             useProfileToneMap = mode == RawProfileToneMapMode.Profile,
             useFilmToneMap = mode == RawProfileToneMapMode.Film,
         ).normalized()
+    }
+
+    fun withMonochrome(
+        enabled: Boolean,
+        filter: MonochromeOpticalFilter = monochromeFilter,
+    ): RawToneMappingParameters {
+        return copy(
+            monochromeMode = enabled,
+            monochromeFilter = filter,
+        ).normalized()
+    }
+
+    fun withMonochromeFilter(filter: MonochromeOpticalFilter): RawToneMappingParameters {
+        return copy(monochromeFilter = filter).normalized()
     }
 
     companion object {

@@ -289,6 +289,7 @@ object MultiFrameStacker {
         gpuLinearRgbStorage: GpuLinearRgbStorage = GpuLinearRgbStorage.RGBA16UI,
         enableHdrFusion: Boolean = true,
         imagingTuning: PhotonImagingProfile = PhotonCoreImagingTuning.defaultProfile,
+        monochromeMode: Boolean = false,
         /** Borrows the selected CFA before merge owns and closes its image. False aborts the merge. */
         prepareBaseFrame: ((RawStackFrame) -> Boolean)? = null,
     ): RawStackResult? {
@@ -334,6 +335,7 @@ object MultiFrameStacker {
             useCurrentGlContext = useCurrentGlContext,
             exportGpuLinearRgbSource = exportGpuLinearRgbSource,
             gpuLinearRgbStorage = gpuLinearRgbStorage,
+            monochromeMode = monochromeMode,
             prepareBaseFrame = prepareBaseFrame,
         ).processFrames(frames)
     }

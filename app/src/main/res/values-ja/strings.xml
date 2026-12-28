@@ -1517,4 +1517,16 @@
     <string name="settings_photo_resolution_auto">自動</string>
     <string name="settings_photo_resolution_auto_with_size">自動 (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">高画素</string>
+    <string name="capture_mode_monochrome">モノクロ</string>
+    <string name="settings_section_monochrome_mode">モノクロモード</string>
+    <string name="settings_monochrome_frame_count">合成フレーム数</string>
+    <string name="settings_monochrome_frame_count_description">空間ノイズリダクションを行わずマルチフレーム合成のみを実行します。1フレーム設定時は単写輝度優先デモザイクを使用します。</string>
+    <string name="settings_frame_count_value">%1$d 枚</string>
+    <string name="monochrome_optical_filter">光学フィルター</string>
+    <string name="monochrome_filter_standard">標準</string>
+    <string name="monochrome_filter_yellow">黄</string>
+    <string name="monochrome_filter_orange">橙</string>
+    <string name="monochrome_filter_red">赤</string>
+    <string name="monochrome_filter_green">緑</string>
+    <string name="monochrome_dedicated_curve_summary">専用モノクロカーブ · 制限付きDRO · 空間ノイズ除去なし</string>
 </resources>

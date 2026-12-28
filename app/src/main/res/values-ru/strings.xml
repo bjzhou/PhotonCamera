@@ -1672,4 +1672,16 @@
     <string name="settings_photo_resolution_auto">Авто</string>
     <string name="settings_photo_resolution_auto_with_size">Авто (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">Выс. разр.</string>
+    <string name="capture_mode_monochrome">Ч/Б</string>
+    <string name="settings_section_monochrome_mode">Чёрно-белый режим</string>
+    <string name="settings_monochrome_frame_count">Число кадров слияния</string>
+    <string name="settings_monochrome_frame_count_description">Только многокадровое слияние без пространственного шумоподавления. 1 кадр использует монохромный яркостный демозаик.</string>
+    <string name="settings_frame_count_value">%1$d кадр.</string>
+    <string name="monochrome_optical_filter">Оптический фильтр</string>
+    <string name="monochrome_filter_standard">Станд.</string>
+    <string name="monochrome_filter_yellow">Жёлтый</string>
+    <string name="monochrome_filter_orange">Оранж.</string>
+    <string name="monochrome_filter_red">Красный</string>
+    <string name="monochrome_filter_green">Зелёный</string>
+    <string name="monochrome_dedicated_curve_summary">Отдельная Ч/Б кривая · Ограниченный DRO · Без пространственного шумодава</string>
 </resources>

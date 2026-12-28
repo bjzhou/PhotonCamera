@@ -57,6 +57,8 @@ import com.hinnka.mycamera.camera.GridStyle
 import com.hinnka.mycamera.raw.DcpInfo
 import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
+import com.hinnka.mycamera.raw.MonochromeConfig
+import com.hinnka.mycamera.raw.MonochromeOpticalFilter
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawToneMappingParameters
 import com.hinnka.mycamera.raw.SpectralFilmSelection
@@ -114,6 +116,11 @@ fun CameraTopSheet(
     onVideoAudioInputChange: (String) -> Unit,
     useRaw: Boolean,
     isRawSupported: Boolean,
+    isMonochromeMode: Boolean = false,
+    monochromeOpticalFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
+    monochromeFrameCount: Int = MonochromeConfig.DEFAULT_FRAME_COUNT,
+    onMonochromeOpticalFilterChange: (MonochromeOpticalFilter) -> Unit = {},
+    onMonochromeFrameCountChange: (Int) -> Unit = {},
     rawDcpId: String?,
     rawCalibrationDcpId: String? = null,
     rawCalibrationDcpIdsByLens: Map<String, String?> = emptyMap(),
@@ -280,8 +287,23 @@ fun CameraTopSheet(
 
                     Spacer(Modifier.height(8.dp))
 
+                    if (isMonochromeMode) {
+                        MonochromeOpticalFilterSelector(
+                            selectedFilter = monochromeOpticalFilter,
+                            onFilterSelected = onMonochromeOpticalFilterChange,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        MonochromeFrameCountControl(
+                            frameCount = monochromeFrameCount,
+                            onFrameCountChange = onMonochromeFrameCountChange,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+
                     QuickSettingGrid { itemModifier ->
-                        if (useRaw && isRawSupported) {
+                        if (useRaw && isRawSupported && !isMonochromeMode) {
                             QuickSettingButton(
                                 title = stringResource(R.string.settings_raw_color_engine),
                                 icon = AppIcons.ChevronRight,
@@ -291,7 +313,7 @@ fun CameraTopSheet(
                                 },
                                 modifier = itemModifier
                             )
-                        } else {
+                        } else if (!isMonochromeMode) {
                             QuickSettingToggle(
                                 title = stringResource(R.string.settings_use_jpg_max),
                                 checked = useJpgMax && !ultraHighResolutionEnabled,

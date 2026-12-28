@@ -6,6 +6,8 @@ import android.hardware.camera2.params.RggbChannelVector
 import android.util.Range
 import android.util.Size
 import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
+import com.hinnka.mycamera.raw.MonochromeConfig
+import com.hinnka.mycamera.raw.MonochromeOpticalFilter
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.raw.RawProcessingMode
@@ -392,6 +394,9 @@ data class CameraState(
     val isRawSupported: Boolean = false,
     val ultraHighResolutionSupported: Boolean = false,
     val ultraHighResolutionEnabled: Boolean = false,
+    val monochromeModeEnabled: Boolean = false,
+    val monochromeFrameCount: Int = MonochromeConfig.DEFAULT_FRAME_COUNT,
+    val monochromeOpticalFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
     val ultraHighResolutionFrameCount: Int = MultiFrameConfig.DEFAULT_ULTRA_HIGH_RESOLUTION_FRAME_COUNT,
     val ultraHighResolutionFrameCountsByCameraId: Map<String, Int> = emptyMap(),
     val rawCfaCorrectionModes: Map<String, String> = emptyMap(),
@@ -437,10 +442,13 @@ data class CameraState(
             (supportsManualSensorExposure && !isAutoExposure && (isIsoAuto || isShutterSpeedAuto))
 
     val isRawCaptureEnabled: Boolean
-        get() = captureMode.isPhoto && (ultraHighResolutionEnabled || (useRaw && isRawSupported))
+        get() = captureMode.isPhoto && (ultraHighResolutionEnabled || ((useRaw || monochromeModeEnabled) && isRawSupported))
 
     val isProfessionalMode: Boolean
         get() = isRawCaptureEnabled
+
+    val isMonochromeMode: Boolean
+        get() = captureMode.isPhoto && monochromeModeEnabled && !ultraHighResolutionEnabled && isRawSupported
 
     val isLivePhotoEnabled: Boolean
         get() = captureMode.isPhoto && useLivePhoto && !ultraHighResolutionEnabled
@@ -478,10 +486,10 @@ data class CameraState(
         get() = isIsoAuto && isShutterSpeedAuto && isApertureAuto
 
     val isMultiFrameEnabled: Boolean
-        get() = if (ultraHighResolutionEnabled) {
-            normalizedUltraHighResolutionFrameCount > 1
-        } else {
-            multiFrameOutputScale != null &&
+        get() = when {
+            ultraHighResolutionEnabled -> normalizedUltraHighResolutionFrameCount > 1
+            monochromeModeEnabled -> isRawSupported && isRawMultiFrameSupported && normalizedMonochromeFrameCount > 1
+            else -> multiFrameOutputScale != null &&
                 (!useRaw || (
                     rawProcessingMode.isMultiFrame &&
                         isRawSupported &&
@@ -489,6 +497,9 @@ data class CameraState(
                         normalizedHdrPlusFrameCount > 1
                     ))
         }
+
+    private val normalizedMonochromeFrameCount: Int
+        get() = MonochromeConfig.normalizeFrameCount(monochromeFrameCount)
 
     private val currentSensorSizeKey: String?
         get() = getCurrentCameraInfo()?.sensorSizeGroup?.key
@@ -522,20 +533,25 @@ data class CameraState(
         get() = isMultiFrameEnabled && activeMultiFrameCount > 1
 
     val isJpgMaxEnabled: Boolean
-        get() = isMultiFrameEnabled && !useRaw && !ultraHighResolutionEnabled
+        get() = isMultiFrameEnabled && !useRaw && !ultraHighResolutionEnabled && !monochromeModeEnabled
 
     val isJpgMaxHdrEnabled: Boolean
         get() = isJpgMaxEnabled && useJpgMaxHdrComposition
 
     val isRawMaxEnabled: Boolean
-        get() = isMultiFrameEnabled && (useRaw || ultraHighResolutionEnabled)
+        get() = isMultiFrameEnabled && (useRaw || ultraHighResolutionEnabled || monochromeModeEnabled)
 
     val isHdrPlusBracketExposureEnabled: Boolean
-        get() = !ultraHighResolutionEnabled && isRawMaxEnabled && hdrPlusBracketExposureEnabled
+        get() = !ultraHighResolutionEnabled && !monochromeModeEnabled && isRawMaxEnabled && hdrPlusBracketExposureEnabled
 
     val activeMultiFrameCount: Int
         get() = when {
             ultraHighResolutionEnabled -> normalizedUltraHighResolutionFrameCount
+            monochromeModeEnabled -> if (isRawSupported && isRawMultiFrameSupported) {
+                normalizedMonochromeFrameCount
+            } else {
+                1
+            }
             isJpgMaxEnabled -> MultiFrameConfig.normalizeDenoiseFrameCount(
                 jpgMultiFrameDenoiseFrameCount
             )

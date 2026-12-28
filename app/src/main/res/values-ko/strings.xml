@@ -674,4 +674,16 @@
     <string name="settings_photo_resolution_auto">자동</string>
     <string name="settings_photo_resolution_auto_with_size">자동 (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">고해상도</string>
+    <string name="capture_mode_monochrome">흑백</string>
+    <string name="settings_section_monochrome_mode">흑백 모드</string>
+    <string name="settings_monochrome_frame_count">병합 프레임 수</string>
+    <string name="settings_monochrome_frame_count_description">공간 노이즈 제거 없이 다중 프레임 병합만 수행합니다. 1프레임 설정 시 단일 프레임 휘도 우선 디모자이크를 사용합니다.</string>
+    <string name="settings_frame_count_value">%1$d프레임</string>
+    <string name="monochrome_optical_filter">광학 필터</string>
+    <string name="monochrome_filter_standard">표준</string>
+    <string name="monochrome_filter_yellow">노랑</string>
+    <string name="monochrome_filter_orange">주황</string>
+    <string name="monochrome_filter_red">빨강</string>
+    <string name="monochrome_filter_green">초록</string>
+    <string name="monochrome_dedicated_curve_summary">전용 흑백 커브 · 제한된 DRO · 공간 노이즈 제거 없음</string>
 </resources>

@@ -66,7 +66,8 @@ class RawEnginePreviewPlan internal constructor(
 internal class RawEnginePreviewAssets(private val context: Context, val settings: RawEnginePreviewSettings) {
     val engine = settings.engine
     val tone = settings.tone.normalized()
-    val dcp: DcpProfile? = if (engine == RawRenderingEngine.Standard) {
+    val isMonochrome = tone.monochromeMode
+    val dcp: DcpProfile? = if (!isMonochrome && engine == RawRenderingEngine.Standard) {
         val selectedInfo = settings.dcp
         val selectedProfile = if (selectedInfo != null) {
             requireNotNull(DcpProfileParser.resolveProfile(context, selectedInfo)) {
@@ -83,10 +84,10 @@ internal class RawEnginePreviewAssets(private val context: Context, val settings
     } else {
         null
     }
-    private val spectral = if (engine == RawRenderingEngine.Spektrafilm) requireNotNull(
+    private val spectral = if (!isMonochrome && engine == RawRenderingEngine.Spektrafilm) requireNotNull(
         SpectralFilmProfile.loadCombinedLut(context, settings.filmStock, settings.filmPrint, settings.filmTuning),
     ) { "Unable to load Spektrafilm preview stages" } else null
-    private val fotufilm = if (engine.isFotufilm) {
+    private val fotufilm = if (!isMonochrome && engine.isFotufilm) {
         val document = requireNotNull(settings.fotufilmDocument) { "Fotufilm preview needs a document" }
         val appContext = context.applicationContext
         FotufilmRenderRequest(
@@ -100,20 +101,27 @@ internal class RawEnginePreviewAssets(private val context: Context, val settings
             ),
         )
     } else null
-    private val hncsManager = if (engine.isHncs) HncsProfileManager(context) else null
-    private val canon = if (engine.isCanon) CanonProfile.createRenderPlan(context, tone.canonPictureStyle) else null
-    private val leica = if (engine.isLeica) LeicaProfile.createRenderPlan(context) else null
-    val target = when (engine) {
+    private val hncsManager = if (!isMonochrome && engine.isHncs) HncsProfileManager(context) else null
+    private val canon = if (!isMonochrome && engine.isCanon) CanonProfile.createRenderPlan(context, tone.canonPictureStyle) else null
+    private val leica = if (!isMonochrome && engine.isLeica) LeicaProfile.createRenderPlan(context) else null
+    val target = if (isMonochrome) {
+        null
+    } else when (engine) {
         RawRenderingEngine.Hncs -> EquivalentCameraTarget.HasselbladX2DII100C
         RawRenderingEngine.Lumix -> EquivalentCameraTarget.LumixS9
         RawRenderingEngine.Canon -> EquivalentCameraTarget.CanonEOSR5
         RawRenderingEngine.Leica -> EquivalentCameraTarget.LeicaM9
         else -> null
     }
-    private val outputTransform = RawToneMappingGl.computeWorkingToOutputTransform(engine.workingColorSpace, ColorSpace.SRGB)
+    private val outputTransform = if (isMonochrome) {
+        RawToneMappingGl.identityMatrix3x3()
+    } else {
+        RawToneMappingGl.computeWorkingToOutputTransform(engine.workingColorSpace, ColorSpace.SRGB)
+    }
 
     /** Populate the engine asset caches before the first exact-frame color calculation. */
     fun prewarmForward() {
+        if (isMonochrome) return
         target?.calibration?.prewarm(context)
         hncsManager?.prewarm(settings.hncsFilmCurve)
         dcp?.hncsCalibrationSource?.prewarm()
@@ -127,6 +135,22 @@ internal class RawEnginePreviewAssets(private val context: Context, val settings
         iso: Int,
         applyDcpHueSatMap: Boolean,
     ): RawEngineColorResources {
+        if (isMonochrome) {
+            return RawEngineColorResources(
+                colorEngine = RawRenderingEngine.Standard,
+                toneMappingParameters = tone,
+                profileExposure = profileExposure,
+                outputTransform = outputTransform,
+                dcpRenderPlan = null,
+                applyDcpHueSatMap = false,
+                spectralFilmLut = null,
+                hncsRenderPlan = null,
+                lumixRenderPlan = null,
+                canonRenderPlan = null,
+                leicaRenderPlan = null,
+                fotufilm = null,
+            )
+        }
         val cct = engineWhite?.let(DngSdkColorSpec::colorTemperatureForXy)
         val hncs = hncsManager?.let {
             requireNotNull(it.resolveLutRenderPlan(cct, settings.hncsFilmCurve)) { "Unable to resolve HNCS preview at CCT=$cct" }
@@ -154,6 +178,34 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
     val needsCameraMetadata: Boolean = (dcp?.hasCameraCalibration == true) || target != null
 
     fun resolve(source: RawEnginePreviewSource?): RawEnginePreviewPlan? {
+        if (tone.monochromeMode) {
+            val w = tone.monochromeFilter
+            val input = floatArrayOf(
+                w.weightR, w.weightG, w.weightB,
+                w.weightR, w.weightG, w.weightB,
+                w.weightR, w.weightG, w.weightB,
+            )
+            val exposure = RawProfileExposureGl.compute(
+                profileExposureCompensation = settings.exposureEv,
+                dcpBaselineExposureOffset = 0f,
+                supportOverrange = false,
+                useRamp = false,
+            )
+            return RawEnginePreviewPlan(
+                engine = RawRenderingEngine.Standard,
+                restoration = RawPreviewRestoration.SceneLinearSrgb,
+                restoreTransform = RawToneMappingGl.identityMatrix3x3(),
+                inputTransform = input,
+                cameraClip = null,
+                resources = assets.colorResources(
+                    profile = null,
+                    profileExposure = exposure,
+                    engineWhite = null,
+                    iso = source?.iso ?: 100,
+                    applyDcpHueSatMap = false,
+                ),
+            )
+        }
         if (needsCameraMetadata && source == null) return null
         val camera = source?.takeIf { needsCameraMetadata }?.let(::resolveCamera)
         var restoration = RawPreviewRestoration.SceneLinearSrgb

@@ -674,4 +674,16 @@
     <string name="settings_photo_resolution_auto">Automático</string>
     <string name="settings_photo_resolution_auto_with_size">Automático (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">Alta res.</string>
+    <string name="capture_mode_monochrome">Mono</string>
+    <string name="settings_section_monochrome_mode">Modo Monocromático</string>
+    <string name="settings_monochrome_frame_count">Quadros de fusão</string>
+    <string name="settings_monochrome_frame_count_description">Apenas fusão multiquadro sem redução de ruído espacial. 1 quadro usa demosaic monocromático prioritário de luminância.</string>
+    <string name="settings_frame_count_value">%1$d quadros</string>
+    <string name="monochrome_optical_filter">Filtro óptico</string>
+    <string name="monochrome_filter_standard">Padrão</string>
+    <string name="monochrome_filter_yellow">Amarelo</string>
+    <string name="monochrome_filter_orange">Laranja</string>
+    <string name="monochrome_filter_red">Vermelho</string>
+    <string name="monochrome_filter_green">Verde</string>
+    <string name="monochrome_dedicated_curve_summary">Curva monocromática dedicada · DRO limitado · Sem denoise espacial</string>
 </resources>

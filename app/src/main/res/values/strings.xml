@@ -1746,4 +1746,16 @@
     <string name="settings_photo_resolution_auto">Auto</string>
     <string name="settings_photo_resolution_auto_with_size">Auto (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">High-res</string>
+    <string name="capture_mode_monochrome">Mono</string>
+    <string name="settings_section_monochrome_mode">Monochrome Mode</string>
+    <string name="settings_monochrome_frame_count">Merge Frame Count</string>
+    <string name="settings_monochrome_frame_count_description">Multi-frame merge only without spatial denoising. 1 frame uses single-frame luma-priority monochrome demosaic.</string>
+    <string name="settings_frame_count_value">%1$d frames</string>
+    <string name="monochrome_optical_filter">Optical Filter</string>
+    <string name="monochrome_filter_standard">Std</string>
+    <string name="monochrome_filter_yellow">Yellow</string>
+    <string name="monochrome_filter_orange">Orange</string>
+    <string name="monochrome_filter_red">Red</string>
+    <string name="monochrome_filter_green">Green</string>
+    <string name="monochrome_dedicated_curve_summary">Dedicated monochrome curve · Constrained DRO · No spatial denoise</string>
 </resources>

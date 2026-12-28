@@ -30,6 +30,8 @@ import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import com.hinnka.mycamera.data.RawTuningConfiguration
 import com.hinnka.mycamera.data.RawTuningOverride
+import com.hinnka.mycamera.raw.MonochromeConfig
+import com.hinnka.mycamera.raw.MonochromeOpticalFilter
 import com.hinnka.mycamera.raw.RawEnginePreviewSource
 import com.hinnka.mycamera.raw.RawCameraCalibration
 import com.hinnka.mycamera.raw.RawCfaCorrection
@@ -6975,7 +6977,7 @@ class Camera2Controller(private val context: Context) {
         enabled: Boolean,
         reconfigureCaptureOutputIfNeeded: Boolean = true
     ) {
-        requestedRawCaptureEnabled = enabled
+        requestedRawCaptureEnabled = enabled || _state.value.monochromeModeEnabled
         _state.update { it.copy(useRaw = enabled) }
         PLog.d(TAG, "RAW 格式拍照: $enabled")
 
@@ -6989,6 +6991,47 @@ class Camera2Controller(private val context: Context) {
             return
         }
         reconfigureAfterRawModeChange()
+    }
+
+    fun setMonochromeMode(
+        enabled: Boolean,
+        frameCount: Int? = null,
+        opticalFilter: MonochromeOpticalFilter? = null,
+        reconfigureCaptureOutputIfNeeded: Boolean = true,
+    ) {
+        requestedRawCaptureEnabled = enabled || _state.value.useRaw
+        _state.update { current ->
+            current.copy(
+                monochromeModeEnabled = enabled,
+                monochromeFrameCount = frameCount?.let(MonochromeConfig::normalizeFrameCount)
+                    ?: current.monochromeFrameCount,
+                monochromeOpticalFilter = opticalFilter ?: current.monochromeOpticalFilter,
+            )
+        }
+        PLog.d(
+            TAG,
+            "黑白模式: enabled=$enabled frames=${_state.value.monochromeFrameCount} filter=${_state.value.monochromeOpticalFilter}",
+        )
+
+        if (!reconfigureCaptureOutputIfNeeded) return
+
+        val handler = cameraHandler
+        if (handler != null && Looper.myLooper() != handler.looper) {
+            handler.post {
+                reconfigureAfterRawModeChange()
+            }
+            return
+        }
+        reconfigureAfterRawModeChange()
+    }
+
+    fun setMonochromeFrameCount(frameCount: Int) {
+        val normalized = MonochromeConfig.normalizeFrameCount(frameCount)
+        _state.update { it.copy(monochromeFrameCount = normalized) }
+    }
+
+    fun setMonochromeOpticalFilter(filter: MonochromeOpticalFilter) {
+        _state.update { it.copy(monochromeOpticalFilter = filter) }
     }
 
     private fun reconfigureAfterRawModeChange() {
@@ -8565,6 +8608,11 @@ class Camera2Controller(private val context: Context) {
             withAperture.copy(
                 captureMode = mode,
                 ultraHighResolutionEnabled = enableUltraHighResolution,
+                monochromeModeEnabled = if (mode == CaptureMode.PHOTO && !enableUltraHighResolution) {
+                    current.monochromeModeEnabled
+                } else {
+                    false
+                },
                 videoConfig = if (mode == CaptureMode.VIDEO) current.videoConfig
                     else current.videoConfig.copy(logProfile = VideoLogProfile.OFF),
                 countdownValue = 0,

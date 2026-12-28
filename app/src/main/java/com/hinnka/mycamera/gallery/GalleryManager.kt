@@ -58,6 +58,7 @@ import com.hinnka.mycamera.processor.YuvHdrStackFrame
 import com.hinnka.mycamera.processor.YuvHdrStackFrameRole
 import com.hinnka.mycamera.raw.DngEmbeddedProfile
 import com.hinnka.mycamera.raw.DngCameraRawProfileXmp
+import com.hinnka.mycamera.raw.MonochromeConfig
 import com.hinnka.mycamera.raw.ColorSpace as RawColorSpace
 import com.hinnka.mycamera.raw.DngProfileGainTableMap
 import com.hinnka.mycamera.raw.GpuDemosaicedRawSource
@@ -4733,6 +4734,7 @@ object GalleryManager {
                     gpuLinearRgbStorage = GpuLinearRgbStorage.RGBA16UI,
                     enableHdrFusion = rawMaxHdrFusionEnabled,
                     imagingTuning = imagingTuning,
+                    monochromeMode = metadata.isMonochromeCapture,
                     prepareBaseFrame = prepareBaseFrame,
                 )
             }
@@ -5890,9 +5892,15 @@ object GalleryManager {
                     ),
                     rawBlackBorderCrop = metadata.rawBlackBorderCrop,
                     rawNoiseProfileId = resolveRawNoiseProfileId(context, metadata),
-                    maxHdrRatio = mlAeMaxHdrRatio,
+                    maxHdrRatio = if (metadata.isMonochromeCapture) {
+                        MonochromeConfig.effectiveMaxHdrRatio(mlAeMaxHdrRatio)
+                    } else {
+                        mlAeMaxHdrRatio
+                    },
                     googleLtmDehazeOptions = googleLtmDehazeOptions,
                     rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(metadata.customProperties),
+                    monochromeMode = metadata.isMonochromeCapture,
+                    monochromeFilter = metadata.monochromeOpticalFilter,
                 )
             }
         } else {

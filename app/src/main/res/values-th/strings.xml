@@ -1292,4 +1292,16 @@
     <string name="settings_photo_resolution_auto">อัตโนมัติ</string>
     <string name="settings_photo_resolution_auto_with_size">อัตโนมัติ (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">ความละเอียดสูง</string>
+    <string name="capture_mode_monochrome">ขาวดำ</string>
+    <string name="settings_section_monochrome_mode">โหมดขาวดำ</string>
+    <string name="settings_monochrome_frame_count">จำนวนเฟรมที่รวมภาพ</string>
+    <string name="settings_monochrome_frame_count_description">รวมภาพหลายเฟรมเท่านั้นโดยไม่ลดนอยส์เชิงพื้นที่ หากตั้งเป็น 1 เฟรมจะใช้การถอดไบเออร์ขาวดำเน้นความสว่าง</string>
+    <string name="settings_frame_count_value">%1$d เฟรม</string>
+    <string name="monochrome_optical_filter">ฟิลเตอร์ออปติคอล</string>
+    <string name="monochrome_filter_standard">มาตรฐาน</string>
+    <string name="monochrome_filter_yellow">เหลือง</string>
+    <string name="monochrome_filter_orange">ส้ม</string>
+    <string name="monochrome_filter_red">แดง</string>
+    <string name="monochrome_filter_green">เขียว</string>
+    <string name="monochrome_dedicated_curve_summary">เส้นโค้งขาวดำเฉพาะ · จำกัด DRO · ไม่ลดนอยส์เชิงพื้นที่</string>
 </resources>

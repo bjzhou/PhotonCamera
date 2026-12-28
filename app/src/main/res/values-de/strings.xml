@@ -673,4 +673,16 @@
     <string name="settings_photo_resolution_auto">Automatisch</string>
     <string name="settings_photo_resolution_auto_with_size">Automatisch (%1$s)</string>
     <string name="settings_photo_resolution_high_res_tag">Hochauflösend</string>
+    <string name="capture_mode_monochrome">Mono</string>
+    <string name="settings_section_monochrome_mode">Monochrom-Modus</string>
+    <string name="settings_monochrome_frame_count">Anzahl der Merge-Frames</string>
+    <string name="settings_monochrome_frame_count_description">Nur Multi-Frame-Fusion ohne räumliche Rauschunterdrückung. 1 Frame nutzt Einzelbild-Luminanz-Demosaicing.</string>
+    <string name="settings_frame_count_value">%1$d Frames</string>
+    <string name="monochrome_optical_filter">Optischer Filter</string>
+    <string name="monochrome_filter_standard">Standard</string>
+    <string name="monochrome_filter_yellow">Gelb</string>
+    <string name="monochrome_filter_orange">Orange</string>
+    <string name="monochrome_filter_red">Rot</string>
+    <string name="monochrome_filter_green">Grün</string>
+    <string name="monochrome_dedicated_curve_summary">Eigene Monochrom-Kurve · Begrenztes DRO · Keine räumliche Rauschunterdrückung</string>
 </resources>
