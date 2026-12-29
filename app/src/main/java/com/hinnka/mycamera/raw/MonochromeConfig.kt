@@ -1,8 +1,6 @@
 package com.hinnka.mycamera.raw
 
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.pow
 
 /** Shared constants and helpers for the dedicated Monochrome shooting mode and RAW pipeline. */
 object MonochromeConfig {
@@ -74,59 +72,69 @@ enum class MonochromeOpticalFilter(
 }
 
 /**
- * Dedicated monochrome tonal curve synthesized via Fritsch-Carlson monotone cubic Hermite spline
- * (PCHIP), blending M9's deep grounded blacks, ACR3's balanced midtone skeleton, and HNCS's long
- * smooth filmic highlight rolloff.
+ * Dedicated monochrome tonal curve operating natively in the ITU-R BT.2100 HLG domain, synthesized
+ * via Fritsch-Carlson monotone cubic Hermite spline (PCHIP) with strictly unimodal H&D film slope:
+ * - Deep grounded toe (M9-inspired blacks)
+ * - Crisp, sculptural midtone contrast (M9/ACR3 skeleton)
+ * - Long smooth highlight rolloff extending naturally past scene diffuse white > 1.0 (HNCS-inspired)
  *
- * Domain: linear scene luminance [0, 1] after WB + optical filter + constrained DRO.
- * Range: sRGB-encoded luminance [0, 1] (decoded back to linear inside the tone shader so
- * downstream RawAdjustmentPass and RawSrgbPass preserve exact tonal fidelity).
+ * Domain: native HLG-encoded scene luminance [0, 1] (BT.2408 diffuse white Y=1.0 -> h=0.75,
+ *         with C1 asymptotic highlight headroom for scene Y > 3.2 so >1.0 highlights never clip).
+ * Range:  stylized HLG master luminance [0, 1], decoded once to BT.2100 display light for both
+ *         HDR (UltraHDR GainMap reference up to 1000/203 = 4.926x) and SDR (C1 rational shoulder
+ *         rolloff from k=0.55 to 1.0, bit-identical to HDR across shadows and midtones).
  */
 object MonochromeToneCurve {
     const val TABLE_SIZE = 2048
 
+    /** ITU-R BT.2100 HLG OETF constants. */
+    const val HLG_A = 0.17883277f
+    const val HLG_B = 0.28466892f
+    const val HLG_C = 0.55991073f
+
+    /**
+     * BT.2408 scene diffuse-white scaling into HLG E in [0, 1]:
+     * E_white = (203 / 1000)^(1 / 1.2) = 0.26496228 so linear Y = 1.0 maps to h = 0.75 and,
+     * after HLG OOTF (gamma = 1.2) * (1000 / 203), maps back to display light = 1.0 (203 nit).
+     */
+    const val HLG_SCENE_WHITE_SCALE = 0.26496228f
+
+    /** C1 soft highlight compression knee in HLG E domain (Y = 0.85 / 0.26496228 ~= 3.21 / +1.68 EV). */
+    const val HLG_HIGHLIGHT_KNEE_E = 0.85f
+
+    /** Linear SDR/HDR shoulder knee (1:1 identical across [0, 0.55] ~= sRGB [0, 0.77]). */
+    const val SDR_SHOULDER_KNEE = 0.55f
+
     private val controlX = doubleArrayOf(
-        0.000,
-        0.005,
-        0.020,
-        0.050,
-        0.100,
-        0.180,
-        0.320,
-        0.500,
-        0.700,
-        0.850,
-        1.000,
+        0.0000,
+        0.0630,
+        0.1260,
+        0.2000,
+        0.2850,
+        0.3781,
+        0.5000,
+        0.6200,
+        0.7500,
+        0.8800,
+        1.0000,
     )
 
     private val controlY = doubleArrayOf(
         0.0000,
-        0.0180,
-        0.0860,
-        0.2280,
-        0.4020,
-        0.5850,
-        0.7520,
-        0.8760,
-        0.9490,
-        0.9820,
+        0.0560,
+        0.1220,
+        0.2360,
+        0.3860,
+        0.5380,
+        0.6640,
+        0.7580,
+        0.8440,
+        0.9270,
         1.0000,
     )
 
-    /** 2048-entry sRGB-encoded LUT uniformly sampled across linear input [0, 1]. */
-    val srgbLut: FloatArray by lazy { buildLut() }
-
-    /** Deterministic C1 rational HDR shoulder solved on the linear-output equivalent curve. */
-    val hdrCurveExtension: RawHdrReferenceMath.LinearCurveExtension by lazy {
-        val linearSamples = FloatArray(TABLE_SIZE) { i ->
-            srgbToLinear(srgbLut[i])
-        }
-        RawHdrReferenceMath.solveLinearCurveExtension(
-            linearSamples = linearSamples,
-            minJoinInput = 0.25f,
-            maxJoinInput = 0.92f,
-        )
-    }
+    /** 2048-entry native HLG-to-HLG monochrome master LUT uniformly sampled across h in [0, 1]. */
+    val hlgLut: FloatArray by lazy { buildLut() }
 
     private fun buildLut(): FloatArray {
         val n = controlX.size
@@ -186,14 +194,5 @@ object MonochromeToneCurve {
         lut[0] = 0f
         lut[TABLE_SIZE - 1] = 1f
         return lut
-    }
-
-    private fun srgbToLinear(v: Float): Float {
-        val clamped = max(v, 0f)
-        return if (clamped <= 0.04045f) {
-            clamped / 12.92f
-        } else {
-            ((clamped + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
-        }
     }
 }

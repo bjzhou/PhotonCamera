@@ -5,26 +5,56 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Dedicated monochrome tone shader independent of Pro-mode rendering engines.
+ * Dedicated native-HLG monochrome tone shader independent of Pro-mode rendering engines.
+ *
+ * Encodes unclamped linear scene luminance (including > 1.0 highlights after global Auto Exposure)
+ * into BT.2100 HLG, applies the dedicated monochrome master curve directly in HLG space, then
+ * decodes via BT.2100 HLG inverse OETF + OOTF (gamma = 1.2) into one unified display-light master:
+ * - HDR reference outputs the full BT.2408 display light (0..4.926x, 1000 nit / 203 nit).
+ * - SDR outputs 1:1 identical light below k=0.55 and rolls highlights [0.55, 4.926] smoothly
+ *   into [0.55, 1.0] via a C1 rational shoulder without hard-clipping > 1.0 highlights.
  *
  * Uses explicit highp texelFetch + manual linear interpolation on a GL_R32F 1D LUT so it does not
  * depend on OES_texture_float_linear across Adreno/Mali/PowerVR drivers.
  */
 internal object MonochromeToneShader {
     private const val LAST_INDEX = MonochromeToneCurve.TABLE_SIZE - 1
+    private const val HLG_A = MonochromeToneCurve.HLG_A
+    private const val HLG_B = MonochromeToneCurve.HLG_B
+    private const val HLG_C = MonochromeToneCurve.HLG_C
+    private const val HLG_WHITE_SCALE = MonochromeToneCurve.HLG_SCENE_WHITE_SCALE
+    private const val HLG_KNEE_E = MonochromeToneCurve.HLG_HIGHLIGHT_KNEE_E
+    private const val SDR_KNEE = MonochromeToneCurve.SDR_SHOULDER_KNEE
 
     val DEFINITION = RawEngineToneShaderDefinition(
         engineUniforms = """
             uniform highp sampler2D uMonochromeCurveLut;
         """.trimIndent(),
         engineFunctions = """
-            float monochromeSrgbToLinear(float v) {
-                float c = clamp(v, 0.0, 1.0);
-                return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+            const float MONO_HDR_PEAK = ${RawHdrReferenceMath.HDR_PEAK_RATIO};
+            const float MONO_HLG_A = $HLG_A;
+            const float MONO_HLG_B = $HLG_B;
+            const float MONO_HLG_C = $HLG_C;
+            const float MONO_HLG_WHITE_SCALE = $HLG_WHITE_SCALE;
+            const float MONO_HLG_KNEE_E = $HLG_KNEE_E;
+            const float MONO_SDR_KNEE = $SDR_KNEE;
+
+            float monochromeLinearToHlg(float linearY) {
+                float y = max(linearY, 0.0);
+                if (y <= 0.0) return 0.0;
+                float eRaw = y * MONO_HLG_WHITE_SCALE;
+                float headroom = 1.0 - MONO_HLG_KNEE_E;
+                float e = eRaw <= MONO_HLG_KNEE_E
+                    ? eRaw
+                    : MONO_HLG_KNEE_E + headroom * ((eRaw - MONO_HLG_KNEE_E) / (headroom + (eRaw - MONO_HLG_KNEE_E)));
+                if (e <= (1.0 / 12.0)) {
+                    return sqrt(3.0 * e);
+                }
+                return clamp(MONO_HLG_A * log(max(12.0 * e - MONO_HLG_B, 1e-6)) + MONO_HLG_C, 0.0, 1.0);
             }
 
-            float monochromeCurveLookup(float linearY) {
-                float clamped = clamp(linearY, 0.0, 1.0);
+            float monochromeHlgCurveLookup(float h) {
+                float clamped = clamp(h, 0.0, 1.0);
                 float scaled = clamped * ${LAST_INDEX}.0;
                 int i0 = clamp(int(floor(scaled)), 0, $LAST_INDEX);
                 int i1 = min(i0 + 1, $LAST_INDEX);
@@ -34,34 +64,44 @@ internal object MonochromeToneShader {
                 return mix(s0, s1, frac);
             }
 
-            vec3 applyEngineTone(vec3 color) {
-                // Input is already equal-channel monochrome linear luminance (Y, Y, Y) after
-                // WB + optical filter projection + constrained DRO + shared exposure.
-                float y = max((color.r + color.g + color.b) * (1.0 / 3.0), 0.0);
-                float encodedSrgb = monochromeCurveLookup(y);
-                float linearOut = monochromeSrgbToLinear(encodedSrgb);
-                return vec3(linearOut);
+            float monochromeHlgToHdrLinear(float h) {
+                float hc = clamp(h, 0.0, 1.0);
+                if (hc <= 0.0) return 0.0;
+                float sceneLight = hc <= 0.5
+                    ? (hc * hc) / 3.0
+                    : (exp((hc - MONO_HLG_C) / MONO_HLG_A) + MONO_HLG_B) / 12.0;
+                // BT.2100 HLG OOTF (gamma = 1.2) scaled to SDR diffuse white = 1.0 (203 nit).
+                float displayLight = pow(max(sceneLight, 0.0), 1.2);
+                return displayLight * MONO_HDR_PEAK;
             }
-        """.trimIndent(),
-        hdrEngineUniforms = """
-            uniform vec3 uMonochromeHdrCurveJoin;
+
+            float monochromeHdrToSdrLinear(float hdrLinear) {
+                if (hdrLinear <= MONO_SDR_KNEE) {
+                    return max(hdrLinear, 0.0);
+                }
+                float h = 1.0 - MONO_SDR_KNEE;
+                float d = max(MONO_HDR_PEAK - MONO_SDR_KNEE, h + 1e-4);
+                float x = hdrLinear - MONO_SDR_KNEE;
+                return clamp(MONO_SDR_KNEE + (h * x) / (h + x * (1.0 - h / d)), 0.0, 1.0);
+            }
+
+            float monochromeEvaluateHdrLinear(vec3 color) {
+                float y = max((color.r + color.g + color.b) * (1.0 / 3.0), 0.0);
+                float hIn = monochromeLinearToHlg(y);
+                float hMaster = monochromeHlgCurveLookup(hIn);
+                return monochromeHlgToHdrLinear(hMaster);
+            }
+
+            vec3 applyEngineTone(vec3 color) {
+                // Input is unclamped equal-channel monochrome linear luminance (Y, Y, Y) after
+                // WB + optical filter projection + shared Auto Exposure.
+                float hdrLinear = monochromeEvaluateHdrLinear(color);
+                return vec3(monochromeHdrToSdrLinear(hdrLinear));
+            }
         """.trimIndent(),
         hdrToneFunctions = """
-            const float MONOCHROME_HDR_PEAK = ${RawHdrReferenceMath.HDR_PEAK_RATIO};
-
-            float monochromeHdrEvaluate(float linearY) {
-                float y = max(linearY, 0.0);
-                if (y <= uMonochromeHdrCurveJoin.x) {
-                    return monochromeSrgbToLinear(monochromeCurveLookup(y));
-                }
-                float headroom = max(MONOCHROME_HDR_PEAK - uMonochromeHdrCurveJoin.y, 0.25);
-                float delta = max(uMonochromeHdrCurveJoin.z, 0.0) * (y - uMonochromeHdrCurveJoin.x);
-                return uMonochromeHdrCurveJoin.y + headroom * (delta / (headroom + delta));
-            }
-
             vec3 applyEngineHdrTone(vec3 color) {
-                float y = max((color.r + color.g + color.b) * (1.0 / 3.0), 0.0);
-                return vec3(monochromeHdrEvaluate(y));
+                return vec3(monochromeEvaluateHdrLinear(color));
             }
         """.trimIndent(),
     )
@@ -78,18 +118,13 @@ internal class MonochromeToneAlgorithm(quad: RawFullscreenQuad) :
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + TEXTURE_UNIT)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTexture)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uMonochromeCurveLut"), TEXTURE_UNIT)
-        val hdrJoinLoc = GLES30.glGetUniformLocation(program, "uMonochromeHdrCurveJoin")
-        if (hdrJoinLoc >= 0) {
-            val ext = MonochromeToneCurve.hdrCurveExtension
-            GLES30.glUniform3f(hdrJoinLoc, ext.joinInput, ext.joinOutput, ext.joinSlope)
-        }
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         RawGlesProgram.logErrors("MonochromeToneAlgorithm.bindEngineResources")
     }
 
     private fun ensureTexture() {
         if (curveTexture != 0) return
-        val lut = MonochromeToneCurve.srgbLut
+        val lut = MonochromeToneCurve.hlgLut
         require(lut.size == MonochromeToneCurve.TABLE_SIZE)
         val unpackAlignment = IntArray(1)
         GLES30.glGetIntegerv(GLES30.GL_UNPACK_ALIGNMENT, unpackAlignment, 0)
