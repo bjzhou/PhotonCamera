@@ -283,6 +283,10 @@
     <string name="multiple_exposure_finish">Завершить</string>
     <string name="multiple_exposure_undo">Отменить последнее действие</string>
     <string name="multiple_exposure_cancel">Отменить съёмку</string>
+    <string name="multiple_exposure_frame_opacity">Прозрачность кадров</string>
+    <string name="multiple_exposure_frame_label">Кадр %1$d</string>
+    <string name="multiple_exposure_next_frame_label">Следующий #%1$d</string>
+    <string name="multiple_exposure_reset_opacity">Сбросить прозрачность</string>
     <string name="settings_multiple_exposure_count">Число кадров мультиэкспозиции</string>
     <string name="settings_multiple_exposure_count_description">Сколько кадров объединять в один снимок. По умолчанию 2 кадра, как в классической двойной экспозиции.</string>
     <string name="settings_raw_max_output_scale">Масштаб изображения</string>

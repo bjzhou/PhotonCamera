@@ -283,6 +283,10 @@
     <string name="multiple_exposure_finish">Finalizar</string>
     <string name="multiple_exposure_undo">Deshacer</string>
     <string name="multiple_exposure_cancel">Cancelar sesión</string>
+    <string name="multiple_exposure_frame_opacity">Opacidad de fotogramas</string>
+    <string name="multiple_exposure_frame_label">Fotograma %1$d</string>
+    <string name="multiple_exposure_next_frame_label">Siguiente #%1$d</string>
+    <string name="multiple_exposure_reset_opacity">Restablecer opacidad</string>
     <string name="settings_multiple_exposure_count">Número de exposiciones</string>
     <string name="settings_multiple_exposure_count_description">Define cuántas exposiciones se combinan en una imagen final. El valor predeterminado es 2, como en una doble exposición clásica.</string>
     <string name="settings_raw_max_output_scale">Escala de salida</string>

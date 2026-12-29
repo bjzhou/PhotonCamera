@@ -214,6 +214,10 @@
     <string name="multiple_exposure_finish">เสร็จ</string>
     <string name="multiple_exposure_undo">ยกเลิก</string>
     <string name="multiple_exposure_cancel">ยกเลิกการถ่ายภาพ</string>
+    <string name="multiple_exposure_frame_opacity">ความทึบแสงของเฟรม</string>
+    <string name="multiple_exposure_frame_label">เฟรม %1$d</string>
+    <string name="multiple_exposure_next_frame_label">ถัดไป #%1$d</string>
+    <string name="multiple_exposure_reset_opacity">รีเซ็ตความทึบแสง</string>
     <string name="settings_multiple_exposure_count">จำนวนการสัมผัสหลายครั้ง</string>
     <string name="settings_multiple_exposure_count_description">จำนวนภาพที่ใช้ในการจัดองค์ประกอบภาพขั้นสุดท้าย ค่าเริ่มต้นคือ 2 รูปภาพ ซึ่งใกล้เคียงกับขั้นตอนการทำงานแบบ Double Exposure แบบคลาสสิกมากกว่า</string>
     <string name="settings_use_live_photo">ภาพเคลื่อนไหว (Live Photo)</string>

@@ -1663,14 +1663,14 @@ fun CameraScreen(
                     Box(
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        multipleExposureState.previewBitmap?.takeIf { useMultipleExposure }?.let { previewBitmap ->
+                        multipleExposureState.previewBitmap?.takeIf { useMultipleExposure && state.captureMode.isPhoto }?.let { previewBitmap ->
                             Image(
                                 bitmap = previewBitmap.asImageBitmap(),
                                 contentDescription = null,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .autoRotate(matchParentSize = true),
-                                alpha = 0.45f,
+                                alpha = multipleExposureState.previewOverlayAlpha,
                                 contentScale = ContentScale.Crop
                             )
                         }
@@ -1784,6 +1784,13 @@ fun CameraScreen(
                                     onFinish = { viewModel.finishMultipleExposureSession() },
                                     onUndo = { viewModel.undoLastMultipleExposureFrame() },
                                     onCancel = { viewModel.cancelMultipleExposureSession() },
+                                    onFrameOpacityChange = { frameIndex, opacity ->
+                                        viewModel.setMultipleExposureFrameOpacity(frameIndex, opacity)
+                                    },
+                                    onNextFrameOpacityChange = { opacity ->
+                                        viewModel.setMultipleExposureNextFrameOpacity(opacity)
+                                    },
+                                    onResetOpacities = { viewModel.resetMultipleExposureOpacities() },
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(top = overlayTopPadding)
@@ -1794,6 +1801,13 @@ fun CameraScreen(
                                     onFinish = { viewModel.finishMultipleExposureSession() },
                                     onUndo = { viewModel.undoLastMultipleExposureFrame() },
                                     onCancel = { viewModel.cancelMultipleExposureSession() },
+                                    onFrameOpacityChange = { frameIndex, opacity ->
+                                        viewModel.setMultipleExposureFrameOpacity(frameIndex, opacity)
+                                    },
+                                    onNextFrameOpacityChange = { opacity ->
+                                        viewModel.setMultipleExposureNextFrameOpacity(opacity)
+                                    },
+                                    onResetOpacities = { viewModel.resetMultipleExposureOpacities() },
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(top = overlayTopPadding)
@@ -2476,89 +2490,252 @@ fun MultipleExposureOverlay(
     onFinish: () -> Unit,
     onUndo: () -> Unit,
     onCancel: () -> Unit,
+    onFrameOpacityChange: (Int, Float) -> Unit,
+    onNextFrameOpacityChange: (Float) -> Unit,
+    onResetOpacities: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var opacityPanelExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.enabled) {
+        if (!state.enabled) {
+            opacityPanelExpanded = false
+        }
+    }
+
     Box(modifier = modifier.padding(8.dp)) {
-        Surface(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .wrapContentWidth(),
-            color = Color.Transparent,
-            shape = RoundedCornerShape(20.dp)
+        Column(
+            modifier = Modifier.align(Alignment.TopEnd),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .background(
-                        brush = Brush.horizontalGradient(
-                            listOf(
-                                Color(0xD90D1117),
-                                Color(0xB8141B22)
-                            )
-                        ),
-                        shape = RoundedCornerShape(20.dp)
-                    )
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Surface(
+                modifier = Modifier.wrapContentWidth(),
+                color = Color.Transparent,
+                shape = RoundedCornerShape(20.dp)
             ) {
-                Icon(
-                    imageVector = AppIcons.Layers,
-                    contentDescription = null,
-                    tint = AccentColor,
-                    modifier = Modifier.size(16.dp)
-                )
-
-                Text(
-                    text = "${state.capturedCount}/${state.targetCount}",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        shadow = ViewfinderTextShadow
+                Row(
+                    modifier = Modifier
+                        .background(
+                            brush = Brush.horizontalGradient(
+                                listOf(
+                                    Color(0xD90D1117),
+                                    Color(0xB8141B22)
+                                )
+                            ),
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Layers,
+                        contentDescription = null,
+                        tint = AccentColor,
+                        modifier = Modifier.size(16.dp)
                     )
-                )
 
-                if (state.isSessionActive) {
-                    IconButton(
-                        onClick = onUndo,
-                        enabled = state.capturedCount > 0 && !state.isProcessing,
-                        modifier = Modifier.size(24.dp)
-                    ) {
-                        Icon(
-                            AppIcons.AutoMirroredOutlinedUndo,
-                            contentDescription = stringResource(R.string.multiple_exposure_undo),
-                            modifier = Modifier.size(16.dp),
-                            tint = Color.White
+                    Text(
+                        text = "${state.capturedCount}/${state.targetCount}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            shadow = ViewfinderTextShadow
                         )
-                    }
+                    )
 
                     IconButton(
-                        onClick = onFinish,
-                        enabled = state.canFinish,
-                        modifier = Modifier.size(24.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Check,
-                            contentDescription = stringResource(R.string.multiple_exposure_finish),
-                            modifier = Modifier.size(16.dp),
-                            tint = AccentColor
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onCancel,
+                        onClick = { opacityPanelExpanded = !opacityPanelExpanded },
                         enabled = !state.isProcessing,
                         modifier = Modifier.size(24.dp)
                     ) {
                         Icon(
-                            Icons.Default.Close,
-                            contentDescription = stringResource(R.string.multiple_exposure_cancel),
+                            imageVector = AppIcons.Tune,
+                            contentDescription = stringResource(R.string.multiple_exposure_frame_opacity),
                             modifier = Modifier.size(16.dp),
-                            tint = Color.Red
+                            tint = if (opacityPanelExpanded || state.hasCustomOpacity) AccentColor else Color.White
                         )
+                    }
+
+                    if (state.isSessionActive) {
+                        IconButton(
+                            onClick = onUndo,
+                            enabled = state.capturedCount > 0 && !state.isProcessing,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                AppIcons.AutoMirroredOutlinedUndo,
+                                contentDescription = stringResource(R.string.multiple_exposure_undo),
+                                modifier = Modifier.size(16.dp),
+                                tint = Color.White
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onFinish,
+                            enabled = state.canFinish,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = stringResource(R.string.multiple_exposure_finish),
+                                modifier = Modifier.size(16.dp),
+                                tint = AccentColor
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onCancel,
+                            enabled = !state.isProcessing,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = stringResource(R.string.multiple_exposure_cancel),
+                                modifier = Modifier.size(16.dp),
+                                tint = Color.Red
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = opacityPanelExpanded,
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(236.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            brush = Brush.verticalGradient(
+                                listOf(
+                                    Color(0xE60D1117),
+                                    Color(0xCC141B22)
+                                )
+                            )
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                        .pointerInput(Unit) { detectTapGestures {} }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.multiple_exposure_frame_opacity),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        IconButton(
+                            onClick = onResetOpacities,
+                            enabled = state.hasCustomOpacity && !state.isProcessing,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.RestartAlt,
+                                contentDescription = stringResource(R.string.multiple_exposure_reset_opacity),
+                                modifier = Modifier.size(16.dp),
+                                tint = if (state.hasCustomOpacity) AccentColor else Color.White.copy(alpha = 0.35f)
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        state.frames.forEach { frame ->
+                            MultipleExposureOpacitySliderRow(
+                                label = stringResource(R.string.multiple_exposure_frame_label, frame.index),
+                                opacity = frame.opacity,
+                                enabled = !state.isProcessing,
+                                accentColor = AccentColor,
+                                labelColor = Color.White.copy(alpha = 0.88f),
+                                valueColor = Color.White,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.2f),
+                                onOpacityChange = { onFrameOpacityChange(frame.index, it) }
+                            )
+                        }
+                        if (state.capturedCount < state.targetCount) {
+                            MultipleExposureOpacitySliderRow(
+                                label = stringResource(
+                                    R.string.multiple_exposure_next_frame_label,
+                                    state.capturedCount + 1
+                                ),
+                                opacity = state.nextFrameOpacity,
+                                enabled = !state.isProcessing,
+                                accentColor = AccentColor,
+                                labelColor = AccentColor.copy(alpha = 0.95f),
+                                valueColor = AccentColor,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.2f),
+                                onOpacityChange = onNextFrameOpacityChange
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun MultipleExposureOpacitySliderRow(
+    label: String,
+    opacity: Float,
+    enabled: Boolean,
+    accentColor: Color,
+    labelColor: Color,
+    valueColor: Color,
+    inactiveTrackColor: Color,
+    onOpacityChange: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            color = labelColor,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            modifier = Modifier.width(64.dp)
+        )
+        Slider(
+            value = opacity.coerceIn(
+                com.hinnka.mycamera.viewmodel.MULTIPLE_EXPOSURE_MIN_OPACITY,
+                com.hinnka.mycamera.viewmodel.MULTIPLE_EXPOSURE_MAX_OPACITY
+            ),
+            onValueChange = onOpacityChange,
+            valueRange = com.hinnka.mycamera.viewmodel.MULTIPLE_EXPOSURE_MIN_OPACITY..com.hinnka.mycamera.viewmodel.MULTIPLE_EXPOSURE_MAX_OPACITY,
+            enabled = enabled,
+            colors = SliderDefaults.colors(
+                thumbColor = accentColor,
+                activeTrackColor = accentColor,
+                inactiveTrackColor = inactiveTrackColor
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .height(26.dp)
+        )
+        Text(
+            text = "${kotlin.math.round(opacity * 100f).toInt()}%",
+            color = valueColor,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            modifier = Modifier.width(34.dp)
+        )
     }
 }
 

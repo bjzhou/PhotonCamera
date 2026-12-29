@@ -497,6 +497,10 @@
     <string name="multiple_exposure_finish">完了</string>
     <string name="multiple_exposure_undo">元に戻す</string>
     <string name="multiple_exposure_cancel">セッションを中止</string>
+    <string name="multiple_exposure_frame_opacity">フレームの不透明度</string>
+    <string name="multiple_exposure_frame_label">フレーム %1$d</string>
+    <string name="multiple_exposure_next_frame_label">次 #%1$d</string>
+    <string name="multiple_exposure_reset_opacity">不透明度をリセット</string>
     <string name="settings_multiple_exposure_count">多重露光枚数</string>
     <string name="settings_multiple_exposure_count_description">1枚の最終画像に合成する露光枚数。クラシックな二重露光ではデフォルト2枚です。</string>
     <string name="settings_raw_max_output_scale">出力倍率</string>

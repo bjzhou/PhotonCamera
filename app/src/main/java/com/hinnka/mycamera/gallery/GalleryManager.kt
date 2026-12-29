@@ -172,6 +172,19 @@ object GalleryManager {
     private const val RAW_HDR_TILE_RENDER_VERSION = 6
     private const val MULTIPLE_EXPOSURE_DIR = "multiple_exposure_sessions"
     private const val MULTIPLE_EXPOSURE_PREVIEW_FILE = "preview.jpg"
+    private const val MULTIPLE_EXPOSURE_MAX_UPGRADE_EDGE = 4096
+    private const val MULTIPLE_EXPOSURE_UPGRADE_SKIP_THRESHOLD = 3840
+    private const val MULTIPLE_EXPOSURE_WEIGHT_SCALE = 256
+    private const val MULTIPLE_EXPOSURE_MIN_OPACITY = 0.1f
+    private const val MULTIPLE_EXPOSURE_MAX_OPACITY = 1.0f
+    private const val MULTIPLE_EXPOSURE_STRIP_HEIGHT = 128
+
+    private data class MultipleExposureFrameBounds(
+        val file: File,
+        val width: Int,
+        val height: Int,
+        val opacity: Float,
+    )
     private const val HDR_BRACKET_FRAME_COUNT = 3
     private const val HDR_BRACKET_ZERO_INDEX = 0
     private const val HDR_BRACKET_HIGH_INDEX = 1
@@ -4035,11 +4048,12 @@ object GalleryManager {
     suspend fun composeMultipleExposurePreview(
         context: Context,
         sessionId: String,
+        frameOpacities: List<Float> = emptyList(),
         maxEdge: Int = 1440,
         photoQuality: Int = 85
     ): Bitmap? = withContext(Dispatchers.IO) {
         val frameFiles = getMultipleExposureFrameFiles(context, sessionId)
-        val result = composeAverageBitmap(frameFiles, maxEdge) ?: return@withContext null
+        val result = composeWeightedBitmap(frameFiles, frameOpacities, maxEdge) ?: return@withContext null
         try {
             FileOutputStream(getMultipleExposurePreviewFile(context, sessionId)).use { outputStream ->
                 result.compress(Bitmap.CompressFormat.JPEG, photoQuality, outputStream)
@@ -4052,9 +4066,10 @@ object GalleryManager {
 
     suspend fun composeMultipleExposurePhoto(
         context: Context,
-        sessionId: String
+        sessionId: String,
+        frameOpacities: List<Float> = emptyList()
     ): Bitmap? = withContext(Dispatchers.IO) {
-        composeAverageBitmap(getMultipleExposureFrameFiles(context, sessionId), null)
+        composeWeightedBitmap(getMultipleExposureFrameFiles(context, sessionId), frameOpacities, null)
     }
 
     suspend fun composeHdrBracketPhoto(
@@ -4254,102 +4269,272 @@ object GalleryManager {
         }
     }
 
-    private fun composeAverageBitmap(frameFiles: List<File>, maxEdge: Int?): Bitmap? {
+    private fun composeWeightedBitmap(
+        frameFiles: List<File>,
+        frameOpacities: List<Float>,
+        maxEdge: Int?
+    ): Bitmap? {
         if (frameFiles.isEmpty()) return null
 
-        val options = BitmapFactory.Options().apply {
-            if (maxEdge != null) {
-                inJustDecodeBounds = true
-                BitmapFactory.decodeFile(frameFiles.first().absolutePath, this)
-                val largestEdge = maxOf(outWidth, outHeight).coerceAtLeast(1)
-                inSampleSize = if (largestEdge > maxEdge) {
-                    Integer.highestOneBit((largestEdge / maxEdge).coerceAtLeast(1))
-                } else {
-                    1
-                }
-                inJustDecodeBounds = false
-            }
+        val frameBounds = frameFiles.mapIndexedNotNull { index, file ->
+            val opacity = frameOpacities.getOrNull(index)
+                ?.coerceIn(MULTIPLE_EXPOSURE_MIN_OPACITY, MULTIPLE_EXPOSURE_MAX_OPACITY)
+                ?: MULTIPLE_EXPOSURE_MAX_OPACITY
+            readMultipleExposureFrameBounds(file, opacity)
         }
+        if (frameBounds.isEmpty()) return null
 
-        val firstBitmap = BitmapFactory.decodeFile(frameFiles.first().absolutePath, options) ?: return null
-        val width = firstBitmap.width
-        val height = firstBitmap.height
-        val bufferSize = firstBitmap.byteCount
-        val outputBuffer = LargeDirectBuffer.allocate(bufferSize.toLong(), "multiple exposure output")
-        if (outputBuffer == null) {
-            firstBitmap.recycle()
-            return null
-        }
-        val inputBuffer = LargeDirectBuffer.allocate(bufferSize.toLong(), "multiple exposure input")
-        if (inputBuffer == null) {
-            firstBitmap.recycle()
-            LargeDirectBuffer.free(outputBuffer)
-            return null
-        }
+        val (targetWidth, targetHeight) = resolveMultipleExposureCanvasSize(frameBounds, maxEdge)
+        val quantizedWeights = quantizeMultipleExposureWeights(frameBounds.map { it.opacity })
+        val pixelCount = targetWidth * targetHeight
+        val accumBuffer = LargeDirectBuffer.allocate(pixelCount.toLong() * 6L, "multiple exposure accum")
+            ?: return null
+
+        var alignedBitmap: Bitmap? = null
+        var alignedCanvas: Canvas? = null
+        val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        val drawMatrix = Matrix()
+        val stripRowsMax = minOf(MULTIPLE_EXPOSURE_STRIP_HEIGHT, targetHeight)
+        val stripPixels = IntArray(targetWidth * stripRowsMax)
+        val stripAccum = ShortArray(targetWidth * stripRowsMax * 3)
+
         try {
-            val outputInts = outputBuffer.asIntBuffer()
-            val inputInts = inputBuffer.asIntBuffer()
-            firstBitmap.copyPixelsToBuffer(outputBuffer)
-            firstBitmap.recycle()
-            var blendedCount = 1
+            val accumShorts = accumBuffer.asShortBuffer()
+            var blendedCount = 0
+            var totalWeightSum = 0
 
-            frameFiles.drop(1).forEach { file ->
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath, options) ?: return@forEach
-                if (bitmap.width == width && bitmap.height == height) {
-                    inputBuffer.clear()
-                    bitmap.copyPixelsToBuffer(inputBuffer)
-                    blendAverageInto(outputInts, inputInts, width * height, blendedCount + 1)
+            frameBounds.forEachIndexed { index, bounds ->
+                val decoded = decodeMultipleExposureFrameForCanvas(bounds, targetWidth, targetHeight)
+                    ?: return@forEachIndexed
+                val weightQ = quantizedWeights[index]
+                try {
+                    val frameBitmap = if (
+                        decoded.width == targetWidth &&
+                        decoded.height == targetHeight &&
+                        decoded.config == Bitmap.Config.ARGB_8888
+                    ) {
+                        decoded
+                    } else {
+                        val canvasBitmap = alignedBitmap ?: createBitmap(
+                            targetWidth,
+                            targetHeight,
+                            Bitmap.Config.ARGB_8888
+                        ).also {
+                            alignedBitmap = it
+                            alignedCanvas = Canvas(it)
+                        }
+                        val scale = maxOf(
+                            targetWidth.toFloat() / decoded.width.toFloat(),
+                            targetHeight.toFloat() / decoded.height.toFloat()
+                        )
+                        val dx = (targetWidth - decoded.width * scale) * 0.5f
+                        val dy = (targetHeight - decoded.height * scale) * 0.5f
+                        drawMatrix.reset()
+                        drawMatrix.setScale(scale, scale)
+                        drawMatrix.postTranslate(dx, dy)
+                        alignedCanvas?.drawBitmap(decoded, drawMatrix, drawPaint)
+                        canvasBitmap
+                    }
+
+                    val isFirstFrame = blendedCount == 0
+                    var y = 0
+                    while (y < targetHeight) {
+                        val rows = minOf(stripRowsMax, targetHeight - y)
+                        val count = rows * targetWidth
+                        val accumOffset = y * targetWidth * 3
+                        val accumLength = count * 3
+                        frameBitmap.getPixels(stripPixels, 0, targetWidth, 0, y, targetWidth, rows)
+                        if (isFirstFrame) {
+                            var aIdx = 0
+                            for (i in 0 until count) {
+                                val pixel = stripPixels[i]
+                                stripAccum[aIdx] = (((pixel ushr 16) and 0xFF) * weightQ).toShort()
+                                stripAccum[aIdx + 1] = (((pixel ushr 8) and 0xFF) * weightQ).toShort()
+                                stripAccum[aIdx + 2] = ((pixel and 0xFF) * weightQ).toShort()
+                                aIdx += 3
+                            }
+                        } else {
+                            accumShorts.position(accumOffset)
+                            accumShorts.get(stripAccum, 0, accumLength)
+                            var aIdx = 0
+                            for (i in 0 until count) {
+                                val pixel = stripPixels[i]
+                                val r = (stripAccum[aIdx].toInt() and 0xFFFF) + ((pixel ushr 16) and 0xFF) * weightQ
+                                val g = (stripAccum[aIdx + 1].toInt() and 0xFFFF) + ((pixel ushr 8) and 0xFF) * weightQ
+                                val b = (stripAccum[aIdx + 2].toInt() and 0xFFFF) + (pixel and 0xFF) * weightQ
+                                stripAccum[aIdx] = r.toShort()
+                                stripAccum[aIdx + 1] = g.toShort()
+                                stripAccum[aIdx + 2] = b.toShort()
+                                aIdx += 3
+                            }
+                        }
+                        accumShorts.position(accumOffset)
+                        accumShorts.put(stripAccum, 0, accumLength)
+                        y += rows
+                    }
+
                     blendedCount++
-                } else {
-                    PLog.w(TAG, "Skipping mismatched multiple exposure frame: ${file.name}")
+                    totalWeightSum += weightQ
+                } finally {
+                    decoded.recycle()
                 }
-                bitmap.recycle()
             }
 
-            return createBitmap(width, height, Bitmap.Config.ARGB_8888).also { output ->
-                outputBuffer.rewind()
-                output.copyPixelsFromBuffer(outputBuffer)
+            if (blendedCount == 0 || totalWeightSum <= 0) return null
+
+            PLog.d(
+                TAG,
+                "Multiple exposure compose: frames=$blendedCount/${frameBounds.size} " +
+                    "target=${targetWidth}x${targetHeight} maxEdge=$maxEdge weights=${quantizedWeights.joinToString()}"
+            )
+
+            return createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888).also { output ->
+                val halfWeight = totalWeightSum ushr 1
+                val useFastShift = totalWeightSum == MULTIPLE_EXPOSURE_WEIGHT_SCALE
+                var y = 0
+                while (y < targetHeight) {
+                    val rows = minOf(stripRowsMax, targetHeight - y)
+                    val count = rows * targetWidth
+                    val accumOffset = y * targetWidth * 3
+                    val accumLength = count * 3
+                    accumShorts.position(accumOffset)
+                    accumShorts.get(stripAccum, 0, accumLength)
+                    var aIdx = 0
+                    if (useFastShift) {
+                        for (i in 0 until count) {
+                            val r = (((stripAccum[aIdx].toInt() and 0xFFFF) + 128) ushr 8).coerceIn(0, 255)
+                            val g = (((stripAccum[aIdx + 1].toInt() and 0xFFFF) + 128) ushr 8).coerceIn(0, 255)
+                            val b = (((stripAccum[aIdx + 2].toInt() and 0xFFFF) + 128) ushr 8).coerceIn(0, 255)
+                            stripPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                            aIdx += 3
+                        }
+                    } else {
+                        for (i in 0 until count) {
+                            val r = (((stripAccum[aIdx].toInt() and 0xFFFF) + halfWeight) / totalWeightSum).coerceIn(0, 255)
+                            val g = (((stripAccum[aIdx + 1].toInt() and 0xFFFF) + halfWeight) / totalWeightSum).coerceIn(0, 255)
+                            val b = (((stripAccum[aIdx + 2].toInt() and 0xFFFF) + halfWeight) / totalWeightSum).coerceIn(0, 255)
+                            stripPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                            aIdx += 3
+                        }
+                    }
+                    output.setPixels(stripPixels, 0, targetWidth, 0, y, targetWidth, rows)
+                    y += rows
+                }
             }
         } finally {
-            LargeDirectBuffer.free(inputBuffer)
-            LargeDirectBuffer.free(outputBuffer)
+            alignedBitmap?.recycle()
+            LargeDirectBuffer.free(accumBuffer)
         }
     }
 
-    private fun blendAverageInto(
-        outputInts: IntBuffer,
-        inputInts: IntBuffer,
-        pixelCount: Int,
-        nextFrameIndex: Int
-    ) {
-        outputInts.rewind()
-        inputInts.rewind()
-        for (i in 0 until pixelCount) {
-            val basePixel = outputInts.get(i)
-            val newPixel = inputInts.get(i)
+    private fun quantizeMultipleExposureWeights(opacities: List<Float>): IntArray {
+        val count = opacities.size
+        if (count <= 0) return IntArray(0)
+        if (count == 1) return intArrayOf(MULTIPLE_EXPOSURE_WEIGHT_SCALE)
 
-            val baseA = basePixel ushr 24 and 0xFF
-            val baseR = basePixel ushr 16 and 0xFF
-            val baseG = basePixel ushr 8 and 0xFF
-            val baseB = basePixel and 0xFF
-
-            val newA = newPixel ushr 24 and 0xFF
-            val newR = newPixel ushr 16 and 0xFF
-            val newG = newPixel ushr 8 and 0xFF
-            val newB = newPixel and 0xFF
-
-            outputInts.put(
-                i,
-                Color.argb(
-                    baseA + (newA - baseA) / nextFrameIndex,
-                    baseR + (newR - baseR) / nextFrameIndex,
-                    baseG + (newG - baseG) / nextFrameIndex,
-                    baseB + (newB - baseB) / nextFrameIndex
-                )
-            )
+        val totalOpacity = opacities.sumOf {
+            it.coerceIn(MULTIPLE_EXPOSURE_MIN_OPACITY, MULTIPLE_EXPOSURE_MAX_OPACITY).toDouble()
+        }.coerceAtLeast(1e-6)
+        val exactWeights = DoubleArray(count) { i ->
+            opacities[i].coerceIn(MULTIPLE_EXPOSURE_MIN_OPACITY, MULTIPLE_EXPOSURE_MAX_OPACITY)
+                .toDouble() / totalOpacity * MULTIPLE_EXPOSURE_WEIGHT_SCALE
         }
-        outputInts.rewind()
-        inputInts.rewind()
+        val quantized = IntArray(count) { i -> exactWeights[i].toInt().coerceAtLeast(1) }
+        var diff = MULTIPLE_EXPOSURE_WEIGHT_SCALE - quantized.sum()
+
+        if (diff > 0) {
+            val order = (0 until count).sortedByDescending { exactWeights[it] - quantized[it] }
+            var idx = 0
+            while (diff > 0) {
+                quantized[order[idx % count]]++
+                diff--
+                idx++
+            }
+        } else if (diff < 0) {
+            val order = (0 until count).sortedBy { exactWeights[it] - quantized[it] }
+            while (diff < 0) {
+                var reduced = false
+                for (i in order) {
+                    if (quantized[i] > 1) {
+                        quantized[i]--
+                        diff++
+                        reduced = true
+                        if (diff == 0) break
+                    }
+                }
+                if (!reduced) break
+            }
+        }
+        return quantized
+    }
+
+    private fun readMultipleExposureFrameBounds(
+        file: File,
+        opacity: Float
+    ): MultipleExposureFrameBounds? {
+        val options = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        if (options.outWidth <= 0 || options.outHeight <= 0) {
+            PLog.w(TAG, "Skipping unreadable multiple exposure frame: ${file.name}")
+            return null
+        }
+        return MultipleExposureFrameBounds(file, options.outWidth, options.outHeight, opacity)
+    }
+
+    private fun resolveMultipleExposureCanvasSize(
+        frameBounds: List<MultipleExposureFrameBounds>,
+        maxEdge: Int?
+    ): Pair<Int, Int> {
+        val first = frameBounds.first()
+        val firstLongEdge = maxOf(first.width, first.height).coerceAtLeast(1)
+        val targetLongEdge = if (maxEdge != null) {
+            minOf(firstLongEdge, maxEdge.coerceAtLeast(2))
+        } else {
+            val maxFrameLongEdge = frameBounds.maxOf { maxOf(it.width, it.height) }
+            when {
+                maxFrameLongEdge <= firstLongEdge -> firstLongEdge
+                maxFrameLongEdge <= MULTIPLE_EXPOSURE_MAX_UPGRADE_EDGE -> maxFrameLongEdge
+                firstLongEdge < MULTIPLE_EXPOSURE_UPGRADE_SKIP_THRESHOLD -> MULTIPLE_EXPOSURE_MAX_UPGRADE_EDGE
+                else -> firstLongEdge
+            }
+        }
+
+        if (targetLongEdge == firstLongEdge) {
+            return first.width to first.height
+        }
+
+        val scale = targetLongEdge.toDouble() / firstLongEdge.toDouble()
+        val targetWidth = alignMultipleExposureDimension((first.width * scale).roundToInt())
+        val targetHeight = alignMultipleExposureDimension((first.height * scale).roundToInt())
+        return targetWidth to targetHeight
+    }
+
+    private fun alignMultipleExposureDimension(value: Int): Int {
+        val clamped = value.coerceAtLeast(2)
+        return (clamped + 1) and 1.inv()
+    }
+
+    private fun decodeMultipleExposureFrameForCanvas(
+        bounds: MultipleExposureFrameBounds,
+        targetWidth: Int,
+        targetHeight: Int
+    ): Bitmap? {
+        val coverScale = maxOf(
+            targetWidth.toFloat() / bounds.width.toFloat(),
+            targetHeight.toFloat() / bounds.height.toFloat()
+        )
+        val sampleSize = if (coverScale > 0f && coverScale < 0.5f) {
+            Integer.highestOneBit((1f / coverScale).toInt().coerceAtLeast(1))
+        } else {
+            1
+        }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(bounds.file.absolutePath, options)
     }
 
     suspend fun saveYuvStackedPhoto(

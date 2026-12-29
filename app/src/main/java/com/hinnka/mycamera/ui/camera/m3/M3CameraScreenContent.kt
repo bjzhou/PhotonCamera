@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -31,8 +32,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -94,6 +97,7 @@ import com.hinnka.mycamera.ui.camera.MeteringModeFeedback
 import com.hinnka.mycamera.ui.camera.MeteringModeFeedbackState
 import com.hinnka.mycamera.ui.camera.PanelDismissPreviewOverlay
 import com.hinnka.mycamera.ui.camera.M3MonochromeLookPanel
+import com.hinnka.mycamera.ui.camera.MultipleExposureOpacitySliderRow
 import com.hinnka.mycamera.ui.camera.VideoLogLutModeSelector
 import com.hinnka.mycamera.ui.camera.autoRotate
 import com.hinnka.mycamera.ui.camera.computeFixedShutterLiftForScreen
@@ -1052,71 +1056,187 @@ internal fun M3MultipleExposureOverlay(
     onFinish: () -> Unit,
     onUndo: () -> Unit,
     onCancel: () -> Unit,
+    onFrameOpacityChange: (Int, Float) -> Unit,
+    onNextFrameOpacityChange: (Float) -> Unit,
+    onResetOpacities: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    var opacityPanelExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.enabled) {
+        if (!state.enabled) {
+            opacityPanelExpanded = false
+        }
+    }
+
     Box(modifier = modifier.padding(10.dp)) {
-        Surface(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .wrapContentWidth(),
-            color = colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-            contentColor = colorScheme.onSurface,
-            shape = CircleShape
+        Column(
+            modifier = Modifier.align(Alignment.TopEnd),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                modifier = Modifier.wrapContentWidth(),
+                color = colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                contentColor = colorScheme.onSurface,
+                shape = CircleShape
             ) {
-                Icon(
-                    imageVector = AppIcons.Layers,
-                    contentDescription = null,
-                    tint = colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "${state.capturedCount}/${state.targetCount}",
-                    color = colorScheme.onSurface,
-                    style = MaterialTheme.typography.labelLarge.tabularNumerals(),
-                    fontWeight = FontWeight.SemiBold
-                )
-                if (state.isSessionActive) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Layers,
+                        contentDescription = null,
+                        tint = colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "${state.capturedCount}/${state.targetCount}",
+                        color = colorScheme.onSurface,
+                        style = MaterialTheme.typography.labelLarge.tabularNumerals(),
+                        fontWeight = FontWeight.SemiBold
+                    )
                     IconButton(
-                        onClick = onUndo,
-                        enabled = state.capturedCount > 0 && !state.isProcessing,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            AppIcons.AutoMirroredOutlinedUndo,
-                            contentDescription = stringResource(R.string.multiple_exposure_undo),
-                            modifier = Modifier.size(16.dp),
-                            tint = colorScheme.onSurface
-                        )
-                    }
-                    IconButton(
-                        onClick = onFinish,
-                        enabled = state.canFinish,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Check,
-                            contentDescription = stringResource(R.string.multiple_exposure_finish),
-                            modifier = Modifier.size(16.dp),
-                            tint = colorScheme.primary
-                        )
-                    }
-                    IconButton(
-                        onClick = onCancel,
+                        onClick = { opacityPanelExpanded = !opacityPanelExpanded },
                         enabled = !state.isProcessing,
                         modifier = Modifier.size(28.dp)
                     ) {
                         Icon(
-                            Icons.Default.Close,
-                            contentDescription = stringResource(R.string.multiple_exposure_cancel),
+                            imageVector = AppIcons.Tune,
+                            contentDescription = stringResource(R.string.multiple_exposure_frame_opacity),
                             modifier = Modifier.size(16.dp),
-                            tint = colorScheme.error
+                            tint = if (opacityPanelExpanded || state.hasCustomOpacity) {
+                                colorScheme.primary
+                            } else {
+                                colorScheme.onSurface
+                            }
                         )
+                    }
+                    if (state.isSessionActive) {
+                        IconButton(
+                            onClick = onUndo,
+                            enabled = state.capturedCount > 0 && !state.isProcessing,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                AppIcons.AutoMirroredOutlinedUndo,
+                                contentDescription = stringResource(R.string.multiple_exposure_undo),
+                                modifier = Modifier.size(16.dp),
+                                tint = colorScheme.onSurface
+                            )
+                        }
+                        IconButton(
+                            onClick = onFinish,
+                            enabled = state.canFinish,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = stringResource(R.string.multiple_exposure_finish),
+                                modifier = Modifier.size(16.dp),
+                                tint = colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = onCancel,
+                            enabled = !state.isProcessing,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = stringResource(R.string.multiple_exposure_cancel),
+                                modifier = Modifier.size(16.dp),
+                                tint = colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = opacityPanelExpanded,
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .width(244.dp)
+                        .pointerInput(Unit) { detectTapGestures {} },
+                    color = colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                    contentColor = colorScheme.onSurface,
+                    shape = M3CameraShapeTokens.QuickSettingCardShape
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.multiple_exposure_frame_opacity),
+                                color = colorScheme.onSurface,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            IconButton(
+                                onClick = onResetOpacities,
+                                enabled = state.hasCustomOpacity && !state.isProcessing,
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.RestartAlt,
+                                    contentDescription = stringResource(R.string.multiple_exposure_reset_opacity),
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (state.hasCustomOpacity) {
+                                        colorScheme.primary
+                                    } else {
+                                        colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                    }
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            state.frames.forEach { frame ->
+                                MultipleExposureOpacitySliderRow(
+                                    label = stringResource(R.string.multiple_exposure_frame_label, frame.index),
+                                    opacity = frame.opacity,
+                                    enabled = !state.isProcessing,
+                                    accentColor = colorScheme.primary,
+                                    labelColor = colorScheme.onSurface,
+                                    valueColor = colorScheme.onSurface,
+                                    inactiveTrackColor = colorScheme.surfaceVariant,
+                                    onOpacityChange = { onFrameOpacityChange(frame.index, it) }
+                                )
+                            }
+                            if (state.capturedCount < state.targetCount) {
+                                MultipleExposureOpacitySliderRow(
+                                    label = stringResource(
+                                        R.string.multiple_exposure_next_frame_label,
+                                        state.capturedCount + 1
+                                    ),
+                                    opacity = state.nextFrameOpacity,
+                                    enabled = !state.isProcessing,
+                                    accentColor = colorScheme.primary,
+                                    labelColor = colorScheme.primary,
+                                    valueColor = colorScheme.primary,
+                                    inactiveTrackColor = colorScheme.surfaceVariant,
+                                    onOpacityChange = onNextFrameOpacityChange
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -675,6 +675,10 @@
     <string name="multiple_exposure_finish">Terminer</string>
     <string name="multiple_exposure_undo">Annuler</string>
     <string name="multiple_exposure_cancel">Annuler la session</string>
+    <string name="multiple_exposure_frame_opacity">Opacité des vues</string>
+    <string name="multiple_exposure_frame_label">Vue %1$d</string>
+    <string name="multiple_exposure_next_frame_label">Suivante #%1$d</string>
+    <string name="multiple_exposure_reset_opacity">Réinitialiser l\'opacité</string>
     <string name="settings_multiple_exposure_count">Nombre d\'expositions multiples</string>
     <string name="settings_multiple_exposure_count_description">Nombre d\'expositions combinées en une image finale. La valeur par défaut est 2, pour une double exposition classique.</string>
     <string name="settings_raw_max_output_scale">Facteur d\'agrandissement</string>

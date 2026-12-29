@@ -312,6 +312,10 @@
     <string name="multiple_exposure_finish">Finish</string>
     <string name="multiple_exposure_undo">Undo</string>
     <string name="multiple_exposure_cancel">Cancel Session</string>
+    <string name="multiple_exposure_frame_opacity">Frame Opacity</string>
+    <string name="multiple_exposure_frame_label">Frame %1$d</string>
+    <string name="multiple_exposure_next_frame_label">Next #%1$d</string>
+    <string name="multiple_exposure_reset_opacity">Reset Opacity</string>
     <string name="settings_multiple_exposure_count">Multiple Exposure Count</string>
     <string name="settings_multiple_exposure_count_description">How many exposures to combine for one final image. Default is 2 for a classic double exposure workflow.</string>
     <string name="settings_raw_max_output_scale">Output scale</string>

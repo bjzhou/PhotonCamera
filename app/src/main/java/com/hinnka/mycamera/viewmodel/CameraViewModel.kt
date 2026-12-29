@@ -146,9 +146,13 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.hypot
 
+const val MULTIPLE_EXPOSURE_MIN_OPACITY = 0.1f
+const val MULTIPLE_EXPOSURE_MAX_OPACITY = 1.0f
+
 data class MultipleExposureFrame(
     val index: Int,
-    val file: File
+    val file: File,
+    val opacity: Float = MULTIPLE_EXPOSURE_MAX_OPACITY
 )
 
 private data class PendingRawStackFrame(
@@ -213,6 +217,7 @@ data class MultipleExposureSessionState(
     val targetCount: Int = 2,
     val capturedCount: Int = 0,
     val frames: List<MultipleExposureFrame> = emptyList(),
+    val nextFrameOpacity: Float = MULTIPLE_EXPOSURE_MAX_OPACITY,
     val isProcessing: Boolean = false,
     val previewBitmap: Bitmap? = null
 ) {
@@ -221,6 +226,22 @@ data class MultipleExposureSessionState(
 
     val canFinish: Boolean
         get() = capturedCount >= 2 && !isProcessing
+
+    val hasCustomOpacity: Boolean
+        get() = abs(nextFrameOpacity - MULTIPLE_EXPOSURE_MAX_OPACITY) > 0.005f ||
+            frames.any { abs(it.opacity - MULTIPLE_EXPOSURE_MAX_OPACITY) > 0.005f }
+
+    val previewOverlayAlpha: Float
+        get() {
+            val capturedWeight = frames.sumOf {
+                it.opacity.coerceIn(MULTIPLE_EXPOSURE_MIN_OPACITY, MULTIPLE_EXPOSURE_MAX_OPACITY).toDouble()
+            }
+            if (capturedWeight <= 0.0) return 0f
+            val nextWeight = nextFrameOpacity
+                .coerceIn(MULTIPLE_EXPOSURE_MIN_OPACITY, MULTIPLE_EXPOSURE_MAX_OPACITY)
+                .toDouble()
+            return (capturedWeight / (capturedWeight + nextWeight)).toFloat().coerceIn(0.05f, 0.95f)
+        }
 }
 
 private fun resolvePreviewBaselineTarget(prefs: UserPreferences, rawCaptureEnabled: Boolean): BaselineColorCorrectionTarget? {
@@ -1757,6 +1778,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val capturedThumbnail = _capturedThumbnail.asStateFlow()
     private val pendingCaptureSettings = java.util.concurrent.ConcurrentHashMap<Long, CaptureSettingsSnapshot>()
     private var multipleExposureMetadata: MediaMetadata? = null
+    private var multipleExposurePreviewJob: Job? = null
     var multipleExposureState by mutableStateOf(MultipleExposureSessionState())
         private set
 
@@ -3303,7 +3325,69 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun normalizeMultipleExposureOpacity(opacity: Float): Float {
+        val clamped = opacity.coerceIn(MULTIPLE_EXPOSURE_MIN_OPACITY, MULTIPLE_EXPOSURE_MAX_OPACITY)
+        return (clamped * 100f).roundToInt() / 100f
+    }
+
+    fun setMultipleExposureFrameOpacity(frameIndex: Int, opacity: Float) {
+        val currentState = multipleExposureState
+        if (currentState.isProcessing) return
+        val normalized = normalizeMultipleExposureOpacity(opacity)
+        var changed = false
+        val updatedFrames = currentState.frames.map { frame ->
+            if (frame.index == frameIndex) {
+                if (abs(frame.opacity - normalized) > 0.001f) {
+                    changed = true
+                    frame.copy(opacity = normalized)
+                } else {
+                    frame
+                }
+            } else {
+                frame
+            }
+        }
+        if (!changed) return
+        multipleExposureState = currentState.copy(frames = updatedFrames)
+        val sessionId = currentState.sessionId ?: return
+        if (updatedFrames.size >= 2) {
+            scheduleMultipleExposurePreviewRefresh(
+                sessionId = sessionId,
+                frames = updatedFrames,
+                debounceMs = 32L
+            )
+        }
+    }
+
+    fun setMultipleExposureNextFrameOpacity(opacity: Float) {
+        val currentState = multipleExposureState
+        if (currentState.isProcessing) return
+        val normalized = normalizeMultipleExposureOpacity(opacity)
+        if (abs(currentState.nextFrameOpacity - normalized) <= 0.001f) return
+        multipleExposureState = currentState.copy(nextFrameOpacity = normalized)
+    }
+
+    fun resetMultipleExposureOpacities() {
+        val currentState = multipleExposureState
+        if (currentState.isProcessing || !currentState.hasCustomOpacity) return
+        val resetFrames = currentState.frames.map { it.copy(opacity = MULTIPLE_EXPOSURE_MAX_OPACITY) }
+        multipleExposureState = currentState.copy(
+            frames = resetFrames,
+            nextFrameOpacity = MULTIPLE_EXPOSURE_MAX_OPACITY
+        )
+        val sessionId = currentState.sessionId ?: return
+        if (resetFrames.size >= 2) {
+            scheduleMultipleExposurePreviewRefresh(
+                sessionId = sessionId,
+                frames = resetFrames,
+                debounceMs = 0L
+            )
+        }
+    }
+
     fun cancelMultipleExposureSession() {
+        multipleExposurePreviewJob?.cancel()
+        multipleExposurePreviewJob = null
         multipleExposureState.sessionId?.let { sessionId ->
             GalleryManager.clearMultipleExposureSession(getApplication(), sessionId)
         }
@@ -3312,6 +3396,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             sessionId = null,
             capturedCount = 0,
             frames = emptyList(),
+            nextFrameOpacity = MULTIPLE_EXPOSURE_MAX_OPACITY,
             isProcessing = false,
             previewBitmap = null
         )
@@ -3319,8 +3404,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun undoLastMultipleExposureFrame() {
         val sessionId = multipleExposureState.sessionId ?: return
-        if (!GalleryManager.removeLastMultipleExposureFrame(getApplication(), sessionId)) return
-        refreshMultipleExposurePreview(sessionId)
+        if (multipleExposureState.isProcessing || multipleExposureState.capturedCount <= 0) return
+        multipleExposureState = multipleExposureState.copy(isProcessing = true)
+        CaptureProcessingQueue.enqueue(emptyList()) {
+            val context = getApplication<Application>()
+            if (multipleExposureState.sessionId != sessionId) {
+                return@enqueue
+            }
+            if (!GalleryManager.removeLastMultipleExposureFrame(context, sessionId)) {
+                multipleExposureState = multipleExposureState.copy(isProcessing = false)
+                return@enqueue
+            }
+            refreshMultipleExposurePreview(sessionId).join()
+        }
     }
 
     fun finishMultipleExposureSession() {
@@ -3345,10 +3441,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             multipleExposureState = multipleExposureState.copy(isProcessing = true)
             try {
                 val context = getApplication<Application>()
-                val composedBitmap = GalleryManager.composeMultipleExposurePhoto(context, sessionId) ?: run {
+                val frameFiles = GalleryManager.getMultipleExposureFrameFiles(context, sessionId)
+                val opacityByPath = multipleExposureState.frames.associate { it.file.absolutePath to it.opacity }
+                val frameOpacities = frameFiles.map { file ->
+                    opacityByPath[file.absolutePath] ?: MULTIPLE_EXPOSURE_MAX_OPACITY
+                }
+                val composedBitmap = GalleryManager.composeMultipleExposurePhoto(
+                    context = context,
+                    sessionId = sessionId,
+                    frameOpacities = frameOpacities
+                ) ?: run {
                     multipleExposureState = multipleExposureState.copy(isProcessing = false)
                     return@withContext
                 }
+                val actualFrameCount = frameFiles.size.coerceAtLeast(multipleExposureState.capturedCount)
                 val shouldAutoSave = userPreferencesRepository.latest().autoSaveAfterCapture
                 val photoQualityValue = userPreferencesRepository.latest().photoQuality
                 val sharpeningValue = 0f
@@ -3357,16 +3463,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
                 val photoId = GalleryManager.preparePhoto(
                     context,
-                    // preparePhoto derives output dimensions from the sensor dimensions and rotation.
-                    // The composed bitmap has already been cropped and rotated once.
+                    // The composed bitmap has already been rotated, mirrored per frame, and aligned
+                    // to the final output dimensions across any switched lenses.
                     baseMetadata.copy(
+                        width = composedBitmap.width,
+                        height = composedBitmap.height,
+                        rotation = 0,
+                        isMirrored = false,
                         captureMode = "multiple_exposure",
-                        multipleExposureFrameCount = multipleExposureState.capturedCount
+                        multipleExposureFrameCount = actualFrameCount
                     ),
                     null,
-                    previewThumbnail,
+                    composedBitmap,
                     false,
-                    1.0f
+                    1.0f,
+                    outputDimensionsFinal = true
                 ) ?: run {
                     composedBitmap.recycle()
                     multipleExposureState = multipleExposureState.copy(isProcessing = false)
@@ -3403,31 +3514,96 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraController.resumeVideoRecording()
     }
 
+    private fun scheduleMultipleExposurePreviewRefresh(
+        sessionId: String,
+        frames: List<MultipleExposureFrame>,
+        debounceMs: Long
+    ) {
+        multipleExposurePreviewJob?.cancel()
+        val opacities = frames.map { it.opacity }
+        multipleExposurePreviewJob = viewModelScope.launch(Dispatchers.IO) {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            val context = getApplication<Application>()
+            val preview = GalleryManager.composeMultipleExposurePreview(
+                context = context,
+                sessionId = sessionId,
+                frameOpacities = opacities
+            )
+            if (multipleExposureState.sessionId != sessionId) {
+                preview?.recycle()
+                return@launch
+            }
+            multipleExposureState = multipleExposureState.copy(previewBitmap = preview)
+        }
+    }
+
     private fun refreshMultipleExposurePreview(sessionId: String): Job {
+        multipleExposurePreviewJob?.cancel()
+        val existingOpacityByPath = multipleExposureState.frames.associate { it.file.absolutePath to it.opacity }
         return viewModelScope.launch(Dispatchers.IO) {
             val context = getApplication<Application>()
             val frameFiles = GalleryManager.getMultipleExposureFrameFiles(context, sessionId)
+            val updatedFrames = frameFiles.mapIndexed { index, file ->
+                MultipleExposureFrame(
+                    index = index + 1,
+                    file = file,
+                    opacity = existingOpacityByPath[file.absolutePath] ?: MULTIPLE_EXPOSURE_MAX_OPACITY
+                )
+            }
             val preview = if (frameFiles.isNotEmpty()) {
-                GalleryManager.composeMultipleExposurePreview(context, sessionId)
+                GalleryManager.composeMultipleExposurePreview(
+                    context = context,
+                    sessionId = sessionId,
+                    frameOpacities = updatedFrames.map { it.opacity }
+                )
             } else {
                 null
             }
+            if (multipleExposureState.sessionId != sessionId) {
+                preview?.recycle()
+                return@launch
+            }
             multipleExposureState = multipleExposureState.copy(
-                capturedCount = frameFiles.size,
-                frames = frameFiles.mapIndexed { index, file -> MultipleExposureFrame(index + 1, file) },
+                capturedCount = updatedFrames.size,
+                frames = updatedFrames,
                 previewBitmap = preview,
-                sessionId = if (frameFiles.isEmpty()) null else sessionId,
+                sessionId = if (updatedFrames.isEmpty()) null else sessionId,
                 isProcessing = false
             )
-            if (frameFiles.isEmpty()) {
+            if (updatedFrames.isEmpty()) {
                 multipleExposureMetadata = null
             }
+        }.also { multipleExposurePreviewJob = it }
+    }
+
+    private fun resolveMultipleExposureFrameTransform(
+        captureInfo: CaptureInfo,
+        characteristics: CameraCharacteristics?,
+        settings: CaptureSettingsSnapshot
+    ): Pair<Int, Boolean> {
+        val sensorOrientation = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION)
+            ?: settings.sensorOrientation
+        val lensFacing = characteristics?.get(CameraCharacteristics.LENS_FACING)
+            ?: settings.lensFacing
+        val deviceRotation = settings.deviceRotation
+        val baseRotation = if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
+            (sensorOrientation - deviceRotation + 360) % 360
+        } else {
+            (sensorOrientation + deviceRotation) % 360
         }
+        val orientationOffset = settings.photoOrientationOffset(captureInfo)
+        val rotation = (baseRotation + orientationOffset) % 360
+        val shouldMirror = lensFacing == CameraCharacteristics.LENS_FACING_FRONT &&
+            settings.preferences.mirrorFrontCamera
+        return rotation to shouldMirror
     }
 
     private suspend fun handleMultipleExposureFrameCaptured(
         image: SafeImage,
         captureInfo: CaptureInfo,
+        characteristics: CameraCharacteristics?,
         settings: CaptureSettingsSnapshot
     ) {
         try {
@@ -3439,33 +3615,54 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
             val context = getApplication<Application>()
             val sessionId = multipleExposureState.sessionId ?: UUID.randomUUID().toString()
-            val frameIndex = multipleExposureState.capturedCount + 1
-            val metadata = multipleExposureMetadata ?: buildPhotoMetadata(
-                width = image.width,
-                height = image.height,
+            val existingFrameFiles = GalleryManager.getMultipleExposureFrameFiles(context, sessionId)
+            val frameIndex = existingFrameFiles.size + 1
+            val (frameRotation, frameShouldMirror) = resolveMultipleExposureFrameTransform(
                 captureInfo = captureInfo,
-                captureMode = "multiple_exposure",
-                multipleExposureFrameCount = multipleExposureState.targetCount,
+                characteristics = characteristics,
                 settings = settings
-            ).also { multipleExposureMetadata = it }
+            )
+            if (multipleExposureMetadata == null) {
+                multipleExposureMetadata = buildPhotoMetadata(
+                    width = image.width,
+                    height = image.height,
+                    captureInfo = captureInfo,
+                    captureMode = "multiple_exposure",
+                    multipleExposureFrameCount = multipleExposureState.targetCount,
+                    settings = settings
+                )
+            }
 
-            val frameFile = GalleryManager.saveMultipleExposureFrame(
+            val capturedOpacity = multipleExposureState.nextFrameOpacity
+            val existingOpacityByPath = multipleExposureState.frames.associate { it.file.absolutePath to it.opacity }
+            val savedFrame = GalleryManager.saveMultipleExposureFrame(
                 context,
                 sessionId,
                 frameIndex,
                 image,
-                metadata.rotation,
+                frameRotation,
                 settings.state.aspectRatio,
-                metadata.isMirrored,
+                frameShouldMirror,
                 settings.preferences.photoQuality
             ) ?: return
 
+            val updatedFrameFiles = GalleryManager.getMultipleExposureFrameFiles(context, sessionId)
+                .ifEmpty { listOf(savedFrame) }
+            val updatedFrames = updatedFrameFiles.mapIndexed { index, file ->
+                val opacity = if (file.absolutePath == savedFrame.absolutePath) {
+                    capturedOpacity
+                } else {
+                    existingOpacityByPath[file.absolutePath] ?: MULTIPLE_EXPOSURE_MAX_OPACITY
+                }
+                MultipleExposureFrame(index + 1, file, opacity)
+            }
+            val updatedCount = updatedFrames.size.coerceAtLeast(frameIndex)
             multipleExposureState = multipleExposureState.copy(
                 sessionId = sessionId,
-                frames = multipleExposureState.frames + MultipleExposureFrame(frameIndex, frameFile),
-                capturedCount = frameIndex
+                frames = updatedFrames,
+                capturedCount = updatedCount
             )
-            if (frameIndex >= multipleExposureState.targetCount) {
+            if (updatedCount >= multipleExposureState.targetCount) {
                 finishMultipleExposureSessionNow { markCapturedThumbnailSaved(settings, it) }
             } else {
                 refreshMultipleExposurePreview(sessionId).join()
@@ -3635,7 +3832,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val characteristics = first.characteristics
         val captureResult = first.captureResult
         if (settings.multipleExposure) {
-            handleMultipleExposureFrameCaptured(first.image, captureInfo, settings)
+            handleMultipleExposureFrameCaptured(first.image, captureInfo, characteristics, settings)
         } else if (photo.state.hdrBracketCapturing) {
             processHdrBracket(
                 images = photo.frames.map { it.image },
