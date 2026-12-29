@@ -1303,5 +1303,7 @@
     <string name="monochrome_filter_orange">ส้ม</string>
     <string name="monochrome_filter_red">แดง</string>
     <string name="monochrome_filter_green">เขียว</string>
-    <string name="monochrome_dedicated_curve_summary">เส้นโค้งขาวดำเฉพาะ · วัดแสงอัตโนมัติ · ไม่ลดนอยส์เชิงพื้นที่</string>
+    <string name="monochrome_tone_curve">โทนเคิร์ฟ</string>
+    <string name="monochrome_curve_standard">มาตรฐาน</string>
+    <string name="monochrome_curve_high_contrast">คอนทราสต์สูง</string>
 </resources>

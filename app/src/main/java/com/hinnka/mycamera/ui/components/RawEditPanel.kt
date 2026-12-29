@@ -41,6 +41,7 @@ import com.hinnka.mycamera.raw.DcpProfileGroup
 import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.ui.camera.MonochromeOpticalFilterSelector
+import com.hinnka.mycamera.ui.camera.MonochromeToneStyleSelector
 import com.hinnka.mycamera.raw.MeteringSystem
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
@@ -202,6 +203,16 @@ fun RawEditPanel(
         }
 
         if (rawToneMappingParameters.monochromeMode) {
+            MonochromeToneStyleSelector(
+                selectedStyle = rawToneMappingParameters.monochromeToneStyle,
+                onStyleSelected = { style ->
+                    onRawToneMappingParametersChange(
+                        rawToneMappingParameters.withMonochromeToneStyle(style),
+                    )
+                },
+                showHeader = true,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
             MonochromeOpticalFilterSelector(
                 selectedFilter = rawToneMappingParameters.monochromeFilter,
                 onFilterSelected = { filter ->
@@ -210,12 +221,6 @@ fun RawEditPanel(
                     )
                 },
                 showHeader = true,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = stringResource(R.string.monochrome_dedicated_curve_summary),
-                color = Color.White.copy(alpha = 0.55f),
-                fontSize = 11.sp,
             )
             Spacer(modifier = Modifier.height(12.dp))
         } else {

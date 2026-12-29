@@ -1523,7 +1523,10 @@ fun CameraScreen(
                             enginePreviewSettings = viewModel.currentEnginePreviewSettings,
                             baselineColorRecipeParams = if (state.isMonochromeMode) ColorRecipeParams() else currentBaselineRecipeParams,
                             colorRecipeParams = if (state.isMonochromeMode) {
-                                ColorRecipeParams(clarity = MonochromeConfig.DEFAULT_CLARITY)
+                                ColorRecipeParams(
+                                    clarity = state.monochromeClarity,
+                                    filmGrain = state.monochromeGrain,
+                                )
                             } else {
                                 previewRecipeParams
                             },
@@ -1927,13 +1930,18 @@ fun CameraScreen(
             if (state.isMonochromeMode) {
                 MonochromeLookPanel(
                     selectedFilter = state.monochromeOpticalFilter,
-                    frameCount = state.monochromeFrameCount,
+                    selectedToneStyle = state.monochromeToneStyle,
+                    clarity = state.monochromeClarity,
+                    grain = state.monochromeGrain,
                     onFilterSelected = viewModel::setMonochromeOpticalFilter,
-                    onFrameCountChange = viewModel::setMonochromeFrameCount,
+                    onToneStyleSelected = viewModel::setMonochromeToneStyle,
+                    onClarityChange = viewModel::setMonochromeClarity,
+                    onGrainChange = viewModel::setMonochromeGrain,
                     enabled = !state.isCapturing,
+                    cameraBackdrop = panelBackdrop,
+                    cameraBackdropBottomLeft = lutBackdropBottomLeft,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
                         .pointerInput(Unit) { detectTapGestures { } },
                 )
             } else {
@@ -2352,10 +2360,6 @@ fun CameraScreen(
             useRaw = state.isRawCaptureEnabled,
             isRawSupported = state.isRawSupported || state.ultraHighResolutionEnabled,
             isMonochromeMode = state.isMonochromeMode,
-            monochromeOpticalFilter = state.monochromeOpticalFilter,
-            monochromeFrameCount = state.monochromeFrameCount,
-            onMonochromeOpticalFilterChange = viewModel::setMonochromeOpticalFilter,
-            onMonochromeFrameCountChange = viewModel::setMonochromeFrameCount,
             rawDcpId = rawDcpId,
             rawCalibrationDcpId = rawCalibrationDcpId,
             rawCalibrationDcpIdsByLens = rawCalibrationDcpIdsByLens,

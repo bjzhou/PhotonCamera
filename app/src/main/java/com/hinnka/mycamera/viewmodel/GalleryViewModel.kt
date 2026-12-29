@@ -3296,7 +3296,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         rawImagingTuningJson,
                     ).let { props ->
                         if (rawToneMappingParameters.monochromeMode) {
-                            props + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to rawToneMappingParameters.monochromeFilter.id)
+                            props + mapOf(
+                                MonochromeConfig.CUSTOM_PROPERTY_FILTER to rawToneMappingParameters.monochromeFilter.id,
+                                MonochromeConfig.CUSTOM_PROPERTY_CURVE to rawToneMappingParameters.monochromeToneStyle.id,
+                            )
                         } else {
                             props
                         }
@@ -4137,7 +4140,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         rawRenderingEngine = editRawRenderingEngine.value,
                         rawToneMappingParameters = editRawToneMappingParameters.value.normalized(),
                         customProperties = if (editRawToneMappingParameters.value.monochromeMode) {
-                            savedMetadata.customProperties + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to editRawToneMappingParameters.value.monochromeFilter.id)
+                            savedMetadata.customProperties + mapOf(
+                                MonochromeConfig.CUSTOM_PROPERTY_FILTER to editRawToneMappingParameters.value.monochromeFilter.id,
+                                MonochromeConfig.CUSTOM_PROPERTY_CURVE to editRawToneMappingParameters.value.monochromeToneStyle.id,
+                            )
                         } else {
                             savedMetadata.customProperties
                         },
@@ -4385,7 +4391,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val savedMetadata = currentMediaMetadata ?: photo.metadata ?: GalleryManager.loadMetadata(context, photo.id) ?: MediaMetadata()
         val baseLiveMetadata = buildLiveEditMetadata(photo)
         val mergedCustomProperties = if (editRawToneMappingParameters.value.monochromeMode) {
-            frameCustomProperties + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to editRawToneMappingParameters.value.monochromeFilter.id)
+            frameCustomProperties + mapOf(
+                MonochromeConfig.CUSTOM_PROPERTY_FILTER to editRawToneMappingParameters.value.monochromeFilter.id,
+                MonochromeConfig.CUSTOM_PROPERTY_CURVE to editRawToneMappingParameters.value.monochromeToneStyle.id,
+            )
         } else {
             frameCustomProperties
         }
@@ -4961,6 +4970,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                     put(
                                         MonochromeConfig.CUSTOM_PROPERTY_FILTER,
                                         editRawToneMappingParameters.value.monochromeFilter.id,
+                                    )
+                                    put(
+                                        MonochromeConfig.CUSTOM_PROPERTY_CURVE,
+                                        editRawToneMappingParameters.value.monochromeToneStyle.id,
                                     )
                                 }
                             },

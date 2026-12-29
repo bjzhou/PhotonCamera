@@ -18,6 +18,7 @@ import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.MonochromeConfig
 import com.hinnka.mycamera.raw.MonochromeOpticalFilter
+import com.hinnka.mycamera.raw.MonochromeToneStyle
 import com.hinnka.mycamera.raw.HncsProfileManager
 import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.CanonPictureStyle
@@ -418,6 +419,9 @@ object GalleryMediaStore {
         val monochromeFilter = MonochromeOpticalFilter.fromId(
             decodedCustomProperties[MonochromeConfig.CUSTOM_PROPERTY_FILTER],
         )
+        val monochromeToneStyle = MonochromeToneStyle.fromId(
+            decodedCustomProperties[MonochromeConfig.CUSTOM_PROPERTY_CURVE],
+        )
         val rawExposureMode = if (isMonochromeMode) {
             RawAdaptiveExposureMode.OFF
         } else {
@@ -489,6 +493,7 @@ object GalleryMediaStore {
                     (rawExposureMode == RawAdaptiveExposureMode.HDR_NET || rawPhotonHdr || legacyPhotonToneMap),
                 monochromeMode = isMonochromeMode,
                 monochromeFilter = monochromeFilter,
+                monochromeToneStyle = monochromeToneStyle,
             ).normalized(),
             frameId = frameId,
             width = width,

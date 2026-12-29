@@ -27,6 +27,8 @@ data class RawToneMappingParameters(
     val monochromeMode: Boolean = false,
     /** Optical glass filter applied in white-balanced linear camera RGB space (no CCM). */
     val monochromeFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
+    /** Native HLG monochrome tonal curve style (Standard / High Contrast). */
+    val monochromeToneStyle: MonochromeToneStyle = MonochromeToneStyle.DEFAULT,
 ) {
     val adaptiveExposureMode: RawAdaptiveExposureMode
         get() = if (monochromeMode) {
@@ -140,10 +142,12 @@ data class RawToneMappingParameters(
     fun withMonochrome(
         enabled: Boolean,
         filter: MonochromeOpticalFilter = monochromeFilter,
+        toneStyle: MonochromeToneStyle = monochromeToneStyle,
     ): RawToneMappingParameters {
         return copy(
             monochromeMode = enabled,
             monochromeFilter = filter,
+            monochromeToneStyle = toneStyle,
             usePhotonHdr = if (enabled) false else usePhotonHdr,
             useQualcommAdrc = if (enabled) false else useQualcommAdrc,
             useGoogleLtm = if (enabled) false else useGoogleLtm,
@@ -152,6 +156,10 @@ data class RawToneMappingParameters(
 
     fun withMonochromeFilter(filter: MonochromeOpticalFilter): RawToneMappingParameters {
         return copy(monochromeFilter = filter).normalized()
+    }
+
+    fun withMonochromeToneStyle(toneStyle: MonochromeToneStyle): RawToneMappingParameters {
+        return copy(monochromeToneStyle = toneStyle).normalized()
     }
 
     companion object {

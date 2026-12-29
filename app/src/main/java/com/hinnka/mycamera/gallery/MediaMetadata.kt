@@ -22,6 +22,7 @@ import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.MonochromeConfig
 import com.hinnka.mycamera.raw.MonochromeOpticalFilter
+import com.hinnka.mycamera.raw.MonochromeToneStyle
 import com.hinnka.mycamera.raw.HncsProfileManager
 import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.CanonPictureStyle
@@ -170,6 +171,11 @@ data class MediaMetadata(
         get() = customProperties[MonochromeConfig.CUSTOM_PROPERTY_FILTER]
             ?.let(MonochromeOpticalFilter::fromId)
             ?: rawToneMappingParameters.monochromeFilter
+
+    val monochromeToneStyle: MonochromeToneStyle
+        get() = customProperties[MonochromeConfig.CUSTOM_PROPERTY_CURVE]
+            ?.let(MonochromeToneStyle::fromId)
+            ?: rawToneMappingParameters.monochromeToneStyle
 
     internal fun hasSameBokehSettings(other: MediaMetadata): Boolean =
         computationalAperture == other.computationalAperture &&

@@ -8,6 +8,7 @@ import android.util.Size
 import com.hinnka.mycamera.processor.PhotonSensorSizeGroup
 import com.hinnka.mycamera.raw.MonochromeConfig
 import com.hinnka.mycamera.raw.MonochromeOpticalFilter
+import com.hinnka.mycamera.raw.MonochromeToneStyle
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawMetadata
 import com.hinnka.mycamera.raw.RawProcessingMode
@@ -397,6 +398,9 @@ data class CameraState(
     val monochromeModeEnabled: Boolean = false,
     val monochromeFrameCount: Int = MonochromeConfig.DEFAULT_FRAME_COUNT,
     val monochromeOpticalFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
+    val monochromeToneStyle: MonochromeToneStyle = MonochromeToneStyle.DEFAULT,
+    val monochromeClarity: Float = MonochromeConfig.DEFAULT_CLARITY,
+    val monochromeGrain: Float = MonochromeConfig.DEFAULT_GRAIN,
     val ultraHighResolutionFrameCount: Int = MultiFrameConfig.DEFAULT_ULTRA_HIGH_RESOLUTION_FRAME_COUNT,
     val ultraHighResolutionFrameCountsByCameraId: Map<String, Int> = emptyMap(),
     val rawCfaCorrectionModes: Map<String, String> = emptyMap(),

@@ -5907,6 +5907,7 @@ object GalleryManager {
                     rawDemosaicAlgorithm = RawDemosaicAlgorithm.readCaptureProperty(metadata.customProperties),
                     monochromeMode = metadata.isMonochromeCapture,
                     monochromeFilter = metadata.monochromeOpticalFilter,
+                    monochromeToneStyle = metadata.monochromeToneStyle,
                 )
             }
         } else {

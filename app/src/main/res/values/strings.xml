@@ -1757,5 +1757,7 @@
     <string name="monochrome_filter_orange">Orange</string>
     <string name="monochrome_filter_red">Red</string>
     <string name="monochrome_filter_green">Green</string>
-    <string name="monochrome_dedicated_curve_summary">Dedicated monochrome curve · Auto exposure · No spatial denoise</string>
+    <string name="monochrome_tone_curve">Tone Curve</string>
+    <string name="monochrome_curve_standard">Standard</string>
+    <string name="monochrome_curve_high_contrast">High Contrast</string>
 </resources>

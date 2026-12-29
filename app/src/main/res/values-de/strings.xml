@@ -686,5 +686,7 @@
     <string name="monochrome_filter_orange">Orange</string>
     <string name="monochrome_filter_red">Rot</string>
     <string name="monochrome_filter_green">Grün</string>
-    <string name="monochrome_dedicated_curve_summary">Eigene Monochrom-Kurve · Automatikbelichtung · Keine räumliche Rauschunterdrückung</string>
+    <string name="monochrome_tone_curve">Tonwertkurve</string>
+    <string name="monochrome_curve_standard">Standard</string>
+    <string name="monochrome_curve_high_contrast">Hoher Kontrast</string>
 </resources>

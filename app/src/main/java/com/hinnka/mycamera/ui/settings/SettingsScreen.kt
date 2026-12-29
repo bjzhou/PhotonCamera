@@ -58,9 +58,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.ripple.RippleAlpha
 import com.hinnka.mycamera.raw.MonochromeConfig
-import com.hinnka.mycamera.raw.MonochromeOpticalFilter
-import com.hinnka.mycamera.ui.camera.MonochromeFrameCountControl
 import com.hinnka.mycamera.ui.camera.MonochromeOpticalFilterSelector
+import com.hinnka.mycamera.ui.camera.MonochromeToneStyleSelector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Card
@@ -394,6 +393,7 @@ fun SettingsScreen(
     val jpgMultiFrameDenoiseFrameCount by preferenceValue { it.jpgMultiFrameDenoiseFrameCount }
     val monochromeFrameCount by preferenceValue { it.monochromeFrameCount }
     val monochromeOpticalFilter by preferenceValue { it.monochromeOpticalFilter }
+    val monochromeToneStyle by preferenceValue { it.monochromeToneStyle }
     val jpgMultiFrameDenoiseOutputScale by viewModel.jpgMultiFrameDenoiseOutputScale.collectAsState()
     val hdrPlusBracketExposureEnabled by preferenceValue { it.hdrPlusBracketExposureEnabled }
     val mlAeMaxHdrRatio by preferenceValue { it.mlAeMaxHdrRatio }
@@ -2866,23 +2866,34 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_section_monochrome_mode),
                         showTitle = false,
                     ) {
-                        MonochromeFrameCountControl(
-                            frameCount = monochromeFrameCount,
-                            onFrameCountChange = viewModel::setMonochromeFrameCount,
-                        )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Text(
-                            text = stringResource(R.string.settings_monochrome_frame_count_description),
-                            color = Color.White.copy(alpha = 0.6f),
-                            fontSize = 12.sp,
+                        RawTuningSlider(
+                            lensId = null,
+                            title = stringResource(R.string.settings_monochrome_frame_count),
+                            description = stringResource(R.string.settings_monochrome_frame_count_description),
+                            value = monochromeFrameCount.toFloat(),
+                            valueRange = MonochromeConfig.MIN_FRAME_COUNT.toFloat()..
+                                MonochromeConfig.MAX_FRAME_COUNT.toFloat(),
+                            resetValue = MonochromeConfig.DEFAULT_FRAME_COUNT.toFloat(),
+                            onCommit = { count ->
+                                viewModel.setMonochromeFrameCount(
+                                    count?.roundToInt() ?: MonochromeConfig.DEFAULT_FRAME_COUNT,
+                                )
+                            },
+                            integerValue = true,
                         )
 
                         HorizontalDivider(
                             color = Color.White.copy(alpha = 0.1f),
                             modifier = Modifier.padding(vertical = 16.dp),
                         )
+
+                        MonochromeToneStyleSelector(
+                            selectedStyle = monochromeToneStyle,
+                            onStyleSelected = viewModel::setMonochromeToneStyle,
+                            showHeader = true,
+                        )
+
+                        Spacer(modifier = Modifier.height(16.dp))
 
                         MonochromeOpticalFilterSelector(
                             selectedFilter = monochromeOpticalFilter,

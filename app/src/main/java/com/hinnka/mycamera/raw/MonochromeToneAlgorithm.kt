@@ -29,6 +29,7 @@ internal object MonochromeToneShader {
     val DEFINITION = RawEngineToneShaderDefinition(
         engineUniforms = """
             uniform highp sampler2D uMonochromeCurveLut;
+            uniform highp int uMonochromeCurveRow;
             uniform mat3 uMonochromeCamToSrgb;
             uniform vec3 uMonochromeFilterWeights;
             // x = filter active (0/1), y = selectivity power, z = short-wave blue absorption
@@ -62,11 +63,11 @@ internal object MonochromeToneShader {
             float monochromeHlgCurveLookup(float h) {
                 float clamped = clamp(h, 0.0, 1.0);
                 float scaled = clamped * ${LAST_INDEX}.0;
-                int i0 = clamp(int(floor(scaled)), 0, $LAST_INDEX);
-                int i1 = min(i0 + 1, $LAST_INDEX);
+                highp int i0 = clamp(int(floor(scaled)), 0, $LAST_INDEX);
+                highp int i1 = min(i0 + 1, $LAST_INDEX);
                 float frac = scaled - float(i0);
-                float s0 = texelFetch(uMonochromeCurveLut, ivec2(i0, 0), 0).r;
-                float s1 = texelFetch(uMonochromeCurveLut, ivec2(i1, 0), 0).r;
+                float s0 = texelFetch(uMonochromeCurveLut, ivec2(i0, uMonochromeCurveRow), 0).r;
+                float s1 = texelFetch(uMonochromeCurveLut, ivec2(i1, uMonochromeCurveRow), 0).r;
                 return mix(s0, s1, frac);
             }
 
@@ -145,6 +146,9 @@ internal class MonochromeToneAlgorithm(quad: RawFullscreenQuad) :
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + TEXTURE_UNIT)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTexture)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uMonochromeCurveLut"), TEXTURE_UNIT)
+        val curveRow = input.toneMappingParameters.monochromeToneStyle.ordinal
+            .coerceIn(0, MonochromeToneStyle.entries.lastIndex)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uMonochromeCurveRow"), curveRow)
         val filter = input.toneMappingParameters.monochromeFilter
         val camToSrgb = input.monochromeCamToSrgb ?: IDENTITY_3X3
         GLES30.glUniformMatrix3fv(
@@ -172,8 +176,9 @@ internal class MonochromeToneAlgorithm(quad: RawFullscreenQuad) :
 
     private fun ensureTexture() {
         if (curveTexture != 0) return
-        val lut = MonochromeToneCurve.hlgLut
-        require(lut.size == MonochromeToneCurve.TABLE_SIZE)
+        val rowCount = MonochromeToneStyle.entries.size
+        val lut = MonochromeToneCurve.packedHlgLuts
+        require(lut.size == MonochromeToneCurve.TABLE_SIZE * rowCount)
         val unpackAlignment = IntArray(1)
         GLES30.glGetIntegerv(GLES30.GL_UNPACK_ALIGNMENT, unpackAlignment, 0)
         try {
@@ -197,7 +202,7 @@ internal class MonochromeToneAlgorithm(quad: RawFullscreenQuad) :
                 1,
                 GLES30.GL_R32F,
                 MonochromeToneCurve.TABLE_SIZE,
-                1,
+                rowCount,
             )
             GLES30.glTexSubImage2D(
                 GLES30.GL_TEXTURE_2D,
@@ -205,7 +210,7 @@ internal class MonochromeToneAlgorithm(quad: RawFullscreenQuad) :
                 0,
                 0,
                 MonochromeToneCurve.TABLE_SIZE,
-                1,
+                rowCount,
                 GLES30.GL_RED,
                 GLES30.GL_FLOAT,
                 buffer,

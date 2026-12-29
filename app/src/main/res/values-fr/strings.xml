@@ -1655,5 +1655,7 @@
     <string name="monochrome_filter_orange">Orange</string>
     <string name="monochrome_filter_red">Rouge</string>
     <string name="monochrome_filter_green">Vert</string>
-    <string name="monochrome_dedicated_curve_summary">Courbe monochrome dédiée · Exposition auto · Sans débruitage spatial</string>
+    <string name="monochrome_tone_curve">Courbe tonale</string>
+    <string name="monochrome_curve_standard">Standard</string>
+    <string name="monochrome_curve_high_contrast">Contraste élevé</string>
 </resources>

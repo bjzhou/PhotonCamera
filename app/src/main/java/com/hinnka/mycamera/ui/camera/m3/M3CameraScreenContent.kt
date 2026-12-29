@@ -93,7 +93,7 @@ import com.hinnka.mycamera.ui.camera.LutEditBottomSheet
 import com.hinnka.mycamera.ui.camera.MeteringModeFeedback
 import com.hinnka.mycamera.ui.camera.MeteringModeFeedbackState
 import com.hinnka.mycamera.ui.camera.PanelDismissPreviewOverlay
-import com.hinnka.mycamera.ui.camera.MonochromeLookPanel
+import com.hinnka.mycamera.ui.camera.M3MonochromeLookPanel
 import com.hinnka.mycamera.ui.camera.VideoLogLutModeSelector
 import com.hinnka.mycamera.ui.camera.autoRotate
 import com.hinnka.mycamera.ui.camera.computeFixedShutterLiftForScreen
@@ -510,15 +510,18 @@ internal fun M3CameraLayout(
             if (filterPanelExpanded) SideEffect { displayedThumbnails = thumbnails }
 
             if (state.isMonochromeMode) {
-                MonochromeLookPanel(
+                M3MonochromeLookPanel(
                     selectedFilter = state.monochromeOpticalFilter,
-                    frameCount = state.monochromeFrameCount,
+                    selectedToneStyle = state.monochromeToneStyle,
+                    clarity = state.monochromeClarity,
+                    grain = state.monochromeGrain,
                     onFilterSelected = viewModel::setMonochromeOpticalFilter,
-                    onFrameCountChange = viewModel::setMonochromeFrameCount,
+                    onToneStyleSelected = viewModel::setMonochromeToneStyle,
+                    onClarityChange = viewModel::setMonochromeClarity,
+                    onGrainChange = viewModel::setMonochromeGrain,
                     enabled = !state.isCapturing,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
                         .pointerInput(Unit) { detectTapGestures { } },
                 )
             } else {
@@ -844,8 +847,6 @@ internal fun M3CameraLayout(
         useRaw = state.isRawCaptureEnabled,
         isRawSupported = state.isRawSupported || state.ultraHighResolutionEnabled,
         isMonochromeMode = state.isMonochromeMode,
-        monochromeOpticalFilter = state.monochromeOpticalFilter,
-        monochromeFrameCount = state.monochromeFrameCount,
         ultraHdrEnabled = ultraHdrEnabled,
         photoPreviewStabilizationEnabled = state.isPhotoPreviewStabilizationEnabled,
         photoPreviewStabilizationAvailable = !state.ultraHighResolutionEnabled &&
@@ -890,8 +891,6 @@ internal fun M3CameraLayout(
             onImportRawDcp = onImportRawDcp,
             onDeleteRawDcp = onDeleteRawDcp,
             onRawColorEngineChange = { viewModel.setRawColorEngine(it) },
-            onMonochromeOpticalFilterChange = viewModel::setMonochromeOpticalFilter,
-            onMonochromeFrameCountChange = viewModel::setMonochromeFrameCount,
             onRawToneMappingParametersChange = onRawToneMappingParametersChange,
             onRawSpectralFilmSelectionChange = { viewModel.setRawSpectralFilmSelection(it) },
             onRawSpectralFilmPrintChange = { viewModel.setRawSpectralFilmPrint(it) },

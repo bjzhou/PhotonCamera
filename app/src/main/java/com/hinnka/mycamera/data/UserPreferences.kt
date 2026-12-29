@@ -44,6 +44,7 @@ import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.MonochromeConfig
 import com.hinnka.mycamera.raw.MonochromeOpticalFilter
+import com.hinnka.mycamera.raw.MonochromeToneStyle
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawDemosaicAlgorithm
@@ -538,6 +539,22 @@ class UserPreferences internal constructor(
     var monochromeOpticalFilter: MonochromeOpticalFilter by stored({ p ->
         MonochromeOpticalFilter.fromId(p[K.MONOCHROME_OPTICAL_FILTER])
     }) { p, v -> p[K.MONOCHROME_OPTICAL_FILTER] = v.id }
+    /** 黑白模式原生 HLG 色调曲线（标准 / 高对比度）。 */
+    var monochromeToneStyle: MonochromeToneStyle by stored({ p ->
+        MonochromeToneStyle.fromId(p[K.MONOCHROME_TONE_STYLE])
+    }) { p, v -> p[K.MONOCHROME_TONE_STYLE] = v.id }
+    /** 黑白模式清晰度（-1.0..1.0，默认 0.50 即 UI +50）。 */
+    var monochromeClarity: Float by stored({ p ->
+        MonochromeConfig.normalizeClarity(
+            p[K.MONOCHROME_CLARITY] ?: MonochromeConfig.DEFAULT_CLARITY,
+        )
+    }) { p, v -> p[K.MONOCHROME_CLARITY] = MonochromeConfig.normalizeClarity(v) }
+    /** 黑白模式颗粒强度（0.0..1.0，默认 0.0）。 */
+    var monochromeGrain: Float by stored({ p ->
+        MonochromeConfig.normalizeGrain(
+            p[K.MONOCHROME_GRAIN] ?: MonochromeConfig.DEFAULT_GRAIN,
+        )
+    }) { p, v -> p[K.MONOCHROME_GRAIN] = MonochromeConfig.normalizeGrain(v) }
     /** 使用 RAW 格式拍摄。读取结果综合 [useRawMax]/[useJpgMax]；写入只记录 RAW 开关本身。 */
     var useRaw: Boolean
         get() = when {
@@ -1091,6 +1108,9 @@ internal object PreferenceKeys {
     val MONOCHROME_MODE_ENABLED = booleanPreferencesKey("monochrome_mode_enabled")
     val MONOCHROME_FRAME_COUNT = intPreferencesKey("monochrome_frame_count")
     val MONOCHROME_OPTICAL_FILTER = stringPreferencesKey("monochrome_optical_filter")
+    val MONOCHROME_TONE_STYLE = stringPreferencesKey("monochrome_tone_style")
+    val MONOCHROME_CLARITY = floatPreferencesKey("monochrome_clarity")
+    val MONOCHROME_GRAIN = floatPreferencesKey("monochrome_grain")
     val METERING_MODE = stringPreferencesKey("metering_mode")
     val FILTER_ORDER = stringPreferencesKey("filter_order")
     val FRAME_ORDER = stringPreferencesKey("frame_order")

@@ -2738,10 +2738,12 @@ fun GalleryEditScreen(
                                                 }
                                             },
                                             onRawToneMappingParametersChange = { updated ->
-                                                val monochromeFilterChanged = updated.monochromeMode &&
-                                                    updated.monochromeFilter != editRawToneMappingParameters.monochromeFilter
+                                                val monochromeLookChanged = updated.monochromeMode && (
+                                                    updated.monochromeFilter != editRawToneMappingParameters.monochromeFilter ||
+                                                        updated.monochromeToneStyle != editRawToneMappingParameters.monochromeToneStyle
+                                                    )
                                                 viewModel.saveRawToneMappingParameters(currentEditSourcePhoto, updated) {
-                                                    if (monochromeFilterChanged) {
+                                                    if (monochromeLookChanged) {
                                                         requestRawPreviewRefresh()
                                                     }
                                                 }

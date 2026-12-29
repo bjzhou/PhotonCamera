@@ -88,6 +88,7 @@ import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.HncsRenderIntent
 import com.hinnka.mycamera.raw.MonochromeConfig
 import com.hinnka.mycamera.raw.MonochromeOpticalFilter
+import com.hinnka.mycamera.raw.MonochromeToneStyle
 import com.hinnka.mycamera.raw.RawColorCalibrationMode
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.HncsProfileManager
@@ -1120,6 +1121,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 enabled = targetMonochromeMode,
                 frameCount = prefs.monochromeFrameCount,
                 opticalFilter = prefs.monochromeOpticalFilter,
+                toneStyle = prefs.monochromeToneStyle,
+                clarity = prefs.monochromeClarity,
+                grain = prefs.monochromeGrain,
                 reconfigureCaptureOutputIfNeeded =
                     reconfigureCameraIfNeeded &&
                         !needsCameraReopen &&
@@ -1312,8 +1316,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         sensorSizeGroup: PhotonSensorSizeGroup?,
         monochromeMode: Boolean = false,
         monochromeFilter: MonochromeOpticalFilter = userPrefs?.monochromeOpticalFilter ?: MonochromeOpticalFilter.DEFAULT,
+        monochromeToneStyle: MonochromeToneStyle = userPrefs?.monochromeToneStyle ?: MonochromeToneStyle.DEFAULT,
     ): RawToneMappingParameters {
-        val prefs = userPrefs ?: return RawToneMappingParameters.DEFAULT.withMonochrome(monochromeMode, monochromeFilter)
+        val prefs = userPrefs ?: return RawToneMappingParameters.DEFAULT.withMonochrome(
+            enabled = monochromeMode,
+            filter = monochromeFilter,
+            toneStyle = monochromeToneStyle,
+        )
         val adaptiveMode = if (monochromeMode) {
             RawAdaptiveExposureMode.OFF
         } else {
@@ -1321,7 +1330,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         return prefs.rawToneMappingParameters
             .withAdaptiveExposureMode(adaptiveMode)
-            .withMonochrome(monochromeMode, monochromeFilter)
+            .withMonochrome(monochromeMode, monochromeFilter, monochromeToneStyle)
     }
 
     fun savePreset(preset: com.hinnka.mycamera.model.CameraPreset) {
@@ -2243,10 +2252,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             camera.isRawCaptureEnabled,
                         ),
                         camera.isMonochromeMode,
-                        camera.monochromeOpticalFilter,
+                        camera.monochromeOpticalFilter to camera.monochromeToneStyle,
                     )
                 }.distinctUntilChanged(),
-            ) { prefs, dcps, (cameraTriple, isMonochromeMode, monochromeFilter) ->
+            ) { prefs, dcps, (cameraTriple, isMonochromeMode, monochromeLook) ->
+                val (monochromeFilter, monochromeToneStyle) = monochromeLook
                 val (lens, isLinearRawCapture, rawCaptureEnabled) = cameraTriple
                 val (lensId, sensorSizeGroup) = lens
                 val settings = if (!isMonochromeMode && resolvePreviewBaselineTarget(prefs, rawCaptureEnabled) == null) null else {
@@ -2258,6 +2268,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         sensorSizeGroup = sensorSizeGroup,
                         monochromeMode = isMonochromeMode,
                         monochromeFilter = monochromeFilter,
+                        monochromeToneStyle = monochromeToneStyle,
                     )
                     val effectiveProfileId = if (isMonochromeMode) {
                         null
@@ -3110,12 +3121,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         val isMonochrome = settings.state.isMonochromeMode
         val monochromeFilter = settings.state.monochromeOpticalFilter
+        val monochromeToneStyle = settings.state.monochromeToneStyle
         val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
             userPrefs = userPrefs,
             cameraId = currentCameraId,
             sensorSizeGroup = settings.sensorSizeGroup,
             monochromeMode = isMonochrome,
             monochromeFilter = monochromeFilter,
+            monochromeToneStyle = monochromeToneStyle,
         )
         val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
             hasEmbeddedGainmap = false,
@@ -3134,7 +3147,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val spectralFilmSettings = resolveRawSpectralFilmSettings(userPrefs)
         val baseProperties = rawProcessingMetadataProperties(userPrefs)
         val mergedProperties = if (isMonochrome) {
-            baseProperties + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to monochromeFilter.id)
+            baseProperties + mapOf(
+                MonochromeConfig.CUSTOM_PROPERTY_FILTER to monochromeFilter.id,
+                MonochromeConfig.CUSTOM_PROPERTY_CURVE to monochromeToneStyle.id,
+            )
         } else {
             baseProperties
         }
@@ -3533,7 +3549,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } else null
         val isMonochrome = captureState.isMonochromeMode
         val effectiveRecipe = if (isMonochrome) {
-            ColorRecipeParams(clarity = MonochromeConfig.DEFAULT_CLARITY)
+            ColorRecipeParams(
+                clarity = captureState.monochromeClarity,
+                filmGrain = captureState.monochromeGrain,
+            )
         } else {
             look.recipe
         }
@@ -4107,6 +4126,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             userPreferencesRepository.update {
                 monochromeOpticalFilter = filter
             }
+        }
+    }
+
+    fun setMonochromeToneStyle(style: MonochromeToneStyle) {
+        cameraController.setMonochromeToneStyle(style)
+        viewModelScope.launch {
+            userPreferencesRepository.update {
+                monochromeToneStyle = style
+            }
+        }
+    }
+
+    fun setMonochromeClarity(clarity: Float) {
+        val normalized = MonochromeConfig.normalizeClarity(clarity)
+        cameraController.setMonochromeClarity(normalized)
+        userPreferencesRepository.updateAsync {
+            monochromeClarity = normalized
+        }
+    }
+
+    fun setMonochromeGrain(grain: Float) {
+        val normalized = MonochromeConfig.normalizeGrain(grain)
+        cameraController.setMonochromeGrain(normalized)
+        userPreferencesRepository.updateAsync {
+            monochromeGrain = normalized
         }
     }
 
@@ -5783,12 +5827,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             val isMonochromeCapture = isRawCapture && settings.state.isMonochromeMode
             val monochromeFilter = settings.state.monochromeOpticalFilter
+            val monochromeToneStyle = settings.state.monochromeToneStyle
             val rawToneMappingParameters = resolveCaptureRawToneMappingParameters(
                 userPrefs = userPrefs,
                 cameraId = currentCameraId,
                 sensorSizeGroup = settings.sensorSizeGroup,
                 monochromeMode = isMonochromeCapture,
                 monochromeFilter = monochromeFilter,
+                monochromeToneStyle = monochromeToneStyle,
             )
             val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
                 hasEmbeddedGainmap = false,
@@ -5815,7 +5861,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 captureExposureCompensationEv,
             )
             val mergedCustomProps = if (isMonochromeCapture) {
-                baseCustomProps + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to monochromeFilter.id)
+                baseCustomProps + mapOf(
+                    MonochromeConfig.CUSTOM_PROPERTY_FILTER to monochromeFilter.id,
+                    MonochromeConfig.CUSTOM_PROPERTY_CURVE to monochromeToneStyle.id,
+                )
             } else {
                 baseCustomProps
             }
@@ -6195,6 +6244,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
             val isMonochromeStack = isRawStack && settings.state.isMonochromeMode
             val monochromeFilter = settings.state.monochromeOpticalFilter
+            val monochromeToneStyle = settings.state.monochromeToneStyle
             val rawUpscaleMode = if (isMonochromeStack) {
                 RawOutputUpscaleMode.LANCZOS3
             } else {
@@ -6232,6 +6282,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 sensorSizeGroup = settings.sensorSizeGroup,
                 monochromeMode = isMonochromeStack,
                 monochromeFilter = monochromeFilter,
+                monochromeToneStyle = monochromeToneStyle,
             )
             val defaultHdrEffectEnabled = defaultHdrEffectEnabled(
                 hasEmbeddedGainmap = false,
@@ -6254,7 +6305,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 captureExposureCompensationEv,
             )
             val stackCustomProps = if (isMonochromeStack) {
-                stackBaseCustomProps + (MonochromeConfig.CUSTOM_PROPERTY_FILTER to monochromeFilter.id)
+                stackBaseCustomProps + mapOf(
+                    MonochromeConfig.CUSTOM_PROPERTY_FILTER to monochromeFilter.id,
+                    MonochromeConfig.CUSTOM_PROPERTY_CURVE to monochromeToneStyle.id,
+                )
             } else {
                 stackBaseCustomProps
             }
@@ -6841,6 +6895,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             enabled = prefs.captureMode == CaptureMode.PHOTO && prefs.monochromeModeEnabled,
             frameCount = prefs.monochromeFrameCount,
             opticalFilter = prefs.monochromeOpticalFilter,
+            toneStyle = prefs.monochromeToneStyle,
+            clarity = prefs.monochromeClarity,
+            grain = prefs.monochromeGrain,
             reconfigureCaptureOutputIfNeeded = false,
         )
         cameraController.setCaptureMode(

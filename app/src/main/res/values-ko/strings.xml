@@ -687,5 +687,7 @@
     <string name="monochrome_filter_orange">주황</string>
     <string name="monochrome_filter_red">빨강</string>
     <string name="monochrome_filter_green">초록</string>
-    <string name="monochrome_dedicated_curve_summary">전용 흑백 커브 · 자동 노출 · 공간 노이즈 제거 없음</string>
+    <string name="monochrome_tone_curve">톤 커브</string>
+    <string name="monochrome_curve_standard">표준</string>
+    <string name="monochrome_curve_high_contrast">고대비</string>
 </resources>

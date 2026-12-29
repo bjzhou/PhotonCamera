@@ -1528,5 +1528,7 @@
     <string name="monochrome_filter_orange">橙</string>
     <string name="monochrome_filter_red">赤</string>
     <string name="monochrome_filter_green">緑</string>
-    <string name="monochrome_dedicated_curve_summary">専用モノクロカーブ · 自動露出 · 空間ノイズ除去なし</string>
+    <string name="monochrome_tone_curve">トーンカーブ</string>
+    <string name="monochrome_curve_standard">標準</string>
+    <string name="monochrome_curve_high_contrast">ハイコントラスト</string>
 </resources>

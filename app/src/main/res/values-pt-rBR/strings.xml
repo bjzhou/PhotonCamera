@@ -687,5 +687,7 @@
     <string name="monochrome_filter_orange">Laranja</string>
     <string name="monochrome_filter_red">Vermelho</string>
     <string name="monochrome_filter_green">Verde</string>
-    <string name="monochrome_dedicated_curve_summary">Curva monocromática dedicada · Exposição automática · Sem denoise espacial</string>
+    <string name="monochrome_tone_curve">Curva tonal</string>
+    <string name="monochrome_curve_standard">Padrão</string>
+    <string name="monochrome_curve_high_contrast">Alto contraste</string>
 </resources>

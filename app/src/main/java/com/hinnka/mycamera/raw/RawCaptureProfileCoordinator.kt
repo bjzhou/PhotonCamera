@@ -27,6 +27,7 @@ internal object RawCaptureProfileCoordinator {
         rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
         monochromeMode: Boolean = false,
         monochromeFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
+        monochromeToneStyle: MonochromeToneStyle = MonochromeToneStyle.DEFAULT,
     ): RawDngCaptureProfileResult? {
         return renderer.prepareCaptureProfile(
             context = context,
@@ -47,6 +48,7 @@ internal object RawCaptureProfileCoordinator {
             rawDemosaicAlgorithm = rawDemosaicAlgorithm,
             monochromeMode = monochromeMode,
             monochromeFilter = monochromeFilter,
+            monochromeToneStyle = monochromeToneStyle,
         )
     }
 }

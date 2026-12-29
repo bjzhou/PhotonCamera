@@ -1816,6 +1816,7 @@ class RawDemosaicProcessor {
         rawDemosaicAlgorithm: RawDemosaicAlgorithm = RawDemosaicAlgorithm.DEFAULT,
         monochromeMode: Boolean = false,
         monochromeFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
+        monochromeToneStyle: MonochromeToneStyle = MonochromeToneStyle.DEFAULT,
     ): RawDngCaptureProfileResult? = withContext(glDispatcher) {
         var preparedResult: RawDngCaptureProfileResult? = null
         try {
@@ -1886,7 +1887,7 @@ class RawDemosaicProcessor {
                 rawToneMappingParameters = RawToneMappingParameters.DEFAULT.withProfileToneMapMode(
                     RawProfileToneMapMode.Default
                 ).withAdaptiveExposureMode(RawAdaptiveExposureMode.OFF)
-                    .withMonochrome(monochromeMode, monochromeFilter),
+                    .withMonochrome(monochromeMode, monochromeFilter, monochromeToneStyle),
                 rawBlackBorderCrop = rawBlackBorderCrop,
                 rawDemosaicAlgorithm = if (monochromeMode) RawDemosaicAlgorithm.SABRE_RESOLVE else rawDemosaicAlgorithm,
                 captureHdrNetMaxRatio = hdrNetMaxRatio,

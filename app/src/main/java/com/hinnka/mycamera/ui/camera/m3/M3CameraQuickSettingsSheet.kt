@@ -73,14 +73,10 @@ import com.hinnka.mycamera.camera.GridStyle
 import com.hinnka.mycamera.raw.DcpInfo
 import com.hinnka.mycamera.raw.DcpRole
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
-import com.hinnka.mycamera.raw.MonochromeConfig
-import com.hinnka.mycamera.raw.MonochromeOpticalFilter
 import com.hinnka.mycamera.raw.RawRenderingEngine
 import com.hinnka.mycamera.raw.RawToneMappingParameters
 import com.hinnka.mycamera.raw.SpectralFilmSelection
 import com.hinnka.mycamera.raw.fotufilm.FotufilmDocument
-import com.hinnka.mycamera.ui.camera.MonochromeFrameCountControl
-import com.hinnka.mycamera.ui.camera.MonochromeOpticalFilterSelector
 import com.hinnka.mycamera.ui.camera.labelRes
 import com.hinnka.mycamera.ui.camera.selectedVideoAudioInputLabel
 import com.hinnka.mycamera.ui.camera.videoAspectRatioLabel
@@ -137,8 +133,6 @@ internal data class M3QuickSettingsUiState(
     val useRaw: Boolean,
     val isRawSupported: Boolean,
     val isMonochromeMode: Boolean = false,
-    val monochromeOpticalFilter: MonochromeOpticalFilter = MonochromeOpticalFilter.DEFAULT,
-    val monochromeFrameCount: Int = MonochromeConfig.DEFAULT_FRAME_COUNT,
     val ultraHdrEnabled: Boolean,
     val photoPreviewStabilizationEnabled: Boolean,
     val photoPreviewStabilizationAvailable: Boolean,
@@ -185,8 +179,6 @@ internal class M3QuickSettingsActions(
     var onImportRawDcp: ((DcpRole) -> Unit)?,
     var onDeleteRawDcp: ((DcpInfo) -> Unit)?,
     var onRawColorEngineChange: (RawRenderingEngine) -> Unit,
-    var onMonochromeOpticalFilterChange: (MonochromeOpticalFilter) -> Unit = {},
-    var onMonochromeFrameCountChange: (Int) -> Unit = {},
     var onRawToneMappingParametersChange: (RawToneMappingParameters) -> Unit,
     var onRawSpectralFilmSelectionChange: (SpectralFilmSelection?) -> Unit,
     var onRawSpectralFilmPrintChange: (String?) -> Unit,
@@ -438,16 +430,7 @@ private fun M3QuickSettingsSheetContent(
             )
 
             if (isPhoto) {
-                if (uiState.isMonochromeMode) {
-                    MonochromeOpticalFilterSelector(
-                        selectedFilter = uiState.monochromeOpticalFilter,
-                        onFilterSelected = actions.onMonochromeOpticalFilterChange,
-                    )
-                    MonochromeFrameCountControl(
-                        frameCount = uiState.monochromeFrameCount,
-                        onFrameCountChange = actions.onMonochromeFrameCountChange,
-                    )
-                } else if (uiState.useRaw && uiState.isRawSupported) {
+                if (!uiState.isMonochromeMode && uiState.useRaw && uiState.isRawSupported) {
                     M3FullWidthActionTile(
                         title = stringResource(R.string.settings_raw_color_engine),
                         onClick = onOpenRenderingEngine

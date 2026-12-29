@@ -6,16 +6,26 @@ import kotlin.math.abs
 object MonochromeConfig {
     const val CAPTURE_MODE_ID = "monochrome"
     const val CUSTOM_PROPERTY_FILTER = "monochrome_filter"
+    const val CUSTOM_PROPERTY_CURVE = "monochrome_curve"
 
     const val MIN_FRAME_COUNT = 1
     const val MAX_FRAME_COUNT = 20
     const val DEFAULT_FRAME_COUNT = 8
 
-    /** Default Clarity boost (+25 in UI -100..+100 scale). */
-    const val DEFAULT_CLARITY = 0.25f
+    /** Default Clarity boost (+50 in UI -100..+100 scale). */
+    const val DEFAULT_CLARITY = 0.50f
+
+    /** Default Film Grain strength (0 in UI 0..100 scale). */
+    const val DEFAULT_GRAIN = 0f
 
     fun normalizeFrameCount(frameCount: Int): Int =
         frameCount.coerceIn(MIN_FRAME_COUNT, MAX_FRAME_COUNT)
+
+    fun normalizeClarity(clarity: Float): Float =
+        if (clarity.isFinite()) clarity.coerceIn(-1f, 1f) else DEFAULT_CLARITY
+
+    fun normalizeGrain(grain: Float): Float =
+        if (grain.isFinite()) grain.coerceIn(0f, 1f) else DEFAULT_GRAIN
 
     fun isMonochromeCaptureMode(captureMode: String?): Boolean =
         captureMode.equals(CAPTURE_MODE_ID, ignoreCase = true)
@@ -109,11 +119,35 @@ enum class MonochromeOpticalFilter(
 }
 
 /**
- * Dedicated monochrome tonal curve operating natively in the ITU-R BT.2100 HLG domain, synthesized
- * via Fritsch-Carlson monotone cubic Hermite spline (PCHIP) with strictly unimodal H&D film slope:
- * - Deep grounded toe (M9-inspired blacks)
- * - Crisp, sculptural midtone contrast (M9/ACR3 skeleton)
- * - Long smooth highlight rolloff extending naturally past scene diffuse white > 1.0 (HNCS-inspired)
+ * Dedicated monochrome tonal curve presets operating natively in ITU-R BT.2100 HLG space.
+ *
+ * - [STANDARD]: Balanced sculptural monochrome curve inspired by M9 / ACR3 / HNCS with open shadows,
+ *   crisp midtone separation, and long highlight rolloff past diffuse white (> 1.0).
+ * - [HIGH_CONTRAST]: Grade 4.5–5 silver gelatin darkroom / Leica Monochrom HC / Ricoh GR Hi-Contrast
+ *   B&W / pushed Tri-X 400 (+2) curve with deep inky graphic blacks (Zones I–III), +42% steeper
+ *   midtone separation (Zones IV–VI), and luminous crisp highlights preserving HDR specular headroom.
+ */
+enum class MonochromeToneStyle(val id: String) {
+    STANDARD("standard"),
+    HIGH_CONTRAST("high_contrast"),
+    ;
+
+    val isDefault: Boolean
+        get() = this == DEFAULT
+
+    companion object {
+        val DEFAULT: MonochromeToneStyle = STANDARD
+
+        fun fromId(id: String?): MonochromeToneStyle {
+            if (id.isNullOrBlank()) return DEFAULT
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DEFAULT
+        }
+    }
+}
+
+/**
+ * Dedicated monochrome tonal curves operating natively in the ITU-R BT.2100 HLG domain, synthesized
+ * via Fritsch-Carlson monotone cubic Hermite spline (PCHIP) with strictly unimodal H&D film slope.
  *
  * Domain: native HLG-encoded scene luminance [0, 1] (BT.2408 diffuse white Y=1.0 -> h=0.75,
  *         with C1 asymptotic highlight headroom for scene Y > 3.2 so >1.0 highlights never clip).
@@ -142,7 +176,7 @@ object MonochromeToneCurve {
     /** Linear SDR/HDR shoulder knee (1:1 identical across [0, 0.55] ~= sRGB [0, 0.77]). */
     const val SDR_SHOULDER_KNEE = 0.55f
 
-    private val controlX = doubleArrayOf(
+    private val standardControlX = doubleArrayOf(
         0.0000,
         0.0630,
         0.1260,
@@ -156,7 +190,7 @@ object MonochromeToneCurve {
         1.0000,
     )
 
-    private val controlY = doubleArrayOf(
+    private val standardControlY = doubleArrayOf(
         0.0000,
         0.0560,
         0.1220,
@@ -170,10 +204,63 @@ object MonochromeToneCurve {
         1.0000,
     )
 
-    /** 2048-entry native HLG-to-HLG monochrome master LUT uniformly sampled across h in [0, 1]. */
-    val hlgLut: FloatArray by lazy { buildLut() }
+    /**
+     * High-Contrast B&W (Grade 4.5–5 silver print / Leica Monochrom HC / Ricoh GR Hi-BW / Fan Ho):
+     * - Zone I–II (-4..-3 EV): deep ink black (~0–1 / 255 sRGB) eliminating shadow haze
+     * - Zone III (-2 EV): graphic darkroom silhouette (~9 / 255 sRGB) with emergent edge micro-texture
+     * - Zone IV–VI (-1..+1 EV): +42% steeper midtone separation (~52 -> 133 -> 223 / 255 sRGB)
+     * - Zone VII–X (+2..+4 EV): crisp luminous highlights (~247..255 sRGB) preserving 1000-nit HDR sparkle
+     */
+    private val highContrastControlX = doubleArrayOf(
+        0.0000,
+        0.0800,
+        0.1400,
+        0.2050,
+        0.2800,
+        0.3781,
+        0.4800,
+        0.5950,
+        0.7250,
+        0.8650,
+        1.0000,
+    )
 
-    private fun buildLut(): FloatArray {
+    private val highContrastControlY = doubleArrayOf(
+        0.0000,
+        0.0090,
+        0.0320,
+        0.0980,
+        0.2460,
+        0.4880,
+        0.6540,
+        0.7900,
+        0.8920,
+        0.9540,
+        1.0000,
+    )
+
+    private val lutsByStyle: Map<MonochromeToneStyle, FloatArray> by lazy {
+        mapOf(
+            MonochromeToneStyle.STANDARD to buildLut(standardControlX, standardControlY),
+            MonochromeToneStyle.HIGH_CONTRAST to buildLut(highContrastControlX, highContrastControlY),
+        )
+    }
+
+    /** 2048-entry native HLG-to-HLG monochrome master LUT for [style]. */
+    fun hlgLut(style: MonochromeToneStyle): FloatArray =
+        lutsByStyle.getValue(style)
+
+    /** Packed 2D table of all [MonochromeToneStyle] rows (`TABLE_SIZE * entries.size`). */
+    val packedHlgLuts: FloatArray by lazy {
+        val styles = MonochromeToneStyle.entries
+        FloatArray(TABLE_SIZE * styles.size).also { packed ->
+            styles.forEachIndexed { row, style ->
+                hlgLut(style).copyInto(packed, destinationOffset = row * TABLE_SIZE)
+            }
+        }
+    }
+
+    private fun buildLut(controlX: DoubleArray, controlY: DoubleArray): FloatArray {
         val n = controlX.size
         val h = DoubleArray(n - 1) { i -> controlX[i + 1] - controlX[i] }
         val delta = DoubleArray(n - 1) { i -> (controlY[i + 1] - controlY[i]) / h[i] }

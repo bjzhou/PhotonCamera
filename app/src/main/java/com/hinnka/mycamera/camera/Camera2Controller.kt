@@ -32,6 +32,7 @@ import com.hinnka.mycamera.data.RawTuningConfiguration
 import com.hinnka.mycamera.data.RawTuningOverride
 import com.hinnka.mycamera.raw.MonochromeConfig
 import com.hinnka.mycamera.raw.MonochromeOpticalFilter
+import com.hinnka.mycamera.raw.MonochromeToneStyle
 import com.hinnka.mycamera.raw.RawEnginePreviewSource
 import com.hinnka.mycamera.raw.RawCameraCalibration
 import com.hinnka.mycamera.raw.RawCfaCorrection
@@ -6997,6 +6998,9 @@ class Camera2Controller(private val context: Context) {
         enabled: Boolean,
         frameCount: Int? = null,
         opticalFilter: MonochromeOpticalFilter? = null,
+        toneStyle: MonochromeToneStyle? = null,
+        clarity: Float? = null,
+        grain: Float? = null,
         reconfigureCaptureOutputIfNeeded: Boolean = true,
     ) {
         requestedRawCaptureEnabled = enabled || _state.value.useRaw
@@ -7006,11 +7010,17 @@ class Camera2Controller(private val context: Context) {
                 monochromeFrameCount = frameCount?.let(MonochromeConfig::normalizeFrameCount)
                     ?: current.monochromeFrameCount,
                 monochromeOpticalFilter = opticalFilter ?: current.monochromeOpticalFilter,
+                monochromeToneStyle = toneStyle ?: current.monochromeToneStyle,
+                monochromeClarity = clarity?.let(MonochromeConfig::normalizeClarity)
+                    ?: current.monochromeClarity,
+                monochromeGrain = grain?.let(MonochromeConfig::normalizeGrain)
+                    ?: current.monochromeGrain,
             )
         }
         PLog.d(
             TAG,
-            "黑白模式: enabled=$enabled frames=${_state.value.monochromeFrameCount} filter=${_state.value.monochromeOpticalFilter}",
+            "黑白模式: enabled=$enabled frames=${_state.value.monochromeFrameCount} " +
+                "filter=${_state.value.monochromeOpticalFilter} curve=${_state.value.monochromeToneStyle}",
         )
 
         if (!reconfigureCaptureOutputIfNeeded) return
@@ -7032,6 +7042,18 @@ class Camera2Controller(private val context: Context) {
 
     fun setMonochromeOpticalFilter(filter: MonochromeOpticalFilter) {
         _state.update { it.copy(monochromeOpticalFilter = filter) }
+    }
+
+    fun setMonochromeToneStyle(style: MonochromeToneStyle) {
+        _state.update { it.copy(monochromeToneStyle = style) }
+    }
+
+    fun setMonochromeClarity(clarity: Float) {
+        _state.update { it.copy(monochromeClarity = MonochromeConfig.normalizeClarity(clarity)) }
+    }
+
+    fun setMonochromeGrain(grain: Float) {
+        _state.update { it.copy(monochromeGrain = MonochromeConfig.normalizeGrain(grain)) }
     }
 
     private fun reconfigureAfterRawModeChange() {
