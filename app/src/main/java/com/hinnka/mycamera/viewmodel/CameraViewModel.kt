@@ -358,6 +358,10 @@ private data class PresetMatchSnapshot(
     val effects: EffectParams,
     val isProfessionalMode: Boolean,
     val frameId: String?,
+    val ultraHdrGainMapEnabled: Boolean,
+    val rawAdaptiveExposureMode: RawAdaptiveExposureMode,
+    val rawAutoExposureEnabled: Boolean,
+    val rawMeteringMode: MeteringMode,
     val rawDcpId: String?,
     val rawDcpIdsByLens: Map<String, String?>,
     val rawCalibrationDcpId: String?,
@@ -398,12 +402,20 @@ private data class PresetMatchSnapshot(
         val sharedSettingsMatch = lutId == presetLutId &&
             colorRecipeMatches &&
             effects == preset.effects &&
-            frameId == preset.frameId
+            frameId == preset.frameId &&
+            ultraHdrGainMapEnabled == preset.ultraHdrGainMapEnabled
         if (!sharedSettingsMatch) return false
 
         if (!isProfessionalMode) return true
 
-        return rawDcpId == preset.rawDcpId &&
+        val presetAdaptiveExposureMode = preset.resolvedRawAdaptiveExposureMode()
+        val rawAutoExposureMatches = rawAdaptiveExposureMode != RawAdaptiveExposureMode.OFF ||
+            rawAutoExposureEnabled == preset.rawAutoExposureEnabled
+
+        return rawAdaptiveExposureMode == presetAdaptiveExposureMode &&
+            rawAutoExposureMatches &&
+            rawMeteringMode == preset.resolvedRawMeteringMode() &&
+            rawDcpId == preset.rawDcpId &&
             rawDcpIdsByLens == preset.rawDcpIdsByLens &&
             rawCalibrationDcpId == preset.rawCalibrationDcpId &&
             rawCalibrationDcpIdsByLens == preset.rawCalibrationDcpIdsByLens &&
@@ -448,7 +460,29 @@ private data class PresetMatchSnapshot(
             }
             if (effects != preset.effects) add("effects current=$effects preset=${preset.effects}")
             if (frameId != preset.frameId) add("frameId current=$frameId preset=${preset.frameId}")
+            if (ultraHdrGainMapEnabled != preset.ultraHdrGainMapEnabled) {
+                add("ultraHdrGainMapEnabled current=$ultraHdrGainMapEnabled preset=${preset.ultraHdrGainMapEnabled}")
+            }
             if (isProfessionalMode) {
+                val presetAdaptiveExposureMode = preset.resolvedRawAdaptiveExposureMode()
+                if (rawAdaptiveExposureMode != presetAdaptiveExposureMode) {
+                    add(
+                        "rawAdaptiveExposureMode current=$rawAdaptiveExposureMode " +
+                            "preset=$presetAdaptiveExposureMode"
+                    )
+                }
+                if (rawAdaptiveExposureMode == RawAdaptiveExposureMode.OFF &&
+                    rawAutoExposureEnabled != preset.rawAutoExposureEnabled
+                ) {
+                    add(
+                        "rawAutoExposureEnabled current=$rawAutoExposureEnabled " +
+                            "preset=${preset.rawAutoExposureEnabled}"
+                    )
+                }
+                val presetMeteringMode = preset.resolvedRawMeteringMode()
+                if (rawMeteringMode != presetMeteringMode) {
+                    add("rawMeteringMode current=$rawMeteringMode preset=$presetMeteringMode")
+                }
                 if (rawDcpId != preset.rawDcpId) add("rawDcpId current=$rawDcpId preset=${preset.rawDcpId}")
                 if (rawDcpIdsByLens != preset.rawDcpIdsByLens) {
                     add("rawDcpIdsByLens current=$rawDcpIdsByLens preset=${preset.rawDcpIdsByLens}")
@@ -584,6 +618,8 @@ private data class ActivePresetMatchState(
     val prefs: UserPreferences,
     val presets: List<com.hinnka.mycamera.model.CameraPreset>,
     val isProfessionalMode: Boolean,
+    val currentCameraId: String?,
+    val sensorSizeGroup: PhotonSensorSizeGroup?,
     val lutId: String,
     val recipe: ColorRecipeParams,
     val effects: EffectParams
@@ -631,6 +667,9 @@ private data class CameraFeatureUpdate(
     val useRawMax: SettingValue<Boolean>? = null,
     val ultraHdrGainMapEnabled: SettingValue<Boolean>? = null,
     val frameId: SettingValue<String?>? = null,
+    val rawAdaptiveExposureModeOverride: SettingValue<RawAdaptiveExposureMode?>? = null,
+    val rawAutoExposureEnabled: SettingValue<Boolean>? = null,
+    val meteringMode: SettingValue<MeteringMode>? = null,
     val rawDcpId: SettingValue<String?>? = null,
     val rawDcpIdsByLens: SettingValue<Map<String, String?>>? = null,
     val rawCalibrationDcpId: SettingValue<String?>? = null,
@@ -813,14 +852,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         ) { prefs, presets, initialized ->
             if (initialized) prefs to presets else null
         },
-        state.map { it.isProfessionalMode }.distinctUntilChanged(),
+        state.map {
+            Triple(
+                it.isProfessionalMode,
+                it.currentCameraId,
+                it.getCurrentCameraInfo()?.sensorSizeGroup,
+            )
+        }.distinctUntilChanged(),
         currentLutLook
-    ) { inputs, isProfessionalMode, look ->
+    ) { inputs, modeAndLens, look ->
         inputs?.let { (prefs, presets) ->
             ActivePresetMatchState(
                 prefs = prefs,
                 presets = presets,
-                isProfessionalMode = isProfessionalMode,
+                isProfessionalMode = modeAndLens.first,
+                currentCameraId = modeAndLens.second,
+                sensorSizeGroup = modeAndLens.third,
                 lutId = look.id,
                 recipe = look.recipe,
                 effects = look.recipe.toEffectParams()
@@ -831,25 +878,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val presetApplyInProgress = MutableStateFlow(false)
 
     /**
-     * Whether the settings currently in use differ from the selected preset.
-     * Selection and matching are deliberately independent: editing a setting keeps the preset
-     * selected and only marks it as modified.
+     * 当前生效参数完全匹配的预设 ID；任意参数不匹配时立即返回 null（非选中状态）。
+     * 当存在多个参数完全相同的预设时，优先保留最近一次应用的 [UserPreferences.activePresetId]。
      */
-    val isActivePresetModified: StateFlow<Boolean> = combine(
+    val matchedPresetId: StateFlow<String?> = combine(
         activePresetMatchState,
         presetApplyInProgress
     ) { matchState, applyingPreset ->
+        val state = matchState ?: return@combine null
+        val available = state.presets.filter { it.isAvailableInMode(state.isProfessionalMode) }
         if (applyingPreset) {
-            false
+            return@combine state.prefs.activePresetId?.takeIf { id -> available.any { it.id == id } }
+        }
+        val snapshot = state.toPresetMatchSnapshot()
+        val preferred = state.prefs.activePresetId?.let { id -> available.firstOrNull { it.id == id } }
+        if (preferred != null && snapshot.matches(preferred)) {
+            preferred.id
         } else {
-            val presetId = matchState?.prefs?.activePresetId ?: return@combine false
-            val preset = matchState.presets.firstOrNull { it.id == presetId }
-                ?: return@combine false
-            preset.isAvailableInMode(matchState.isProfessionalMode) && !matchState.toPresetMatchSnapshot().matches(preset)
+            available.firstOrNull { snapshot.matches(it) }?.id
         }
     }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     var draftPreset: com.hinnka.mycamera.model.CameraPreset? = null
 
@@ -875,6 +925,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         isBuiltIn: Boolean
     ): com.hinnka.mycamera.model.CameraPreset {
         val look = currentLutLook.value
+        val currentState = state.value
+        val currentPrefs = userPreferencesRepository.current
         return com.hinnka.mycamera.model.CameraPreset(
             id = id,
             name = name,
@@ -882,7 +934,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             colorRecipe = look.recipe.withoutIndependentEffects(),
             effects = look.recipe.toEffectParams(),
             frameId = currentFrameId,
-            rawDcpId = userPreferencesRepository.current.rawDcpId,
+            ultraHdrGainMapEnabled = currentPrefs.ultraHdrGainMapEnabled,
+            rawAdaptiveExposureMode = currentPrefs.rawAdaptiveExposureModeForLens(
+                currentState.currentCameraId,
+                currentState.getCurrentCameraInfo()?.sensorSizeGroup,
+            ).persistedValue,
+            rawAutoExposureEnabled = currentPrefs.rawAutoExposureEnabled,
+            rawMeteringMode = currentPrefs.meteringMode.name,
+            rawDcpId = currentPrefs.rawDcpId,
             rawDcpIdsByLens = userPreferences.value.rawDcpIdsByLens,
             rawCalibrationDcpId = userPreferencesRepository.current.rawCalibrationDcpId,
             rawCalibrationDcpIdsByLens = userPreferences.value.rawCalibrationDcpIdsByLens,
@@ -957,11 +1016,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     ): CameraFeatureUpdate {
         val sharedUpdate = CameraFeatureUpdate(
             preset = SettingValue(this),
-            frameId = SettingValue(this?.frameId)
+            frameId = SettingValue(this?.frameId),
+            ultraHdrGainMapEnabled = SettingValue(this?.ultraHdrGainMapEnabled ?: false),
         )
         if (!includeProfessionalSettings) return sharedUpdate
 
         return sharedUpdate.copy(
+            rawAdaptiveExposureModeOverride = SettingValue(this?.resolvedRawAdaptiveExposureMode()),
+            rawAutoExposureEnabled = SettingValue(this?.rawAutoExposureEnabled ?: true),
+            meteringMode = SettingValue(this?.resolvedRawMeteringMode() ?: MeteringMode.SYSTEM_DEFAULT),
             rawDcpId = SettingValue(this?.rawDcpId),
             rawDcpIdsByLens = SettingValue(this?.rawDcpIdsByLens ?: emptyMap()),
             rawCalibrationDcpId = SettingValue(this?.rawCalibrationDcpId),
@@ -1180,6 +1243,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         update.frameId?.let {
             currentFrameId = it.value
         }
+        update.meteringMode?.let {
+            cameraController.setMeteringMode(it.value)
+        }
 
         if (update.rawDcpId != null || update.rawDcpIdsByLens != null) {
             prewarmRawDcp(update.rawDcpId?.value ?: prefs.rawDcpId)
@@ -1269,6 +1335,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 useMultipleExposure = desiredUseMultipleExposure
             }
             update.frameId?.let { frameId = it.value }
+            update.rawAdaptiveExposureModeOverride?.let { rawAdaptiveExposureModeOverride = it.value }
+            update.rawAutoExposureEnabled?.let { rawAutoExposureEnabled = it.value }
+            update.meteringMode?.let { meteringMode = it.value }
             update.rawDcpId?.let { rawDcpId = it.value }
             update.rawDcpIdsByLens?.let { rawDcpIdsByLens = it.value }
             update.rawCalibrationDcpId?.let { rawCalibrationDcpId = it.value }
@@ -1354,7 +1423,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             .withMonochrome(monochromeMode, monochromeFilter, monochromeToneStyle)
     }
 
-    fun savePreset(preset: com.hinnka.mycamera.model.CameraPreset) {
+    fun savePreset(
+        preset: com.hinnka.mycamera.model.CameraPreset,
+        applyToCamera: Boolean = true,
+    ) {
         viewModelScope.launch {
             val resolvedPreset = presetMutationMutex.withLock {
                 val normalizedPreset = preset.normalizedForPersistence()
@@ -1376,27 +1448,36 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 normalizedPreset
             }
-            applyPreset(resolvedPreset)
+            if (applyToCamera || userPreferencesRepository.latest().activePresetId == resolvedPreset.id) {
+                applyPreset(resolvedPreset)
+            }
         }
     }
 
-    fun unsavedCameraPreset(preset: CameraPreset): CameraPreset? {
-        val matchState = activePresetMatchState.value ?: return null
-        if (!preset.isAvailableInMode(matchState.isProfessionalMode)) return null
-        if (presetApplyInProgress.value || matchState.prefs.activePresetId != preset.id) return null
-        val snapshot = matchState.toPresetMatchSnapshot()
-        if (snapshot.matches(preset)) return null
-        if (snapshot.isProfessionalMode) {
-            return createPresetFromCurrentSettings(preset.id, preset.name, preset.isBuiltIn)
-                .copy(professionalModeOnly = preset.professionalModeOnly)
+    /**
+     * 以 [base] 为底，用当前拍摄页实际生效的参数生成更新后的预设。
+     * 非专业模式下仅更新通用参数（LUT、色彩配方、特效、边框、Ultra HDR），保留原有专业模式参数。
+     */
+    fun mergeCurrentSettingsIntoPreset(base: CameraPreset): CameraPreset {
+        val currentState = state.value
+        val currentPrefs = userPreferencesRepository.current
+        if (currentState.isProfessionalMode) {
+            return createPresetFromCurrentSettings(base.id, base.name, base.isBuiltIn)
+                .copy(professionalModeOnly = base.professionalModeOnly)
         }
-        // Only merge fields this shooting mode actually applied from the preset.
-        return preset.copy(
-            lutId = snapshot.lutId,
-            colorRecipe = snapshot.colorRecipe.withoutIndependentEffects(),
-            effects = snapshot.effects,
-            frameId = snapshot.frameId,
+        val look = currentLutLook.value
+        return base.copy(
+            lutId = CameraPreset.normalizeLutId(look.id),
+            colorRecipe = look.recipe.withoutIndependentEffects(),
+            effects = look.recipe.toEffectParams(),
+            frameId = currentFrameId,
+            ultraHdrGainMapEnabled = currentPrefs.ultraHdrGainMapEnabled,
         )
+    }
+
+    fun updatePresetWithCurrentSettings(preset: CameraPreset) {
+        val updated = mergeCurrentSettingsIntoPreset(preset)
+        savePreset(updated, applyToCamera = true)
     }
 
     suspend fun exportPresetPackage(
@@ -1493,6 +1574,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             effects = effects,
             isProfessionalMode = isProfessionalMode,
             frameId = prefs.frameId,
+            ultraHdrGainMapEnabled = prefs.ultraHdrGainMapEnabled,
+            rawAdaptiveExposureMode = prefs.rawAdaptiveExposureModeForLens(currentCameraId, sensorSizeGroup),
+            rawAutoExposureEnabled = prefs.rawAutoExposureEnabled,
+            rawMeteringMode = prefs.meteringMode,
             rawDcpId = prefs.rawDcpId,
             rawDcpIdsByLens = prefs.rawDcpIdsByLens,
             rawCalibrationDcpId = prefs.rawCalibrationDcpId,

@@ -175,8 +175,8 @@ data class RawExposureMeteringContext internal constructor(
     }
 
     private companion object {
-        // 45% edge length (~20% frame area) focuses on the central subject while avoiding dark frame borders.
-        const val CENTER_WEIGHTED_HALF_EXTENT = 0.225f
+        // 50% edge length (~25% frame area) focuses on the central subject while avoiding dark frame borders.
+        const val CENTER_WEIGHTED_HALF_EXTENT = 0.25f
         const val TOUCH_DEFAULT_HALF_EXTENT = 0.25f
         const val FACE_FADE_MIN_EXTENT = 0.03f
         const val FACE_FADE_MAX_EXTENT = 0.08f

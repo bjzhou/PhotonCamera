@@ -280,7 +280,7 @@
     <string name="settings_raw_preview_stream_raw" translatable="false">RAW</string>
     <string name="settings_raw_preview_stream_yuv" translatable="false">YUV</string>
     <string name="settings_professional_parameters">Professional parameters</string>
-    <string name="preset_professional_mode_only">Only available in Professional mode</string>
+    <string name="preset_professional_mode_only">Pro mode only</string>
     <string name="settings_professional_group_max_hdr">Multi-frame capture</string>
     <string name="settings_professional_group_image_quality">Image quality</string>
     <string name="settings_section_interface">Interface Styles</string>
@@ -1252,24 +1252,15 @@
     <string name="preset_new">New Preset</string>
     <string name="preset_delete_confirm">Are you sure you want to delete this preset?</string>
     <string name="preset_name_hint">Preset name</string>
-    <string name="preset_builtin_hasselblad_natural">Hasselblad Natural</string>
-    <string name="preset_builtin_portrait">Portrait Style</string>
-    <string name="preset_builtin_classic_film">Kodak Ultramax</string>
-    <string name="preset_builtin_monochrome">Monochrome</string>
-    <string name="preset_builtin_cinematic">Cinema Tone</string>
-    <string name="preset_builtin_leica_m9_moment">Leica Moment</string>
-    <string name="preset_builtin_fuji_classic_chrome">Fuji Classic Chrome</string>
-    <string name="preset_builtin_fuji_classic_neg">Fuji Classic Neg</string>
-    <string name="preset_builtin_ricoh_gr_street">Ricoh GR Negative</string>
-    <string name="preset_builtin_canon_portrait">Canon Portrait</string>
-    <string name="preset_builtin_leica_m9_raw">Leica M9 Raw</string>
-    <string name="preset_builtin_lumix_classic_neo">LUMIX Classic Neo</string>
-    <string name="preset_builtin_kodak_portra">Kodak Portra 400</string>
-    <string name="preset_builtin_cinestill_night">CineStill 800T</string>
     <string name="preset_save">Save</string>
     <string name="preset_reset">Reset</string>
     <string name="preset_revert">Revert</string>
     <string name="preset_update">Update</string>
+    <string name="preset_new_from_current_description">Create a new preset from current settings</string>
+    <string name="preset_update_existing">Update Existing Preset</string>
+    <string name="preset_update_with_current">Update with Current Settings</string>
+    <string name="preset_update_with_current_description">Overwrite this preset with current settings</string>
+    <string name="preset_updated_toast">Updated preset \"%1$s\"</string>
     <string name="preset_save_as">Save As</string>
 
     <!-- Preset Editor & Management Extensions -->

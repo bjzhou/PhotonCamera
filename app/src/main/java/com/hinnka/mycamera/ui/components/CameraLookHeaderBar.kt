@@ -13,9 +13,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.hinnka.mycamera.R
 import com.hinnka.mycamera.model.LutSelectorMode
 import com.hinnka.mycamera.ui.camera.ViewfinderTextShadow
+import com.hinnka.mycamera.ui.icons.AppIcons
 import com.hinnka.mycamera.ui.theme.AccentColor
 
 internal val CameraLookPanelSurface = Color(0xFF0A0C0F)
@@ -61,15 +63,15 @@ internal data class CameraLookHeaderIconAction(
 )
 
 /**
- * 相机 LUT / 预设 / 边框面板的一级顶栏：
- * 左侧为文字分组切换器，右侧为当前分组的纯图标操作（编辑 / 新建 / 管理）。
+ * 相机外观面板的一级顶栏：
+ * 左侧区分「全局预设」主入口与「滤镜 / 边框」单项自定义分组，
+ * 右侧为当前视图的纯图标操作（编辑 / 新建 / 管理）。
  */
 @Composable
 internal fun CameraLookHeaderBar(
     selectedMode: LutSelectorMode,
     supportsPresets: Boolean,
     supportsFrames: Boolean,
-    presetModified: Boolean,
     onModeSelected: (LutSelectorMode) -> Unit,
     actions: List<CameraLookHeaderIconAction> = emptyList(),
     modifier: Modifier = Modifier
@@ -81,11 +83,10 @@ internal fun CameraLookHeaderBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        CameraLookModeSegmentGroup(
+        CameraLookModeHierarchyBar(
             selectedMode = selectedMode,
             supportsPresets = supportsPresets,
             supportsFrames = supportsFrames,
-            presetModified = presetModified,
             onModeSelected = onModeSelected,
             modifier = Modifier.weight(1f)
         )
@@ -109,11 +110,10 @@ internal fun CameraLookHeaderBar(
 }
 
 @Composable
-private fun CameraLookModeSegmentGroup(
+private fun CameraLookModeHierarchyBar(
     selectedMode: LutSelectorMode,
     supportsPresets: Boolean,
     supportsFrames: Boolean,
-    presetModified: Boolean,
     onModeSelected: (LutSelectorMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -123,35 +123,90 @@ private fun CameraLookModeSegmentGroup(
         contentAlignment = Alignment.CenterStart
     ) {
         Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .clip(containerShape)
-                .background(HeaderSegmentContainerColor)
-                .border(1.dp, HeaderSegmentContainerBorder, containerShape)
-                .padding(2.dp)
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CameraLookModeSegmentTab(
-                label = stringResource(R.string.filter),
-                selected = selectedMode == LutSelectorMode.Style,
-                onClick = { onModeSelected(LutSelectorMode.Style) }
-            )
             if (supportsPresets) {
-                CameraLookModeSegmentTab(
-                    label = stringResource(R.string.preset_title),
-                    selected = selectedMode == LutSelectorMode.Presets,
-                    modified = presetModified,
-                    onClick = { onModeSelected(LutSelectorMode.Presets) }
+                val presetSelected = selectedMode == LutSelectorMode.Presets
+                val presetShape = RoundedCornerShape(11.dp)
+                val presetBg = animateColorAsState(
+                    targetValue = if (presetSelected) AccentColor.copy(alpha = 0.22f) else HeaderSegmentContainerColor,
+                    animationSpec = tween(160),
+                    label = "presetPillBg"
+                )
+                val presetBorder = animateColorAsState(
+                    targetValue = if (presetSelected) AccentColor.copy(alpha = 0.65f) else HeaderSegmentContainerBorder,
+                    animationSpec = tween(160),
+                    label = "presetPillBorder"
+                )
+                val presetTint = animateColorAsState(
+                    targetValue = if (presetSelected) AccentColor else Color.White.copy(alpha = 0.86f),
+                    animationSpec = tween(160),
+                    label = "presetPillTint"
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(presetShape)
+                        .background(presetBg.value, presetShape)
+                        .border(1.dp, presetBorder.value, presetShape)
+                        .selectable(
+                            selected = presetSelected,
+                            role = Role.Tab,
+                            onClick = { onModeSelected(LutSelectorMode.Presets) }
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Bookmark,
+                        contentDescription = null,
+                        tint = presetTint.value,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.preset_title),
+                        color = presetTint.value,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = if (presetSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        style = LocalTextStyle.current.copy(shadow = ViewfinderTextShadow)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(14.dp)
+                        .background(Color.White.copy(alpha = 0.16f))
                 )
             }
-            if (supportsFrames) {
+
+            Row(
+                modifier = Modifier
+                    .clip(containerShape)
+                    .background(HeaderSegmentContainerColor)
+                    .border(1.dp, HeaderSegmentContainerBorder, containerShape)
+                    .padding(2.dp)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 CameraLookModeSegmentTab(
-                    label = stringResource(R.string.frame),
-                    selected = selectedMode == LutSelectorMode.Frame,
-                    onClick = { onModeSelected(LutSelectorMode.Frame) }
+                    label = stringResource(R.string.filter),
+                    selected = selectedMode == LutSelectorMode.Style,
+                    onClick = { onModeSelected(LutSelectorMode.Style) }
                 )
+                if (supportsFrames) {
+                    CameraLookModeSegmentTab(
+                        label = stringResource(R.string.frame),
+                        selected = selectedMode == LutSelectorMode.Frame,
+                        onClick = { onModeSelected(LutSelectorMode.Frame) }
+                    )
+                }
             }
         }
     }
@@ -161,7 +216,6 @@ private fun CameraLookModeSegmentGroup(
 private fun CameraLookModeSegmentTab(
     label: String,
     selected: Boolean,
-    modified: Boolean = false,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(9.dp)
@@ -190,29 +244,16 @@ private fun CameraLookModeSegmentTab(
             .padding(horizontal = 9.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(
-                text = label,
-                color = textColor.value,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                style = LocalTextStyle.current.copy(shadow = ViewfinderTextShadow)
-            )
-            if (modified) {
-                Box(
-                    modifier = Modifier
-                        .offset(y = (-2).dp)
-                        .size(4.dp)
-                        .background(AccentColor, CircleShape)
-                )
-            }
-        }
+        Text(
+            text = label,
+            color = textColor.value,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            style = LocalTextStyle.current.copy(shadow = ViewfinderTextShadow)
+        )
     }
 }
 
@@ -231,7 +272,7 @@ private fun CameraLookHeaderIconButton(
 
     Box(
         modifier = modifier
-            .size(28.dp)
+            .requiredSize(28.dp)
             .clip(CircleShape)
             .background(background, CircleShape)
             .border(1.dp, border, CircleShape)

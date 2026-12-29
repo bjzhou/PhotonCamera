@@ -1,19 +1,26 @@
 package com.hinnka.mycamera.ui.settings
 
+import android.widget.Toast
 import com.hinnka.mycamera.ui.prefs.preferenceValue
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -23,13 +30,18 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hinnka.mycamera.data.CameraUiStyle
 import com.hinnka.mycamera.ui.theme.AccentColor
+import com.hinnka.mycamera.ui.theme.LocalCameraUiStyle
 import com.hinnka.mycamera.R
+import com.hinnka.mycamera.camera.MeteringMode
+import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.ui.components.ColorRecipePanel
 import com.hinnka.mycamera.ui.components.LutSelector
 import com.hinnka.mycamera.ui.components.CurveChannel
 import com.hinnka.mycamera.raw.HncsFilmCurveMode
 import com.hinnka.mycamera.raw.DcpManager
+import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawProfileToneMapMode
 import com.hinnka.mycamera.raw.LumixPhotoStyle
 import com.hinnka.mycamera.raw.CanonPictureStyle
@@ -61,7 +73,10 @@ fun PresetEditorScreen(
     viewModel: CameraViewModel,
     presetId: String?,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applyToCameraOnSave: Boolean = true,
+    buildUpdatedPreset: (CameraPreset) -> CameraPreset = viewModel::mergeCurrentSettingsIntoPreset,
+    onSavedPreset: ((CameraPreset) -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val cameraState by viewModel.state.collectAsState()
@@ -73,10 +88,8 @@ fun PresetEditorScreen(
     val defaultNewPresetName = stringResource(R.string.preset_new_preset_default)
 
     val storedPreset = allPresets.firstOrNull { it.id == presetId }
-    // Capture the camera changes once so later preference updates cannot replace edits in the form.
-    val cameraEdits = remember(storedPreset) { storedPreset?.let(viewModel::unsavedCameraPreset) }
     val sourcePreset = if (presetId != null) {
-        cameraEdits ?: storedPreset ?: return
+        storedPreset ?: return
     } else {
         remember { viewModel.draftPreset ?: viewModel.prepareCurrentSettingsPresetDraft(defaultNewPresetName) }
     }
@@ -87,7 +100,11 @@ fun PresetEditorScreen(
     var colorRecipe by remember { mutableStateOf(sourcePreset.colorRecipe) }
     var effects by remember { mutableStateOf(sourcePreset.effects) }
     var frameId by remember { mutableStateOf(sourcePreset.frameId) }
+    var ultraHdrGainMapEnabled by remember { mutableStateOf(sourcePreset.ultraHdrGainMapEnabled) }
 
+    var rawAdaptiveExposureMode by remember { mutableStateOf(sourcePreset.resolvedRawAdaptiveExposureMode()) }
+    var rawAutoExposureEnabled by remember { mutableStateOf(sourcePreset.rawAutoExposureEnabled) }
+    var rawMeteringMode by remember { mutableStateOf(sourcePreset.resolvedRawMeteringMode()) }
     var rawDcpId by remember { mutableStateOf(sourcePreset.rawDcpId) }
     var rawCalibrationDcpId by remember { mutableStateOf(sourcePreset.rawCalibrationDcpId) }
     var rawCalibrationDcpIdsByLens by remember { mutableStateOf(sourcePreset.rawCalibrationDcpIdsByLens) }
@@ -140,6 +157,10 @@ fun PresetEditorScreen(
         colorRecipe = colorRecipe,
         effects = effects,
         frameId = frameId,
+        ultraHdrGainMapEnabled = ultraHdrGainMapEnabled,
+        rawAdaptiveExposureMode = rawAdaptiveExposureMode.persistedValue,
+        rawAutoExposureEnabled = rawAutoExposureEnabled,
+        rawMeteringMode = rawMeteringMode.name,
         rawDcpId = rawDcpId,
         rawDcpIdsByLens = emptyMap(),
         rawCalibrationDcpId = rawCalibrationDcpId,
@@ -175,12 +196,69 @@ fun PresetEditorScreen(
         rawBaselineLutId = rawBaselineLutId
     )
     val initialForm = remember(sourcePreset) { editedPreset }
-    val onSave = {
-        viewModel.savePreset(editedPreset)
+    fun applyPresetToForm(target: CameraPreset) {
+        presetName = target.name
+        professionalModeOnly = target.professionalModeOnly
+        selectedLutId = target.lutId
+        colorRecipe = target.colorRecipe
+        effects = target.effects
+        frameId = target.frameId
+        ultraHdrGainMapEnabled = target.ultraHdrGainMapEnabled
+        rawAdaptiveExposureMode = target.resolvedRawAdaptiveExposureMode()
+        rawAutoExposureEnabled = target.rawAutoExposureEnabled
+        rawMeteringMode = target.resolvedRawMeteringMode()
+        rawDcpId = target.rawDcpId
+        rawCalibrationDcpId = target.rawCalibrationDcpId
+        rawCalibrationDcpIdsByLens = target.rawCalibrationDcpIdsByLens
+        rawMaxSharpening = target.rawMaxSharpening
+        rawMaxNoiseReduction = target.rawMaxNoiseReduction
+        rawMaxChromaNoiseReduction = target.rawMaxChromaNoiseReduction
+        rawExposureCompensation = target.rawExposureCompensation
+        rawHighlightsAdjustment = target.rawHighlightsAdjustment
+        rawShadowsAdjustment = target.rawShadowsAdjustment
+        rawBlackPointCorrection = target.rawBlackPointCorrection
+        rawWhitePointCorrection = target.rawWhitePointCorrection
+        rawHncsFilmCurveMode = HncsFilmCurveMode.fromPersistedValue(target.rawHncsFilmCurveMode)
+        rawHncsColorMatchingEnabled = target.rawHncsColorMatchingEnabled
+        rawLumixColorMatchingEnabled = target.rawLumixColorMatchingEnabled
+        rawEngineToneCurve = target.rawEngineToneCurve()
+        val targetEngine = RawRenderingEngine.fromPersistedName(target.rawRenderingEngine)
+        rawRenderingEngine = targetEngine
+        rawLumixPhotoStyle = LumixPhotoStyle.fromPersistedValue(target.rawLumixPhotoStyle)
+        rawCanonPictureStyle = CanonPictureStyle.fromPersistedValue(target.rawCanonPictureStyle)
+        rawCanonUseR5ColorMatrix = target.rawCanonUseR5ColorMatrix
+        rawLeicaUseM9ColorMatrix = target.rawLeicaUseM9ColorMatrix
+        rawOppoMasterVignetteEnabled = target.rawOppoMasterVignetteEnabled
+        rawCanonExposureCompensationEv = target.rawCanonExposureCompensationEv
+        rawFilmToneMap = target.rawFilmToneMap
+        rawSpectralFilmStock = target.rawSpectralFilmStock
+        rawSpectralFilmPrint = target.rawSpectralFilmPrint
+        rawFotufilmDocument = FotufilmDocumentStorage.decode(target.rawFotufilmDocument, "preset ${target.id}")
+            ?: if (targetEngine == RawRenderingEngine.Fotufilm) {
+                FotufilmDocumentStorage.defaultDocument()
+            } else {
+                null
+            }
+        rawBaselineLutId = target.rawBaselineLutId
+    }
+    val closeEditor = {
         viewModel.draftPreset = null
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onBack()
     }
+    BackHandler { closeEditor() }
+    val onSave = {
+        viewModel.savePreset(editedPreset, applyToCamera = applyToCameraOnSave)
+        onSavedPreset?.invoke(editedPreset)
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        closeEditor()
+    }
+
+    val isM3Style = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
+    val colorScheme = MaterialTheme.colorScheme
+    val accent = if (isM3Style) colorScheme.primary else AccentColor
+    val surfaceColor = if (isM3Style) colorScheme.surface else Color(0xFF0A0A0A)
+    val topBarColor = if (isM3Style) colorScheme.surface else Color(0xFF0F0F0F)
+    val dividerColor = if (isM3Style) colorScheme.outlineVariant.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f)
 
     Scaffold(
         topBar = {
@@ -194,7 +272,7 @@ fun PresetEditorScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = { onBack() }) {
+                    IconButton(onClick = closeEditor) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.back),
@@ -203,29 +281,29 @@ fun PresetEditorScreen(
                     }
                 },
                 actions = {
-                    if (storedPreset != null && (cameraEdits != null || editedPreset != initialForm)) {
-                        TextButton(onClick = {
-                            if (cameraEdits != null) viewModel.applyPreset(storedPreset)
-                            onBack()
-                        }) {
-                            Text(stringResource(R.string.preset_revert))
+                    if (storedPreset != null && editedPreset != initialForm) {
+                        TextButton(onClick = { applyPresetToForm(initialForm) }) {
+                            Text(
+                                text = stringResource(R.string.preset_revert),
+                                color = Color.White.copy(alpha = 0.78f),
+                            )
                         }
                     }
                     TextButton(onClick = { onSave() }) {
                         Text(
                             text = stringResource(R.string.preset_save),
-                            color = AccentColor,
+                            color = accent,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF0F0F0F)
+                    containerColor = topBarColor
                 )
             )
         },
-        containerColor = Color(0xFF0A0A0A),
+        containerColor = surfaceColor,
         modifier = modifier.fillMaxSize()
     ) { paddingValues ->
         Column(
@@ -237,27 +315,104 @@ fun PresetEditorScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             SettingsSection(title = stringResource(R.string.preset_name_hint), isExpandable = false) {
+                val inputShape = RoundedCornerShape(if (isM3Style) 14.dp else 10.dp)
+                val inputBg = if (isM3Style) colorScheme.surfaceContainerHigh else Color.White.copy(alpha = 0.06f)
+                val inputBorder = if (isM3Style) colorScheme.outlineVariant.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.12f)
                 BasicTextField(
                     value = presetName,
                     onValueChange = { presetName = it },
+                    singleLine = true,
                     textStyle = TextStyle(
                         color = Color.White,
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     ),
-                    cursorBrush = SolidColor(Color.White),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(8.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                    cursorBrush = SolidColor(accent),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .background(inputBg, inputShape)
+                                .border(1.dp, inputBorder, inputShape)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (presetName.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.preset_name_hint),
+                                    color = Color.White.copy(alpha = 0.36f),
+                                    fontSize = 15.sp,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = dividerColor)
+                Spacer(modifier = Modifier.height(6.dp))
                 SwitchSettingItem(
                     title = stringResource(R.string.preset_professional_mode_only),
                     checked = professionalModeOnly,
                     onCheckedChange = { professionalModeOnly = it },
                 )
+                if (presetId != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    HorizontalDivider(color = dividerColor)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                val updated = buildUpdatedPreset(editedPreset)
+                                applyPresetToForm(updated)
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                Toast.makeText(
+                                    context,
+                                    R.string.preset_update_with_current,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isM3Style) colorScheme.primaryContainer else AccentColor.copy(alpha = 0.16f)
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = if (isM3Style) colorScheme.onPrimaryContainer else AccentColor,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.preset_update_with_current),
+                                color = accent,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(R.string.preset_update_with_current_description),
+                                color = Color.White.copy(alpha = 0.56f),
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                    }
+                }
             }
 
             SettingsSection(title = stringResource(R.string.filter), isExpandable = false) {
@@ -273,7 +428,7 @@ fun PresetEditorScreen(
             Column {
                 Text(
                     text = stringResource(R.string.edit),
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = if (isM3Style) colorScheme.primary else Color.White.copy(alpha = 0.6f),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(bottom = 12.dp)
@@ -301,7 +456,7 @@ fun PresetEditorScreen(
                     showLutIntensity = selectedLutId != null && selectedLutId != "none",
                     currentEffects = effects,
                     onEffectsChange = { effects = it },
-                    containerShape = RoundedCornerShape(12.dp),
+                    containerShape = RoundedCornerShape(if (isM3Style) 24.dp else 12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -312,6 +467,14 @@ fun PresetEditorScreen(
                     currentFrameId = frameId,
                     onFrameSelected = { frameId = it },
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            SettingsSection(title = "", showTitle = false, isExpandable = false) {
+                SwitchSettingItem(
+                    title = stringResource(R.string.settings_ultra_hdr_gain_map),
+                    checked = ultraHdrGainMapEnabled,
+                    onCheckedChange = { ultraHdrGainMapEnabled = it },
                 )
             }
 
@@ -333,11 +496,70 @@ fun PresetEditorScreen(
 
             SettingsSection(
                 title = stringResource(R.string.settings_section_professional_mode),
-                description = stringResource(R.string.preset_professional_mode_only),
                 isExpandable = true,
                 isExpanded = expandProfessionalSettings,
                 onToggleExpand = { expandProfessionalSettings = !expandProfessionalSettings }
             ) {
+                QualityLevelSetting(
+                    title = stringResource(R.string.settings_raw_adaptive_exposure_mode),
+                    description = stringResource(R.string.settings_raw_adaptive_exposure_mode_description),
+                    levels = listOf(
+                        RawAdaptiveExposureMode.HDR_NET to
+                            stringResource(R.string.settings_raw_adaptive_exposure_mode_hdrnet),
+                        RawAdaptiveExposureMode.GOOGLE_LTM to
+                            stringResource(R.string.settings_raw_adaptive_exposure_mode_google_ltm),
+                        RawAdaptiveExposureMode.OFF to stringResource(R.string.video_option_off),
+                    ),
+                    currentLevel = rawAdaptiveExposureMode,
+                    onLevelSelected = { rawAdaptiveExposureMode = it },
+                )
+
+                AnimatedVisibility(visible = rawAdaptiveExposureMode == RawAdaptiveExposureMode.OFF) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.05f),
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                        SwitchSettingItem(
+                            title = stringResource(R.string.settings_raw_auto_exposure),
+                            description = stringResource(R.string.settings_raw_auto_exposure_description),
+                            checked = rawAutoExposureEnabled,
+                            onCheckedChange = { rawAutoExposureEnabled = it },
+                        )
+                    }
+                }
+
+                HorizontalDivider(
+                    color = Color.White.copy(alpha = 0.05f),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+
+                val meteringLabels = mapOf(
+                    MeteringMode.SYSTEM_DEFAULT to stringResource(R.string.metering_system_default),
+                    MeteringMode.CENTER_WEIGHTED to stringResource(R.string.metering_center_weighted),
+                    MeteringMode.AVERAGE to stringResource(R.string.metering_average),
+                    MeteringMode.HIGHLIGHT_PRIORITY to stringResource(R.string.metering_highlight_priority),
+                    MeteringMode.SPOT to stringResource(R.string.metering_spot),
+                )
+                DropdownSettingItem(
+                    title = stringResource(R.string.metering_mode),
+                    description = stringResource(R.string.settings_raw_metering_mode_description),
+                    value = meteringLabels[rawMeteringMode].orEmpty(),
+                    options = meteringLabels.values.toList(),
+                    isLoading = false,
+                    onExpanded = {},
+                    onOptionSelected = { selectedLabel ->
+                        meteringLabels.entries.firstOrNull { it.value == selectedLabel }
+                            ?.key
+                            ?.let { rawMeteringMode = it }
+                    },
+                )
+
+                HorizontalDivider(
+                    color = Color.White.copy(alpha = 0.05f),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+
                 SliderSettingItem(
                     title = stringResource(R.string.settings_raw_exposure_compensation),
                     value = rawExposureCompensation,

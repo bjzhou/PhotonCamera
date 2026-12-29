@@ -23,6 +23,7 @@ import com.hinnka.mycamera.data.UserPreferences
 import com.hinnka.mycamera.ui.prefs.rememberPreference
 import com.hinnka.mycamera.ui.prefs.preferenceValue
 import android.app.Activity
+import android.widget.Toast
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -285,8 +286,14 @@ fun CameraScreen(
     val canEditCurrentLut = !presetLookSelected && !currentLutLook.fromPreset &&
         currentLutLook.id == currentLutId
     val lutSelectorMode by viewModel.lutSelectorMode.collectAsState()
-    val activePresetId by preferenceValue { it.activePresetId }
-    val activePresetModified by viewModel.isActivePresetModified.collectAsState()
+    val allPresets by viewModel.allPresets.collectAsState()
+    val selectablePresets = remember(allPresets, state.isProfessionalMode) {
+        allPresets.filter { it.isAvailableInMode(state.isProfessionalMode) }
+    }
+    val defaultPresetName = stringResource(R.string.preset_new_preset_default)
+    val activePresetId by viewModel.matchedPresetId.collectAsState()
+    var presetActionSheetTarget by remember { mutableStateOf<com.hinnka.mycamera.model.CameraPreset?>(null) }
+    var showSavePresetSheet by remember { mutableStateOf(false) }
     val currentBaselineRecipeParams by viewModel.currentBaselineRecipeParams.collectAsState()
     val categoryOrder by preferenceValue { it.categoryOrder }
     val useJpgMax by preferenceValue { it.useJpgMax }
@@ -1925,11 +1932,6 @@ fun CameraScreen(
         }
 
         val filterSelector: @Composable (Boolean) -> Unit = { showOptions ->
-            val allPresets by viewModel.allPresets.collectAsState()
-            val selectablePresets = remember(allPresets, state.isProfessionalMode) {
-                allPresets.filter { it.isAvailableInMode(state.isProfessionalMode) }
-            }
-            val defaultPresetName = stringResource(R.string.preset_new_preset_default)
             val isVideoLog = isVideoMode && state.videoConfig.logProfile.isEnabled
             // Retain the previews already displayed by the panel. New captures from a closed
             // camera screen must not start thumbnail rendering for the retained cards.
@@ -1971,7 +1973,6 @@ fun CameraScreen(
                 allPresets = selectablePresets,
                 presetModeEnabled = !isVideoLog,
                 activePresetId = activePresetId,
-                activePresetModified = activePresetModified,
                 presetLookActive = presetLookSelected,
                 selectedMode = if (isVideoLog) LutSelectorMode.Style else lutSelectorMode,
                 onModeSelected = { viewModel.setLutSelectorMode(it) },
@@ -1986,10 +1987,17 @@ fun CameraScreen(
                     discardTransientLookEdits()
                     viewModel.applyPreset(preset)
                 },
+                onPresetLongClick = { preset ->
+                    presetActionSheetTarget = preset
+                },
                 onCreatePresetClick = {
-                    activePanel = ActivePanel.NONE
-                    viewModel.prepareCurrentSettingsPresetDraft(defaultPresetName)
-                    onPresetEditClick(null)
+                    if (selectablePresets.isNotEmpty()) {
+                        showSavePresetSheet = true
+                    } else {
+                        activePanel = ActivePanel.NONE
+                        viewModel.prepareCurrentSettingsPresetDraft(defaultPresetName)
+                        onPresetEditClick(null)
+                    }
                 },
                 onEditPreset = { presetId ->
                     activePanel = ActivePanel.NONE
@@ -2165,7 +2173,6 @@ fun CameraScreen(
                 canEditCurrentLut = canEditCurrentLut,
                 lutSelectorMode = lutSelectorMode,
                 activePresetId = activePresetId,
-                activePresetModified = activePresetModified,
                 categoryOrder = categoryOrder,
                 previewRecipeParams = previewRecipeParams,
                 onPreviewRecipeParamsOverride = { previewRecipeParamsOverride = it },
@@ -2174,6 +2181,18 @@ fun CameraScreen(
                 onPresetSelected = { preset ->
                     discardTransientLookEdits()
                     viewModel.applyPreset(preset)
+                },
+                onPresetLongClick = { preset ->
+                    presetActionSheetTarget = preset
+                },
+                onCreatePresetClick = {
+                    if (selectablePresets.isNotEmpty()) {
+                        showSavePresetSheet = true
+                    } else {
+                        activePanel = ActivePanel.NONE
+                        viewModel.prepareCurrentSettingsPresetDraft(defaultPresetName)
+                        onPresetEditClick(null)
+                    }
                 },
                 onFilterManagementClick = onFilterManagementClick,
                 onFrameManagementClick = onFrameManagementClick,
@@ -2480,6 +2499,53 @@ fun CameraScreen(
             onUiApplied = viewModel::notifyScreenFlashUiApplied,
             modifier = Modifier.fillMaxSize(),
         )
+
+        if (showSavePresetSheet) {
+            SavePresetSheet(
+                presets = selectablePresets,
+                activePresetId = activePresetId,
+                onDismiss = { showSavePresetSheet = false },
+                onCreateNewPreset = {
+                    activePanel = ActivePanel.NONE
+                    viewModel.prepareCurrentSettingsPresetDraft(defaultPresetName)
+                    onPresetEditClick(null)
+                },
+                onUpdatePreset = { preset ->
+                    discardTransientLookEdits()
+                    viewModel.updatePresetWithCurrentSettings(preset)
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.preset_updated_toast, presetDisplayName(context, preset)),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+            )
+        }
+
+        presetActionSheetTarget?.let { targetPreset ->
+            val targetName = presetDisplayName(targetPreset)
+            PresetActionSheet(
+                preset = targetPreset,
+                onDismiss = { presetActionSheetTarget = null },
+                onUpdateWithCurrent = { preset ->
+                    discardTransientLookEdits()
+                    viewModel.updatePresetWithCurrentSettings(preset)
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.preset_updated_toast, targetName),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onEditPreset = { presetId ->
+                    activePanel = ActivePanel.NONE
+                    onPresetEditClick(presetId)
+                },
+                onManagePresets = {
+                    activePanel = ActivePanel.NONE
+                    onPresetManagementClick()
+                },
+            )
+        }
 
     }
 }

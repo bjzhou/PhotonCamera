@@ -110,8 +110,7 @@ fun PresetManagementScreen(
     val allPresets by viewModel.allPresets.collectAsState()
     val cameraState by viewModel.state.collectAsState()
     val isProfessionalMode by remember(viewModel) { derivedStateOf { cameraState.isProfessionalMode } }
-    val activePresetId by preferenceValue { it.activePresetId }
-    val activePresetModified by viewModel.isActivePresetModified.collectAsState()
+    val matchedPresetId by viewModel.matchedPresetId.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var localPresets by remember { mutableStateOf(allPresets) }
@@ -326,19 +325,26 @@ fun PresetManagementScreen(
             itemsIndexed(localPresets, key = { _, preset -> preset.id }) { _, preset ->
                 val displayName = presetDisplayName(preset)
                 val selectable = preset.isAvailableInMode(isProfessionalMode)
-                val isActive = selectable && activePresetId == preset.id
+                val isActive = selectable && matchedPresetId == preset.id
                 ReorderableItem(reorderableLazyListState, key = preset.id) { isDragging ->
                     PresetManagementItem(
                         preset = preset,
                         displayName = displayName,
                         selectable = selectable,
                         isActive = isActive,
-                        isModified = isActive && activePresetModified,
                         isDragging = isDragging,
                         isExporting = exportingPresetId == preset.id,
                         isM3Style = isM3Style,
                         dragModifier = Modifier.draggableHandle(),
                         onSelect = { viewModel.applyPreset(preset) },
+                        onUpdateWithCurrent = {
+                            viewModel.updatePresetWithCurrentSettings(preset)
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.preset_updated_toast, displayName),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
                         onExport = {
                             if (exportingPresetId == null) {
                                 exportingPresetId = preset.id
@@ -424,12 +430,12 @@ private fun PresetManagementItem(
     displayName: String,
     selectable: Boolean,
     isActive: Boolean,
-    isModified: Boolean,
     isDragging: Boolean,
     isExporting: Boolean,
     isM3Style: Boolean,
     dragModifier: Modifier,
     onSelect: () -> Unit,
+    onUpdateWithCurrent: () -> Unit,
     onExport: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -505,7 +511,7 @@ private fun PresetManagementItem(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = if (isModified) "$displayName*" else displayName,
+                        text = displayName,
                         color = primaryTextColor,
                         fontSize = 15.sp,
                         lineHeight = 20.sp,
@@ -577,6 +583,13 @@ private fun PresetManagementItem(
                             isM3Style = isM3Style,
                         )
                     }
+                    if (preset.ultraHdrGainMapEnabled) {
+                        PresetTagChip(
+                            text = stringResource(R.string.settings_ultra_hdr_gain_map),
+                            tone = PresetTagTone.Neutral,
+                            isM3Style = isM3Style,
+                        )
+                    }
                     if (rawRenderingEngine == RawRenderingEngine.Standard && preset.hasRawDcpSelection()) {
                         PresetTagChip(
                             text = stringResource(R.string.raw_dcp_title),
@@ -628,6 +641,22 @@ private fun PresetManagementItem(
                         expanded = showItemMenu,
                         onDismissRequest = { showItemMenu = false },
                     ) {
+                        if (selectable) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.preset_update_with_current)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showItemMenu = false
+                                    onUpdateWithCurrent()
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.preset_export)) },
                             leadingIcon = {

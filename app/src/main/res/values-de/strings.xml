@@ -531,6 +531,13 @@
     <string name="camera_looks_more">Mehr</string>
     <string name="camera_looks_collapse">Einklappen</string>
     <string name="preset_revert">Zurücksetzen</string>
+    <string name="preset_professional_mode_only">Nur Pro-Modus</string>
+    <string name="preset_update">Aktualisieren</string>
+    <string name="preset_new_from_current_description">Neues Preset aus den aktuellen Einstellungen erstellen</string>
+    <string name="preset_update_existing">Vorhandenes Preset aktualisieren</string>
+    <string name="preset_update_with_current">Mit aktuellen Einstellungen aktualisieren</string>
+    <string name="preset_update_with_current_description">Dieses Preset mit den aktuellen Parametern überschreiben</string>
+    <string name="preset_updated_toast">Preset „%1$s“ aktualisiert</string>
     <string name="camera_white_balance_auto">Auto</string>
     <string name="settings_raw_preview_stream">Vorschaustream</string>
     <string name="settings_raw_preview_stream_description">Bildquelle für den Sucher im regulären Profimodus. Die automatische Einstellung wählt RAW oder YUV anhand der GPU-Renderzeit. Auch mit YUV-Vorschau sind RAW-Aufnahmen möglich.</string>

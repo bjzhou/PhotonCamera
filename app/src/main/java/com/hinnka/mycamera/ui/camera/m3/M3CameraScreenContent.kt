@@ -176,13 +176,14 @@ internal fun M3CameraLayout(
     canEditCurrentLut: Boolean,
     lutSelectorMode: LutSelectorMode,
     activePresetId: String?,
-    activePresetModified: Boolean,
     categoryOrder: List<String>,
     previewRecipeParams: ColorRecipeParams,
     onPreviewRecipeParamsOverride: (ColorRecipeParams?) -> Unit,
     onDiscardTransientLookEdits: () -> Unit,
     onCloseRecipeEditor: () -> Unit,
     onPresetSelected: (CameraPreset?) -> Unit,
+    onPresetLongClick: (CameraPreset) -> Unit,
+    onCreatePresetClick: () -> Unit,
     onFilterManagementClick: (String?) -> Unit,
     onFrameManagementClick: () -> Unit,
     onPresetEditClick: (String?) -> Unit,
@@ -541,7 +542,6 @@ internal fun M3CameraLayout(
                 allPresets = selectablePresets,
                 presetModeEnabled = !isVideoLog,
                 activePresetId = activePresetId,
-                activePresetModified = activePresetModified,
                 presetLookActive = presetLookSelected,
                 selectedMode = if (isVideoLog) LutSelectorMode.Style else lutSelectorMode,
                 onModeSelected = { viewModel.setLutSelectorMode(it) },
@@ -553,11 +553,8 @@ internal fun M3CameraLayout(
                     onFrameManagementClick()
                 },
                 onPresetSelected = onPresetSelected,
-                onCreatePresetClick = {
-                    onActivePanelChange(ActivePanel.NONE)
-                    viewModel.prepareCurrentSettingsPresetDraft(defaultPresetName)
-                    onPresetEditClick(null)
-                },
+                onPresetLongClick = onPresetLongClick,
+                onCreatePresetClick = onCreatePresetClick,
                 onEditPreset = { presetId ->
                     onActivePanelChange(ActivePanel.NONE)
                     onPresetEditClick(presetId)

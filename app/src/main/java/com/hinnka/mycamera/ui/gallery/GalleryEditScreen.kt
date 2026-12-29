@@ -90,6 +90,7 @@ import me.saket.telephoto.zoomable.zoomable
 import com.hinnka.mycamera.gallery.MediaData
 import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.gallery.PostEditGeometry
+import com.hinnka.mycamera.model.CameraPreset
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.model.LutSelectorMode
 import com.hinnka.mycamera.model.RecipeParam
@@ -159,6 +160,7 @@ import kotlin.math.sign
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 
 private const val EDIT_TAB_LOOK = 0
+private const val EDIT_TAB_PRESETS = 1
 private const val EDIT_TAB_ADJUSTMENTS = 2
 private const val EDIT_TAB_DETAIL = 3
 private const val EDIT_TAB_RAW = 4
@@ -364,7 +366,7 @@ fun GalleryEditScreen(
     }
     val availableLuts = viewModel.selectableEditLuts
     val allPresets by cameraViewModel.allPresets.collectAsState()
-    val explicitEditPresetId by viewModel.editActivePresetId.collectAsState()
+    val preferredEditPresetId by viewModel.preferredEditPresetId.collectAsState()
     val videoSourceProfile = viewModel.editVideoSourceProfile
     val lutSwipeState = rememberLutSwipeState()
     val density = LocalDensity.current
@@ -548,8 +550,26 @@ fun GalleryEditScreen(
     var showOrigin by remember { mutableStateOf(false) }
 
     // 编辑标签页状态
-    var editTab by remember { mutableIntStateOf(EDIT_TAB_LOOK) }
-    var editLookMode by remember { mutableStateOf(LutSelectorMode.Style) }
+    val editLookMode by viewModel.editLookMode.collectAsState()
+    var editTab by remember {
+        mutableIntStateOf(
+            if (editLookMode == LutSelectorMode.Presets &&
+                !(currentPhoto?.isVideo == true && videoSourceProfile?.isEnabled == true)
+            ) {
+                EDIT_TAB_PRESETS
+            } else {
+                EDIT_TAB_LOOK
+            }
+        )
+    }
+    var userChangedEditTab by remember { mutableStateOf(false) }
+    var lastLookSubMode by remember {
+        mutableStateOf(
+            if (editLookMode == LutSelectorMode.Frame) LutSelectorMode.Frame else LutSelectorMode.Style
+        )
+    }
+    var presetActionSheetTarget by remember { mutableStateOf<CameraPreset?>(null) }
+    var showSavePresetSheet by remember { mutableStateOf(false) }
     var areEditControlsHidden by remember { mutableStateOf(false) }
     val previewZoom = remember { mutableFloatStateOf(1f) }
     val isZoomed by remember { derivedStateOf { previewZoom.floatValue > 1.01f } }
@@ -1690,6 +1710,92 @@ fun GalleryEditScreen(
                 }
             }
 
+            val supportsPresets = !(currentPhoto.isVideo && videoSourceProfile?.isEnabled == true)
+            val supportsFrames = !currentPhoto.isVideo
+            val resolvedLookSubMode = when {
+                supportsFrames && editLookMode == LutSelectorMode.Frame -> LutSelectorMode.Frame
+                else -> LutSelectorMode.Style
+            }
+            LaunchedEffect(editLookMode, supportsPresets) {
+                if (editLookMode == LutSelectorMode.Style || editLookMode == LutSelectorMode.Frame) {
+                    lastLookSubMode = editLookMode
+                }
+                if (!userChangedEditTab) {
+                    editTab = if (editLookMode == LutSelectorMode.Presets && supportsPresets) {
+                        EDIT_TAB_PRESETS
+                    } else {
+                        EDIT_TAB_LOOK
+                    }
+                } else if (editTab == EDIT_TAB_PRESETS && !supportsPresets) {
+                    editTab = EDIT_TAB_LOOK
+                }
+            }
+            val visibleEditPresets = remember(allPresets, isRaw, currentPhoto.isVideo, availableLuts) {
+                val allowedLutIds = if (currentPhoto.isVideo) {
+                    availableLuts.map { it.id }.toSet()
+                } else {
+                    null
+                }
+                allPresets.filter { preset ->
+                    preset.isAvailableInMode(isRaw) &&
+                        (allowedLutIds == null ||
+                            CameraPreset.normalizeLutId(preset.lutId)
+                                ?.let { it in allowedLutIds } != false)
+                }
+            }
+            val currentEditLensId = currentEditMetadata?.cameraId
+            val activeEditPresetId = remember(
+                visibleEditPresets,
+                preferredEditPresetId,
+                isRaw,
+                currentPhoto.isVideo,
+                currentEditLensId,
+                editLook,
+                editFrameId,
+                editRawColorEngine,
+                editRawDcpId,
+                editRawCalibrationDcpId,
+                editRawHncsFilmCurveMode,
+                editSharpening,
+                editNoiseReduction,
+                editChromaNoiseReduction,
+                editRawExposureCompensation,
+                editRawAutoExposure,
+                editRawMeteringMode,
+                editRawHighlightsAdjustment,
+                editRawShadowsAdjustment,
+                editRawBlackPointCorrection,
+                editRawWhitePointCorrection,
+                editRawToneMappingParameters,
+                editRawSpectralFilmStock,
+                editRawSpectralFilmPrint,
+                editRawFotufilmDocument,
+                editRawBaselineLutId,
+            ) {
+                val preferred = preferredEditPresetId?.let { id ->
+                    visibleEditPresets.firstOrNull { it.id == id }
+                }
+                if (preferred != null && viewModel.matchesCurrentEditPreset(
+                        preset = preferred,
+                        isRaw = isRaw,
+                        isVideo = currentPhoto.isVideo,
+                        lensId = currentEditLensId,
+                    )
+                ) {
+                    preferred.id
+                } else {
+                    visibleEditPresets.firstOrNull { preset ->
+                        viewModel.matchesCurrentEditPreset(
+                            preset = preset,
+                            isRaw = isRaw,
+                            isVideo = currentPhoto.isVideo,
+                            lensId = currentEditLensId,
+                        )
+                    }?.id
+                }
+            }
+            val activeEditPreset = visibleEditPresets.firstOrNull { it.id == activeEditPresetId }
+
             AnimatedVisibility(
                 visible = !areEditControlsHidden,
                 enter = slideInVertically(initialOffsetY = { -it }) + expandVertically(expandFrom = Alignment.Top) + fadeIn(),
@@ -1938,13 +2044,17 @@ fun GalleryEditScreen(
                                         text = { Text(stringResource(R.string.save_as_preset)) },
                                         onClick = {
                                             showMoreMenu = false
-                                            cameraViewModel.draftPreset =
-                                                viewModel.createPresetFromCurrentEdit(
-                                                    cameraViewModel.prepareCurrentSettingsPresetDraft(
-                                                        defaultPresetName
+                                            if (visibleEditPresets.isNotEmpty()) {
+                                                showSavePresetSheet = true
+                                            } else {
+                                                cameraViewModel.draftPreset =
+                                                    viewModel.createPresetFromCurrentEdit(
+                                                        cameraViewModel.prepareCurrentSettingsPresetDraft(
+                                                            defaultPresetName
+                                                        )
                                                     )
-                                                )
-                                            onCreatePresetClick()
+                                                onCreatePresetClick()
+                                            }
                                         },
                                         leadingIcon = {
                                             Icon(
@@ -1965,79 +2075,12 @@ fun GalleryEditScreen(
             }
 
             // 编辑控制区域
-            val supportsPresets = !(currentPhoto.isVideo && videoSourceProfile?.isEnabled == true)
-            val supportsFrames = !currentPhoto.isVideo
-            val resolvedLookMode = when (editLookMode) {
-                LutSelectorMode.Style -> LutSelectorMode.Style
-                LutSelectorMode.Presets -> if (supportsPresets) LutSelectorMode.Presets else LutSelectorMode.Style
-                LutSelectorMode.Frame -> if (supportsFrames) LutSelectorMode.Frame else LutSelectorMode.Style
-            }
-            LaunchedEffect(resolvedLookMode) {
-                if (editLookMode != resolvedLookMode) {
-                    editLookMode = resolvedLookMode
-                }
-            }
-            val visibleEditPresets = remember(allPresets, isRaw, currentPhoto.isVideo, availableLuts) {
-                val allowedLutIds = if (currentPhoto.isVideo) {
-                    availableLuts.map { it.id }.toSet()
-                } else {
-                    null
-                }
-                allPresets.filter { preset ->
-                    preset.isAvailableInMode(isRaw) &&
-                        (allowedLutIds == null ||
-                            com.hinnka.mycamera.model.CameraPreset.normalizeLutId(preset.lutId)
-                                ?.let { it in allowedLutIds } != false)
-                }
-            }
-            val currentEditLensId = currentEditMetadata?.cameraId
-            val matchedEditPresetId = remember(
-                visibleEditPresets,
-                isRaw,
-                currentPhoto.isVideo,
-                currentEditLensId,
-                editLook,
-                editFrameId,
-                editRawColorEngine,
-                editRawDcpId,
-                editRawCalibrationDcpId,
-                editRawHncsFilmCurveMode,
-                editSharpening,
-                editNoiseReduction,
-                editChromaNoiseReduction,
-                editRawExposureCompensation,
-                editRawHighlightsAdjustment,
-                editRawShadowsAdjustment,
-                editRawBlackPointCorrection,
-                editRawWhitePointCorrection,
-                editRawToneMappingParameters,
-                editRawSpectralFilmStock,
-                editRawSpectralFilmPrint,
-                editRawFotufilmDocument,
-                editRawBaselineLutId,
-            ) {
-                visibleEditPresets.firstOrNull { preset ->
-                    viewModel.matchesCurrentEditPreset(
-                        preset = preset,
-                        isRaw = isRaw,
-                        isVideo = currentPhoto.isVideo,
-                        lensId = currentEditLensId,
-                    )
-                }?.id
-            }
-            val activeEditPresetId = explicitEditPresetId
-                ?.takeIf { id -> visibleEditPresets.any { it.id == id } }
-                ?: matchedEditPresetId
-            val activeEditPreset = visibleEditPresets.firstOrNull { it.id == activeEditPresetId }
-            val isActiveEditPresetModified = activeEditPreset != null &&
-                activeEditPreset.id != matchedEditPresetId
-
             LaunchedEffect(editTab) {
                 if (editTab != EDIT_TAB_ADJUSTMENTS) isRecipeScrubbing = false
                 if (editTab != EDIT_TAB_LOOK) isLutIntensityScrubbing = false
             }
-            LaunchedEffect(editLookMode) {
-                if (editLookMode != LutSelectorMode.Style) isLutIntensityScrubbing = false
+            LaunchedEffect(resolvedLookSubMode) {
+                if (resolvedLookSubMode != LutSelectorMode.Style) isLutIntensityScrubbing = false
             }
             LaunchedEffect(isCreativeLutEditSheetVisible) {
                 if (!isCreativeLutEditSheetVisible) isCreativeLutSheetScrubbing = false
@@ -2068,14 +2111,22 @@ fun GalleryEditScreen(
                             EditPanelHeader(
                                 collapsed = areEditControlsHidden,
                                 selectedTab = editTab,
+                                supportsPresets = supportsPresets,
                                 isVideo = currentPhoto.isVideo,
                                 isRaw = isRaw,
                                 scrollState = editTabsScrollState,
                                 onTabSelected = { tab ->
+                                    userChangedEditTab = true
                                     if (tab == EDIT_TAB_CROP && editTab != EDIT_TAB_CROP) {
                                         cropPreviewBitmap = null
                                     }
                                     editTab = tab
+                                    when (tab) {
+                                        EDIT_TAB_PRESETS -> viewModel.setEditLookMode(LutSelectorMode.Presets)
+                                        EDIT_TAB_LOOK -> viewModel.setEditLookMode(
+                                            if (supportsFrames) lastLookSubMode else LutSelectorMode.Style
+                                        )
+                                    }
                                 },
                                 onToggle = ::toggleEditControls,
                             )
@@ -2098,60 +2149,108 @@ fun GalleryEditScreen(
                                     .verticalScroll(editPanelScrollState)
                             ) {
                                 when (editTab) {
+                                    EDIT_TAB_PRESETS -> {
+                                        val openSavePresetFlow = {
+                                            if (visibleEditPresets.isNotEmpty()) {
+                                                showSavePresetSheet = true
+                                            } else {
+                                                cameraViewModel.draftPreset =
+                                                    viewModel.createPresetFromCurrentEdit(
+                                                        cameraViewModel.prepareCurrentSettingsPresetDraft(
+                                                            defaultPresetName
+                                                        )
+                                                    )
+                                                onCreatePresetClick()
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        val activePresetName = activeEditPreset?.let { presetDisplayName(it) }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = activePresetName.orEmpty(),
+                                                color = if (isM3) colorScheme.onSurface else Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                EditLookActionIconButton(
+                                                    icon = Icons.Default.Add,
+                                                    contentDescription = stringResource(R.string.save_as_preset),
+                                                    emphasized = activeEditPreset == null,
+                                                    isM3 = isM3,
+                                                    onClick = openSavePresetFlow,
+                                                )
+                                                EditLookActionIconButton(
+                                                    icon = AppIcons.Tune,
+                                                    contentDescription = stringResource(R.string.settings_preset_management),
+                                                    emphasized = false,
+                                                    isM3 = isM3,
+                                                    onClick = onPresetManagementClick,
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        PresetsPanel(
+                                            activePresetId = activeEditPresetId,
+                                            allPresets = visibleEditPresets,
+                                            onPresetSelected = { preset ->
+                                                if (preset != null) {
+                                                    viewModel.applyPresetToCurrentEdit(
+                                                        preset = preset,
+                                                        photo = currentPhoto,
+                                                        onRawDevelopChanged = {
+                                                            requestRawPreviewRefresh()
+                                                        }
+                                                    )
+                                                }
+                                            },
+                                            onManagePresets = onPresetManagementClick,
+                                            thumbnail = presetThumbnailBitmap ?: thumbnailBitmap,
+                                            onEditPreset = { presetId ->
+                                                onEditPresetClick(presetId)
+                                            },
+                                            onPresetLongClick = { preset ->
+                                                presetActionSheetTarget = preset
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                     EDIT_TAB_LOOK -> {
                                         val currentFrame = availableFrames.find { it.id == editFrameId }
-                                        val createPresetFromEdit = {
-                                            cameraViewModel.draftPreset =
-                                                viewModel.createPresetFromCurrentEdit(
-                                                    cameraViewModel.prepareCurrentSettingsPresetDraft(
-                                                        defaultPresetName
-                                                    )
-                                                )
-                                            onCreatePresetClick()
-                                        }
-                                        if (supportsPresets || supportsFrames) {
+                                        if (supportsFrames) {
                                             Spacer(modifier = Modifier.height(6.dp))
                                             EditLookModeBar(
-                                                selectedMode = resolvedLookMode,
-                                                supportsPresets = supportsPresets,
-                                                supportsFrames = supportsFrames,
-                                                presetModified = isActiveEditPresetModified,
+                                                selectedMode = resolvedLookSubMode,
                                                 isM3 = isM3,
-                                                onModeSelected = { editLookMode = it },
+                                                onModeSelected = { mode ->
+                                                    lastLookSubMode = mode
+                                                    viewModel.setEditLookMode(mode)
+                                                },
                                                 trailingActions = {
-                                                    when (resolvedLookMode) {
-                                                        LutSelectorMode.Style -> Unit
-                                                        LutSelectorMode.Presets -> {
-                                                            EditLookActionIconButton(
-                                                                icon = Icons.Default.Add,
-                                                                contentDescription = stringResource(R.string.save_as_preset),
-                                                                emphasized = true,
-                                                                isM3 = isM3,
-                                                                onClick = createPresetFromEdit,
-                                                            )
-                                                            EditLookActionIconButton(
-                                                                icon = AppIcons.Tune,
-                                                                contentDescription = stringResource(R.string.settings_preset_management),
-                                                                emphasized = false,
-                                                                isM3 = isM3,
-                                                                onClick = onPresetManagementClick,
-                                                            )
-                                                        }
-                                                        LutSelectorMode.Frame -> {
-                                                            if (currentFrame?.isEditable == true) {
-                                                                EditLookActionChipButton(
-                                                                    icon = AppIcons.Tune,
-                                                                    label = stringResource(R.string.edit),
-                                                                    isM3 = isM3,
-                                                                    onClick = { onOpenFrameEditor(currentFrame.id) },
-                                                                )
-                                                            }
-                                                        }
+                                                    if (resolvedLookSubMode == LutSelectorMode.Frame &&
+                                                        currentFrame?.isEditable == true
+                                                    ) {
+                                                        EditLookActionChipButton(
+                                                            icon = AppIcons.Tune,
+                                                            label = stringResource(R.string.edit),
+                                                            isM3 = isM3,
+                                                            onClick = { onOpenFrameEditor(currentFrame.id) },
+                                                        )
                                                     }
                                                 },
                                             )
                                         }
-                                        when (resolvedLookMode) {
+                                        when (resolvedLookSubMode) {
                                             LutSelectorMode.Style -> {
                                                 Spacer(modifier = Modifier.height(6.dp))
                                                 if (currentPhoto.isVideo && videoSourceProfile != null) {
@@ -2230,30 +2329,8 @@ fun GalleryEditScreen(
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
                                             }
+                                            LutSelectorMode.Frame,
                                             LutSelectorMode.Presets -> {
-                                                Spacer(modifier = Modifier.height(10.dp))
-                                                PresetsPanel(
-                                                    activePresetId = activeEditPresetId,
-                                                    activePresetModified = isActiveEditPresetModified,
-                                                    allPresets = visibleEditPresets,
-                                                    onPresetSelected = { preset ->
-                                                        if (preset != null) {
-                                                            viewModel.applyPresetToCurrentEdit(
-                                                                preset = preset,
-                                                                photo = currentPhoto,
-                                                                onRawDevelopChanged = {
-                                                                    requestRawPreviewRefresh()
-                                                                }
-                                                            )
-                                                        }
-                                                    },
-                                                    onManagePresets = onPresetManagementClick,
-                                                    thumbnail = presetThumbnailBitmap ?: thumbnailBitmap,
-                                                    onEditPreset = onEditPresetClick,
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
-                                            }
-                                            LutSelectorMode.Frame -> {
                                                 Spacer(modifier = Modifier.height(10.dp))
                                                 LazyRow(
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2876,6 +2953,31 @@ fun GalleryEditScreen(
                     }
                 }
             }
+
+            if (showSavePresetSheet) {
+                SavePresetSheet(
+                    presets = visibleEditPresets,
+                    activePresetId = activeEditPresetId,
+                    onDismiss = { showSavePresetSheet = false },
+                    onCreateNewPreset = {
+                        cameraViewModel.draftPreset =
+                            viewModel.createPresetFromCurrentEdit(
+                                cameraViewModel.prepareCurrentSettingsPresetDraft(defaultPresetName)
+                            )
+                        onCreatePresetClick()
+                    },
+                    onUpdatePreset = { preset ->
+                        val updatedPreset = viewModel.createPresetFromCurrentEdit(preset)
+                        cameraViewModel.savePreset(updatedPreset, applyToCamera = false)
+                        viewModel.setPreferredEditPresetId(updatedPreset.id)
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.preset_updated_toast, presetDisplayName(context, preset)),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                )
+            }
         }
     }
 
@@ -2983,6 +3085,25 @@ fun GalleryEditScreen(
             onSourceChange = { colorFmModelSource = it },
             onDownload = { ColorFmModelManager.download(context, colorFmModelSource) },
             onDismiss = { pendingColorMatchReference = null }
+        )
+    }
+    presetActionSheetTarget?.let { targetPreset ->
+        val presetName = presetDisplayName(targetPreset)
+        PresetActionSheet(
+            preset = targetPreset,
+            onDismiss = { presetActionSheetTarget = null },
+            onUpdateWithCurrent = { preset ->
+                val updatedPreset = viewModel.createPresetFromCurrentEdit(preset)
+                cameraViewModel.savePreset(updatedPreset, applyToCamera = false)
+                viewModel.setPreferredEditPresetId(updatedPreset.id)
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.preset_updated_toast, presetName),
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onEditPreset = onEditPresetClick,
+            onManagePresets = onPresetManagementClick,
         )
     }
     colorMatchReferenceToDelete?.let { reference ->
@@ -3438,9 +3559,6 @@ private fun CompactToggleChip(
 @Composable
 private fun EditLookModeBar(
     selectedMode: LutSelectorMode,
-    supportsPresets: Boolean,
-    supportsFrames: Boolean,
-    presetModified: Boolean,
     isM3: Boolean,
     onModeSelected: (LutSelectorMode) -> Unit,
     trailingActions: @Composable RowScope.() -> Unit,
@@ -3448,46 +3566,39 @@ private fun EditLookModeBar(
     val colorScheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val segmentShape = if (isM3) CircleShape else RoundedCornerShape(10.dp)
-        Row(
-            modifier = Modifier
-                .clip(segmentShape)
-                .background(
-                    if (isM3) colorScheme.surfaceContainerHigh else Color.White.copy(alpha = 0.06f)
-                )
-                .border(
-                    width = 1.dp,
-                    color = if (isM3) colorScheme.outlineVariant.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.10f),
-                    shape = segmentShape,
-                )
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            EditLookModePill(
-                label = stringResource(R.string.filter),
-                selected = selectedMode == LutSelectorMode.Style,
-                modified = false,
-                isM3 = isM3,
-                onClick = { onModeSelected(LutSelectorMode.Style) },
-            )
-            if (supportsPresets) {
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .clip(segmentShape)
+                    .background(
+                        if (isM3) colorScheme.surfaceContainerHigh else Color.White.copy(alpha = 0.06f)
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (isM3) colorScheme.outlineVariant.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.10f),
+                        shape = segmentShape,
+                    )
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 EditLookModePill(
-                    label = stringResource(R.string.preset_title),
-                    selected = selectedMode == LutSelectorMode.Presets,
-                    modified = presetModified,
+                    label = stringResource(R.string.filter),
+                    selected = selectedMode == LutSelectorMode.Style,
                     isM3 = isM3,
-                    onClick = { onModeSelected(LutSelectorMode.Presets) },
+                    onClick = { onModeSelected(LutSelectorMode.Style) },
                 )
-            }
-            if (supportsFrames) {
                 EditLookModePill(
                     label = stringResource(R.string.frame),
                     selected = selectedMode == LutSelectorMode.Frame,
-                    modified = false,
                     isM3 = isM3,
                     onClick = { onModeSelected(LutSelectorMode.Frame) },
                 )
@@ -3506,7 +3617,6 @@ private fun EditLookModeBar(
 private fun EditLookModePill(
     label: String,
     selected: Boolean,
-    modified: Boolean,
     isM3: Boolean,
     onClick: () -> Unit,
 ) {
@@ -3534,27 +3644,15 @@ private fun EditLookModePill(
             .padding(horizontal = 11.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = label,
-                color = textColor,
-                fontSize = 12.sp,
-                lineHeight = 15.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-            )
-            if (modified) {
-                Box(
-                    modifier = Modifier
-                        .size(4.dp)
-                        .background(if (isM3) colorScheme.primary else AccentColor, CircleShape)
-                )
-            }
-        }
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -3581,7 +3679,7 @@ private fun EditLookActionIconButton(
     }
     Box(
         modifier = Modifier
-            .size(30.dp)
+            .requiredSize(30.dp)
             .clip(CircleShape)
             .background(bgColor, CircleShape)
             .clickable(onClick = onClick),
@@ -3636,6 +3734,7 @@ private fun EditLookActionChipButton(
 private fun EditPanelHeader(
     collapsed: Boolean,
     selectedTab: Int,
+    supportsPresets: Boolean,
     isVideo: Boolean,
     isRaw: Boolean,
     scrollState: ScrollState,
@@ -3666,15 +3765,40 @@ private fun EditPanelHeader(
             Icon(AppIcons.ExpandLess, contentDescription = null, tint = iconColor)
         }
     } else {
-        Row(modifier = headerModifier, verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = headerModifier.padding(end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(scrollState)
-                    .padding(start = 16.dp, end = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (isM3) 4.dp else 18.dp),
+                    .padding(start = 12.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isM3) 2.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (supportsPresets) {
+                    TabItem(
+                        title = stringResource(R.string.preset_title),
+                        isSelected = selectedTab == EDIT_TAB_PRESETS,
+                        primaryTier = true,
+                    ) {
+                        onTabSelected(EDIT_TAB_PRESETS)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = if (isM3) 2.dp else 0.dp)
+                            .width(1.dp)
+                            .height(14.dp)
+                            .background(
+                                if (isM3) {
+                                    colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                } else {
+                                    Color.White.copy(alpha = 0.18f)
+                                }
+                            )
+                    )
+                }
                 TabItem(stringResource(R.string.edit_tab_look), selectedTab == EDIT_TAB_LOOK) {
                     onTabSelected(EDIT_TAB_LOOK)
                 }
@@ -3695,7 +3819,10 @@ private fun EditPanelHeader(
                     }
                 }
             }
-            IconButton(onClick = onToggle) {
+            IconButton(
+                onClick = onToggle,
+                modifier = Modifier.size(36.dp),
+            ) {
                 Icon(
                     AppIcons.ExpandMore,
                     contentDescription = stringResource(R.string.edit_panel_minimize),
@@ -3713,6 +3840,7 @@ private fun EditPanelHeader(
 private fun TabItem(
     title: String,
     isSelected: Boolean,
+    primaryTier: Boolean = false,
     onClick: () -> Unit
 ) {
     val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
@@ -3721,19 +3849,29 @@ private fun TabItem(
         Surface(
             onClick = onClick,
             shape = CircleShape,
-            color = if (isSelected) colorScheme.secondaryContainer else Color.Transparent,
-            contentColor = if (isSelected) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
-            modifier = Modifier.heightIn(min = 34.dp)
+            color = when {
+                isSelected && primaryTier -> colorScheme.primaryContainer
+                isSelected -> colorScheme.secondaryContainer
+                else -> Color.Transparent
+            },
+            contentColor = when {
+                isSelected && primaryTier -> colorScheme.onPrimaryContainer
+                isSelected -> colorScheme.onSecondaryContainer
+                else -> colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.heightIn(min = 32.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 12.5.sp,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -3749,9 +3887,15 @@ private fun TabItem(
     ) {
         Text(
             text = title,
-            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.5f),
-            fontSize = 14.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+            color = when {
+                isSelected && primaryTier -> AccentColor
+                isSelected -> Color.White
+                else -> Color.White.copy(alpha = 0.5f)
+            },
+            fontSize = 13.sp,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
         )
         Spacer(modifier = Modifier.height(4.dp))
         Box(

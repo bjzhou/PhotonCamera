@@ -53,6 +53,14 @@ internal object CameraPresetJsonCodec {
             colorRecipe = parseColorRecipe(obj.get("colorRecipe")),
             effects = parseEffects(obj.get("effects")),
             frameId = obj.stringOrNull("frameId"),
+            ultraHdrGainMapEnabled = obj.boolean("ultraHdrGainMapEnabled", false),
+            rawAdaptiveExposureMode = CameraPreset.normalizeRawAdaptiveExposureMode(
+                obj.stringOrNull("rawAdaptiveExposureMode")
+            ).persistedValue,
+            rawAutoExposureEnabled = obj.boolean("rawAutoExposureEnabled", true),
+            rawMeteringMode = CameraPreset.normalizeRawMeteringMode(
+                obj.stringOrNull("rawMeteringMode")
+            ).name,
             rawDcpId = obj.stringOrNull("rawDcpId"),
             rawDcpIdsByLens = parseRawDcpIdsByLens(obj.get("rawDcpIdsByLens")),
             rawCalibrationDcpId = obj.stringOrNull("rawCalibrationDcpId"),

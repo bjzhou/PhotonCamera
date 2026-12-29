@@ -23,7 +23,7 @@
             "type": "text",
             "textType": "DATE",
             "alignment": "END",
-            "fontSize": 72,
+            "fontSize": 96,
             "color": "#FFA600",
             "fontFamily": "DS-DIGIB.TTF",
             "format": "\"yy MM dd"

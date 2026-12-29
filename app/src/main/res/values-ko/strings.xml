@@ -532,6 +532,13 @@
     <string name="camera_looks_more">더 보기</string>
     <string name="camera_looks_collapse">접기</string>
     <string name="preset_revert">되돌리기</string>
+    <string name="preset_professional_mode_only">프로 모드 전용</string>
+    <string name="preset_update">업데이트</string>
+    <string name="preset_new_from_current_description">현재 설정으로 새 프리셋 만들기</string>
+    <string name="preset_update_existing">기존 프리셋 업데이트</string>
+    <string name="preset_update_with_current">현재 설정으로 업데이트</string>
+    <string name="preset_update_with_current_description">현재 매개변수로 이 프리셋을 덮어씁니다</string>
+    <string name="preset_updated_toast">\"%1$s\" 프리셋이 업데이트되었습니다</string>
     <string name="camera_white_balance_auto">자동</string>
     <string name="settings_raw_preview_stream">미리보기 스트림</string>
     <string name="settings_raw_preview_stream_description">일반 프로 모드에서 미리보기 화면의 소스를 선택합니다. 자동은 GPU 렌더링 시간을 기준으로 RAW 또는 YUV를 선택합니다. YUV 미리보기에서도 RAW 사진을 촬영할 수 있습니다.</string>

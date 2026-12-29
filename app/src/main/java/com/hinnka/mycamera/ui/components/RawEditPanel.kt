@@ -212,19 +212,15 @@ fun RawEditPanel(
                 val meteringOptions = listOf(
                     MeteringMode.SYSTEM_DEFAULT.name to stringResource(R.string.metering_system_default),
                     MeteringMode.CENTER_WEIGHTED.name to stringResource(R.string.metering_center_weighted),
+                    MeteringMode.AVERAGE.name to stringResource(R.string.metering_average),
                     MeteringMode.HIGHLIGHT_PRIORITY.name to stringResource(R.string.metering_highlight_priority),
                     MeteringMode.SPOT.name to stringResource(R.string.metering_spot),
                 )
-                val selectedMeteringMode = if (rawMeteringMode == MeteringMode.AVERAGE) {
-                    MeteringMode.SYSTEM_DEFAULT
-                } else {
-                    rawMeteringMode
-                }
                 RawChoiceSetting(
                     title = stringResource(R.string.metering_mode),
                     description = stringResource(R.string.settings_raw_metering_mode_description),
                     levels = meteringOptions,
-                    currentLevel = selectedMeteringMode.name,
+                    currentLevel = rawMeteringMode.name,
                     onLevelSelected = { selected ->
                         runCatching { MeteringMode.valueOf(selected) }
                             .getOrNull()

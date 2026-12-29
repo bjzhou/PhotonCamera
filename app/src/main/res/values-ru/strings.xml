@@ -251,7 +251,7 @@
     <string name="settings_raw_capture_format_description">Используется для съёмки в RAW и RAW-предпросмотра. В автоматическом режиме форматы проверяются в порядке RAW12, RAW10, RAW_SENSOR. Если выбранный формат недоступен, используется автоматический режим.</string>
     <string name="settings_raw_capture_format_auto">Авто</string>
     <string name="settings_professional_parameters">Профессиональные параметры</string>
-    <string name="preset_professional_mode_only">Доступно только в профессиональном режиме</string>
+    <string name="preset_professional_mode_only">Только Про-режим</string>
     <string name="settings_professional_group_max_hdr">Многокадровая съёмка</string>
     <string name="settings_professional_group_image_quality">Качество изображения</string>
     <string name="settings_section_interface">Оформление интерфейса</string>
@@ -1218,16 +1218,15 @@
     <string name="preset_new">Новый пресет</string>
     <string name="preset_delete_confirm">Удалить этот пресет?</string>
     <string name="preset_name_hint">Название пресета</string>
-    <string name="preset_builtin_hasselblad_natural">Hasselblad Natural</string>
-    <string name="preset_builtin_portrait">Портрет</string>
-    <string name="preset_builtin_classic_film">Классическая плёнка</string>
-    <string name="preset_builtin_monochrome">Монохром</string>
-    <string name="preset_builtin_cinematic">Кинематографичный</string>
-    <string name="preset_builtin_leica_m9_moment">Leica Moment</string>
     <string name="preset_save">Сохранить</string>
     <string name="preset_reset">Сбросить</string>
     <string name="preset_revert">Вернуть</string>
     <string name="preset_update">Обновить</string>
+    <string name="preset_new_from_current_description">Создать новый пресет из текущих параметров</string>
+    <string name="preset_update_existing">Обновить существующий пресет</string>
+    <string name="preset_update_with_current">Обновить текущими настройками</string>
+    <string name="preset_update_with_current_description">Перезаписать этот пресет текущими параметрами</string>
+    <string name="preset_updated_toast">Пресет «%1$s» обновлён</string>
     <string name="preset_save_as">Сохранить как</string>
 
     <!-- Preset Editor & Management Extensions -->

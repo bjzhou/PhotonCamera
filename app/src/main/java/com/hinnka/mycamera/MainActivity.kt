@@ -128,11 +128,15 @@ object Routes {
     const val LUT_SYNTHESIS = "lut_synthesis"
     const val TOOLBOX = "toolbox"
     const val PUZZLE = "puzzle"
-    const val PRESET_EDITOR = "preset_editor?presetId={presetId}"
+    const val PRESET_EDITOR = "preset_editor?presetId={presetId}&fromGalleryEdit={fromGalleryEdit}"
     const val PRESET_MANAGEMENT = "preset_management"
 
-    fun presetEditor(presetId: String? = null): String {
-        return if (presetId != null) "preset_editor?presetId=$presetId" else "preset_editor"
+    fun presetEditor(presetId: String? = null, fromGalleryEdit: Boolean = false): String {
+        val params = buildList {
+            if (presetId != null) add("presetId=$presetId")
+            if (fromGalleryEdit) add("fromGalleryEdit=true")
+        }
+        return if (params.isEmpty()) "preset_editor" else "preset_editor?${params.joinToString("&")}"
     }
     const val PHANTOM_PIP_CROP = "phantom_pip_crop"
     const val COLOR_WALK = "color_walk"
@@ -930,10 +934,10 @@ fun NavigationHost(
                         navController.navigate(Routes.filterManagement(lutId))
                     },
                     onCreatePresetClick = {
-                        navController.navigate(Routes.presetEditor(null))
+                        navController.navigate(Routes.presetEditor(null, fromGalleryEdit = true))
                     },
                     onEditPresetClick = { presetId ->
-                        navController.navigate(Routes.presetEditor(presetId))
+                        navController.navigate(Routes.presetEditor(presetId, fromGalleryEdit = true))
                     },
                     onPresetManagementClick = {
                         navController.navigate(Routes.PRESET_MANAGEMENT)
@@ -972,13 +976,29 @@ fun NavigationHost(
                         type = NavType.StringType
                         nullable = true
                         defaultValue = null
+                    },
+                    navArgument("fromGalleryEdit") {
+                        type = NavType.BoolType
+                        defaultValue = false
                     }
                 )
             ) { backStackEntry ->
                 val presetId = backStackEntry.arguments?.getString("presetId")
+                val fromGalleryEdit = backStackEntry.arguments?.getBoolean("fromGalleryEdit") ?: false
                 PresetEditorScreen(
                     viewModel = cameraViewModel,
                     presetId = presetId,
+                    applyToCameraOnSave = !fromGalleryEdit,
+                    buildUpdatedPreset = if (fromGalleryEdit) {
+                        galleryViewModel::createPresetFromCurrentEdit
+                    } else {
+                        cameraViewModel::mergeCurrentSettingsIntoPreset
+                    },
+                    onSavedPreset = if (fromGalleryEdit) {
+                        { saved -> galleryViewModel.setPreferredEditPresetId(saved.id) }
+                    } else {
+                        null
+                    },
                     onBack = {
                         navController.popBackStack()
                     }

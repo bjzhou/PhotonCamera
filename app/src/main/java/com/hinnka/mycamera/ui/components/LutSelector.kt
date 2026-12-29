@@ -192,7 +192,6 @@ fun LutSelector(
     allPresets: List<CameraPreset> = emptyList(),
     presetModeEnabled: Boolean = allPresets.isNotEmpty(),
     activePresetId: String? = null,
-    activePresetModified: Boolean = false,
     selectedMode: LutSelectorMode = LutSelectorMode.Style,
     onModeSelected: (LutSelectorMode) -> Unit = {},
     availableFrames: List<FrameInfo> = emptyList(),
@@ -200,6 +199,7 @@ fun LutSelector(
     onFrameSelected: ((String?) -> Unit)? = null,
     onFrameManagementClick: (() -> Unit)? = null,
     onPresetSelected: (CameraPreset?) -> Unit = {},
+    onPresetLongClick: ((CameraPreset) -> Unit)? = null,
     onCreatePresetClick: () -> Unit = {},
     onPresetManagementClick: () -> Unit = {},
     onEditClick: (() -> Unit)? = null,
@@ -320,14 +320,14 @@ fun LutSelector(
             )
             LutSelectorMode.Presets -> PresetsPanel(
                 activePresetId = activePresetId,
-                activePresetModified = activePresetModified,
                 allPresets = allPresets,
                 onPresetSelected = onPresetSelected,
                 onManagePresets = onPresetManagementClick,
                 thumbnail = thumbnail,
                 thumbnailInput = presetThumbnailInput,
                 expanded = expanded,
-                onEditPreset = onEditPreset
+                onEditPreset = onEditPreset,
+                onPresetLongClick = onPresetLongClick,
             )
         }
     }
@@ -359,7 +359,6 @@ fun LutSelector(
                         text = presetText,
                         isSelected = actualMode == LutSelectorMode.Presets,
                         onClick = { onModeSelected(LutSelectorMode.Presets) },
-                        badgeText = if (activePresetModified) "*" else null
                     )
                 }
 
@@ -492,13 +491,8 @@ fun LutSelector(
     val filterManageText = stringResource(R.string.settings_filter_management)
     val presetManageText = stringResource(R.string.settings_preset_management)
     val frameManageText = stringResource(R.string.settings_frame_management)
-    val presetCreateText = stringResource(
-        if (activePresetModified) R.string.preset_save_as else R.string.preset_new
-    )
-    val currentPresetCaption = activePreset?.let {
-        val name = presetDisplayName(it)
-        if (activePresetModified) "$name*" else name
-    }.orEmpty()
+    val presetCreateText = stringResource(R.string.preset_new)
+    val currentPresetCaption = activePreset?.let { presetDisplayName(it) }.orEmpty()
     val currentFrameCaption = if (currentFrameId == null) noneText else (currentFrame?.name ?: noneText)
     val headerActions: List<CameraLookHeaderIconAction> = when (actualMode) {
         LutSelectorMode.Style -> buildList {
@@ -527,21 +521,10 @@ fun LutSelector(
                 CameraLookHeaderIconAction(
                     icon = Icons.Default.Add,
                     contentDescription = presetCreateText,
-                    emphasized = activePresetModified,
+                    emphasized = activePreset == null,
                     onClick = onCreatePresetClick
                 )
             )
-            val presetId = activePreset?.id
-            if (presetId != null && onEditPreset != null) {
-                add(
-                    CameraLookHeaderIconAction(
-                        icon = Icons.Default.Edit,
-                        contentDescription = editText,
-                        emphasized = !activePresetModified,
-                        onClick = { onEditPreset(presetId) }
-                    )
-                )
-            }
             add(
                 CameraLookHeaderIconAction(
                     icon = Icons.Default.Settings,
@@ -590,7 +573,6 @@ fun LutSelector(
                     selectedMode = actualMode,
                     supportsPresets = supportsPresets,
                     supportsFrames = supportsFrames,
-                    presetModified = activePresetModified,
                     onModeSelected = onModeSelected,
                     actions = headerActions
                 )
@@ -605,7 +587,10 @@ fun LutSelector(
                             styleCategoryRow(Modifier.weight(1f), PaddingValues(0.dp))
                         }
                         LutSelectorMode.Presets -> {
-                            CameraLookSubBarTitle(title = currentPresetCaption, scrollTitle = scrollCaption)
+                            CameraLookSubBarTitle(
+                                title = currentPresetCaption,
+                                scrollTitle = scrollCaption,
+                            )
                         }
                         LutSelectorMode.Frame -> {
                             CameraLookSubBarTitle(title = currentFrameCaption, scrollTitle = scrollCaption)
@@ -703,11 +688,7 @@ fun LutSelector(
                             val currentPreset = activePreset
                             val currentName = currentPreset?.let { presetDisplayName(it) }.orEmpty()
                             Text(
-                                text = if (currentPreset != null && activePresetModified) {
-                                    "$currentName*"
-                                } else {
-                                    currentName
-                                },
+                                text = currentName,
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
@@ -722,7 +703,7 @@ fun LutSelector(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 LutPanelPresetActionButton(
-                                    text = stringResource(if (activePresetModified) R.string.preset_save_as else R.string.preset_new),
+                                    text = stringResource(R.string.preset_new),
                                     onClick = onCreatePresetClick
                                 )
 

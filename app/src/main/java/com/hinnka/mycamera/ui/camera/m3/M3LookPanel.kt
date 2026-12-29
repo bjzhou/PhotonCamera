@@ -2,7 +2,9 @@ package com.hinnka.mycamera.ui.camera.m3
 
 import android.graphics.Bitmap
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,13 +14,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
@@ -27,9 +31,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -86,7 +87,6 @@ internal fun M3LookPanel(
     allPresets: List<CameraPreset>,
     presetModeEnabled: Boolean,
     activePresetId: String?,
-    activePresetModified: Boolean,
     presetLookActive: Boolean,
     selectedMode: LutSelectorMode,
     onModeSelected: (LutSelectorMode) -> Unit,
@@ -95,6 +95,7 @@ internal fun M3LookPanel(
     onFrameSelected: ((String?) -> Unit)?,
     onFrameManagementClick: (() -> Unit)?,
     onPresetSelected: (CameraPreset?) -> Unit,
+    onPresetLongClick: ((CameraPreset) -> Unit)? = null,
     onCreatePresetClick: () -> Unit,
     onEditPreset: ((String) -> Unit)?,
     onPresetManagementClick: () -> Unit,
@@ -169,10 +170,9 @@ internal fun M3LookPanel(
     val currentFrame = availableFrames.find { it.id == currentFrameId }
     val lutFooterHeight = lookThumbnailFooterHeight()
 
-    val availableModes = remember(supportsPresets, supportsFrames) {
+    val itemModes = remember(supportsFrames) {
         buildList {
             add(LutSelectorMode.Style)
-            if (supportsPresets) add(LutSelectorMode.Presets)
             if (supportsFrames) add(LutSelectorMode.Frame)
         }
     }
@@ -196,63 +196,134 @@ internal fun M3LookPanel(
                     .padding(top = 12.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Header Row: M3 Segmented Mode Switcher + M3 Tonal Action Buttons
+                // Header Row: Top-level Preset entry | Item-level LUT/Frame switcher + Action Buttons
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (availableModes.size > 1) {
-                        SingleChoiceSegmentedButtonRow(
-                            modifier = Modifier.weight(1f, fill = false)
-                        ) {
-                            availableModes.forEachIndexed { index, mode ->
-                                val label = when (mode) {
-                                    LutSelectorMode.Style -> styleText
-                                    LutSelectorMode.Presets -> if (activePresetModified) "$presetText*" else presetText
-                                    LutSelectorMode.Frame -> frameText
-                                }
-                                SegmentedButton(
-                                    selected = actualMode == mode,
-                                    onClick = { onModeSelected(mode) },
-                                    shape = SegmentedButtonDefaults.itemShape(
-                                        index = index,
-                                        count = availableModes.size
-                                    ),
-                                    icon = {},
-                                    colors = SegmentedButtonDefaults.colors(
-                                        activeContainerColor = colorScheme.secondaryContainer,
-                                        activeContentColor = colorScheme.onSecondaryContainer,
-                                        inactiveContainerColor = colorScheme.surfaceContainerHigh,
-                                        inactiveContentColor = colorScheme.onSurfaceVariant,
-                                        activeBorderColor = colorScheme.outlineVariant,
-                                        inactiveBorderColor = colorScheme.outlineVariant
-                                    ),
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (supportsPresets || itemModes.size > 1) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (supportsPresets) {
+                                    val presetSelected = actualMode == LutSelectorMode.Presets
+                                    Surface(
+                                        onClick = { onModeSelected(LutSelectorMode.Presets) },
+                                        shape = CircleShape,
+                                        color = if (presetSelected) {
+                                            colorScheme.primaryContainer
+                                        } else {
+                                            colorScheme.surfaceContainerHigh
+                                        },
+                                        contentColor = if (presetSelected) {
+                                            colorScheme.onPrimaryContainer
+                                        } else {
+                                            colorScheme.onSurfaceVariant
+                                        },
+                                        border = if (presetSelected) {
+                                            null
+                                        } else {
+                                            BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                        },
+                                        modifier = Modifier.height(32.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = AppIcons.Bookmark,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = presetText,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (presetSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+
+                                    VerticalDivider(
+                                        modifier = Modifier.height(16.dp),
+                                        color = colorScheme.outlineVariant.copy(alpha = 0.5f),
                                     )
                                 }
+
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                    modifier = Modifier.height(32.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        itemModes.forEach { mode ->
+                                            val modeSelected = actualMode == mode
+                                            val label = when (mode) {
+                                                LutSelectorMode.Style -> styleText
+                                                LutSelectorMode.Frame -> frameText
+                                                LutSelectorMode.Presets -> presetText
+                                            }
+                                            Surface(
+                                                onClick = { onModeSelected(mode) },
+                                                shape = CircleShape,
+                                                color = if (modeSelected) {
+                                                    colorScheme.secondaryContainer
+                                                } else {
+                                                    androidx.compose.ui.graphics.Color.Transparent
+                                                },
+                                                contentColor = if (modeSelected) {
+                                                    colorScheme.onSecondaryContainer
+                                                } else {
+                                                    colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.height(28.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = if (modeSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                        } else {
+                            Text(
+                                text = styleText,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colorScheme.onSurface
+                            )
                         }
-                    } else {
-                        Text(
-                            text = styleText,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colorScheme.onSurface
-                        )
                     }
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 8.dp)
                     ) {
                         when (actualMode) {
                             LutSelectorMode.Style -> {
@@ -263,12 +334,12 @@ internal fun M3LookPanel(
                                             containerColor = colorScheme.primaryContainer,
                                             contentColor = colorScheme.onPrimaryContainer
                                         ),
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.requiredSize(32.dp)
                                     ) {
                                         Icon(
                                             imageVector = AppIcons.Tune,
                                             contentDescription = stringResource(R.string.edit),
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size(17.dp)
                                         )
                                     }
                                 }
@@ -279,12 +350,12 @@ internal fun M3LookPanel(
                                             containerColor = colorScheme.surfaceContainerHigh,
                                             contentColor = colorScheme.onSurfaceVariant
                                         ),
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.requiredSize(32.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Settings,
                                             contentDescription = stringResource(R.string.settings_filter_management),
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size(17.dp)
                                         )
                                     }
                                 }
@@ -293,35 +364,24 @@ internal fun M3LookPanel(
                                 FilledTonalIconButton(
                                     onClick = onCreatePresetClick,
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = if (activePresetModified) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
-                                        contentColor = if (activePresetModified) colorScheme.onPrimaryContainer else colorScheme.onSurface
+                                        containerColor = if (activePreset == null) {
+                                            colorScheme.primaryContainer
+                                        } else {
+                                            colorScheme.surfaceContainerHigh
+                                        },
+                                        contentColor = if (activePreset == null) {
+                                            colorScheme.onPrimaryContainer
+                                        } else {
+                                            colorScheme.onSurface
+                                        }
                                     ),
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.requiredSize(32.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
-                                        contentDescription = stringResource(
-                                            if (activePresetModified) R.string.preset_save_as else R.string.preset_new
-                                        ),
-                                        modifier = Modifier.size(18.dp)
+                                        contentDescription = stringResource(R.string.preset_new),
+                                        modifier = Modifier.size(17.dp)
                                     )
-                                }
-                                val presetId = activePreset?.id
-                                if (presetId != null && onEditPreset != null) {
-                                    FilledTonalIconButton(
-                                        onClick = { onEditPreset(presetId) },
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = colorScheme.secondaryContainer,
-                                            contentColor = colorScheme.onSecondaryContainer
-                                        ),
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Edit,
-                                            contentDescription = stringResource(R.string.edit),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
                                 }
                                 FilledTonalIconButton(
                                     onClick = onPresetManagementClick,
@@ -329,12 +389,12 @@ internal fun M3LookPanel(
                                         containerColor = colorScheme.surfaceContainerHigh,
                                         contentColor = colorScheme.onSurfaceVariant
                                     ),
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.requiredSize(32.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Settings,
                                         contentDescription = stringResource(R.string.settings_preset_management),
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
@@ -346,12 +406,12 @@ internal fun M3LookPanel(
                                             containerColor = colorScheme.surfaceContainerHigh,
                                             contentColor = colorScheme.onSurfaceVariant
                                         ),
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.requiredSize(32.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Settings,
                                             contentDescription = stringResource(R.string.settings_frame_management),
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size(17.dp)
                                         )
                                     }
                                 }
@@ -434,11 +494,8 @@ internal fun M3LookPanel(
                         }
                     }
                     LutSelectorMode.Presets -> {
-                        val caption = activePreset?.let {
-                            val name = presetDisplayName(it)
-                            if (activePresetModified) "$name*" else name
-                        }.orEmpty()
-                        if (caption.isNotEmpty()) {
+                        val caption = activePreset?.let { presetDisplayName(it) }
+                        if (caption != null) {
                             Text(
                                 text = caption,
                                 style = MaterialTheme.typography.labelLarge,
@@ -531,14 +588,14 @@ internal fun M3LookPanel(
                         )
                         LutSelectorMode.Presets -> PresetsPanel(
                             activePresetId = activePresetId,
-                            activePresetModified = activePresetModified,
                             allPresets = allPresets,
                             onPresetSelected = onPresetSelected,
                             onManagePresets = onPresetManagementClick,
                             thumbnail = thumbnail,
                             thumbnailInput = presetThumbnailInput,
                             expanded = true,
-                            onEditPreset = onEditPreset
+                            onEditPreset = onEditPreset,
+                            onPresetLongClick = onPresetLongClick,
                         )
                     }
                 }

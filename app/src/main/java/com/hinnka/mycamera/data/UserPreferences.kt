@@ -502,6 +502,10 @@ class UserPreferences internal constructor(
         runCatching { LutSelectorMode.valueOf(p[K.LUT_SELECTOR_MODE] ?: LutSelectorMode.Style.name) }
             .getOrDefault(LutSelectorMode.Style)
     }) { p, v -> p[K.LUT_SELECTOR_MODE] = v.name }
+    var galleryEditLookMode: LutSelectorMode by stored({ p ->
+        runCatching { LutSelectorMode.valueOf(p[K.GALLERY_EDIT_LOOK_MODE] ?: LutSelectorMode.Style.name) }
+            .getOrDefault(LutSelectorMode.Style)
+    }) { p, v -> p[K.GALLERY_EDIT_LOOK_MODE] = v.name }
 
     // 拍摄模式：RAW / JPG MAX / RAW MAX（含旧版本 key 推导）
     private val storedUseRaw: Boolean by derived { p -> p[K.USE_RAW] ?: false }
@@ -1117,6 +1121,7 @@ internal object PreferenceKeys {
     val CATEGORY_ORDER = stringPreferencesKey("category_order")
     val CATEGORY_ORDER_JSON = stringPreferencesKey("category_order_json")
     val LUT_SELECTOR_MODE = stringPreferencesKey("lut_selector_mode")
+    val GALLERY_EDIT_LOOK_MODE = stringPreferencesKey("gallery_edit_look_mode")
     val CAMERA_ORIENTATION_OFFSETS = stringPreferencesKey("camera_orientation_offsets")
     val PHOTO_PREVIEW_RESOLUTIONS = stringPreferencesKey("photo_preview_resolutions")
     val PHOTO_CAPTURE_RESOLUTIONS = stringPreferencesKey("photo_capture_resolutions")

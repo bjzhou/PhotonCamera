@@ -251,7 +251,7 @@
     <string name="settings_raw_capture_format_description">Se usa para la captura RAW y el visor RAW. El modo automático prueba RAW12, RAW10 y RAW_SENSOR en ese orden. Si el formato seleccionado no está disponible, se usa el modo automático.</string>
     <string name="settings_raw_capture_format_auto">Automático</string>
     <string name="settings_professional_parameters">Parámetros profesionales</string>
-    <string name="preset_professional_mode_only">Solo está disponible en el modo profesional</string>
+    <string name="preset_professional_mode_only">Solo modo Pro</string>
     <string name="settings_professional_group_max_hdr">Captura de varios fotogramas</string>
     <string name="settings_professional_group_image_quality">Calidad de imagen</string>
     <string name="settings_section_interface">Estilos de interfaz</string>
@@ -1218,16 +1218,15 @@
     <string name="preset_new">Nuevo preajuste</string>
     <string name="preset_delete_confirm">¿Quieres eliminar este preajuste?</string>
     <string name="preset_name_hint">Nombre del preajuste</string>
-    <string name="preset_builtin_hasselblad_natural">Hasselblad Natural</string>
-    <string name="preset_builtin_portrait">Estilo retrato</string>
-    <string name="preset_builtin_classic_film">Película clásica</string>
-    <string name="preset_builtin_monochrome">Monocromo</string>
-    <string name="preset_builtin_cinematic">Cinematográfico</string>
-    <string name="preset_builtin_leica_m9_moment">Leica Moment</string>
     <string name="preset_save">Guardar</string>
     <string name="preset_reset">Restablecer</string>
     <string name="preset_revert">Revertir</string>
     <string name="preset_update">Actualizar</string>
+    <string name="preset_new_from_current_description">Crear un nuevo preajuste con los ajustes actuales</string>
+    <string name="preset_update_existing">Actualizar preajuste existente</string>
+    <string name="preset_update_with_current">Actualizar con ajustes actuales</string>
+    <string name="preset_update_with_current_description">Sobrescribe este preajuste con los ajustes actuales</string>
+    <string name="preset_updated_toast">Preajuste \"%1$s\" actualizado</string>
     <string name="preset_save_as">Guardar como</string>
 
     <!-- Preset Editor & Management Extensions -->
