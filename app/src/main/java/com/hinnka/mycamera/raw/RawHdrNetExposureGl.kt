@@ -16,6 +16,10 @@ internal data class RawMlExposureResult(
     val hdrRatio: Float,
     val longGain: Float,
     val portraitGain: Float,
+    val logSceneBrightness: Float = Float.NaN,
+    val shortLogit: Float = Float.NaN,
+    val longLogit: Float = Float.NaN,
+    val activeFaceWeight: Float = 0f,
 ) {
     fun longExposureEv(sourceBaselineEv: Float): Float? =
         RawProfileExposureGl.longExposureEvFromGain(longGain, sourceBaselineEv)
@@ -293,7 +297,7 @@ internal class RawHdrNetExposureGl(
         return if (checkGl("exposure dispatch")) exposureTexture else 0
     }
 
-    /** Reads back the 4-float scalar exposure result written by the latest [prepare] / [prepareCaptureCfa]. */
+    /** Reads back the scalar exposure result and diagnostics written by the latest [prepare] / [prepareCaptureCfa]. */
     fun readResult(): RawMlExposureResult? {
         if (resultBuffer == 0) return null
         GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, resultBuffer)
@@ -301,13 +305,13 @@ internal class RawHdrNetExposureGl(
             val mapped = GLES31.glMapBufferRange(
                 GLES31.GL_SHADER_STORAGE_BUFFER,
                 0,
-                4 * Float.SIZE_BYTES,
+                RESULT_BUFFER_FLOATS * Float.SIZE_BYTES,
                 GLES31.GL_MAP_READ_BIT,
             ) as? ByteBuffer ?: run {
                 checkGl("exposure result map")
                 return null
             }
-            val values = FloatArray(4)
+            val values = FloatArray(RESULT_BUFFER_FLOATS)
             try {
                 mapped.order(ByteOrder.nativeOrder()).asFloatBuffer().get(values)
             } finally {
@@ -317,6 +321,10 @@ internal class RawHdrNetExposureGl(
             val hdrRatio = values[1]
             val longGain = values[2]
             val portraitGain = values[3]
+            val logSceneBrightness = values[4]
+            val shortLogit = values[5]
+            val longLogit = values[6]
+            val activeFaceWeight = values[7]
             if (!shortGain.isFinite() || shortGain <= 0f ||
                 !hdrRatio.isFinite() || hdrRatio < 1f ||
                 !longGain.isFinite() || longGain <= 0f
@@ -328,6 +336,10 @@ internal class RawHdrNetExposureGl(
                     hdrRatio = hdrRatio,
                     longGain = longGain,
                     portraitGain = if (portraitGain.isFinite() && portraitGain >= 0f) portraitGain else 0f,
+                    logSceneBrightness = logSceneBrightness,
+                    shortLogit = shortLogit,
+                    longLogit = longLogit,
+                    activeFaceWeight = if (activeFaceWeight.isFinite()) activeFaceWeight else 0f,
                 )
             }
         } finally {
@@ -481,7 +493,7 @@ internal class RawHdrNetExposureGl(
             allocateBuffer(partialBrightness, 64 * Float.SIZE_BYTES)
             allocateBuffer(sceneBrightness, 2 * Float.SIZE_BYTES)
             allocateBuffer(faceSceneBrightness, 2 * Float.SIZE_BYTES)
-            allocateBuffer(resultBuffer, 4 * Float.SIZE_BYTES)
+            allocateBuffer(resultBuffer, RESULT_BUFFER_FLOATS * Float.SIZE_BYTES)
             GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
             if (textures.all { it != 0 } && buffers.all { it != 0 } && checkGl("resource allocation")) return true
         }
@@ -540,6 +552,7 @@ internal class RawHdrNetExposureGl(
     private companion object {
         const val TAG = "RawHdrNetExposureGl"
         const val METER_SIZE = RawCaptureCfaMeter.SIDE
+        const val RESULT_BUFFER_FLOATS = 8
         val FULL_METER_BOUNDS = Rect(0, 0, METER_SIZE, METER_SIZE)
         val IDENTITY_COLOR_MATRIX = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
 
@@ -694,7 +707,10 @@ internal class RawHdrNetExposureGl(
                 float highlightPeak;
             };
             layout(std430, binding=2) readonly buffer FaceLongHead { float faceLongLogit; };
-            layout(std430, binding=3) writeonly buffer ResultBuffer { vec4 resultValue; };
+            layout(std430, binding=3) writeonly buffer ResultBuffer {
+                vec4 resultValue;
+                vec4 debugDiagnostics;
+            };
             layout(rgba32f, binding=0) writeonly uniform highp image2D uResult;
             uniform vec4 uExposure;
             uniform vec2 uCompensationAndRatio;
@@ -755,11 +771,15 @@ internal class RawHdrNetExposureGl(
             #endif
                 }
                 // Keep sensor TET constraints in metering space and convert the solution back to RAW.
+                // Compare short/long before dividing so GPU reciprocal rounding (e.g. x * rcp(x) < 1.0)
+                // never drops a valid equal-exposure ratio below 1.0.
+                float hdrRatio = longTet <= shortTet ? 1.0 : max(longTet / shortTet, 1.0);
                 vec4 packed = vec4(shortTet / current * uSourceBaselineGain,
-                    longTet / shortTet, longTet / current * uSourceBaselineGain,
+                    hdrRatio, longTet / current * uSourceBaselineGain,
                     portraitGain * uSourceBaselineGain);
                 imageStore(uResult, ivec2(0), packed);
                 resultValue = packed;
+                debugDiagnostics = vec4(logSceneBrightness, headLogit[0], headLogit[1], faceWeight);
             }
         """.trimIndent().trimStart()
     }

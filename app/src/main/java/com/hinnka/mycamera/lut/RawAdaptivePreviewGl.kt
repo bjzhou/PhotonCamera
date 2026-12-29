@@ -148,8 +148,16 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
                     meteringPlan = meteringPlan,
                     flipSourceRows = true,
                 )
-                if (exposureTexture == 0) return@cpu null
-                googleLtmExposure.readResult()?.longExposureEv(metadata.baselineExposure)
+                if (exposureTexture == 0) {
+                    PLog.w(LONG_AE_TAG, "SKIP prepare=0 cam=$cameraId ts=$timestampNs iso=${metadata.iso} shutter=${metadata.shutterSpeed}")
+                    return@cpu null
+                }
+                val mlResult = googleLtmExposure.readResult()
+                if (mlResult == null) {
+                    PLog.w(LONG_AE_TAG, "SKIP readResult=null cam=$cameraId ts=$timestampNs iso=${metadata.iso} shutter=${metadata.shutterSpeed}")
+                    return@cpu null
+                }
+                mlResult.longExposureEv(metadata.baselineExposure)
             }
         }
         val result = Output(outputTexture, autoExposureLongEv)
@@ -207,6 +215,7 @@ internal class RawAdaptivePreviewGl(context: Context, private val timing: VideoR
     }
 
     private companion object {
+        const val LONG_AE_TAG = "RawPreviewLongAe"
         val GOOGLE_LTM_PREVIEW_GRID = Size(256, 192)
     }
 }
