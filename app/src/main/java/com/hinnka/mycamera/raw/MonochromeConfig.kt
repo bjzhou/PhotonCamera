@@ -22,51 +22,88 @@ object MonochromeConfig {
 }
 
 /**
- * Optical color filters applied directly in white-balanced linear camera RGB space (no CCM),
- * modeling classic B&W optical glass filters without CCM noise amplification.
+ * Physical optical glass filter presets for the Monochrome pipeline.
+ *
+ * - [STANDARD] uses pure no-CCM native camera luminance for minimum noise and maximum micro-contrast.
+ * - Colored glass filters ([YELLOW], [ORANGE], [RED], [GREEN]) preserve the pure no-CCM luminance
+ *   foundation while computing spectral transmittance gain in calibrated (crosstalk-removed) linear
+ *   sRGB space, faithfully reproducing sharp glass cut-off filters (e.g. B+W 022 / 040 / 090 / 061)
+ *   without introducing shadow CCM noise amplification.
  */
 enum class MonochromeOpticalFilter(
     val id: String,
     val weightR: Float,
     val weightG: Float,
     val weightB: Float,
+    /** Spectral cut-off steepness in calibrated linear sRGB space (1.0 = no modulation). */
+    val selectivityPower: Float,
+    /** Short-wavelength Rayleigh sky/cyan absorption factor for Yellow/Orange/Red long-pass glass. */
+    val blueAbsorption: Float,
 ) {
-    STANDARD("standard", 0.24f, 0.68f, 0.08f),
-    YELLOW("yellow", 0.42f, 0.56f, 0.02f),
-    ORANGE("orange", 0.66f, 0.34f, 0.00f),
-    RED("red", 0.88f, 0.12f, 0.00f),
-    GREEN("green", 0.12f, 0.80f, 0.08f),
+    STANDARD("standard", 0.24f, 0.68f, 0.08f, 1.00f, 0.00f),
+    YELLOW("yellow", 0.45f, 0.55f, 0.00f, 1.65f, 0.42f),
+    ORANGE("orange", 0.76f, 0.24f, 0.00f, 2.15f, 0.88f),
+    RED("red", 0.96f, 0.04f, 0.00f, 2.45f, 1.28f),
+    GREEN("green", 0.05f, 0.90f, 0.05f, 2.25f, 0.00f),
     ;
+
+    val isStandard: Boolean
+        get() = this == STANDARD
 
     val weights: FloatArray
         get() = floatArrayOf(weightR, weightG, weightB)
 
-    /**
-     * Builds a 3x3 row-major matrix that maps un-white-balanced linear Camera RGB directly into
-     * equal-channel linear monochrome luminance (Y, Y, Y), bypassing CCM completely.
-     *
-     * For neutral white `cameraWhite = (cR, cG, cB)`, `M * cameraWhite = (1, 1, 1)`.
-     */
-    fun buildCameraToMonochromeMatrix(cameraWhite: FloatArray): FloatArray {
-        val cR = cameraWhite.getOrNull(0)?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 1f
-        val cG = cameraWhite.getOrNull(1)?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 1f
-        val cB = cameraWhite.getOrNull(2)?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 1f
-        val r = weightR / cR
-        val g = weightG / cG
-        val b = weightB / cB
-        return floatArrayOf(
-            r, g, b,
-            r, g, b,
-            r, g, b,
-        )
-    }
-
     companion object {
         val DEFAULT: MonochromeOpticalFilter = STANDARD
+
+        private val PROPHOTO_TO_LINEAR_SRGB: FloatArray by lazy {
+            RawToneMappingGl.computeWorkingToOutputTransform(ColorSpace.ProPhoto, ColorSpace.SRGB)
+        }
 
         fun fromId(id: String?): MonochromeOpticalFilter {
             if (id.isNullOrBlank()) return DEFAULT
             return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DEFAULT
+        }
+
+        /**
+         * Pure diagonal white-balance matrix (zero CCM cross-channel noise amplification).
+         * Maps un-white-balanced linear Camera RGB to white-balanced Camera RGB where
+         * `cameraWhite` maps to `(1, 1, 1)`.
+         */
+        fun buildWhiteBalanceMatrix(cameraWhite: FloatArray): FloatArray {
+            val cR = cameraWhite.getOrNull(0)?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 1f
+            val cG = cameraWhite.getOrNull(1)?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 1f
+            val cB = cameraWhite.getOrNull(2)?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 1f
+            return floatArrayOf(
+                1f / cR, 0f, 0f,
+                0f, 1f / cG, 0f,
+                0f, 0f, 1f / cB,
+            )
+        }
+
+        /**
+         * Maps white-balanced linear Camera RGB into crosstalk-removed linear sRGB:
+         * `M = ProPhotoToSrgb * cameraToProPhoto * diag(cameraWhite)`.
+         * Neutral `(1, 1, 1)` maps identically to `(1, 1, 1)`.
+         */
+        fun buildWhiteBalancedCameraToSrgbMatrix(
+            cameraToProPhoto: FloatArray?,
+            cameraWhite: FloatArray,
+        ): FloatArray {
+            if (cameraToProPhoto == null || cameraToProPhoto.size < 9 || !cameraToProPhoto.all(Float::isFinite)) {
+                return RawToneMappingGl.identityMatrix3x3()
+            }
+            val cR = cameraWhite.getOrNull(0)?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 1f
+            val cG = cameraWhite.getOrNull(1)?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 1f
+            val cB = cameraWhite.getOrNull(2)?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.001f, 1f) ?: 1f
+            // Scale columns by cameraWhite so the matrix consumes already-white-balanced camera RGB.
+            val wbToProPhoto = floatArrayOf(
+                cameraToProPhoto[0] * cR, cameraToProPhoto[1] * cG, cameraToProPhoto[2] * cB,
+                cameraToProPhoto[3] * cR, cameraToProPhoto[4] * cG, cameraToProPhoto[5] * cB,
+                cameraToProPhoto[6] * cR, cameraToProPhoto[7] * cG, cameraToProPhoto[8] * cB,
+            )
+            val result = DngSdkColorSpec.multiplyMatrix3x3(PROPHOTO_TO_LINEAR_SRGB, wbToProPhoto)
+            return if (result.all(Float::isFinite)) result else RawToneMappingGl.identityMatrix3x3()
         }
     }
 }

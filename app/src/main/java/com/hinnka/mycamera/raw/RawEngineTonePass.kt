@@ -33,6 +33,7 @@ internal class RawEngineTonePass(
         val leicaRenderPlan: LeicaRenderPlan? = null,
         val oppoFrame: OppoMasterFrame? = null,
         val fotufilm: FotufilmRenderRequest? = null,
+        val monochromeCamToSrgb: FloatArray? = null,
         val bindProfileGainTable: (program: Int) -> Unit,
     ) {
         fun toColorResources(includeSpatialEffects: Boolean = true) = RawEngineColorResources(
@@ -64,6 +65,7 @@ internal class RawEngineTonePass(
                 null
             },
             fotufilm = fotufilm,
+            monochromeCamToSrgb = monochromeCamToSrgb,
         )
     }
 

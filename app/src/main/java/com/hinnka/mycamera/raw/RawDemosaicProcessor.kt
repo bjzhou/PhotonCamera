@@ -1458,6 +1458,7 @@ class RawDemosaicProcessor {
         val rawBlackPointCorrection: Float,
         val rawWhitePointCorrection: Float,
         val rawToneMappingParameters: RawToneMappingParameters,
+        val monochromeCamToSrgb: FloatArray? = null,
     )
 
     private data class RawTileBitmapResult(
@@ -3121,10 +3122,21 @@ class RawDemosaicProcessor {
             metadata = actualMetadata,
             dcpRenderPlan = activeDcpRenderPlan,
         )
+        val monochromeCamToSrgb = if (isMonochromePipeline) {
+            MonochromeOpticalFilter.buildWhiteBalancedCameraToSrgbMatrix(
+                cameraToProPhoto = resolveLinearColorCorrectionMatrix(
+                    metadata = actualMetadata,
+                    dcpRenderPlan = activeDcpRenderPlan,
+                ),
+                cameraWhite = linearCameraWhite,
+            )
+        } else {
+            null
+        }
         val directCameraInput = !isMonochromePipeline && targetCamera != null &&
             (!cameraColorMatchingEnabled || actualMetadata.cameraCalibration == null)
         val sourceColorCorrectionMatrix = if (isMonochromePipeline) {
-            monochromeFilter.buildCameraToMonochromeMatrix(linearCameraWhite)
+            MonochromeOpticalFilter.buildWhiteBalanceMatrix(linearCameraWhite)
         } else if (directCameraInput) {
             EquivalentCameraCalibration.whiteBalanceTransform(actualMetadata)
         } else if ((colorEngine.usesCameraInputDomain) &&
@@ -3344,7 +3356,7 @@ class RawDemosaicProcessor {
                             height = actualHeight,
                             highlightReconstructionEnabled = rawDomainHighlightReconstructionEnabled,
                             monochromeLumaPriority = isMonochromePipeline,
-                            monochromeWeights = monochromeFilter.weights,
+                            monochromeWeights = MonochromeOpticalFilter.STANDARD.weights,
                         )
                     }
                 }
@@ -3695,6 +3707,7 @@ class RawDemosaicProcessor {
                         rawBlackPointCorrection = rawBlackPointCorrection,
                         rawWhitePointCorrection = rawWhitePointCorrection,
                         rawToneMappingParameters = rawToneMappingParameters,
+                        monochromeCamToSrgb = monochromeCamToSrgb,
                     ),
                 ) ?: return@withContext null
                 return@withContext RawHdrRenderResult(
@@ -3870,6 +3883,7 @@ class RawDemosaicProcessor {
                     rawBlacksAdjustment = rawBlackPointCorrection,
                     rawWhitesAdjustment = rawWhitePointCorrection,
                     rawToneMappingParameters = rawToneMappingParameters,
+                    monochromeCamToSrgb = monochromeCamToSrgb,
                     applyProfileGainTableMap =
                         hasProfileGainTableMap && colorEngine != RawRenderingEngine.DarktableFilmic,
                     viewportWidth = toneWidth,
@@ -3901,6 +3915,7 @@ class RawDemosaicProcessor {
                             profileExposureUniforms = combinedProfileExposureUniforms,
                             enableShadowMatch = enableHdrShadowMatch,
                             rawToneMappingParameters = rawToneMappingParameters,
+                            monochromeCamToSrgb = monochromeCamToSrgb,
                             applyProfileGainTableMap = hasProfileGainTableMap,
                             coordinateInput = if (enableHdrShadowMatch) {
                                 RawEngineTonePass.HdrCoordinateInput(
@@ -4106,6 +4121,7 @@ class RawDemosaicProcessor {
                             profileExposureUniforms = profileExposureUniforms,
                             enableShadowMatch = enableHdrShadowMatch,
                             rawToneMappingParameters = rawToneMappingParameters,
+                            monochromeCamToSrgb = monochromeCamToSrgb,
                             applyProfileGainTableMap = hasProfileGainTableMap,
                             applyDcpHueSatMap = deferDcpHueSatUntilAfterPgtm,
                         )
@@ -4400,7 +4416,7 @@ class RawDemosaicProcessor {
                             globalOriginX = working.left,
                             globalOriginY = working.top,
                             monochromeLumaPriority = config.rawToneMappingParameters.monochromeMode,
-                            monochromeWeights = config.rawToneMappingParameters.monochromeFilter.weights,
+                            monochromeWeights = MonochromeOpticalFilter.STANDARD.weights,
                         )
                     }
                 }
@@ -4652,6 +4668,7 @@ class RawDemosaicProcessor {
                     rawBlacksAdjustment = config.rawBlackPointCorrection,
                     rawWhitesAdjustment = config.rawWhitePointCorrection,
                     rawToneMappingParameters = config.rawToneMappingParameters,
+                    monochromeCamToSrgb = config.monochromeCamToSrgb,
                     applyProfileGainTableMap = config.hasProfileGainTableMap,
                     globalOriginX = working.left,
                     globalOriginY = working.top,
@@ -4693,6 +4710,7 @@ class RawDemosaicProcessor {
                         enableShadowMatch = config.enableHdrShadowMatch,
                         shadowMatchGain = tiledShadowMatchGain,
                         rawToneMappingParameters = config.rawToneMappingParameters,
+                        monochromeCamToSrgb = config.monochromeCamToSrgb,
                         applyProfileGainTableMap = config.hasProfileGainTableMap,
                         applyDcpHueSatMap = config.deferDcpHueSatUntilAfterPgtm,
                         globalOriginX = working.left,
@@ -7003,6 +7021,7 @@ class RawDemosaicProcessor {
         rawBlacksAdjustment: Float = 0f,
         rawWhitesAdjustment: Float = 0f,
         rawToneMappingParameters: RawToneMappingParameters = RawToneMappingParameters.DEFAULT,
+        monochromeCamToSrgb: FloatArray? = null,
         applyProfileGainTableMap: Boolean = metadata.profileGainTableMap?.isValid == true,
         globalOriginX: Int = 0,
         globalOriginY: Int = 0,
@@ -7039,6 +7058,7 @@ class RawDemosaicProcessor {
                 globalWidth = globalWidth,
                 globalHeight = globalHeight,
                 rawToneMappingParameters = rawToneMappingParameters,
+                monochromeCamToSrgb = monochromeCamToSrgb,
                 outputTransform = outputTransform,
                 viewportWidth = viewportWidth,
                 viewportHeight = viewportHeight
@@ -7159,6 +7179,7 @@ class RawDemosaicProcessor {
         fullImageWidth: Int,
         fullImageHeight: Int,
         rawToneMappingParameters: RawToneMappingParameters,
+        monochromeCamToSrgb: FloatArray? = null,
         outputTransform: FloatArray,
         viewportWidth: Int,
         viewportHeight: Int,
@@ -7192,6 +7213,7 @@ class RawDemosaicProcessor {
                 leicaRenderPlan = leicaRenderPlan,
                 oppoFrame = oppoFrame,
                 fotufilm = fotufilm,
+                monochromeCamToSrgb = monochromeCamToSrgb,
                 bindProfileGainTable = { program ->
                     if (metadata != null) {
                         bindProfileGainTableMap(
@@ -7240,6 +7262,7 @@ class RawDemosaicProcessor {
         leicaRenderPlan = config.leicaRenderPlan,
         oppoFrame = config.oppoFrame,
         fotufilm = config.fotufilm,
+        monochromeCamToSrgb = config.monochromeCamToSrgb,
         bindProfileGainTable = { program ->
             bindProfileGainTableMap(
                 program = program,
@@ -7648,6 +7671,7 @@ class RawDemosaicProcessor {
         profileExposureUniforms: ProfileExposureUniforms,
         enableShadowMatch: Boolean,
         rawToneMappingParameters: RawToneMappingParameters,
+        monochromeCamToSrgb: FloatArray? = null,
         applyProfileGainTableMap: Boolean,
         applyDcpHueSatMap: Boolean = false,
         coordinateInput: RawEngineTonePass.HdrCoordinateInput? = null,
@@ -7689,6 +7713,7 @@ class RawDemosaicProcessor {
                         canonRenderPlan = canonRenderPlan,
                         leicaRenderPlan = leicaRenderPlan,
                         oppoFrame = oppoFrame,
+                        monochromeCamToSrgb = monochromeCamToSrgb,
                         bindProfileGainTable = { program ->
                             bindProfileGainTableMap(
                                 program = program,

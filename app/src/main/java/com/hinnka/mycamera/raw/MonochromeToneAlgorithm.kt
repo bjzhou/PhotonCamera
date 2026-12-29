@@ -29,6 +29,10 @@ internal object MonochromeToneShader {
     val DEFINITION = RawEngineToneShaderDefinition(
         engineUniforms = """
             uniform highp sampler2D uMonochromeCurveLut;
+            uniform mat3 uMonochromeCamToSrgb;
+            uniform vec3 uMonochromeFilterWeights;
+            // x = filter active (0/1), y = selectivity power, z = short-wave blue absorption
+            uniform vec3 uMonochromeFilterParams;
         """.trimIndent(),
         engineFunctions = """
             const float MONO_HDR_PEAK = ${RawHdrReferenceMath.HDR_PEAK_RATIO};
@@ -38,6 +42,8 @@ internal object MonochromeToneShader {
             const float MONO_HLG_WHITE_SCALE = $HLG_WHITE_SCALE;
             const float MONO_HLG_KNEE_E = $HLG_KNEE_E;
             const float MONO_SDR_KNEE = $SDR_KNEE;
+            const vec3 MONO_NATIVE_LUMA = vec3(0.24, 0.68, 0.08);
+            const vec3 MONO_SRGB_LUMA = vec3(0.2126, 0.7152, 0.0722);
 
             float monochromeLinearToHlg(float linearY) {
                 float y = max(linearY, 0.0);
@@ -85,16 +91,37 @@ internal object MonochromeToneShader {
                 return clamp(MONO_SDR_KNEE + (h * x) / (h + x * (1.0 - h / d)), 0.0, 1.0);
             }
 
+            float monochromeApplyOpticalFilter(vec3 wbCameraRgb) {
+                vec3 cam = max(wbCameraRgb, vec3(0.0));
+                // Pure no-CCM luminance foundation preserves native micro-contrast & low shadow noise.
+                float yNative = max(dot(cam, MONO_NATIVE_LUMA), 0.0);
+                if (uMonochromeFilterParams.x < 0.5 || yNative <= 1e-6) {
+                    return yNative;
+                }
+                // Crosstalk-removed linear sRGB chromaticity drives physical glass filter selectivity.
+                vec3 srgb = max(uMonochromeCamToSrgb * cam, vec3(0.0));
+                float ySrgb = max(dot(srgb, MONO_SRGB_LUMA), 1e-6);
+                float transmitted = dot(srgb, uMonochromeFilterWeights);
+                float ratio = clamp(transmitted / ySrgb, 0.04, 3.0);
+                // Taper filter modulation smoothly in deep shadows to prevent CCM noise amplification.
+                float shadowGuard = smoothstep(0.0015, 0.015, ySrgb);
+                float gain = clamp(pow(ratio, uMonochromeFilterParams.y * shadowGuard), 0.12, 2.4);
+                if (uMonochromeFilterParams.z > 0.0) {
+                    float blueExcess = clamp((srgb.b - max(srgb.r, srgb.g)) / ySrgb, 0.0, 2.0);
+                    gain *= exp(-uMonochromeFilterParams.z * shadowGuard * blueExcess);
+                }
+                return yNative * gain;
+            }
+
             float monochromeEvaluateHdrLinear(vec3 color) {
-                float y = max((color.r + color.g + color.b) * (1.0 / 3.0), 0.0);
+                float y = monochromeApplyOpticalFilter(color);
                 float hIn = monochromeLinearToHlg(y);
                 float hMaster = monochromeHlgCurveLookup(hIn);
                 return monochromeHlgToHdrLinear(hMaster);
             }
 
             vec3 applyEngineTone(vec3 color) {
-                // Input is unclamped equal-channel monochrome linear luminance (Y, Y, Y) after
-                // WB + optical filter projection + shared Auto Exposure.
+                // Input is unclamped white-balanced linear camera RGB after shared Auto Exposure.
                 float hdrLinear = monochromeEvaluateHdrLinear(color);
                 return vec3(monochromeHdrToSdrLinear(hdrLinear));
             }
@@ -118,6 +145,27 @@ internal class MonochromeToneAlgorithm(quad: RawFullscreenQuad) :
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + TEXTURE_UNIT)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTexture)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uMonochromeCurveLut"), TEXTURE_UNIT)
+        val filter = input.toneMappingParameters.monochromeFilter
+        val camToSrgb = input.monochromeCamToSrgb ?: IDENTITY_3X3
+        GLES30.glUniformMatrix3fv(
+            GLES30.glGetUniformLocation(program, "uMonochromeCamToSrgb"),
+            1,
+            false,
+            RawToneMappingGl.transposeMatrix3x3(camToSrgb),
+            0,
+        )
+        GLES30.glUniform3f(
+            GLES30.glGetUniformLocation(program, "uMonochromeFilterWeights"),
+            filter.weightR,
+            filter.weightG,
+            filter.weightB,
+        )
+        GLES30.glUniform3f(
+            GLES30.glGetUniformLocation(program, "uMonochromeFilterParams"),
+            if (filter.isStandard) 0f else 1f,
+            filter.selectivityPower,
+            filter.blueAbsorption,
+        )
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         RawGlesProgram.logErrors("MonochromeToneAlgorithm.bindEngineResources")
     }
@@ -179,5 +227,6 @@ internal class MonochromeToneAlgorithm(quad: RawFullscreenQuad) :
     private companion object {
         // Avoids unit 0 (input), unit 2 (HDR coordinate), unit 4 (preview inverse ACR3), and unit 7 (PGTM).
         const val TEXTURE_UNIT = 5
+        val IDENTITY_3X3 = RawToneMappingGl.identityMatrix3x3()
     }
 }

@@ -464,9 +464,19 @@ internal object SabreResolveDemosaicShaders {
                 vec3(0.0),
                 vec3(ceiling)
             );
-            vec3 balancedOut = uMonochromeLumaPriority != 0
-                ? vec3(reconstructMonochromeLuma(u, v, cfaColor, demosaiced, ceiling))
-                : demosaiced;
+            vec3 balancedOut;
+            if (uMonochromeLumaPriority != 0) {
+                // Inject 1:1 native-pixel luma into the smooth demosaiced RGB ratios so single-frame
+                // captures retain full monochrome micro-contrast AND full spectral chromaticity for
+                // Yellow/Orange/Red/Green optical glass filters in MonochromeToneAlgorithm.
+                float baseY = dot(demosaiced, uMonochromeWeights);
+                float monoPriorityY = reconstructMonochromeLuma(u, v, cfaColor, demosaiced, ceiling);
+                balancedOut = baseY > 1e-6
+                    ? clamp(demosaiced * (monoPriorityY / baseY), vec3(0.0), vec3(ceiling))
+                    : vec3(monoPriorityY);
+            } else {
+                balancedOut = demosaiced;
+            }
             vec3 cameraRgb = max(balancedOut / max(uCalculationGains, vec3(1e-6)), vec3(0.0));
             imageStore(outCameraRgb, outputPos, vec4(cameraRgb, 1.0));
         }

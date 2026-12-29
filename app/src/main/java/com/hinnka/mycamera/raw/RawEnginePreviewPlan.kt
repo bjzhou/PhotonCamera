@@ -179,12 +179,7 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
 
     fun resolve(source: RawEnginePreviewSource?): RawEnginePreviewPlan? {
         if (tone.monochromeMode) {
-            val w = tone.monochromeFilter
-            val input = floatArrayOf(
-                w.weightR, w.weightG, w.weightB,
-                w.weightR, w.weightG, w.weightB,
-                w.weightR, w.weightG, w.weightB,
-            )
+            val identity = RawToneMappingGl.identityMatrix3x3()
             val exposure = RawProfileExposureGl.compute(
                 profileExposureCompensation = settings.exposureEv,
                 dcpBaselineExposureOffset = 0f,
@@ -194,8 +189,8 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
             return RawEnginePreviewPlan(
                 engine = RawRenderingEngine.Standard,
                 restoration = RawPreviewRestoration.SceneLinearSrgb,
-                restoreTransform = RawToneMappingGl.identityMatrix3x3(),
-                inputTransform = input,
+                restoreTransform = identity,
+                inputTransform = identity,
                 cameraClip = null,
                 resources = assets.colorResources(
                     profile = null,
@@ -203,7 +198,7 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
                     engineWhite = null,
                     iso = source?.iso ?: 100,
                     applyDcpHueSatMap = false,
-                ),
+                ).copy(monochromeCamToSrgb = identity),
             )
         }
         if (needsCameraMetadata && source == null) return null

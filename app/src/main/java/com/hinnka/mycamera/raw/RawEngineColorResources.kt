@@ -16,4 +16,5 @@ internal data class RawEngineColorResources(
     val oppoScene: OppoMasterScene? = null,
     val oppoVignetteRect: OppoMasterVignetteRect? = null,
     val fotufilm: FotufilmRenderRequest? = null,
+    val monochromeCamToSrgb: FloatArray? = null,
 )

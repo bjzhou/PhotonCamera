@@ -211,6 +211,7 @@ internal class RawForwardPreviewEngineGl(
                     canonRenderPlan = resources.canonRenderPlan,
                     leicaRenderPlan = resources.leicaRenderPlan,
                     fotufilm = resources.fotufilm,
+                    monochromeCamToSrgb = resources.monochromeCamToSrgb,
                     bindProfileGainTable = gl::disableProfileGainTable,
                 ),
                 baseExposureCompensationEv = color.baseExposureCompensationEv,
@@ -328,7 +329,11 @@ internal class RawForwardPreviewEngineGl(
             val cameraWhite = metadata.cameraWhite
                 .takeIf { white -> white.size == 3 && white.all(Float::isFinite) }
                 ?.let { white -> FloatArray(3) { white[it].coerceIn(0.001f, 1f) } } ?: CAMERA_WHITE
-            val cameraToMonochrome = tone.monochromeFilter.buildCameraToMonochromeMatrix(cameraWhite)
+            val cameraToWb = MonochromeOpticalFilter.buildWhiteBalanceMatrix(cameraWhite)
+            val monochromeCamToSrgb = MonochromeOpticalFilter.buildWhiteBalancedCameraToSrgbMatrix(
+                cameraToProPhoto = metadata.colorCorrectionMatrix,
+                cameraWhite = cameraWhite,
+            )
             val sourceBaselineExposure = DngBaselineExposure.sanitize(metadata.baselineExposure)
             val profileExposure = RawProfileExposureGl.compute(
                 profileExposureCompensation = assets.settings.exposureEv,
@@ -343,9 +348,9 @@ internal class RawForwardPreviewEngineGl(
                 engineWhite = null,
                 iso = metadata.iso,
                 applyDcpHueSatMap = false,
-            )
+            ).copy(monochromeCamToSrgb = monochromeCamToSrgb)
             return FrameColor(
-                cameraToProfile = cameraToMonochrome,
+                cameraToProfile = cameraToWb,
                 cameraWhite = cameraWhite,
                 profileToEngine = IDENTITY,
                 hncsCameraDomain = null,
