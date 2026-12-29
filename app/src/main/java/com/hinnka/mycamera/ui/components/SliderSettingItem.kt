@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hinnka.mycamera.ui.settings.SettingInfoButton
 
 /**
  * 滑块设置项
@@ -40,6 +41,7 @@ fun SliderSettingItem(
     toggleValue: Boolean? = null,
     onToggleChange: (Boolean) -> Unit = {},
     enabled: Boolean = toggleValue ?: true,
+    infoText: String? = null,
     modifier: Modifier = Modifier
 ) {
     val shouldShowSlider = enabled || toggleValue == null
@@ -52,32 +54,46 @@ fun SliderSettingItem(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = title,
-                color = if (enabled) Color.White else Color.White.copy(alpha = 0.45f),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Normal
-            )
-
-            if (toggleValue != null) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Switch(
-                    checked = toggleValue,
-                    onCheckedChange = onToggleChange,
-                    modifier = Modifier.scale(0.7f).size(40.dp, 24.dp),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = OnAccentColor,
-                        checkedTrackColor = AccentColor,
-                        uncheckedThumbColor = Color.Gray,
-                        uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
-                        uncheckedBorderColor = Color.Transparent
-                    )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    color = if (enabled) Color.White else Color.White.copy(alpha = 0.45f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+
+                if (infoText != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SettingInfoButton(
+                        title = title,
+                        body = infoText,
+                        enabled = enabled,
+                    )
+                }
+
+                if (toggleValue != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = toggleValue,
+                        onCheckedChange = onToggleChange,
+                        modifier = Modifier.scale(0.7f).size(40.dp, 24.dp),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = OnAccentColor,
+                            checkedTrackColor = AccentColor,
+                            uncheckedThumbColor = Color.Gray,
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
+                            uncheckedBorderColor = Color.Transparent
+                        )
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
-            
             if (shouldShowSlider) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = valueTextFormatter(value),
                     color = Color.White.copy(alpha = if (enabled) 0.8f else 0.35f),

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -117,6 +118,7 @@ fun PresetManagementScreen(
     var presetOrderChanged by remember { mutableStateOf(false) }
     var deletingPreset by remember { mutableStateOf<CameraPreset?>(null) }
     var showRestoreDefaultsDialog by remember { mutableStateOf(false) }
+    var showPresetHelpSheet by remember { mutableStateOf(false) }
     var showTopMoreMenu by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
     var exportingPresetId by remember { mutableStateOf<String?>(null) }
@@ -246,6 +248,13 @@ fun PresetManagementScreen(
                 }
             },
             actions = {
+                IconButton(onClick = { showPresetHelpSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = stringResource(R.string.preset_help_sheet_title),
+                        tint = contentColor
+                    )
+                }
                 val defaultPresetName = stringResource(R.string.preset_new_preset_default)
                 IconButton(
                     onClick = {
@@ -419,6 +428,12 @@ fun PresetManagementScreen(
                     Text(stringResource(R.string.cancel))
                 }
             }
+        )
+    }
+
+    if (showPresetHelpSheet) {
+        PresetPackageHelpSheet(
+            onDismiss = { showPresetHelpSheet = false }
         )
     }
 }
