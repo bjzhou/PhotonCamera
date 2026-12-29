@@ -124,6 +124,9 @@ class Camera2Controller(private val context: Context) {
         private const val PRECAPTURE_TIMEOUT_MS = 3_000L
         private const val PRECAPTURE_MAX_WAIT_FRAMES = 60L
         private const val MULTI_FRAME_TORCH_WARMUP_TIMEOUT_MS = 2_000L
+        private const val SCREEN_FLASH_UI_APPLY_TIMEOUT_MS = 1_000L
+        private const val SCREEN_FLASH_AE_MODE_TIMEOUT_MS = 1_500L
+        private const val SCREEN_FLASH_CONVERGENCE_TIMEOUT_MS = 3_000L
         private const val EIS_PLUS_INPUT_WATCHDOG_MS = 2_000L
         private const val OPTICAL_FRAME_HISTORY = 128
         private const val OPPO_SUPER_STABILIZATION_REAR_SESSION_MODE = 0x8028
@@ -246,6 +249,34 @@ class Camera2Controller(private val context: Context) {
         val isAePrecaptureTrigger: Boolean = false,
     )
 
+    private enum class ScreenFlashPhase {
+        WAITING_UI_APPLIED,
+        APPLYING_EXTERNAL_FLASH_AE_MODE,
+        WAITING_PRECAPTURE_CONVERGENCE,
+    }
+
+    private data class ScreenFlashRequestTag(
+        val generation: Long,
+        val phase: ScreenFlashPhase,
+        val isTrigger: Boolean,
+    )
+
+    private data class ScreenFlashPrecapture(
+        val generation: Long,
+        val state: CameraState,
+        val usesAutoExposure: Boolean,
+        val useExternalFlashAeMode: Boolean,
+        val triggerAePrecapture: Boolean,
+        val onReady: (TotalCaptureResult?) -> Unit,
+        var phase: ScreenFlashPhase = ScreenFlashPhase.WAITING_UI_APPLIED,
+        var triggerCompleted: Boolean = false,
+        var triggerFrameNumber: Long? = null,
+        var triggerSequenceId: Int? = null,
+        var repeatingSequenceId: Int? = null,
+        var firstResultFrameNumber: Long? = null,
+        var lastResult: TotalCaptureResult? = null,
+    )
+
     private val cameraManager: CameraManager by lazy {
         context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     }
@@ -275,6 +306,12 @@ class Camera2Controller(private val context: Context) {
     private var multiFrameTorchWarmupTriggerResultSeen = false
     private var isMultiFrameTorchCaptureActive = false
     private var isContinuousBurstTorchActive = false
+    private var screenFlashGeneration = 0L
+    private var screenFlashPrecapture: ScreenFlashPrecapture? = null
+    private var screenFlashCaptureState: CameraState? = null
+    private var isScreenFlashCaptureActive = false
+    private var screenFlashUsedAePrecapture = false
+    private var screenFlashTimeoutRunnable: Runnable? = null
     private var previewModifiedForCapture = false
     @Volatile
     private var isCaptureFocusFrozen = false
@@ -1682,6 +1719,14 @@ class Camera2Controller(private val context: Context) {
                 }
                 return
             }
+            val screenFlashTag = request.tag as? ScreenFlashRequestTag
+            if (screenFlashTag != null) {
+                val pending = screenFlashPrecapture ?: return
+                if (screenFlashTag.generation == pending.generation && screenFlashTag.phase == pending.phase) {
+                    abortScreenFlashPrecapture("request failed: frame=${failure.frameNumber} reason=${failure.reason}")
+                }
+                return
+            }
         }
 
         override fun onCaptureBufferLost(
@@ -1701,6 +1746,12 @@ class Camera2Controller(private val context: Context) {
             stillFlashPrecapture?.let { pending ->
                 if (sequenceId == pending.triggerSequenceId || sequenceId == pending.repeatingSequenceId) {
                     abortStillFlashPrecapture("capture sequence aborted: $sequenceId")
+                    return
+                }
+            }
+            screenFlashPrecapture?.let { pending ->
+                if (sequenceId == pending.triggerSequenceId || sequenceId == pending.repeatingSequenceId) {
+                    abortScreenFlashPrecapture("capture sequence aborted: $sequenceId")
                     return
                 }
             }
@@ -1752,6 +1803,7 @@ class Camera2Controller(private val context: Context) {
 
             // 处理拍照状态机
             processStillFlashPrecapture(request, result)
+            processScreenFlashPrecapture(request, result)
             processMultiFrameTorchWarmupState(request, result)
 
             // 监听对焦状态
@@ -1844,6 +1896,8 @@ class Camera2Controller(private val context: Context) {
             val isAutoExposure = aeMode == CaptureResult.CONTROL_AE_MODE_ON
                     || aeMode == CaptureResult.CONTROL_AE_MODE_ON_AUTO_FLASH
                     || aeMode == CaptureResult.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+                    || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                        aeMode == CaptureResult.CONTROL_AE_MODE_ON_EXTERNAL_FLASH)
             val exposureCompensation = result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION) ?: 0
             if (session === captureSession && apertureSelectedCameraId == _state.value.currentCameraId) {
                 updatePhysicalApertureFromResult(result)
@@ -2445,6 +2499,329 @@ class Camera2Controller(private val context: Context) {
         submitStillFlashPhase(pending, StillFlashPhase.APPLYING_SESSION)
     }
 
+    private fun isExternalFlashAeModeSupported(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            availableAeModes.contains(CaptureRequest.CONTROL_AE_MODE_ON_EXTERNAL_FLASH)
+
+    private fun shouldUseScreenFlash(state: CameraState): Boolean =
+        cachedLensFacing == CameraCharacteristics.LENS_FACING_FRONT &&
+            !isFlashSupported &&
+            state.captureMode.isPhoto &&
+            state.flashMode == CameraMetadata.FLASH_MODE_SINGLE
+
+    /**
+     * 屏幕闪烁 UI（白色叠加层 + 最大亮度）已渲染完成后由 UI 回调通知，推进 Camera2 预拍与拍摄流程。
+     */
+    fun onScreenFlashUiApplied(requestId: Long) {
+        val handler = cameraHandler
+        if (handler != null && Looper.myLooper() != handler.looper) {
+            handler.post { onScreenFlashUiApplied(requestId) }
+            return
+        }
+        val pending = screenFlashPrecapture ?: return
+        if (pending.generation != requestId || pending.phase != ScreenFlashPhase.WAITING_UI_APPLIED) {
+            return
+        }
+        screenFlashTimeoutRunnable?.let { handler?.removeCallbacks(it) }
+        screenFlashTimeoutRunnable = null
+        PLog.d(TAG, "Screen flash UI applied: generation=$requestId")
+        advanceScreenFlashAfterUiApplied(pending)
+    }
+
+    private fun runScreenFlashSequence(
+        state: CameraState,
+        onReady: (TotalCaptureResult?) -> Unit,
+    ) {
+        val session = captureSession
+        val device = cameraDevice
+        val handler = cameraHandler
+        if (session == null || device == null || previewSurface == null || handler == null) {
+            abortScreenFlashPrecapture("camera session unavailable")
+            return
+        }
+
+        val generation = ++screenFlashGeneration
+        val usesAutoExposure = usesCameraAutoExposure(state)
+        val useExternalFlashAeMode = usesAutoExposure && isExternalFlashAeModeSupported()
+        val triggerAePrecapture = usesAutoExposure && isAePrecaptureSupported()
+        val pending = ScreenFlashPrecapture(
+            generation = generation,
+            state = state,
+            usesAutoExposure = usesAutoExposure,
+            useExternalFlashAeMode = useExternalFlashAeMode,
+            triggerAePrecapture = triggerAePrecapture,
+            onReady = onReady,
+        )
+        screenFlashPrecapture = pending
+        screenFlashCaptureState = state
+        isScreenFlashCaptureActive = true
+        screenFlashUsedAePrecapture = false
+        previewModifiedForCapture = true
+
+        _state.update {
+            it.copy(
+                isScreenFlashActive = true,
+                screenFlashRequestId = generation,
+            )
+        }
+
+        val uiTimeout = Runnable {
+            if (screenFlashPrecapture === pending && pending.phase == ScreenFlashPhase.WAITING_UI_APPLIED) {
+                PLog.w(TAG, "Screen flash UI apply timed out: generation=$generation, proceeding")
+                advanceScreenFlashAfterUiApplied(pending)
+            }
+        }
+        screenFlashTimeoutRunnable = uiTimeout
+        handler.postDelayed(uiTimeout, SCREEN_FLASH_UI_APPLY_TIMEOUT_MS)
+        PLog.i(
+            TAG,
+            "Screen flash sequence started: generation=$generation, " +
+                "usesAutoExposure=$usesAutoExposure, " +
+                "externalFlashAeMode=$useExternalFlashAeMode, " +
+                "aePrecapture=$triggerAePrecapture",
+        )
+    }
+
+    private fun advanceScreenFlashAfterUiApplied(pending: ScreenFlashPrecapture) {
+        if (screenFlashPrecapture !== pending) return
+        if (!pending.usesAutoExposure) {
+            completeScreenFlashPrecapture(lastCaptureResult, "manual exposure UI ready")
+            return
+        }
+        val nextPhase = if (pending.useExternalFlashAeMode) {
+            ScreenFlashPhase.APPLYING_EXTERNAL_FLASH_AE_MODE
+        } else {
+            ScreenFlashPhase.WAITING_PRECAPTURE_CONVERGENCE
+        }
+        submitScreenFlashPhase(pending, nextPhase)
+    }
+
+    private fun buildScreenFlashPreviewRequest(
+        device: CameraDevice,
+        pending: ScreenFlashPrecapture,
+        isTrigger: Boolean,
+    ): CaptureRequest {
+        val triggerAe = isTrigger &&
+            pending.phase == ScreenFlashPhase.WAITING_PRECAPTURE_CONVERGENCE &&
+            pending.triggerAePrecapture
+        return createPhotoPreparationRequestBuilder(device).apply {
+            applyBaseCameraSettings(
+                builder = this,
+                isCapture = false,
+                currentState = pending.state,
+            )
+            set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW)
+            if (pending.usesAutoExposure) {
+                set(
+                    CaptureRequest.CONTROL_AE_MODE,
+                    if (pending.useExternalFlashAeMode) {
+                        CaptureRequest.CONTROL_AE_MODE_ON_EXTERNAL_FLASH
+                    } else {
+                        resolveSupportedAeMode(CaptureRequest.CONTROL_AE_MODE_ON)
+                    },
+                )
+                set(CaptureRequest.CONTROL_AE_LOCK, false)
+            }
+            set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            setAePrecaptureTriggerIfSupported(
+                this,
+                if (triggerAe) {
+                    CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START
+                } else {
+                    CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE
+                },
+            )
+            previewRequestBuilder?.let { preview ->
+                preview.get(CaptureRequest.CONTROL_AF_MODE)?.let { set(CaptureRequest.CONTROL_AF_MODE, it) }
+                preview.get(CaptureRequest.LENS_FOCUS_DISTANCE)?.let { set(CaptureRequest.LENS_FOCUS_DISTANCE, it) }
+                preview.get(CaptureRequest.CONTROL_AF_REGIONS)?.let { set(CaptureRequest.CONTROL_AF_REGIONS, it) }
+                preview.get(CaptureRequest.CONTROL_AE_REGIONS)?.let { set(CaptureRequest.CONTROL_AE_REGIONS, it) }
+            }
+            setTag(ScreenFlashRequestTag(pending.generation, pending.phase, isTrigger))
+        }.build()
+    }
+
+    private fun submitScreenFlashPhase(pending: ScreenFlashPrecapture, phase: ScreenFlashPhase) {
+        if (screenFlashPrecapture !== pending) return
+        val session = captureSession
+        val device = cameraDevice
+        val handler = cameraHandler
+        if (session == null || device == null || previewSurface == null || handler == null) {
+            abortScreenFlashPrecapture("camera unavailable")
+            return
+        }
+        screenFlashTimeoutRunnable?.let(handler::removeCallbacks)
+        screenFlashTimeoutRunnable = null
+        pending.phase = phase
+        pending.triggerCompleted = false
+        pending.triggerFrameNumber = null
+        pending.triggerSequenceId = null
+        pending.repeatingSequenceId = null
+        pending.firstResultFrameNumber = null
+        pending.lastResult = null
+        try {
+            val repeating = buildScreenFlashPreviewRequest(device, pending, isTrigger = false)
+            pending.repeatingSequenceId = session.setRepeatingRequest(repeating, previewCallback, handler)
+            if (phase == ScreenFlashPhase.WAITING_PRECAPTURE_CONVERGENCE && pending.triggerAePrecapture) {
+                val trigger = buildScreenFlashPreviewRequest(device, pending, isTrigger = true)
+                pending.triggerSequenceId = session.capture(trigger, previewCallback, handler)
+                screenFlashUsedAePrecapture = true
+            }
+            val timeoutMs = when (phase) {
+                ScreenFlashPhase.APPLYING_EXTERNAL_FLASH_AE_MODE -> SCREEN_FLASH_AE_MODE_TIMEOUT_MS
+                else -> SCREEN_FLASH_CONVERGENCE_TIMEOUT_MS
+            }
+            val timeout = Runnable {
+                if (screenFlashPrecapture === pending && pending.phase == phase) {
+                    onScreenFlashPhaseTimeout(pending, "time limit")
+                }
+            }
+            screenFlashTimeoutRunnable = timeout
+            handler.postDelayed(timeout, timeoutMs)
+            PLog.i(
+                TAG,
+                "Screen flash phase submitted: generation=${pending.generation} phase=$phase " +
+                    "aeMode=${repeating.get(CaptureRequest.CONTROL_AE_MODE)} " +
+                    "triggerAe=${phase == ScreenFlashPhase.WAITING_PRECAPTURE_CONVERGENCE && pending.triggerAePrecapture}",
+            )
+        } catch (e: Exception) {
+            PLog.e(TAG, "Failed to submit screen flash phase $phase", e)
+            abortScreenFlashPrecapture("phase submission failed: $phase")
+        }
+    }
+
+    private fun processScreenFlashPrecapture(request: CaptureRequest, result: TotalCaptureResult) {
+        val pending = screenFlashPrecapture ?: return
+        val tag = request.tag as? ScreenFlashRequestTag ?: return
+        if (tag.generation != pending.generation || tag.phase != pending.phase) return
+
+        val aeMode = result.get(CaptureResult.CONTROL_AE_MODE)
+        val aeState = result.get(CaptureResult.CONTROL_AE_STATE)
+        val awbMode = result.get(CaptureResult.CONTROL_AWB_MODE)
+        val awbState = result.get(CaptureResult.CONTROL_AWB_STATE)
+        PLog.d(
+            TAG,
+            "Screen flash 3A: generation=${pending.generation} phase=${pending.phase} " +
+                "frame=${result.frameNumber} trigger=${tag.isTrigger} " +
+                "aeMode=$aeMode ae=$aeState awbMode=$awbMode awb=$awbState",
+        )
+
+        when (pending.phase) {
+            ScreenFlashPhase.WAITING_UI_APPLIED -> return
+
+            ScreenFlashPhase.APPLYING_EXTERNAL_FLASH_AE_MODE -> {
+                if (pending.firstResultFrameNumber == null) {
+                    pending.firstResultFrameNumber = result.frameNumber
+                }
+                pending.lastResult = result
+                if (aeMode == CaptureRequest.CONTROL_AE_MODE_ON_EXTERNAL_FLASH) {
+                    submitScreenFlashPhase(pending, ScreenFlashPhase.WAITING_PRECAPTURE_CONVERGENCE)
+                    return
+                }
+                if (result.frameNumber - pending.firstResultFrameNumber!! > PRECAPTURE_MAX_WAIT_FRAMES) {
+                    onScreenFlashPhaseTimeout(pending, "frame limit")
+                }
+            }
+
+            ScreenFlashPhase.WAITING_PRECAPTURE_CONVERGENCE -> {
+                if (tag.isTrigger) {
+                    pending.triggerCompleted = true
+                    pending.triggerFrameNumber = result.frameNumber
+                    pending.lastResult = result
+                    return
+                }
+                if (pending.triggerAePrecapture) {
+                    val triggerFrame = pending.triggerFrameNumber
+                    if (!pending.triggerCompleted || triggerFrame == null || result.frameNumber <= triggerFrame) {
+                        return
+                    }
+                }
+                if (pending.firstResultFrameNumber == null) {
+                    pending.firstResultFrameNumber = result.frameNumber
+                }
+                pending.lastResult = result
+
+                val isAeReady = aeState == null ||
+                    aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                    aeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED
+                val isAwbReady = awbMode == CaptureResult.CONTROL_AWB_MODE_OFF ||
+                    pending.state.awbMode == CameraMetadata.CONTROL_AWB_MODE_OFF ||
+                    awbState == null ||
+                    awbState == CaptureResult.CONTROL_AWB_STATE_CONVERGED
+
+                if (isAeReady && isAwbReady) {
+                    completeScreenFlashPrecapture(result, "AE and AWB converged")
+                    return
+                }
+                if (result.frameNumber - pending.firstResultFrameNumber!! > PRECAPTURE_MAX_WAIT_FRAMES) {
+                    onScreenFlashPhaseTimeout(pending, "frame limit")
+                }
+            }
+        }
+    }
+
+    private fun onScreenFlashPhaseTimeout(pending: ScreenFlashPrecapture, reason: String) {
+        PLog.w(
+            TAG,
+            "Screen flash wait expired: generation=${pending.generation} phase=${pending.phase} " +
+                "reason=$reason triggerCompleted=${pending.triggerCompleted}",
+        )
+        when (pending.phase) {
+            ScreenFlashPhase.WAITING_UI_APPLIED -> advanceScreenFlashAfterUiApplied(pending)
+            ScreenFlashPhase.APPLYING_EXTERNAL_FLASH_AE_MODE -> {
+                if (pending.lastResult == null) {
+                    abortScreenFlashPrecapture("no capture results while applying external flash AE mode")
+                } else {
+                    submitScreenFlashPhase(pending, ScreenFlashPhase.WAITING_PRECAPTURE_CONVERGENCE)
+                }
+            }
+            ScreenFlashPhase.WAITING_PRECAPTURE_CONVERGENCE -> {
+                completeScreenFlashPrecapture(pending.lastResult ?: lastCaptureResult, reason)
+            }
+        }
+    }
+
+    private fun completeScreenFlashPrecapture(result: TotalCaptureResult?, reason: String) {
+        val pending = screenFlashPrecapture ?: return
+        clearScreenFlashTracking()
+        PLog.i(
+            TAG,
+            "Screen flash precapture complete: generation=${pending.generation}, reason=$reason, " +
+                "aeMode=${result?.get(CaptureResult.CONTROL_AE_MODE)}, " +
+                "ae=${result?.get(CaptureResult.CONTROL_AE_STATE)}, " +
+                "awb=${result?.get(CaptureResult.CONTROL_AWB_STATE)}, " +
+                "iso=${result?.get(CaptureResult.SENSOR_SENSITIVITY)}, " +
+                "shutter=${result?.get(CaptureResult.SENSOR_EXPOSURE_TIME)}",
+        )
+        pending.onReady(result)
+    }
+
+    private fun clearScreenFlashTracking() {
+        screenFlashTimeoutRunnable?.let { cameraHandler?.removeCallbacks(it) }
+        screenFlashTimeoutRunnable = null
+        screenFlashPrecapture = null
+    }
+
+    private fun clearScreenFlashUiState() {
+        _state.update {
+            if (it.isScreenFlashActive || it.screenFlashRequestId != 0L) {
+                it.copy(isScreenFlashActive = false, screenFlashRequestId = 0L)
+            } else {
+                it
+            }
+        }
+    }
+
+    private fun abortScreenFlashPrecapture(reason: String) {
+        PLog.e(TAG, "Screen flash preparation failed: $reason")
+        if (pendingContinuousBurstCapture != null) {
+            burstCapturing = false
+            _state.update { it.copy(burstCapturing = false, isCapturing = false) }
+        }
+        resetPreviewAfterCapture()
+    }
+
     // ==================== 初始化 ====================
 
     /**
@@ -2751,9 +3128,14 @@ class Camera2Controller(private val context: Context) {
         previewSessionGeneration++
         previewUpdateScheduled.set(false)
         clearPrecaptureTracking()
+        clearScreenFlashTracking()
         clearMultiFrameTorchWarmupTracking()
         isMultiFrameTorchCaptureActive = false
         isContinuousBurstTorchActive = false
+        isScreenFlashCaptureActive = false
+        screenFlashCaptureState = null
+        screenFlashUsedAePrecapture = false
+        clearScreenFlashUiState()
         previewModifiedForCapture = false
         pendingCaptureDevice = null
         pendingCaptureReader = null
@@ -3356,6 +3738,7 @@ class Camera2Controller(private val context: Context) {
                     "Flash capabilities: available=$isFlashSupported, " +
                             "aeModes=${availableAeModes.joinToString()}, " +
                             "alwaysFlash=${availableAeModes.contains(CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH)}, " +
+                            "externalFlash=${isExternalFlashAeModeSupported()}, " +
                             "aeOn=${availableAeModes.contains(CaptureRequest.CONTROL_AE_MODE_ON)}, " +
                             "aeOff=${availableAeModes.contains(CaptureRequest.CONTROL_AE_MODE_OFF)}"
                 )
@@ -3425,6 +3808,15 @@ class Camera2Controller(private val context: Context) {
                 )
 
                 _state.update { currentState ->
+                    val normalizedFlashMode =
+                        if (cachedLensFacing == CameraCharacteristics.LENS_FACING_FRONT &&
+                            !isFlashSupported &&
+                            currentState.flashMode == CameraMetadata.FLASH_MODE_TORCH
+                        ) {
+                            CameraMetadata.FLASH_MODE_OFF
+                        } else {
+                            currentState.flashMode
+                        }
                     currentState.copy(
                         useRaw = requestedRawCaptureEnabled,
                         isRawSupported = isRawSupported,
@@ -3442,6 +3834,8 @@ class Camera2Controller(private val context: Context) {
                         supportsPointAutoFocus = supportsPointAutoFocus,
                         supportsPointMetering = maxAeRegions > 0,
                         supportsManualSensorExposure = supportsManualSensorExposure,
+                        isHardwareFlashSupported = isFlashSupported,
+                        flashMode = normalizedFlashMode,
                     )
                 }
                 if (_state.value.isLivePhotoEnabled) livePhotoRecorder.startRecording()
@@ -3774,7 +4168,12 @@ class Camera2Controller(private val context: Context) {
             handler.post { calculateAutoMetering(totalWeight, weightedSumLuminance) }
             return
         }
-        if (captureSession == null || stillFlashCaptureState != null || activeMultiFrameTorchWarmupGeneration != 0L) {
+        if (captureSession == null ||
+            stillFlashCaptureState != null ||
+            isScreenFlashCaptureActive ||
+            screenFlashPrecapture != null ||
+            activeMultiFrameTorchWarmupGeneration != 0L
+        ) {
             return
         }
         val currentState = _state.value
@@ -6125,7 +6524,10 @@ class Camera2Controller(private val context: Context) {
         val useCameraAe = usesCameraAutoExposure(state)
         val aeMode = when {
             !useCameraAe -> CaptureRequest.CONTROL_AE_MODE_OFF
-            state.captureMode.isPhoto && state.flashMode == CameraMetadata.FLASH_MODE_SINGLE &&
+            isScreenFlashCaptureActive && isExternalFlashAeModeSupported() ->
+                CaptureRequest.CONTROL_AE_MODE_ON_EXTERNAL_FLASH
+            isFlashSupported && state.captureMode.isPhoto &&
+                state.flashMode == CameraMetadata.FLASH_MODE_SINGLE &&
                 effectiveUseStillFlashAeMode -> resolveStillFlashAeMode()
             else -> resolveSupportedAeMode(CaptureRequest.CONTROL_AE_MODE_ON)
         }
@@ -7232,7 +7634,22 @@ class Camera2Controller(private val context: Context) {
 
     private fun CameraState.withSelectedCamera(camera: CameraInfo, zoomRatio: Float): CameraState {
         val selected = if (currentCameraId == camera.cameraId) this else withoutPhysicalAperture()
-        return selected.copy(currentCameraId = camera.cameraId, currentLensType = camera.lensType, zoomRatio = zoomRatio)
+        val normalizedFlashMode = if (
+            camera.lensFacing == CameraCharacteristics.LENS_FACING_FRONT &&
+            !camera.hasFlashUnit &&
+            selected.flashMode == CameraMetadata.FLASH_MODE_TORCH
+        ) {
+            CameraMetadata.FLASH_MODE_OFF
+        } else {
+            selected.flashMode
+        }
+        return selected.copy(
+            currentCameraId = camera.cameraId,
+            currentLensType = camera.lensType,
+            zoomRatio = zoomRatio,
+            isHardwareFlashSupported = camera.hasFlashUnit,
+            flashMode = normalizedFlashMode,
+        )
     }
 
     private fun CameraState.withPortraitDefaultLens(lensFacing: Int): CameraState {
@@ -7512,7 +7929,12 @@ class Camera2Controller(private val context: Context) {
     /* ... flash mode ... */
 
     fun setFlashMode(value: Int) {
-        _state.value = _state.value.copy(flashMode = value)
+        val normalized = if (_state.value.isScreenFlashSupported && value == CameraMetadata.FLASH_MODE_TORCH) {
+            CameraMetadata.FLASH_MODE_OFF
+        } else {
+            value
+        }
+        _state.value = _state.value.copy(flashMode = normalized)
 
         previewRequestBuilder?.apply {
             // 预览不发送预闪触发器；支持 ON_ALWAYS_FLASH 时由 AE 模式保留闪光会话配置，
@@ -7924,7 +8346,11 @@ class Camera2Controller(private val context: Context) {
 
         // Flash preparation owns repeating requests until the sequence is finished.
         // Parameter setters may update the preview builder; apply them when restoring preview.
-        if (stillFlashCaptureState != null || activeMultiFrameTorchWarmupGeneration != 0L) return
+        if (stillFlashCaptureState != null ||
+            isScreenFlashCaptureActive ||
+            screenFlashPrecapture != null ||
+            activeMultiFrameTorchWarmupGeneration != 0L
+        ) return
 
         // 检查相机和会话是否仍然有效，避免在相机关闭后的回调中调用 setRepeatingRequest。
         val device = cameraDevice
@@ -9448,6 +9874,7 @@ class Camera2Controller(private val context: Context) {
         baseExposureResult: CaptureResult?,
         currentState: CameraState,
     ) {
+        val useScreenFlash = shouldUseScreenFlash(currentState)
         val useMultiFrameTorch = shouldUseMultiFrameTorch(currentState)
         val needsPrecapture =
             isFlashSupported &&
@@ -9456,7 +9883,16 @@ class Camera2Controller(private val context: Context) {
             usesCameraAutoExposure(currentState) &&
             resolveStillFlashAeMode() != CaptureRequest.CONTROL_AE_MODE_OFF
 
-        if (useMultiFrameTorch) {
+        if (useScreenFlash) {
+            pendingCaptureDevice = device
+            pendingCaptureReader = reader
+            pendingCaptureBaseExposureResult = baseExposureResult
+            PLog.d(TAG, "Starting front screen flash capture sequence")
+            runScreenFlashSequence(currentState) { screenFlashResult ->
+                pendingCaptureBaseExposureResult = screenFlashResult ?: pendingCaptureBaseExposureResult
+                runCaptureSequence()
+            }
+        } else if (useMultiFrameTorch) {
             pendingCaptureDevice = device
             pendingCaptureReader = reader
             pendingCaptureBaseExposureResult = baseExposureResult
@@ -9966,6 +10402,7 @@ class Camera2Controller(private val context: Context) {
                 isRawCapture &&
                 !requestUsesManualExposure &&
                 !useMultiFrameTorch &&
+                !isScreenFlashCaptureActive &&
                 !state.isLivePhotoEnabled &&
                 (preferManualExposureLock || !aeLockAvailable)
             if (shouldSwitchToManualExposure) {
@@ -10325,6 +10762,7 @@ class Camera2Controller(private val context: Context) {
         return state.captureMode.isPhoto &&
                 state.isJpgMaxHdrEnabled &&
                 !isMultiFrameTorchCaptureActive &&
+                !isScreenFlashCaptureActive &&
                 !isRawCapture &&
                 !state.burstCapturing &&
                 !state.hdrBracketCapturing &&
@@ -10364,7 +10802,7 @@ class Camera2Controller(private val context: Context) {
             val currentState = if (isRawCapture) {
                 shot.state
             } else {
-                stillFlashCaptureState ?: _state.value
+                screenFlashCaptureState ?: stillFlashCaptureState ?: _state.value
             }
             val useMultiFrameTorch = isMultiFrameTorchCaptureActive
             if (shouldUseJpgMaxHdrCapture(currentState, isRawCapture)) {
@@ -10393,6 +10831,7 @@ class Camera2Controller(private val context: Context) {
             val useHdrPlusBracketExposurePlan =
                 currentState.isHdrPlusBracketExposureEnabled &&
                     !useMultiFrameTorch &&
+                    !isScreenFlashCaptureActive &&
                     !(currentState.isLivePhotoEnabled && usesCameraAutoExposure(currentState))
             val captureOptions = shot.photoCaptureOptions
             val captureBuilder = device.createCaptureRequest(captureOptions.template.camera2Value).apply {
@@ -10657,6 +11096,11 @@ class Camera2Controller(private val context: Context) {
             activePhotoCapture = null
             _state.update { it.copy(isCapturing = false, hdrBracketCapturing = false, hdrBracketFrameCount = 0) }
         }
+        val hadScreenFlash =
+            isScreenFlashCaptureActive ||
+            screenFlashPrecapture != null ||
+            screenFlashCaptureState != null ||
+            _state.value.isScreenFlashActive
         val needsPreviewRestore =
             previewModifiedForCapture ||
             stillFlashPrecapture != null ||
@@ -10665,6 +11109,7 @@ class Camera2Controller(private val context: Context) {
             isCaptureFocusFrozen ||
             isMultiFrameTorchCaptureActive ||
             isContinuousBurstTorchActive ||
+            hadScreenFlash ||
             activeMultiFrameTorchWarmupGeneration != 0L
         val afTriggerModeToCancel = stillFlashAfMode?.takeIf {
             supportsAfTrigger(it) && isCaptureRequestKeyAvailable(CaptureRequest.CONTROL_AF_TRIGGER.name)
@@ -10675,13 +11120,18 @@ class Camera2Controller(private val context: Context) {
             stillFlashCaptureState != null ||
             isMultiFrameTorchCaptureActive ||
             isContinuousBurstTorchActive ||
+            screenFlashUsedAePrecapture ||
             activeMultiFrameTorchWarmupGeneration != 0L
 
         // 重置拍照状态机
         clearPrecaptureTracking()
+        clearScreenFlashTracking()
         clearMultiFrameTorchWarmupTracking()
         isMultiFrameTorchCaptureActive = false
         isContinuousBurstTorchActive = false
+        isScreenFlashCaptureActive = false
+        screenFlashCaptureState = null
+        screenFlashUsedAePrecapture = false
         previewModifiedForCapture = false
         pendingCaptureDevice = null
         pendingCaptureReader = null
@@ -10689,6 +11139,7 @@ class Camera2Controller(private val context: Context) {
 
         if (!needsPreviewRestore) {
             clearCaptureFocusState("capture sequence finished without preview override")
+            clearScreenFlashUiState()
             return
         }
 
@@ -10700,6 +11151,7 @@ class Camera2Controller(private val context: Context) {
         if (device == null || session == null || builder == null) {
             PLog.v(TAG, "resetPreviewAfterCapture: camera not ready, skipping")
             clearCaptureFocusState("preview unavailable after capture")
+            clearScreenFlashUiState()
             return
         }
 
@@ -10739,10 +11191,13 @@ class Camera2Controller(private val context: Context) {
             submitRegularPreviewRequest(session, builder)
             PLog.i(TAG, "Capture preview restored: cancelledAfMode=$afTriggerModeToCancel " +
                 "cancelledAePrecapture=$shouldCancelAePrecapture " +
+                "screenFlashCleared=$hadScreenFlash " +
                 "previewAfMode=${builder.get(CaptureRequest.CONTROL_AF_MODE)}")
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to reset preview", e)
             clearCaptureFocusState("preview reset failure")
+        } finally {
+            clearScreenFlashUiState()
         }
     }
 
@@ -11386,6 +11841,15 @@ class Camera2Controller(private val context: Context) {
                 PLog.e(TAG, "Continuous burst acceptance callback failed", e)
                 return
             }
+        }
+        if (isStartingNewBurst && shouldUseScreenFlash(_state.value)) {
+            pendingContinuousBurstCapture = shot
+            PLog.d(TAG, "Starting continuous burst screen flash preparation")
+            runScreenFlashSequence(_state.value) {
+                if (!_state.value.burstCapturing) return@runScreenFlashSequence
+                startBurstCapture(shot.photoCaptureOptions)
+            }
+            return
         }
         if (isStartingNewBurst && shouldUseContinuousBurstTorch(_state.value)) {
             pendingContinuousBurstCapture = shot

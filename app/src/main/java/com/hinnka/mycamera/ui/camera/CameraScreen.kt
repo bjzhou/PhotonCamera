@@ -2459,6 +2459,14 @@ fun CameraScreen(
             )
         }
 
+        ScreenFlashOverlay(
+            window = activity?.window,
+            isActive = state.isScreenFlashActive,
+            requestId = state.screenFlashRequestId,
+            onUiApplied = viewModel::notifyScreenFlashUiApplied,
+            modifier = Modifier.fillMaxSize(),
+        )
+
     }
 }
 

@@ -4316,14 +4316,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleFlash() {
-        cameraController.setFlashMode(
-            when (state.value.flashMode) {
+        val currentState = state.value
+        val nextMode = if (currentState.isScreenFlashSupported) {
+            if (currentState.flashMode == 0) 1 else 0
+        } else {
+            when (currentState.flashMode) {
                 0 -> 1
                 1 -> 2
                 2 -> 0
                 else -> 0
             }
-        )
+        }
+        cameraController.setFlashMode(nextMode)
+    }
+
+    fun notifyScreenFlashUiApplied(requestId: Long) {
+        cameraController.onScreenFlashUiApplied(requestId)
     }
 
     /**
