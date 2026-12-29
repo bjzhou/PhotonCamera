@@ -726,49 +726,58 @@ internal class RawHdrNetExposureGl(
                 vec2 ideal = (exp(vec2(headLogit[0], headLogit[1])) - 1e-6) * current;
                 float idealShort = min(ideal.x, ideal.y);
             #endif
+                bool highlightPriority = uModeAndFaceWeight.x > 0.5;
                 // The linear RGB surface has no sensor-CFA clipping predicate. The
                 // Fast Moments RGB contract uses a safe underexposure of one here.
-                float minimum = max(uExposure.w, uExposure.y / 1.1);
+                // Highlight-priority metering relaxes the lower bound to requestMinTetMs
+                // so overexposed highlights can be pulled down below current / 1.1.
+                float minimum = highlightPriority ? uExposure.w : max(uExposure.w, uExposure.y / 1.1);
                 float maximum = uExposure.z;
                 float compensation = exp2(uCompensationAndRatio.x);
                 float maxRatio = uCompensationAndRatio.y;
-                float effectiveLongIdeal = ideal.y;
-                float faceWeight = uModeAndFaceWeight.y;
-                if (faceWeight > 0.0 && ideal.y > 0.0) {
-                    float faceIdealLong = (exp(faceLongLogit) - 1e-6) * current;
-                    if (faceIdealLong > 0.0) {
-                        effectiveLongIdeal = ideal.y * pow(faceIdealLong / ideal.y, faceWeight);
-                    }
-                }
-                float shortTet = clamp(idealShort * compensation, minimum, maximum);
-                float longTet = clamp(effectiveLongIdeal * compensation, minimum, maximum);
-                float reduction = sqrt(max(longTet / (shortTet * maxRatio), 1.0));
-                shortTet *= reduction;
-                longTet /= reduction;
-                float preserved = max(max(ideal.x, minimum), longTet / max(maxRatio, 24.0));
-                float shortLimit = longTet;
+                float shortTet;
+                float longTet;
                 float portraitGain = 0.0;
+                float faceWeight = uModeAndFaceWeight.y;
+                if (highlightPriority) {
+                    // Highlight-priority metering targets the highlight-safe short AE directly,
+                    // capped by the P99 highlight headroom without lifting shadows via long AE.
+                    float targetTet = clamp(idealShort * compensation, minimum, maximum);
+                    if (highlightPeak > 0.0) {
+                        const float highlightHeadroom = 0.90;
+                        float highlightCapTet = clamp(
+                            current * (highlightHeadroom / max(highlightPeak, 1e-6)) * compensation,
+                            minimum,
+                            maximum
+                        );
+                        targetTet = min(targetTet, highlightCapTet);
+                    }
+                    shortTet = targetTet;
+                    longTet = targetTet;
             #if HEAD_COUNT == 3
-                float portraitTet = clamp(ideal.z * (longTet / max(ideal.y, 1e-6)), minimum, maximum);
-                shortLimit = min(longTet, portraitTet);
-                portraitGain = portraitTet / current;
+                    portraitGain = targetTet / current;
             #endif
-                shortTet = min(min(shortTet, preserved), shortLimit);
-                // Highlight-priority metering only caps highlight clipping without replacing ML exposure.
-                if (uModeAndFaceWeight.x > 0.5 && highlightPeak > 0.0) {
-                    const float highlightHeadroom = 0.90;
-                    const float highlightLongAllowance = 2.0;
-                    float highlightCapTet = clamp(
-                        current * (highlightHeadroom / max(highlightPeak, 1e-6)) * compensation,
-                        minimum,
-                        maximum
-                    );
-                    shortTet = min(shortTet, highlightCapTet);
-                    longTet = min(longTet, min(shortTet * maxRatio, highlightCapTet * highlightLongAllowance));
-                    shortTet = min(shortTet, longTet);
+                } else {
+                    float effectiveLongIdeal = ideal.y;
+                    if (faceWeight > 0.0 && ideal.y > 0.0) {
+                        float faceIdealLong = (exp(faceLongLogit) - 1e-6) * current;
+                        if (faceIdealLong > 0.0) {
+                            effectiveLongIdeal = ideal.y * pow(faceIdealLong / ideal.y, faceWeight);
+                        }
+                    }
+                    shortTet = clamp(idealShort * compensation, minimum, maximum);
+                    longTet = clamp(effectiveLongIdeal * compensation, minimum, maximum);
+                    float reduction = sqrt(max(longTet / (shortTet * maxRatio), 1.0));
+                    shortTet *= reduction;
+                    longTet /= reduction;
+                    float preserved = max(max(ideal.x, minimum), longTet / max(maxRatio, 24.0));
+                    float shortLimit = longTet;
             #if HEAD_COUNT == 3
-                    portraitGain = clamp(ideal.z * (longTet / max(ideal.y, 1e-6)), minimum, maximum) / current;
+                    float portraitTet = clamp(ideal.z * (longTet / max(ideal.y, 1e-6)), minimum, maximum);
+                    shortLimit = min(longTet, portraitTet);
+                    portraitGain = portraitTet / current;
             #endif
+                    shortTet = min(min(shortTet, preserved), shortLimit);
                 }
                 // Keep sensor TET constraints in metering space and convert the solution back to RAW.
                 // Compare short/long before dividing so GPU reciprocal rounding (e.g. x * rcp(x) < 1.0)
