@@ -309,6 +309,7 @@
     <string name="settings_raw_adaptive_exposure_mode">동적 범위 최적화</string>
     <string name="settings_raw_auto_exposure">자동 노출</string>
     <string name="settings_raw_auto_exposure_description">현상 시 RAW 선형 데이터를 자동으로 측광하고 노출 보정을 적용합니다.</string>
+    <string name="settings_raw_metering_mode_description">다이내믹 레인지 최적화 및 자동 노출에서 사용하는 측광 범위와 방식을 제어합니다.</string>
     <string name="settings_raw_tuning_modified">수정됨</string>
     <string name="settings_raw_tuning_reapply">다시 적용</string>
     <string name="settings_dro_off">꺼짐</string>

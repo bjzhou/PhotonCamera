@@ -43,6 +43,7 @@ private fun MediaMetadata.thumbnailTransformCacheKey(): Int {
         rawChromaDenoiseValue = null,
         rawExposureCompensation = null,
         rawAutoExposure = null,
+        rawMeteringMode = null,
         rawHighlightsAdjustment = null,
         rawShadowsAdjustment = null,
         rawBlackPointCorrection = null,

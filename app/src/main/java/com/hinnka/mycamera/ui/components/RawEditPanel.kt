@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.window.Dialog
 import android.graphics.Bitmap
+import com.hinnka.mycamera.camera.MeteringMode
 import android.hardware.camera2.CameraCharacteristics
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import com.hinnka.mycamera.ui.theme.AccentColor
@@ -155,6 +156,8 @@ fun RawEditPanel(
     onRawAdaptiveExposureModeChange: (RawAdaptiveExposureMode) -> Unit = {},
     rawAutoExposureEnabled: Boolean = false,
     onRawAutoExposureChange: (Boolean) -> Unit = {},
+    rawMeteringMode: MeteringMode = MeteringMode.SYSTEM_DEFAULT,
+    onRawMeteringModeChange: (MeteringMode) -> Unit = {},
     showDngMetadataControls: Boolean = false,
     contentMode: RawEditPanelContentMode = RawEditPanelContentMode.FULL,
     hncsFilmCurveMode: HncsFilmCurveMode = HncsFilmCurveMode.Standard,
@@ -197,6 +200,36 @@ fun RawEditPanel(
                     description = stringResource(R.string.settings_raw_auto_exposure_description),
                     checked = rawAutoExposureEnabled,
                     onCheckedChange = onRawAutoExposureChange,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+            val showMeteringMode = if (rawToneMappingParameters.monochromeMode) {
+                rawAutoExposureEnabled
+            } else {
+                rawAdaptiveExposureMode != RawAdaptiveExposureMode.OFF || rawAutoExposureEnabled
+            }
+            if (showMeteringMode) {
+                val meteringOptions = listOf(
+                    MeteringMode.SYSTEM_DEFAULT.name to stringResource(R.string.metering_system_default),
+                    MeteringMode.CENTER_WEIGHTED.name to stringResource(R.string.metering_center_weighted),
+                    MeteringMode.HIGHLIGHT_PRIORITY.name to stringResource(R.string.metering_highlight_priority),
+                    MeteringMode.SPOT.name to stringResource(R.string.metering_spot),
+                )
+                val selectedMeteringMode = if (rawMeteringMode == MeteringMode.AVERAGE) {
+                    MeteringMode.SYSTEM_DEFAULT
+                } else {
+                    rawMeteringMode
+                }
+                RawChoiceSetting(
+                    title = stringResource(R.string.metering_mode),
+                    description = stringResource(R.string.settings_raw_metering_mode_description),
+                    levels = meteringOptions,
+                    currentLevel = selectedMeteringMode.name,
+                    onLevelSelected = { selected ->
+                        runCatching { MeteringMode.valueOf(selected) }
+                            .getOrNull()
+                            ?.let(onRawMeteringModeChange)
+                    },
                 )
                 Spacer(modifier = Modifier.height(16.dp))
             }

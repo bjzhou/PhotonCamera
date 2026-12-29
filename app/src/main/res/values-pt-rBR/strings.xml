@@ -307,6 +307,7 @@
     <string name="settings_raw_adaptive_exposure_mode">Otimização da faixa dinâmica</string>
     <string name="settings_raw_auto_exposure">Exposição automática</string>
     <string name="settings_raw_auto_exposure_description">Mede automaticamente os dados lineares RAW durante o processamento e aplica compensação de exposição.</string>
+    <string name="settings_raw_metering_mode_description">Controla a área e a estratégia de medição usadas pela otimização de alcance dinâmico e exposição automática.</string>
     <string name="settings_raw_tuning_modified">Modificado</string>
     <string name="settings_raw_tuning_reapply">Reaplicar</string>
     <string name="settings_dro_off">Desativado</string>

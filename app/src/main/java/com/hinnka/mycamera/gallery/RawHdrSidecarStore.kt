@@ -283,7 +283,7 @@ internal object RawHdrSidecarStore {
             rawOutputUpscaleMode.name, RawOutputScaling.read(customProperties),
             RawDemosaicAlgorithm.readCaptureProperty(customProperties).name,
             physicalOutputSize?.width, physicalOutputSize?.height,
-            exposureBias, rawExposureCompensation, rawAutoExposure, rawHighlightsAdjustment,
+            exposureBias, rawExposureCompensation, rawAutoExposure, rawMeteringMode?.name, rawHighlightsAdjustment,
             rawShadowsAdjustment, rawBlackPointCorrection, rawWhitePointCorrection,
             RawCaptureExposureCompensationMetadata.read(customProperties),
             rawBlackLevelMode, rawCustomBlackLevel, rawWhiteLevelMode, rawCustomWhiteLevel,

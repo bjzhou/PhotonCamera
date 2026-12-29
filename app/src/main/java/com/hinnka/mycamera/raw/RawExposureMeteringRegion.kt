@@ -52,6 +52,16 @@ data class RawExposureMeteringContext internal constructor(
     internal val eye: Pair<Float, Float>? = null,
     internal val faces: List<RawExposureMeteringRegion> = emptyList(),
 ) {
+    internal fun withModeOverride(mode: MeteringMode): RawExposureMeteringContext {
+        return copy(
+            mode = mode,
+            target = RawMeteringTarget.DEFAULT,
+            center = null,
+            region = null,
+            eye = null,
+        )
+    }
+
     internal fun inSamplingArea(area: PhotonPgtmSamplingArea): RawExposureMeteringContext {
         if (area == PhotonPgtmSamplingArea.FULL) return this
         val left = area.originH.toFloat()
@@ -165,8 +175,8 @@ data class RawExposureMeteringContext internal constructor(
     }
 
     private companion object {
-        // 55% edge length (~30% frame area) matches classic center-weighted metering coverage.
-        const val CENTER_WEIGHTED_HALF_EXTENT = 0.275f
+        // 45% edge length (~20% frame area) focuses on the central subject while avoiding dark frame borders.
+        const val CENTER_WEIGHTED_HALF_EXTENT = 0.225f
         const val TOUCH_DEFAULT_HALF_EXTENT = 0.25f
         const val FACE_FADE_MIN_EXTENT = 0.03f
         const val FACE_FADE_MAX_EXTENT = 0.08f

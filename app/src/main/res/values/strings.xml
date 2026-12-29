@@ -1013,6 +1013,7 @@
     <string name="settings_spectral_film_tuning_description">Fine-tune the selected film stock color response.</string>
     <string name="settings_raw_auto_exposure">Auto Exposure</string>
     <string name="settings_raw_auto_exposure_description">Automatically meters RAW linear data during development and applies exposure compensation.</string>
+    <string name="settings_raw_metering_mode_description">Controls the metering region and strategy used by dynamic range optimization and auto exposure.</string>
     <string name="settings_raw_min_shutter_speed">Minimum Shutter Speed</string>
     <string name="settings_raw_min_shutter_speed_description">When shutter speed and ISO are both set to Auto, the camera adjusts ISO to keep the shutter speed near this setting.</string>
     <string name="settings_raw_dro">Dynamic Range Optimization</string>

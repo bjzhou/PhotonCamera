@@ -982,6 +982,7 @@
     <string name="settings_spectral_film_tuning_description">Ajusta con precisión la respuesta de color de la película seleccionada.</string>
     <string name="settings_raw_auto_exposure">Exposición automática</string>
     <string name="settings_raw_auto_exposure_description">Mide automáticamente los datos lineales RAW durante el revelado y aplica una compensación de exposición.</string>
+    <string name="settings_raw_metering_mode_description">Controla el área y la estrategia de medición utilizadas por la optimización de rango dinámico y la exposición automática.</string>
     <string name="settings_raw_min_shutter_speed">Velocidad de obturación mínima</string>
     <string name="settings_raw_min_shutter_speed_description">Cuando la obturación y el ISO están en modo automático, la cámara ajusta el ISO para que la velocidad se acerque al valor indicado.</string>
     <string name="settings_raw_dro">Optimización de rango dinámico</string>

@@ -20,6 +20,7 @@ import android.os.Build
 import android.util.Size
 import androidx.core.graphics.createBitmap
 import com.hinnka.mycamera.camera.AspectRatio
+import com.hinnka.mycamera.camera.MeteringMode
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.data.ContentRepository
 import com.hinnka.mycamera.data.RawTuningImagingCodec
@@ -1601,6 +1602,7 @@ class RawDemosaicProcessor {
         exposureBias: Float = 0f,
         rawExposureCompensation: Float = 0f,
         rawAutoExposure: Boolean = false,
+        rawMeteringMode: MeteringMode? = null,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -1655,6 +1657,7 @@ class RawDemosaicProcessor {
                 exposureBias = exposureBias,
                 rawExposureCompensation = rawExposureCompensation,
                 rawAutoExposure = rawAutoExposure,
+                rawMeteringMode = rawMeteringMode,
                 rawHighlightsAdjustment = rawHighlightsAdjustment,
                 rawShadowsAdjustment = rawShadowsAdjustment,
                 rawBlackPointCorrection = rawBlackPointCorrection,
@@ -1913,6 +1916,7 @@ class RawDemosaicProcessor {
         exposureBias: Float = 0f,
         rawExposureCompensation: Float = 0f,
         rawAutoExposure: Boolean = false,
+        rawMeteringMode: MeteringMode? = null,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -1972,6 +1976,7 @@ class RawDemosaicProcessor {
                 exposureBias = exposureBias,
                 rawExposureCompensation = rawExposureCompensation,
                 rawAutoExposure = rawAutoExposure,
+                rawMeteringMode = rawMeteringMode,
                 rawHighlightsAdjustment = rawHighlightsAdjustment,
                 rawShadowsAdjustment = rawShadowsAdjustment,
                 rawBlackPointCorrection = rawBlackPointCorrection,
@@ -2045,6 +2050,7 @@ class RawDemosaicProcessor {
         exposureBias: Float = 0f,
         rawExposureCompensation: Float = 0f,
         rawAutoExposure: Boolean = false,
+        rawMeteringMode: MeteringMode? = null,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -2149,6 +2155,7 @@ class RawDemosaicProcessor {
                 exposureBias = exposureBias,
                 rawExposureCompensation = rawExposureCompensation,
                 rawAutoExposure = rawAutoExposure,
+                rawMeteringMode = rawMeteringMode,
                 rawHighlightsAdjustment = rawHighlightsAdjustment,
                 rawShadowsAdjustment = rawShadowsAdjustment,
                 rawBlackPointCorrection = rawBlackPointCorrection,
@@ -2227,6 +2234,7 @@ class RawDemosaicProcessor {
         exposureBias: Float = 0f,
         rawExposureCompensation: Float = 0f,
         rawAutoExposure: Boolean = false,
+        rawMeteringMode: MeteringMode? = null,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -2588,6 +2596,12 @@ class RawDemosaicProcessor {
                     .resolveSelection(rawNoiseProfileId),
             )
         }
+        if (rawMeteringMode != null && actualMetadata != null) {
+            actualMetadata = actualMetadata.copy(
+                exposureMetering = actualMetadata.exposureMetering.withModeOverride(rawMeteringMode),
+                captureCfaMeter = null,
+            )
+        }
         // A source left without a usable noise model (no NoiseProfile and no evaluable selected
         // profile) takes the app's calibrated fallback profile at its own ISO.
         actualMetadata = actualMetadata?.withFallbackNoiseProfile(
@@ -2739,19 +2753,20 @@ class RawDemosaicProcessor {
             null
         }
         val droAllowed = activeProfilePgtm == null
+        val meteringOverrideActive = rawMeteringMode != null
         // Dynamic Range Optimization (DRO) runs as an independent engine-agnostic local gain
         // stage whenever no Standard Profile PGTM owns the local tone mapping slot.
         val regeneratePhotonPgtm = droAllowed && photonHdrRequested &&
-            (forceRegeneratePhotonPgtm || !hasReusablePhotonPgtm)
+            (forceRegeneratePhotonPgtm || meteringOverrideActive || !hasReusablePhotonPgtm)
         val regenerateQualcommAdrcPgtm = droAllowed && qualcommAdrcRequested &&
-            (forceRegeneratePhotonPgtm || !hasReusableQualcommAdrcPgtm)
+            (forceRegeneratePhotonPgtm || meteringOverrideActive || !hasReusableQualcommAdrcPgtm)
         val regenerateGoogleLtmPgtm = droAllowed && googleLtmRequested &&
-            (forceRegeneratePhotonPgtm || googleLtmProfileMap == null)
+            (forceRegeneratePhotonPgtm || meteringOverrideActive || googleLtmProfileMap == null)
         val autoExposureActive = !captureProfilePass &&
             rawAutoExposure &&
             adaptiveExposureMode == RawAdaptiveExposureMode.OFF &&
             droAllowed
-        val persistedAutoExposureLongGain = if (autoExposureActive) {
+        val persistedAutoExposureLongGain = if (autoExposureActive && !meteringOverrideActive) {
             val ratio = photonHdrRatio?.takeIf { it.isFinite() && it >= 1f }
             val shortGain = photonSourceToShortGain?.takeIf { it.isFinite() && it > 0f }
             val canMeterForRefresh = actualMetadata.iso > 0 && actualMetadata.shutterSpeed > 0L &&
@@ -3513,11 +3528,11 @@ class RawDemosaicProcessor {
                 val refreshSourceExposure = refreshLegacyExposure && canMeterExposure &&
                     DngBaselineExposure.sanitize(actualMetadata.baselineExposure) != 0f
                 val exposureOverride = when {
-                    persistedSourceToShortGain != null && persistedHdrRatio != null && !refreshSourceExposure ->
+                    !meteringOverrideActive && persistedSourceToShortGain != null && persistedHdrRatio != null && !refreshSourceExposure ->
                         persistedSourceToShortGain to persistedHdrRatio
                     // Old recipes can contain a ratio alone. Preserve their default short gain
                     // when the source DNG also lacks the physical exposure needed for metering.
-                    persistedHdrRatio != null && !canMeterExposure -> 1f to persistedHdrRatio
+                    !meteringOverrideActive && persistedHdrRatio != null && !canMeterExposure -> 1f to persistedHdrRatio
                     else -> null
                 }
                 val preferences = if (exposureOverride == null || regenerateGoogleLtmPgtm) {

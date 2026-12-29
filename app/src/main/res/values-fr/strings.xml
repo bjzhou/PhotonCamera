@@ -1175,6 +1175,7 @@
     <string name="settings_spectral_film_tuning_description">Affine la réponse colorimétrique de la pellicule sélectionnée.</string>
     <string name="settings_raw_auto_exposure">Exposition automatique</string>
     <string name="settings_raw_auto_exposure_description">Mesure automatiquement les données RAW linéaires pendant le développement et applique une correction d\'exposition.</string>
+    <string name="settings_raw_metering_mode_description">Contrôle la zone et la stratégie de mesure utilisées par l\'optimisation de la plage dynamique et l\'exposition automatique.</string>
     <string name="settings_raw_min_shutter_speed">Vitesse d\'obturation minimale</string>
     <string name="settings_raw_min_shutter_speed_description">Si la vitesse d\'obturation et la sensibilité ISO sont en mode Auto, l\'appareil ajuste les ISO pour se rapprocher de la vitesse choisie.</string>
     <string name="settings_raw_dro">Optimisation de la plage dynamique</string>

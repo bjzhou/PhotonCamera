@@ -870,6 +870,7 @@
     <string name="settings_spectral_film_tuning_description">選択したフィルムストックの色応答を微調整</string>
     <string name="settings_raw_auto_exposure">自動露出</string>
     <string name="settings_raw_auto_exposure_description">現像時にRAWリニアデータを自動測光し、露出補正を適用</string>
+    <string name="settings_raw_metering_mode_description">ダイナミックレンジ最適化と自動露出で使用する測光範囲と方式を制御します。</string>
     <string name="settings_raw_min_shutter_speed">低速限界</string>
     <string name="settings_raw_min_shutter_speed_description">シャッター速度と ISO 感度の両方が自動のとき、シャッター速度がこの値に近づくよう ISO 感度を調整します。</string>
     <string name="settings_raw_dro">ダイナミックレンジ最適化</string>

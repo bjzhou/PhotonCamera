@@ -1,5 +1,6 @@
 package com.hinnka.mycamera.ui.gallery
 
+import com.hinnka.mycamera.camera.MeteringMode
 import com.hinnka.mycamera.lut.ColorMatchReferenceStore
 import com.hinnka.mycamera.lut.LivePreviewGeometry
 import com.hinnka.mycamera.lut.PhotoColorMatch
@@ -433,6 +434,7 @@ fun GalleryEditScreen(
     val editRawImagingTuningJson by viewModel.editRawImagingTuningJson.collectAsState()
     val editRawExposureCompensation by viewModel.editRawExposureCompensation.collectAsState()
     val editRawAutoExposure by viewModel.editRawAutoExposure.collectAsState()
+    val editRawMeteringMode by viewModel.editRawMeteringMode.collectAsState()
     val editRawHighlightsAdjustment by viewModel.editRawHighlightsAdjustment.collectAsState()
     val editRawShadowsAdjustment by viewModel.editRawShadowsAdjustment.collectAsState()
     val editRawBlackPointCorrection by viewModel.editRawBlackPointCorrection.collectAsState()
@@ -2601,6 +2603,7 @@ fun GalleryEditScreen(
                                             rawExposureCompensation = editRawExposureCompensation,
                                             rawAdaptiveExposureMode = editRawToneMappingParameters.adaptiveExposureMode,
                                             rawAutoExposureEnabled = editRawAutoExposure,
+                                            rawMeteringMode = editRawMeteringMode ?: MeteringMode.SYSTEM_DEFAULT,
                                             rawHighlightsAdjustment = editRawHighlightsAdjustment,
                                             rawShadowsAdjustment = editRawShadowsAdjustment,
                                             rawBlackPointCorrection = editRawBlackPointCorrection,
@@ -2692,6 +2695,19 @@ fun GalleryEditScreen(
                                                 ) { success ->
                                                     if (success) {
                                                         requestRawPreviewRefresh()
+                                                    }
+                                                }
+                                            },
+                                            onRawMeteringModeChange = { mode ->
+                                                viewModel.saveRawMeteringMode(
+                                                    currentEditSourcePhoto,
+                                                    mode,
+                                                ) { success ->
+                                                    if (success) {
+                                                        requestRawPreviewRefresh(
+                                                            forceRegeneratePhotonPgtm =
+                                                                editRawToneMappingParameters.adaptiveExposureMode.generatesProfileGainTableMap,
+                                                        )
                                                     }
                                                 }
                                             },

@@ -52,6 +52,7 @@ data class GalleryMediaEntity(
     val rawExposureCompensation: Float?,
     val rawAutoExposure: Boolean?,
     val rawAutoExposureMode: String?,
+    val rawMeteringMode: String? = null,
     val rawHighlightsAdjustment: Float?,
     val rawShadowsAdjustment: Float?,
     val rawBlackPointCorrection: Float?,

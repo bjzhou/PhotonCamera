@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import com.hinnka.mycamera.camera.AspectRatio
+import com.hinnka.mycamera.camera.MeteringMode
 import com.hinnka.mycamera.camera.RawBlackBorderCrop
 import com.hinnka.mycamera.gallery.GalleryPhotoDirectories
 import com.hinnka.mycamera.gallery.MediaData
@@ -230,6 +231,7 @@ object GalleryMediaStore {
             rawAutoExposure = metadata.rawAutoExposure == true &&
                 metadata.rawToneMappingParameters.adaptiveExposureMode == RawAdaptiveExposureMode.OFF,
             rawAutoExposureMode = metadata.rawToneMappingParameters.adaptiveExposureMode.persistedValue,
+            rawMeteringMode = metadata.rawMeteringMode?.name,
             rawHighlightsAdjustment = metadata.rawHighlightsAdjustment,
             rawShadowsAdjustment = metadata.rawShadowsAdjustment,
             rawBlackPointCorrection = metadata.rawBlackPointCorrection,
@@ -452,6 +454,9 @@ object GalleryMediaStore {
             rawChromaDenoiseValue = rawChromaDenoiseValue,
             rawExposureCompensation = rawExposureCompensation,
             rawAutoExposure = resolvedRawAutoExposure,
+            rawMeteringMode = rawMeteringMode?.let {
+                runCatching { MeteringMode.valueOf(it) }.getOrNull()
+            },
             rawHighlightsAdjustment = rawHighlightsAdjustment,
             rawShadowsAdjustment = rawShadowsAdjustment,
             rawBlackPointCorrection = rawBlackPointCorrection,

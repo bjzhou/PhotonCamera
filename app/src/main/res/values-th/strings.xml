@@ -699,6 +699,7 @@
     <string name="settings_spectral_film_tuning_description">ปรับการตอบสนองสีของม้วนฟิล์มปัจจุบันอย่างละเอียด</string>
     <string name="settings_raw_auto_exposure">การเปิดรับแสงอัตโนมัติ</string>
     <string name="settings_raw_auto_exposure_description">การวัดแสงอัตโนมัติและการประยุกต์ใช้การชดเชยแสงกับข้อมูลเชิงเส้น RAW ขณะกำลังพัฒนา</string>
+    <string name="settings_raw_metering_mode_description">ควบคุมพื้นที่และรูปแบบการวัดแสงที่ใช้สำหรับการปรับช่วงไดนามิกและระบบรับแสงอัตโนมัติ</string>
     <string name="settings_google_ltm_dehaze">ลดหมอกควัน</string>
     <string name="settings_google_ltm_dehaze_description">ปรับระดับสีดำในส่วนมืดเพื่อลดความฟุ้งของภาพ</string>
     <string name="settings_google_ltm_dha">ปรับไฮไลต์แบบไดนามิก</string>

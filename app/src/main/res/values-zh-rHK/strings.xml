@@ -983,6 +983,7 @@
     <string name="settings_spectral_film_tuning_description">微調當前膠卷的色彩響應。</string>
     <string name="settings_raw_auto_exposure">自動曝光</string>
     <string name="settings_raw_auto_exposure_description">顯影時對 RAW 線性資料自動測光并應用曝光補償。</string>
+    <string name="settings_raw_metering_mode_description">控制動態範圍優化與自動曝光所使用的測光範圍和策略。</string>
     <string name="settings_raw_min_shutter_speed">最低快門速度</string>
     <string name="settings_raw_min_shutter_speed_description">快門和 ISO 皆設為自動時，相機會調整 ISO，讓快門速度盡量接近設定值。</string>
     <string name="settings_raw_dro">動態范圍優化</string>

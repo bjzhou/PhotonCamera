@@ -982,6 +982,7 @@
     <string name="settings_spectral_film_tuning_description">Точная настройка цветопередачи выбранной плёнки.</string>
     <string name="settings_raw_auto_exposure">Автоэкспозиция</string>
     <string name="settings_raw_auto_exposure_description">При проявке автоматически измеряет яркость по линейным данным RAW и применяет экспокоррекцию.</string>
+    <string name="settings_raw_metering_mode_description">Управляет областью и стратегией замера для оптимизации динамического диапазона и автоэкспозиции.</string>
     <string name="settings_raw_min_shutter_speed">Минимальная выдержка</string>
     <string name="settings_raw_min_shutter_speed_description">Если выдержка и ISO заданы автоматически, камера подстраивает ISO, чтобы выдержка была близка к выбранной.</string>
     <string name="settings_raw_dro">Оптимизация динамического диапазона</string>
