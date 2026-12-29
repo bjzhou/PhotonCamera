@@ -1,107 +1,110 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="80"
-    android:viewportHeight="48">
-  <group android:scaleX="0.46444446"
-      android:scaleY="0.27866668"
-      android:translateX="21.422222"
-      android:translateY="17.312">
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle body ambient shadow -->
     <path
-        android:pathData="M52,0l13,0l0,8l-13,0z"
-        android:strokeWidth="1"
-        android:fillColor="#BDC3C7"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M34.5,39.2H73.5A7.5,7.5 0 0 1 81,46.7V67.3A7.5,7.5 0 0 1 73.5,74.8H34.5A7.5,7.5 0 0 1 27,67.3V46.7A7.5,7.5 0 0 1 34.5,39.2Z"
+        android:fillColor="#38000000" />
+    <!-- Signature vermilion shutter button -->
     <path
-        android:pathData="M53,1l11,0l0,6l-11,0z"
-        android:strokeWidth="1"
-        android:fillColor="#E0E4E8"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M35.8,33.4H41.7A1.8,1.8 0 0 1 43.5,35.2V37.6H34V35.2A1.8,1.8 0 0 1 35.8,33.4Z"
+        android:fillColor="#FFE86434" />
+    <!-- Lower matte graphite body -->
+    <path android:pathData="M34.5,37H73.5A7.5,7.5 0 0 1 81,44.5V65.5A7.5,7.5 0 0 1 73.5,73H34.5A7.5,7.5 0 0 1 27,65.5V44.5A7.5,7.5 0 0 1 34.5,37Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="47.5"
+                android:endX="54"
+                android:endY="73"
+                android:type="linear">
+                <item android:color="#FF2D3138" android:offset="0.0" />
+                <item android:color="#FF1E2026" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Brushed titanium silver top plate -->
+    <path android:pathData="M34.5,37H73.5A7.5,7.5 0 0 1 81,44.5V47.6H27V44.5A7.5,7.5 0 0 1 34.5,37Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="37"
+                android:endX="54"
+                android:endY="47.6"
+                android:type="linear">
+                <item android:color="#FFECEEF2" android:offset="0.0" />
+                <item android:color="#FFC3C8D1" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crisp seam parting shadow -->
     <path
-        android:pathData="M55,2L56,2L56,6L55,6L55,2ZM58,2L59,2L59,6L58,6L58,2ZM61,2L62,2L62,6L61,6L61,2Z"
-        android:strokeWidth="1"
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M27,47.6H81V48.2H27Z"
+        android:fillColor="#30000000" />
+    <!-- Minimal rangefinder viewfinder window -->
     <path
-        android:pathData="M12,5L30,5C31,5 32,5.5 32,6L32,8L10,8L10,6C10,5.5 11,5 12,5Z"
-        android:strokeWidth="1"
-        android:fillColor="#FF6B35"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M70.1,40.3H73.9A1.6,1.6 0 0 1 75.5,41.9V42.7A1.6,1.6 0 0 1 73.9,44.3H70.1A1.6,1.6 0 0 1 68.5,42.7V41.9A1.6,1.6 0 0 1 70.1,40.3Z"
+        android:fillColor="#FF1A1C21" />
+    <!-- Lens cast shadow -->
     <path
-        android:pathData="M0,34L80,34L80,44C80,46.2 78.2,48 76,48L4,48C1.8,48 0,46.2 0,44L0,34Z"
-        android:strokeWidth="1"
-        android:fillColor="#D1D5D8"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M54,43.8A13.8,13.8 0 1 0 54,71.4A13.8,13.8 0 1 0 54,43.8Z"
+        android:fillColor="#3C000000" />
+    <!-- Outer CNC machined metallic lens ring -->
+    <path android:pathData="M54,43A13.5,13.5 0 1 0 54,70A13.5,13.5 0 1 0 54,43Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="43"
+                android:startY="45"
+                android:endX="65"
+                android:endY="68"
+                android:type="linear">
+                <item android:color="#FFE4E8EE" android:offset="0.0" />
+                <item android:color="#FFA6ADB8" android:offset="0.52" />
+                <item android:color="#FF7F8692" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Precision lens mount index dot -->
     <path
-        android:pathData="M0,22l80,0l0,12l-80,0z"
-        android:strokeWidth="1"
-        android:fillColor="#E0E4E8"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M54,43.55A0.95,0.95 0 1 0 54,45.45A0.95,0.95 0 1 0 54,43.55Z"
+        android:fillColor="#FFE86434" />
+    <!-- Recessed matte optical barrel -->
     <path
-        android:pathData="M0,12C0,9.8 1.8,8 4,8L76,8C78.2,8 80,9.8 80,12L80,22L0,22L0,12Z"
-        android:strokeWidth="1"
-        android:fillColor="#363636"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M54,45.9A10.6,10.6 0 1 0 54,67.1A10.6,10.6 0 1 0 54,45.9Z"
+        android:fillColor="#FF181A1F" />
+    <!-- Subtle inner optical chamfer -->
     <path
-        android:pathData="M61.75,10L72.25,10C73.125,10 74,10.909 74,11.818L74,18.182C74,19.091 73.125,20 72.25,20L61.75,20C60.875,20 60,19.091 60,18.182L60,11.818C60,10.909 60.875,10 61.75,10Z"
-        android:strokeWidth="1"
-        android:fillColor="#BDC3C7"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M54,48.1A8.4,8.4 0 1 0 54,64.9A8.4,8.4 0 1 0 54,48.1Z"
+        android:fillColor="#FF252932" />
+    <!-- Multi-coated optical glass -->
+    <path android:pathData="M54,49.1A7.4,7.4 0 1 0 54,63.9A7.4,7.4 0 1 0 54,49.1Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="51.2"
+                android:centerY="53.4"
+                android:gradientRadius="10.2"
+                android:type="radial">
+                <item android:color="#FF293549" android:offset="0.0" />
+                <item android:color="#FF11151E" android:offset="0.58" />
+                <item android:color="#FF07080C" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Optical aperture core -->
     <path
-        android:pathData="M62.714,11L71.286,11C72.143,11 73,11.444 73,12.333L73,17.667C73,18.556 72.143,19 71.286,19L62.714,19C61.857,19 61,18.556 61,17.667L61,12.333C61,11.444 61.857,11 62.714,11Z"
-        android:strokeWidth="1"
-        android:fillColor="#E0E4E8"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M54,53.1A3.4,3.4 0 1 0 54,59.9A3.4,3.4 0 1 0 54,53.1Z"
+        android:fillColor="#FF050609" />
+    <!-- Clean architectural glass reflection arc -->
     <path
-        android:pathData="M25,28C25,22.641 27.859,17.689 32.5,15.01C37.141,12.33 42.859,12.33 47.5,15.01C52.141,17.689 55,22.641 55,28C55,33.359 52.141,38.311 47.5,40.99C42.859,43.67 37.141,43.67 32.5,40.99C27.859,38.311 25,33.359 25,28"
-        android:strokeWidth="1"
-        android:fillColor="#252525"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
+        android:pathData="M48.9,54.8A5.5,5.5 0 0 1 53.1,51.1"
+        android:strokeWidth="1.45"
+        android:strokeColor="#A8FFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Subtle counter-glint -->
     <path
-        android:pathData="M29,28C29,21.925 33.925,17 40,17C46.075,17 51,21.925 51,28C51,34.075 46.075,39 40,39C33.925,39 29,34.075 29,28"
-        android:strokeWidth="1"
-        android:fillColor="#141414"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
-    <path
-        android:pathData="M33,28C33,24.134 36.134,21 40,21C43.866,21 47,24.134 47,28C47,31.866 43.866,35 40,35C36.134,35 33,31.866 33,28"
-        android:strokeWidth="1"
-        android:fillColor="#030303"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
-    <path
-        android:pathData="M34,24C34,22.895 34.895,22 36,22C37.105,22 38,22.895 38,24C38,25.105 37.105,26 36,26C34.895,26 34,25.105 34,24"
-        android:strokeWidth="1"
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
-    <path
-        android:pathData="M43,32C43,31.448 43.448,31 44,31C44.552,31 45,31.448 45,32C45,32.552 44.552,33 44,33C43.448,33 43,32.552 43,32"
-        android:strokeWidth="1"
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
-    <path
-        android:pathData="M8.5,41C8.5,39.392 9.358,37.907 10.75,37.103C12.142,36.299 13.858,36.299 15.25,37.103C16.642,37.907 17.5,39.392 17.5,41C17.5,42.608 16.642,44.093 15.25,44.897C13.858,45.701 12.142,45.701 10.75,44.897C9.358,44.093 8.5,42.608 8.5,41"
-        android:strokeWidth="1"
-        android:fillColor="#FF6B35"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
-    <path
-        android:pathData="M61.5,41C61.5,39.392 62.358,37.907 63.75,37.103C65.142,36.299 66.858,36.299 68.25,37.103C69.642,37.907 70.5,39.392 70.5,41C70.5,42.608 69.642,44.093 68.25,44.897C66.858,45.701 65.142,45.701 63.75,44.897C62.358,44.093 61.5,42.608 61.5,41"
-        android:strokeWidth="1"
-        android:fillColor="#252525"
-        android:fillType="nonZero"
-        android:strokeColor="#00000000"/>
-  </group>
+        android:pathData="M57.6,59.2A0.9,0.9 0 1 0 57.6,61.0A0.9,0.9 0 1 0 57.6,59.2Z"
+        android:fillColor="#529AC4FF" />
 </vector>

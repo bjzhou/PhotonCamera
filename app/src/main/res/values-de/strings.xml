@@ -741,4 +741,14 @@
     <string name="settings_info_frame_management">Konfigurieren Sie Fotorahmen und Wasserzeichen, passen Sie EXIF-Texte, Logos, Schriftarten und Seitenverhältnisse an und verwalten Sie Standardrahmen und Reihenfolge.</string>
     <string name="settings_info_preset_management">Voreinstellungen bündeln LUT, Farbrezept, Effekte, Rahmen, Ultra HDR und optionale RAW-Parameter als Ein-Tipp-Look. Sortieren, mit aktuellen Einstellungen aktualisieren oder als .pp-Paket importieren und exportieren.</string>
     <string name="settings_info_backup_restore">Erstellt ein tragbares Archiv ausgewählter Kategorien – Einstellungen, Voreinstellungen, benutzerdefinierte LUTs, Rahmen, DCP- und RAW-Rauschprofile sowie Auslösetöne – zum Wiederherstellen nach einer Neuinstallation oder Gerätewechsel.</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">App-Symbol</string>
+    <string name="settings_app_icon_description">Wählen Sie ein Startbildschirm-Symbol. Die Aktualisierung im Launcher kann einen Moment dauern.</string>
+    <string name="settings_app_icon_applied">App-Symbol aktualisiert</string>
+    <string name="settings_app_icon_default">Standard</string>
+    <string name="settings_app_icon_obsidian">Obsidian</string>
+    <string name="settings_app_icon_classic_silver">Silber</string>
+    <string name="settings_app_icon_monochrome">Mono</string>
+    <string name="settings_app_icon_film_amber">Film</string>
 </resources>

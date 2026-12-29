@@ -742,4 +742,14 @@
     <string name="settings_info_frame_management">Configure molduras e marcas d\'água, personalize texto EXIF, logotipos, fontes e proporções, e gerencie a moldura padrão e a ordem de exibição.</string>
     <string name="settings_info_preset_management">Predefinições reúnem LUT, receita de cor, efeitos visuais, moldura, Ultra HDR e parâmetros RAW opcionais em um toque. Reordene, atualize com os ajustes atuais ou importe e exporte pacotes .pp compartilháveis.</string>
     <string name="settings_info_backup_restore">Cria um arquivo portátil com as categorias escolhidas — preferências, predefinições, LUTs personalizadas, molduras, perfis DCP e de ruído RAW e sons de obturador — para restaurar após reinstalar ou migrar para outro aparelho.</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">Ícone do app</string>
+    <string name="settings_app_icon_description">Escolha um estilo de ícone para a tela inicial. O iniciador pode levar alguns segundos para atualizar.</string>
+    <string name="settings_app_icon_applied">Ícone do app atualizado</string>
+    <string name="settings_app_icon_default">Padrão</string>
+    <string name="settings_app_icon_obsidian">Obsidiana</string>
+    <string name="settings_app_icon_classic_silver">Prata</string>
+    <string name="settings_app_icon_monochrome">Mono</string>
+    <string name="settings_app_icon_film_amber">Filme</string>
 </resources>

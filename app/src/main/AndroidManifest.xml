@@ -44,13 +44,6 @@
                 android:launchMode="singleTask"
                 android:theme="@style/Theme.MyCamera.Splash">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-
-                <category android:name="android.intent.category.LAUNCHER" />
-                <category android:name="android.intent.category.APP_CAMERA" />
-            </intent-filter>
-
-            <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -179,6 +172,81 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+
+        <activity-alias
+                android:name=".MainActivityLauncherDefault"
+                android:enabled="true"
+                android:exported="true"
+                android:icon="@mipmap/ic_launcher"
+                android:roundIcon="@mipmap/ic_launcher_round"
+                android:label="@string/app_name"
+                android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.APP_CAMERA" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+                android:name=".MainActivityLauncherObsidian"
+                android:enabled="false"
+                android:exported="true"
+                android:icon="@mipmap/ic_launcher_obsidian"
+                android:roundIcon="@mipmap/ic_launcher_obsidian"
+                android:label="@string/app_name"
+                android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.APP_CAMERA" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+                android:name=".MainActivityLauncherClassicSilver"
+                android:enabled="false"
+                android:exported="true"
+                android:icon="@mipmap/ic_launcher_classic_silver"
+                android:roundIcon="@mipmap/ic_launcher_classic_silver"
+                android:label="@string/app_name"
+                android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.APP_CAMERA" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+                android:name=".MainActivityLauncherMonochrome"
+                android:enabled="false"
+                android:exported="true"
+                android:icon="@mipmap/ic_launcher_monochrome_alt"
+                android:roundIcon="@mipmap/ic_launcher_monochrome_alt"
+                android:label="@string/app_name"
+                android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.APP_CAMERA" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+                android:name=".MainActivityLauncherFilmAmber"
+                android:enabled="false"
+                android:exported="true"
+                android:icon="@mipmap/ic_launcher_film_amber"
+                android:roundIcon="@mipmap/ic_launcher_film_amber"
+                android:label="@string/app_name"
+                android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.APP_CAMERA" />
+            </intent-filter>
+        </activity-alias>
 
         <activity
                 android:name=".SecureCameraActivity"

@@ -1706,4 +1706,14 @@
     <string name="settings_info_frame_management">Configurez des cadres et filigranes photo, personnalisez textes EXIF, logos, polices et formats, et gérez le cadre par défaut ainsi que l\'ordre d\'affichage.</string>
     <string name="settings_info_preset_management">Les préréglages réunissent LUT, recette colorimétrique, effets visuels, cadre, Ultra HDR et paramètres RAW optionnels en un seul geste. Réorganisez-les, mettez-les à jour avec les réglages actuels ou importez/exportez des paquets .pp partageables.</string>
     <string name="settings_info_backup_restore">Crée une archive portable des catégories sélectionnées — préférences, préréglages, LUT personnalisées, cadres, profils DCP et de bruit RAW, sons d\'obturateur — pour restaurer après réinstallation ou migrer vers un nouvel appareil.</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">Icône de l\'application</string>
+    <string name="settings_app_icon_description">Choisissez un style d\'icône pour l\'écran d\'accueil. La mise à jour du lanceur peut prendre quelques instants.</string>
+    <string name="settings_app_icon_applied">Icône de l\'application mise à jour</string>
+    <string name="settings_app_icon_default">Par défaut</string>
+    <string name="settings_app_icon_obsidian">Obsidienne</string>
+    <string name="settings_app_icon_classic_silver">Argent</string>
+    <string name="settings_app_icon_monochrome">Mono</string>
+    <string name="settings_app_icon_film_amber">Argentique</string>
 </resources>

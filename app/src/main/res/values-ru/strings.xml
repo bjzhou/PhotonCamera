@@ -1734,4 +1734,14 @@
     <string name="settings_info_frame_management">Настраивайте фоторамки и водяные знаки, редактируйте EXIF-данные, логотипы, шрифты и компоновку, а также управляйте рамкой по умолчанию и порядком отображения.</string>
     <string name="settings_info_preset_management">Пресеты объединяют LUT, цветовой рецепт, эффекты, рамку, Ultra HDR и опциональные RAW-параметры в один стиль. Меняйте порядок, обновляйте из текущих настроек, импортируйте и экспортируйте пакеты .pp.</string>
     <string name="settings_info_backup_restore">Создаёт переносной архив выбранных категорий — настроек, пресетов, пользовательских LUT, рамок, профилей DCP и шума RAW, звуков затвора — для восстановления после переустановки или переноса на новое устройство.</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">Значок приложения</string>
+    <string name="settings_app_icon_description">Выберите стиль значка на рабочем столе. Обновление в лаунчере может занять несколько секунд.</string>
+    <string name="settings_app_icon_applied">Значок приложения обновлён</string>
+    <string name="settings_app_icon_default">Стандарт</string>
+    <string name="settings_app_icon_obsidian">Обсидиан</string>
+    <string name="settings_app_icon_classic_silver">Серебро</string>
+    <string name="settings_app_icon_monochrome">Моно</string>
+    <string name="settings_app_icon_film_amber">Плёнка</string>
 </resources>

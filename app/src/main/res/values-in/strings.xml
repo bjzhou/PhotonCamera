@@ -741,4 +741,14 @@
     <string name="settings_info_frame_management">Atur bingkai foto dan tanda air, sesuaikan teks EXIF, logo, fon, serta tata letak rasio, dan kelola bingkai default serta urutannya.</string>
     <string name="settings_info_preset_management">Preset menggabungkan LUT, resep warna, efek visual, bingkai, Ultra HDR, dan parameter RAW opsional dalam satu ketukan. Ubah urutan, perbarui dari pengaturan saat ini, atau impor dan ekspor paket .pp yang dapat dibagikan.</string>
     <string name="settings_info_backup_restore">Membuat arsip portabel dari kategori pilihan—preferensi, preset, LUT kustom, bingkai, profil DCP dan noise RAW, serta suara rana—agar mudah dipulihkan setelah instal ulang atau dipindahkan ke perangkat baru.</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">Ikon Aplikasi</string>
+    <string name="settings_app_icon_description">Pilih gaya ikon peluncur. Layar utama mungkin perlu beberapa saat untuk diperbarui.</string>
+    <string name="settings_app_icon_applied">Ikon aplikasi diperbarui</string>
+    <string name="settings_app_icon_default">Default</string>
+    <string name="settings_app_icon_obsidian">Obsidian</string>
+    <string name="settings_app_icon_classic_silver">Perak</string>
+    <string name="settings_app_icon_monochrome">Mono</string>
+    <string name="settings_app_icon_film_amber">Film</string>
 </resources>

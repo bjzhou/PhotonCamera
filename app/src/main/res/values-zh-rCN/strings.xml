@@ -1758,4 +1758,14 @@
     <string name="settings_info_frame_management">配置照片边框与水印样式，自定义 EXIF 参数、Logo、字体与画幅布局，并管理默认边框与排序。</string>
     <string name="settings_info_preset_management">预设可将滤镜、色彩配方、画面效果、边框、Ultra HDR 与可选 RAW 参数打包为一键风格。支持排序、使用当前设置更新，以及导入或导出可分享的 .pp 预设包。</string>
     <string name="settings_info_backup_restore">按分类打包备份首选项、预设、自定义滤镜、边框、DCP 与 RAW 噪声配置及自定义快门声，方便重装后完整恢复或迁移到新设备。</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">应用图标</string>
+    <string name="settings_app_icon_description">选择桌面启动图标样式，切换后桌面可能需要几秒钟刷新。</string>
+    <string name="settings_app_icon_applied">应用图标已更新</string>
+    <string name="settings_app_icon_default">默认</string>
+    <string name="settings_app_icon_obsidian">曜黑</string>
+    <string name="settings_app_icon_classic_silver">经典银</string>
+    <string name="settings_app_icon_monochrome">黑白</string>
+    <string name="settings_app_icon_film_amber">胶片</string>
 </resources>

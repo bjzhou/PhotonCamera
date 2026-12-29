@@ -742,4 +742,14 @@
     <string name="settings_info_frame_management">사진 프레임과 워터마크를 설정하고 EXIF 문구, 로고, 글꼴, 화면비 레이아웃을 맞춤 구성하며 기본 프레임과 표시 순서를 관리합니다.</string>
     <string name="settings_info_preset_management">프리셋은 LUT, 컬러 레시피, 시각 효과, 프레임, Ultra HDR 및 선택적 RAW 파라미터를 원탭 스타일로 묶어줍니다. 순서 변경, 현재 설정으로 업데이트, 공유용 .pp 패키지 가져오기 및 내보내기를 지원합니다.</string>
     <string name="settings_info_backup_restore">환경설정, 프리셋, 사용자 지정 LUT, 프레임, DCP 및 RAW 노이즈 프로필, 셔터음 중 원하는 항목을 골라 휴대용 아카이브로 백업해 재설치 후 복원하거나 새 기기로 이전할 수 있습니다.</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">앱 아이콘</string>
+    <string name="settings_app_icon_description">런처 아이콘 스타일을 선택합니다. 홈 화면에 반영되기까지 잠시 걸릴 수 있습니다.</string>
+    <string name="settings_app_icon_applied">앱 아이콘이 변경되었습니다</string>
+    <string name="settings_app_icon_default">기본</string>
+    <string name="settings_app_icon_obsidian">옵시디언</string>
+    <string name="settings_app_icon_classic_silver">실버</string>
+    <string name="settings_app_icon_monochrome">모노</string>
+    <string name="settings_app_icon_film_amber">필름</string>
 </resources>

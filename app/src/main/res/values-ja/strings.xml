@@ -1571,4 +1571,14 @@
     <string name="settings_info_frame_management">写真フレームや透かしを設定し、EXIF 情報・ロゴ・フォント・比率レイアウトのカスタマイズや、既定フレームと表示順の管理を行えます。</string>
     <string name="settings_info_preset_management">LUT、カラーレシピ、エフェクト、フレーム、Ultra HDR、RAW パラメータを 1 タップのルックとしてまとめられます。並び替え、現在の設定での更新、共有可能な .pp パッケージの入出力に対応しています。</string>
     <string name="settings_info_backup_restore">環境設定、プリセット、カスタム LUT、フレーム、DCP・RAW ノイズプロファイル、カスタムシャッター音からカテゴリを選んでアーカイブ作成でき、再インストール後の復元や機種変更時の移行に役立ちます。</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">アプリアイコン</string>
+    <string name="settings_app_icon_description">ホーム画面のアイコンスタイルを選択します。反映まで数秒かかる場合があります。</string>
+    <string name="settings_app_icon_applied">アプリアイコンを更新しました</string>
+    <string name="settings_app_icon_default">標準</string>
+    <string name="settings_app_icon_obsidian">オブシディアン</string>
+    <string name="settings_app_icon_classic_silver">シルバー</string>
+    <string name="settings_app_icon_monochrome">モノクロ</string>
+    <string name="settings_app_icon_film_amber">フィルム</string>
 </resources>

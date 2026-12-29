@@ -1734,4 +1734,14 @@
     <string name="settings_info_frame_management">Configura marcos y marcas de agua, personaliza datos EXIF, logotipos, fuentes y proporciones, y gestiona tu marco predeterminado y su orden.</string>
     <string name="settings_info_preset_management">Los preajustes combinan LUT, receta de color, efectos visuales, marco, Ultra HDR y parámetros RAW opcionales en un solo toque. Reordénalos, actualízalos con los ajustes actuales o importa y exporta paquetes .pp compartibles.</string>
     <string name="settings_info_backup_restore">Crea un archivo portátil con las categorías que elijas —preferencias, preajustes, LUT personalizadas, marcos, perfiles DCP y de ruido RAW, y sonidos de obturador— para restaurar tras reinstalar o migrar a otro dispositivo.</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">Icono de la app</string>
+    <string name="settings_app_icon_description">Elige un estilo de icono de inicio. La pantalla de inicio puede tardar unos segundos en actualizarse.</string>
+    <string name="settings_app_icon_applied">Icono de la app actualizado</string>
+    <string name="settings_app_icon_default">Predeterminado</string>
+    <string name="settings_app_icon_obsidian">Obsidiana</string>
+    <string name="settings_app_icon_classic_silver">Plata</string>
+    <string name="settings_app_icon_monochrome">Mono</string>
+    <string name="settings_app_icon_film_amber">Película</string>
 </resources>

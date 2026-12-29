@@ -1355,4 +1355,14 @@
     <string name="settings_info_frame_management">ตั้งค่ากรอบภาพและลายน้ำ ปรับแต่งข้อความ EXIF โลโก้ ฟอนต์ และเลย์เอาต์สัดส่วน รวมถึงจัดการกรอบเริ่มต้นและลำดับการแสดงผล</string>
     <string name="settings_info_preset_management">พรีเซ็ตรวม LUT สูตรสี เอฟเฟกต์ กรอบรูป Ultra HDR และพารามิเตอร์ RAW เสริมไว้ในสไตล์เดียวแบบแตะครั้งเดียว จัดลำดับ อัปเดตจากค่าปัจจุบัน และนำเข้าหรือส่งออกแพ็กเกจ .pp ได้</string>
     <string name="settings_info_backup_restore">สร้างไฟล์สำรองแบบพกพาตามหมวดหมู่ที่เลือก ได้แก่ การตั้งค่า พรีเซ็ต LUT กำหนดเอง กรอบรูป โปรไฟล์ DCP และนอยส์ RAW รวมถึงเสียงชัตเตอร์ เพื่อกู้คืนหลังติดตั้งใหม่หรือย้ายไปยังเครื่องใหม่</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">ไอคอนแอป</string>
+    <string name="settings_app_icon_description">เลือกรูปแบบไอคอนบนหน้าจอหลัก ระบบอาจใช้เวลาสักครู่ในการอัปเดต</string>
+    <string name="settings_app_icon_applied">อัปเดตไอคอนแอปแล้ว</string>
+    <string name="settings_app_icon_default">ค่าเริ่มต้น</string>
+    <string name="settings_app_icon_obsidian">ออบซิเดียน</string>
+    <string name="settings_app_icon_classic_silver">เงินคลาสสิก</string>
+    <string name="settings_app_icon_monochrome">ขาวดำ</string>
+    <string name="settings_app_icon_film_amber">ฟิล์ม</string>
 </resources>

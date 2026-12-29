@@ -1800,4 +1800,14 @@
     <string name="settings_info_frame_management">Configure photo frames and watermarks, customize EXIF text, logos, fonts, and aspect layouts, and manage your default frame and display order.</string>
     <string name="settings_info_preset_management">Presets combine a LUT, color recipe, visual effects, frame, Ultra HDR, and optional RAW parameters into a one-tap look. Reorder presets, update them from current settings, or import and export shareable .pp packages.</string>
     <string name="settings_info_backup_restore">Creates a portable archive of selectable categories—preferences, presets, custom LUTs, frames, DCP and RAW noise profiles, and shutter sounds—so you can restore after reinstalling or migrate to a new device.</string>
+
+    <!-- Custom App Icon -->
+    <string name="settings_app_icon">App Icon</string>
+    <string name="settings_app_icon_description">Choose a launcher icon style. Your home screen launcher may take a moment to update.</string>
+    <string name="settings_app_icon_applied">App icon updated</string>
+    <string name="settings_app_icon_default">Default</string>
+    <string name="settings_app_icon_obsidian">Obsidian</string>
+    <string name="settings_app_icon_classic_silver">Silver</string>
+    <string name="settings_app_icon_monochrome">Mono</string>
+    <string name="settings_app_icon_film_amber">Film</string>
 </resources>

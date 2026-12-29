@@ -1,0 +1,110 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle body ambient shadow -->
+    <path
+        android:pathData="M34.5,39.2H73.5A7.5,7.5 0 0 1 81,46.7V67.3A7.5,7.5 0 0 1 73.5,74.8H34.5A7.5,7.5 0 0 1 27,67.3V46.7A7.5,7.5 0 0 1 34.5,39.2Z"
+        android:fillColor="#44000000" />
+    <!-- Pure silver-white shutter button -->
+    <path
+        android:pathData="M35.8,33.4H41.7A1.8,1.8 0 0 1 43.5,35.2V37.6H34V35.2A1.8,1.8 0 0 1 35.8,33.4Z"
+        android:fillColor="#FFF4F4F6" />
+    <!-- Lower darkroom matte black body -->
+    <path android:pathData="M34.5,37H73.5A7.5,7.5 0 0 1 81,44.5V65.5A7.5,7.5 0 0 1 73.5,73H34.5A7.5,7.5 0 0 1 27,65.5V44.5A7.5,7.5 0 0 1 34.5,37Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="47.5"
+                android:endX="54"
+                android:endY="73"
+                android:type="linear">
+                <item android:color="#FF28282B" android:offset="0.0" />
+                <item android:color="#FF18181A" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Silver-gelatin brushed top plate -->
+    <path android:pathData="M34.5,37H73.5A7.5,7.5 0 0 1 81,44.5V47.6H27V44.5A7.5,7.5 0 0 1 34.5,37Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="37"
+                android:endX="54"
+                android:endY="47.6"
+                android:type="linear">
+                <item android:color="#FFE4E4E7" android:offset="0.0" />
+                <item android:color="#FFB3B3B9" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crisp seam parting shadow -->
+    <path
+        android:pathData="M27,47.6H81V48.2H27Z"
+        android:fillColor="#34000000" />
+    <!-- Minimal rangefinder viewfinder window -->
+    <path
+        android:pathData="M70.1,40.3H73.9A1.6,1.6 0 0 1 75.5,41.9V42.7A1.6,1.6 0 0 1 73.9,44.3H70.1A1.6,1.6 0 0 1 68.5,42.7V41.9A1.6,1.6 0 0 1 70.1,40.3Z"
+        android:fillColor="#FF151517" />
+    <!-- Lens cast shadow -->
+    <path
+        android:pathData="M54,43.8A13.8,13.8 0 1 0 54,71.4A13.8,13.8 0 1 0 54,43.8Z"
+        android:fillColor="#44000000" />
+    <!-- Outer sculpted monochrome lens ring -->
+    <path android:pathData="M54,43A13.5,13.5 0 1 0 54,70A13.5,13.5 0 1 0 54,43Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="43"
+                android:startY="45"
+                android:endX="65"
+                android:endY="68"
+                android:type="linear">
+                <item android:color="#FFDFDFE4" android:offset="0.0" />
+                <item android:color="#FF9B9BA2" android:offset="0.52" />
+                <item android:color="#FF727279" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Precision pure-white lens mount index dot -->
+    <path
+        android:pathData="M54,43.55A0.95,0.95 0 1 0 54,45.45A0.95,0.95 0 1 0 54,43.55Z"
+        android:fillColor="#FFF4F4F6" />
+    <!-- Recessed matte optical barrel -->
+    <path
+        android:pathData="M54,45.9A10.6,10.6 0 1 0 54,67.1A10.6,10.6 0 1 0 54,45.9Z"
+        android:fillColor="#FF151517" />
+    <!-- Subtle inner optical chamfer -->
+    <path
+        android:pathData="M54,48.1A8.4,8.4 0 1 0 54,64.9A8.4,8.4 0 1 0 54,48.1Z"
+        android:fillColor="#FF252528" />
+    <!-- Neutral monochrome optical glass -->
+    <path android:pathData="M54,49.1A7.4,7.4 0 1 0 54,63.9A7.4,7.4 0 1 0 54,49.1Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="51.2"
+                android:centerY="53.4"
+                android:gradientRadius="10.2"
+                android:type="radial">
+                <item android:color="#FF313136" android:offset="0.0" />
+                <item android:color="#FF141416" android:offset="0.58" />
+                <item android:color="#FF070708" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Optical aperture core -->
+    <path
+        android:pathData="M54,53.1A3.4,3.4 0 1 0 54,59.9A3.4,3.4 0 1 0 54,53.1Z"
+        android:fillColor="#FF040405" />
+    <!-- Clean architectural glass reflection arc -->
+    <path
+        android:pathData="M48.9,54.8A5.5,5.5 0 0 1 53.1,51.1"
+        android:strokeWidth="1.45"
+        android:strokeColor="#ADFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Subtle silver counter-glint -->
+    <path
+        android:pathData="M57.6,59.2A0.9,0.9 0 1 0 57.6,61.0A0.9,0.9 0 1 0 57.6,59.2Z"
+        android:fillColor="#66FFFFFF" />
+</vector>
