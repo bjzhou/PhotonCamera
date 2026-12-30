@@ -99,6 +99,7 @@ import com.hinnka.mycamera.raw.RawSceneExposureMath
 import com.hinnka.mycamera.raw.RawProfile
 import com.hinnka.mycamera.raw.RawCfaCorrection
 import com.hinnka.mycamera.raw.RawCaptureExposureCompensationMetadata
+import com.hinnka.mycamera.raw.RawCaptureMeteringModeMetadata
 import com.hinnka.mycamera.raw.RawDemosaicProcessor
 import com.hinnka.mycamera.raw.RawDemosaicAlgorithm
 import com.hinnka.mycamera.raw.RawDigitalZoomResampling
@@ -295,7 +296,10 @@ private fun rawProcessingMetadataProperties(
     userPrefs: UserPreferences?,
     includeDemosaicAlgorithm: Boolean = false,
 ): Map<String, String> {
-    val base = RawDigitalZoomResampling.captureProperties(userPrefs?.rawDigitalZoomResamplingEnabled == true)
+    val base = RawCaptureMeteringModeMetadata.write(
+        RawDigitalZoomResampling.captureProperties(userPrefs?.rawDigitalZoomResamplingEnabled == true),
+        userPrefs?.meteringMode ?: MeteringMode.SYSTEM_DEFAULT,
+    )
     return if (includeDemosaicAlgorithm) {
         RawDemosaicAlgorithm.writeCaptureProperty(
             base,
@@ -3283,6 +3287,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 ?: HncsFilmCurveMode.Standard,
             rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
             rawAutoExposure = effectiveRawAutoExposure,
+            rawMeteringMode = userPrefs?.meteringMode ?: MeteringMode.SYSTEM_DEFAULT,
             customProperties = mergedProperties,
             rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
             rawShadowsAdjustment = userPrefs?.rawShadowsAdjustment ?: 0f,
@@ -6183,6 +6188,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     ?: HncsFilmCurveMode.Standard,
                 rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
                 rawAutoExposure = effectiveRawAutoExposure,
+                rawMeteringMode = userPrefs?.meteringMode ?: MeteringMode.SYSTEM_DEFAULT,
                 customProperties = mergedCustomProps,
                 rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
                 rawShadowsAdjustment = userPrefs?.rawShadowsAdjustment ?: 0f,
@@ -6335,6 +6341,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     ?: HncsFilmCurveMode.Standard,
                 rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
                 rawAutoExposure = effectiveRawAutoExposure,
+                rawMeteringMode = userPrefs?.meteringMode ?: MeteringMode.SYSTEM_DEFAULT,
                 customProperties = rawProcessingMetadataProperties(userPrefs),
                 rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
                 rawShadowsAdjustment = userPrefs?.rawShadowsAdjustment ?: 0f,
@@ -6627,6 +6634,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     ?: HncsFilmCurveMode.Standard,
                 rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
                 rawAutoExposure = effectiveRawAutoExposure,
+                rawMeteringMode = userPrefs?.meteringMode ?: MeteringMode.SYSTEM_DEFAULT,
                 customProperties = stackCustomProps,
                 rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
                 rawShadowsAdjustment = userPrefs?.rawShadowsAdjustment ?: 0f,
@@ -6966,6 +6974,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 ?: HncsFilmCurveMode.Standard,
             rawExposureCompensation = userPrefs?.rawExposureCompensation ?: 0f,
             rawAutoExposure = effectiveRawAutoExposure,
+            rawMeteringMode = userPrefs?.meteringMode ?: MeteringMode.SYSTEM_DEFAULT,
             customProperties = rawProcessingMetadataProperties(userPrefs, includeDemosaicAlgorithm = isRawCapture),
             rawHighlightsAdjustment = userPrefs?.rawHighlightsAdjustment ?: 0f,
             rawShadowsAdjustment = userPrefs?.rawShadowsAdjustment ?: 0f,

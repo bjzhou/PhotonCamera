@@ -2781,10 +2781,7 @@ fun GalleryEditScreen(
                                                     mode,
                                                 ) { success ->
                                                     if (success) {
-                                                        requestRawPreviewRefresh(
-                                                            forceRegeneratePhotonPgtm =
-                                                                editRawToneMappingParameters.adaptiveExposureMode.generatesProfileGainTableMap,
-                                                        )
+                                                        requestRawPreviewRefresh()
                                                     }
                                                 }
                                             },

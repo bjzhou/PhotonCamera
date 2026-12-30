@@ -1603,6 +1603,7 @@ class RawDemosaicProcessor {
         rawExposureCompensation: Float = 0f,
         rawAutoExposure: Boolean = false,
         rawMeteringMode: MeteringMode? = null,
+        capturedRawMeteringMode: MeteringMode? = null,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -1658,6 +1659,7 @@ class RawDemosaicProcessor {
                 rawExposureCompensation = rawExposureCompensation,
                 rawAutoExposure = rawAutoExposure,
                 rawMeteringMode = rawMeteringMode,
+                capturedRawMeteringMode = capturedRawMeteringMode,
                 rawHighlightsAdjustment = rawHighlightsAdjustment,
                 rawShadowsAdjustment = rawShadowsAdjustment,
                 rawBlackPointCorrection = rawBlackPointCorrection,
@@ -1917,6 +1919,7 @@ class RawDemosaicProcessor {
         rawExposureCompensation: Float = 0f,
         rawAutoExposure: Boolean = false,
         rawMeteringMode: MeteringMode? = null,
+        capturedRawMeteringMode: MeteringMode? = null,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -1977,6 +1980,7 @@ class RawDemosaicProcessor {
                 rawExposureCompensation = rawExposureCompensation,
                 rawAutoExposure = rawAutoExposure,
                 rawMeteringMode = rawMeteringMode,
+                capturedRawMeteringMode = capturedRawMeteringMode,
                 rawHighlightsAdjustment = rawHighlightsAdjustment,
                 rawShadowsAdjustment = rawShadowsAdjustment,
                 rawBlackPointCorrection = rawBlackPointCorrection,
@@ -2051,6 +2055,7 @@ class RawDemosaicProcessor {
         rawExposureCompensation: Float = 0f,
         rawAutoExposure: Boolean = false,
         rawMeteringMode: MeteringMode? = null,
+        capturedRawMeteringMode: MeteringMode? = null,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -2156,6 +2161,7 @@ class RawDemosaicProcessor {
                 rawExposureCompensation = rawExposureCompensation,
                 rawAutoExposure = rawAutoExposure,
                 rawMeteringMode = rawMeteringMode,
+                capturedRawMeteringMode = capturedRawMeteringMode,
                 rawHighlightsAdjustment = rawHighlightsAdjustment,
                 rawShadowsAdjustment = rawShadowsAdjustment,
                 rawBlackPointCorrection = rawBlackPointCorrection,
@@ -2235,6 +2241,7 @@ class RawDemosaicProcessor {
         rawExposureCompensation: Float = 0f,
         rawAutoExposure: Boolean = false,
         rawMeteringMode: MeteringMode? = null,
+        capturedRawMeteringMode: MeteringMode? = null,
         rawHighlightsAdjustment: Float = 0f,
         rawShadowsAdjustment: Float = 0f,
         rawBlackPointCorrection: Float = 0f,
@@ -2600,6 +2607,10 @@ class RawDemosaicProcessor {
             actualMetadata = actualMetadata.copy(
                 exposureMetering = actualMetadata.exposureMetering.withModeOverride(rawMeteringMode),
                 captureCfaMeter = null,
+            )
+        } else if (dngFile != null && capturedRawMeteringMode != null && actualMetadata != null) {
+            actualMetadata = actualMetadata.copy(
+                exposureMetering = actualMetadata.exposureMetering.withModeOverride(capturedRawMeteringMode),
             )
         }
         // A source left without a usable noise model (no NoiseProfile and no evaluable selected

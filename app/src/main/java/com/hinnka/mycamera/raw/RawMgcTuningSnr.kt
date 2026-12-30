@@ -43,6 +43,7 @@ data class RawMgcTuningSnr(
             "photonHdrNetSourceToShortGain",
             "photonHdrNetSourceToShortGainContract",
             "captureAeExposureCompensationEv",
+            RawCaptureMeteringModeMetadata.CAPTURE_PROPERTY_KEY,
             "rawDigitalZoomResamplingEnabled",
             "rawPhysicalOutputWidth",
             "rawPhysicalOutputHeight",

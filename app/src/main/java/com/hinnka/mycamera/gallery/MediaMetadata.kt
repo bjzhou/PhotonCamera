@@ -32,6 +32,7 @@ import com.hinnka.mycamera.raw.RawToneMappingParameters
 import com.hinnka.mycamera.raw.RawAdaptiveExposureMode
 import com.hinnka.mycamera.raw.RawOutputUpscaleMode
 import com.hinnka.mycamera.raw.RawCaptureExposureCompensationMetadata
+import com.hinnka.mycamera.raw.RawCaptureMeteringModeMetadata
 import com.hinnka.mycamera.raw.SpectralFilmTuning
 import com.hinnka.mycamera.utils.DeviceUtil
 import org.json.JSONObject
@@ -162,6 +163,19 @@ data class MediaMetadata(
     val fotufilmDocument: String? = null,
     val spectralFilmParameters: String? = null,
 ) {
+    val capturedRawMeteringMode: MeteringMode?
+        get() = RawCaptureMeteringModeMetadata.read(customProperties)
+
+    val effectiveRawMeteringMode: MeteringMode
+        get() = rawMeteringMode ?: capturedRawMeteringMode ?: MeteringMode.SYSTEM_DEFAULT
+
+    /** Non-null only when the gallery edit explicitly overrides the capture-time metering mode. */
+    val rawMeteringModeOverride: MeteringMode?
+        get() = rawMeteringMode?.takeIf { mode ->
+            val captured = capturedRawMeteringMode
+            captured == null || mode != captured
+        }
+
     val bokehDepthModel: DepthModel
         get() = DepthModel.fromPersistedName(computationalDepthModel)
 
