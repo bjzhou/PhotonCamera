@@ -109,13 +109,71 @@ internal class RawTuningConfiguration private constructor(
 
     val isEmpty: Boolean get() = common == RawTuningOverride() && lenses.isEmpty() && document == null
 
-    internal fun hasSameOverridesAs(other: RawTuningConfiguration): Boolean {
-        if (this === other) return true
-        if (!common.hasSameOverridesAs(other.common)) return false
-        val emptyScope = RawTuningOverride()
-        return (lenses.keys + other.lenses.keys).all { lensId ->
-            (lenses[lensId] ?: emptyScope).hasSameOverridesAs(other.lenses[lensId] ?: emptyScope)
+    internal fun hasSameEffectiveConfigurationAs(
+        other: RawTuningConfiguration,
+        adaptiveExposureModeOverride: RawAdaptiveExposureMode? = null,
+    ): Boolean {
+        val effectiveOverride = adaptiveExposureModeOverride?.takeUnless(RawAdaptiveExposureMode::usesQualcommAdrc)
+        if (this === other && effectiveOverride == null) return true
+        if (!hasSameEffectiveScope(other, lensId = null, sensorSizeGroup = null, adaptiveExposureModeOverride = effectiveOverride)) {
+            return false
         }
+        val sensorGroups = PhotonSensorSizeGroup.entries
+        if (!sensorGroups.all { group ->
+                hasSameEffectiveScope(other, lensId = null, sensorSizeGroup = group, adaptiveExposureModeOverride = effectiveOverride)
+            }
+        ) {
+            return false
+        }
+        val sensorGroupKeys = sensorGroups.mapTo(HashSet()) { it.key }
+        val lensKeys = buildSet {
+            addAll(lenses.keys)
+            addAll(other.lenses.keys)
+            if (effectiveOverride != null) {
+                addAll(bundled.lenses.keys)
+            }
+        } - sensorGroupKeys
+        return lensKeys.all { lensId ->
+            hasSameEffectiveScope(other, lensId = lensId, sensorSizeGroup = null, adaptiveExposureModeOverride = effectiveOverride) &&
+                sensorGroups.all { group ->
+                    hasSameEffectiveScope(other, lensId = lensId, sensorSizeGroup = group, adaptiveExposureModeOverride = effectiveOverride)
+                }
+        }
+    }
+
+    internal fun hasUniformEffectiveAdaptiveExposureMode(mode: RawAdaptiveExposureMode): Boolean {
+        val target = mode.effectiveMode()
+        if (settingsForLens(null).rawAdaptiveExposureMode.effectiveMode() != target) return false
+        val sensorGroups = PhotonSensorSizeGroup.entries
+        if (sensorGroups.any { settingsForLens(null, it).rawAdaptiveExposureMode.effectiveMode() != target }) {
+            return false
+        }
+        val sensorGroupKeys = sensorGroups.mapTo(HashSet()) { it.key }
+        val lensKeys = (lenses.keys + bundled.lenses.keys) - sensorGroupKeys
+        return lensKeys.all { lensId ->
+            settingsForLens(lensId, null).rawAdaptiveExposureMode.effectiveMode() == target &&
+                sensorGroups.all { group ->
+                    settingsForLens(lensId, group).rawAdaptiveExposureMode.effectiveMode() == target
+                }
+        }
+    }
+
+    private fun hasSameEffectiveScope(
+        other: RawTuningConfiguration,
+        lensId: String?,
+        sensorSizeGroup: PhotonSensorSizeGroup?,
+        adaptiveExposureModeOverride: RawAdaptiveExposureMode?,
+    ): Boolean {
+        val currentSettings = settingsForLens(lensId, sensorSizeGroup)
+        val otherSettings = other.settingsForLens(lensId, sensorSizeGroup)
+        val currentAdaptive = (adaptiveExposureModeOverride ?: currentSettings.rawAdaptiveExposureMode).effectiveMode()
+        val otherAdaptive = otherSettings.rawAdaptiveExposureMode.effectiveMode()
+        if (currentSettings.copy(rawAdaptiveExposureMode = currentAdaptive) !=
+            otherSettings.copy(rawAdaptiveExposureMode = otherAdaptive)
+        ) {
+            return false
+        }
+        return imagingForLens(lensId, sensorSizeGroup).profile == other.imagingForLens(lensId, sensorSizeGroup).profile
     }
 
     fun imagingForLens(
@@ -482,12 +540,8 @@ internal class RawTuningConfiguration private constructor(
     }
 }
 
-private fun RawTuningOverride.hasSameOverridesAs(other: RawTuningOverride): Boolean {
-    if (imaging == other.imaging) return this == other
-    return copy(imaging = null) == other.copy(imaging = null) &&
-        (imaging?.let(::parseRawTuningObject) ?: JsonObject()) ==
-        (other.imaging?.let(::parseRawTuningObject) ?: JsonObject())
-}
+private fun RawAdaptiveExposureMode.effectiveMode(): RawAdaptiveExposureMode =
+    takeUnless(RawAdaptiveExposureMode::usesQualcommAdrc) ?: RawAdaptiveExposureMode.DEFAULT
 
 internal fun parseRawTuningObject(json: String): JsonObject = JsonReader(json.reader()).use { reader ->
     reader.strictness = Strictness.STRICT

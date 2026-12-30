@@ -5,7 +5,6 @@
   "manufacturer": "OPPO",
   "models": ["PKJ110", "PKU110"],
   "overrides": {
-    "preferred_main_camera_id": "2",
-    "hdr_plus_frame_count": 20
+    "preferred_main_camera_id": "2"
   }
 }

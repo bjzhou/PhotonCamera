@@ -293,11 +293,11 @@ class UserPreferences internal constructor(
     }
 
     internal fun isRawTuningModified(baseline: RawTuningConfiguration): Boolean {
-        if (rawAdaptiveExposureModeOverride != null) {
-            return true
-        }
         val aliases = iszLensIdAliases.legacyIszIdRemaps()
-        return !rawTuningConfiguration.remapLensIds(aliases).hasSameOverridesAs(baseline.remapLensIds(aliases))
+        return !rawTuningConfiguration.remapLensIds(aliases).hasSameEffectiveConfigurationAs(
+            other = baseline.remapLensIds(aliases),
+            adaptiveExposureModeOverride = rawAdaptiveExposureModeOverride,
+        )
     }
 
     internal fun applyRawTuningProfile(profileId: String, configuration: RawTuningConfiguration) {
@@ -385,9 +385,13 @@ class UserPreferences internal constructor(
         RawAdaptiveExposureMode.parsePersistedValue(p[K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY])
             ?.takeUnless(RawAdaptiveExposureMode::usesQualcommAdrc)
     }) { p, v ->
+        val normalized = v?.takeUnless(RawAdaptiveExposureMode::usesQualcommAdrc)
+        val effectiveOverride = normalized?.takeUnless {
+            rawTuningConfiguration.hasUniformEffectiveAdaptiveExposureMode(it)
+        }
         p.put(
             K.RAW_ADAPTIVE_EXPOSURE_MODE_KEY,
-            v?.takeUnless(RawAdaptiveExposureMode::usesQualcommAdrc)?.persistedValue,
+            effectiveOverride?.persistedValue,
         )
     }
     var googleLtmDehazeEnabled: Boolean by bool("google_ltm_dehaze_enabled", false)
