@@ -59,24 +59,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.request.ImageRequest
@@ -2101,50 +2113,42 @@ fun GalleryEditScreen(
                 exit = slideOutVertically(targetOffsetY = { it }) + shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
+                val hasPresetActive = activeEditPresetId != null
+                val hasLookActive = (editLutId != null && editLutId != "none") || editFrameId != null
+                val hasAdjustmentActive = !effectiveRecipe
+                    .copy(lutIntensity = RecipeParam.LUT_INTENSITY.defaultValue)
+                    .isDefault()
+                val hasDetailActive = editAiDenoiseEnabled ||
+                    (editComputationalAperture ?: 0f) > 0f ||
+                    editNoiseReduction > 0.001f ||
+                    editChromaNoiseReduction > 0.001f ||
+                    (isRaw && abs(editSharpening - RawSharpeningDefaults.DEFAULT_STRENGTH) > 0.001f)
+                val hasCropActive = editCropRect != null ||
+                    editRotationDegrees != 0 ||
+                    abs(editStraightenDegrees) > 0.01f ||
+                    editMirrorHorizontal
                 val editPanelContent: @Composable () -> Unit = {
                     Column(
                         modifier = Modifier
                             .navigationBarsPadding()
-                            .padding(bottom = if (areEditControlsHidden) 4.dp else 16.dp)
+                            .padding(bottom = 8.dp)
                     ) {
-                        Box(modifier = Modifier.graphicsLayer { alpha = editHeaderAlpha }) {
-                            EditPanelHeader(
-                                collapsed = areEditControlsHidden,
-                                selectedTab = editTab,
-                                supportsPresets = supportsPresets,
-                                isVideo = currentPhoto.isVideo,
-                                isRaw = isRaw,
-                                scrollState = editTabsScrollState,
-                                onTabSelected = { tab ->
-                                    userChangedEditTab = true
-                                    if (tab == EDIT_TAB_CROP && editTab != EDIT_TAB_CROP) {
-                                        cropPreviewBitmap = null
-                                    }
-                                    editTab = tab
-                                    when (tab) {
-                                        EDIT_TAB_PRESETS -> viewModel.setEditLookMode(LutSelectorMode.Presets)
-                                        EDIT_TAB_LOOK -> viewModel.setEditLookMode(
-                                            if (supportsFrames) lastLookSubMode else LutSelectorMode.Style
-                                        )
-                                    }
-                                },
-                                onToggle = ::toggleEditControls,
-                            )
-                        }
-
                         AnimatedVisibility(
                             visible = !areEditControlsHidden,
-                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+                            enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                            exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
+                            modifier = Modifier.weight(1f, fill = false),
                         ) {
                             Column(
                                 modifier = Modifier
                                     .padding(
-                                        horizontal = if (editTab == EDIT_TAB_ADJUSTMENTS) {
-                                            0.dp
-                                        } else {
-                                            16.dp
-                                        }
+                                        start = if (editTab == EDIT_TAB_ADJUSTMENTS) 0.dp else 16.dp,
+                                        end = if (editTab == EDIT_TAB_ADJUSTMENTS) 0.dp else 16.dp,
+                                        top = when (editTab) {
+                                            EDIT_TAB_PRESETS, EDIT_TAB_LOOK -> 6.dp
+                                            else -> 0.dp
+                                        },
+                                        bottom = if (editTab == EDIT_TAB_ADJUSTMENTS) 0.dp else 8.dp,
                                     )
                                     .verticalScroll(editPanelScrollState)
                             ) {
@@ -2365,7 +2369,6 @@ fun GalleryEditScreen(
                                         }
                                     }
                                     EDIT_TAB_ADJUSTMENTS -> {
-                                        Spacer(modifier = Modifier.height(6.dp))
                                         val applyEffectsToVideo by viewModel.editApplyEffectsToVideo.collectAsState()
                                         val canSyncAdjustmentsToLut = editLutId != null &&
                                             editLutId != "none" &&
@@ -2917,6 +2920,42 @@ fun GalleryEditScreen(
                                     }
                                 }
                             }
+                        }
+
+                        Box(modifier = Modifier.graphicsLayer { alpha = editHeaderAlpha }) {
+                            EditPanelBottomDock(
+                                showTopDivider = !areEditControlsHidden,
+                                selectedTab = if (areEditControlsHidden) -1 else editTab,
+                                supportsPresets = supportsPresets,
+                                isVideo = currentPhoto.isVideo,
+                                isRaw = isRaw,
+                                hasPresetActive = hasPresetActive,
+                                hasLookActive = hasLookActive,
+                                hasAdjustmentActive = hasAdjustmentActive,
+                                hasDetailActive = hasDetailActive,
+                                hasCropActive = hasCropActive,
+                                scrollState = editTabsScrollState,
+                                onTabSelected = { tab ->
+                                    userChangedEditTab = true
+                                    if (!areEditControlsHidden && tab == editTab) {
+                                        areEditControlsHidden = true
+                                        return@EditPanelBottomDock
+                                    }
+                                    if (areEditControlsHidden) {
+                                        areEditControlsHidden = false
+                                    }
+                                    if (tab == EDIT_TAB_CROP && editTab != EDIT_TAB_CROP) {
+                                        cropPreviewBitmap = null
+                                    }
+                                    editTab = tab
+                                    when (tab) {
+                                        EDIT_TAB_PRESETS -> viewModel.setEditLookMode(LutSelectorMode.Presets)
+                                        EDIT_TAB_LOOK -> viewModel.setEditLookMode(
+                                            if (supportsFrames) lastLookSubMode else LutSelectorMode.Style
+                                        )
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -3727,179 +3766,392 @@ private fun EditLookActionChipButton(
     }
 }
 
+private enum class EditPanelTabIcon {
+    PRESETS,
+    LOOK,
+    ADJUSTMENTS,
+    DETAIL,
+    RAW,
+    CROP,
+}
+
+private data class EditPanelTabSpec(
+    val tabId: Int,
+    val titleRes: Int,
+    val icon: EditPanelTabIcon,
+    val isActive: Boolean,
+)
+
 @Composable
-private fun EditPanelHeader(
-    collapsed: Boolean,
+private fun EditPanelBottomDock(
+    showTopDivider: Boolean,
     selectedTab: Int,
     supportsPresets: Boolean,
     isVideo: Boolean,
     isRaw: Boolean,
+    hasPresetActive: Boolean,
+    hasLookActive: Boolean,
+    hasAdjustmentActive: Boolean,
+    hasDetailActive: Boolean,
+    hasCropActive: Boolean,
     scrollState: ScrollState,
     onTabSelected: (Int) -> Unit,
-    onToggle: () -> Unit,
 ) {
     val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
     val colorScheme = MaterialTheme.colorScheme
-    val headerModifier = Modifier.fillMaxWidth().height(if (isM3) 52.dp else 48.dp)
-    val iconColor = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.82f)
-    if (collapsed) {
-        Row(
-            modifier = headerModifier
-                .clickable(
-                    onClickLabel = stringResource(R.string.edit_panel_expand),
-                    role = Role.Button,
-                    onClick = onToggle,
-                )
-                .padding(start = 20.dp, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.edit_panel_title),
-                color = if (isM3) colorScheme.onSurface else iconColor,
-                style = if (isM3) MaterialTheme.typography.titleSmall else LocalTextStyle.current.copy(fontSize = 14.sp),
-                modifier = Modifier.weight(1f),
-            )
-            Icon(AppIcons.ExpandLess, contentDescription = null, tint = iconColor)
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val fontScale = density.fontScale.coerceAtLeast(1f)
+    val dockLabelStyle = TextStyle(
+        fontSize = 9.5.sp,
+        lineHeight = 11.5.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    )
+    val dividerColor = if (isM3) colorScheme.outlineVariant.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f)
+
+    val tabs = buildList {
+        if (supportsPresets) {
+            add(EditPanelTabSpec(EDIT_TAB_PRESETS, R.string.preset_title, EditPanelTabIcon.PRESETS, hasPresetActive))
         }
+        add(EditPanelTabSpec(EDIT_TAB_LOOK, R.string.edit_tab_look, EditPanelTabIcon.LOOK, hasLookActive))
+        add(EditPanelTabSpec(EDIT_TAB_ADJUSTMENTS, R.string.edit, EditPanelTabIcon.ADJUSTMENTS, hasAdjustmentActive))
+        add(EditPanelTabSpec(EDIT_TAB_DETAIL, R.string.recipe_tab_post, EditPanelTabIcon.DETAIL, hasDetailActive))
+        if (isRaw) {
+            add(EditPanelTabSpec(EDIT_TAB_RAW, R.string.gallery_raw_badge, EditPanelTabIcon.RAW, false))
+        }
+        if (!isVideo) {
+            add(EditPanelTabSpec(EDIT_TAB_CROP, R.string.crop, EditPanelTabIcon.CROP, hasCropActive))
+        }
+    }
+
+    val fadeEdgeColor = if (isM3) {
+        colorScheme.surfaceContainerLow.copy(alpha = 0.92f)
     } else {
-        Row(
-            modifier = headerModifier.padding(end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
+        Color.Black.copy(alpha = 0.65f)
+    }
+    val arrowTint = if (isM3) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.72f)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (showTopDivider) {
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(scrollState)
-                    .padding(start = 12.dp, end = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (isM3) 2.dp else 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (supportsPresets) {
-                    TabItem(
-                        title = stringResource(R.string.preset_title),
-                        isSelected = selectedTab == EDIT_TAB_PRESETS,
-                        primaryTier = true,
-                    ) {
-                        onTabSelected(EDIT_TAB_PRESETS)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .height(0.5.dp)
+                    .background(dividerColor)
+            )
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = 10.dp,
+                    end = 10.dp,
+                    top = if (showTopDivider) 6.dp else 8.dp,
+                )
+                .heightIn(min = 44.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val minFitSlotWidth = 42.dp * fontScale
+            val fitAllOnScreen = tabs.isNotEmpty() && (maxWidth / tabs.size) >= minFitSlotWidth
+
+            if (fitAllOnScreen) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { spec ->
+                        EditPanelDockTabItem(
+                            title = stringResource(spec.titleRes),
+                            icon = spec.icon,
+                            isSelected = selectedTab == spec.tabId,
+                            isActive = spec.isActive,
+                            isM3 = isM3,
+                            labelStyle = dockLabelStyle,
+                            horizontalPadding = 1.dp,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTabSelected(spec.tabId)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState)
+                        .padding(end = if (scrollState.canScrollForward) 12.dp else 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { spec ->
+                        EditPanelDockTabItem(
+                            title = stringResource(spec.titleRes),
+                            icon = spec.icon,
+                            isSelected = selectedTab == spec.tabId,
+                            isActive = spec.isActive,
+                            isM3 = isM3,
+                            labelStyle = dockLabelStyle,
+                            horizontalPadding = 4.dp,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTabSelected(spec.tabId)
+                            },
+                            modifier = Modifier.widthIn(min = 44.dp),
+                        )
+                    }
+                }
+                if (scrollState.canScrollForward) {
                     Box(
                         modifier = Modifier
-                            .padding(horizontal = if (isM3) 2.dp else 0.dp)
-                            .width(1.dp)
-                            .height(14.dp)
+                            .align(Alignment.CenterEnd)
+                            .width(16.dp)
+                            .height(40.dp)
                             .background(
-                                if (isM3) {
-                                    colorScheme.outlineVariant.copy(alpha = 0.6f)
-                                } else {
-                                    Color.White.copy(alpha = 0.18f)
-                                }
-                            )
-                    )
-                }
-                TabItem(stringResource(R.string.edit_tab_look), selectedTab == EDIT_TAB_LOOK) {
-                    onTabSelected(EDIT_TAB_LOOK)
-                }
-                TabItem(stringResource(R.string.edit), selectedTab == EDIT_TAB_ADJUSTMENTS) {
-                    onTabSelected(EDIT_TAB_ADJUSTMENTS)
-                }
-                TabItem(stringResource(R.string.recipe_tab_post), selectedTab == EDIT_TAB_DETAIL) {
-                    onTabSelected(EDIT_TAB_DETAIL)
-                }
-                if (isRaw) {
-                    TabItem(stringResource(R.string.gallery_raw_badge), selectedTab == EDIT_TAB_RAW) {
-                        onTabSelected(EDIT_TAB_RAW)
+                                Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, fadeEdgeColor)
+                                )
+                            ),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Text(
+                            text = "›",
+                            color = arrowTint,
+                            style = TextStyle(
+                                fontSize = 13.sp,
+                                lineHeight = 13.sp,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            ),
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(end = 1.dp),
+                        )
                     }
                 }
-                if (!isVideo) {
-                    TabItem(stringResource(R.string.crop), selectedTab == EDIT_TAB_CROP) {
-                        onTabSelected(EDIT_TAB_CROP)
+                if (scrollState.canScrollBackward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(14.dp)
+                            .height(40.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(fadeEdgeColor, Color.Transparent)
+                                )
+                            ),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = "‹",
+                            color = arrowTint,
+                            style = TextStyle(
+                                fontSize = 13.sp,
+                                lineHeight = 13.sp,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            ),
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 1.dp),
+                        )
                     }
                 }
-            }
-            IconButton(
-                onClick = onToggle,
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(
-                    AppIcons.ExpandMore,
-                    contentDescription = stringResource(R.string.edit_panel_minimize),
-                    tint = iconColor,
-                )
             }
         }
     }
 }
 
 /**
- * 标签页项
+ * 编辑页功能切换标签项（与色彩配方底部工具坞统一视觉语言）
  */
 @Composable
-private fun TabItem(
+private fun EditPanelDockTabItem(
     title: String,
+    icon: EditPanelTabIcon,
     isSelected: Boolean,
-    primaryTier: Boolean = false,
-    onClick: () -> Unit
+    isActive: Boolean,
+    isM3: Boolean,
+    labelStyle: TextStyle,
+    horizontalPadding: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val isM3 = LocalCameraUiStyle.current == CameraUiStyle.MATERIAL3
     val colorScheme = MaterialTheme.colorScheme
-    if (isM3) {
-        Surface(
-            onClick = onClick,
-            shape = CircleShape,
-            color = when {
-                isSelected && primaryTier -> colorScheme.primaryContainer
-                isSelected -> colorScheme.secondaryContainer
-                else -> Color.Transparent
-            },
-            contentColor = when {
-                isSelected && primaryTier -> colorScheme.onPrimaryContainer
-                isSelected -> colorScheme.onSecondaryContainer
-                else -> colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier.heightIn(min = 32.dp)
+    val selectedBg = if (isM3) {
+        colorScheme.secondaryContainer.copy(alpha = 0.85f)
+    } else {
+        Color.White.copy(alpha = 0.12f)
+    }
+    val iconTint = when {
+        isSelected -> AccentColor
+        isActive -> if (isM3) colorScheme.onSurface.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.9f)
+        else -> if (isM3) colorScheme.onSurfaceVariant.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.5f)
+    }
+    val textColor = when {
+        isSelected -> if (isM3) colorScheme.onSecondaryContainer else Color.White
+        isActive -> if (isM3) colorScheme.onSurface.copy(alpha = 0.82f) else Color.White.copy(alpha = 0.78f)
+        else -> if (isM3) colorScheme.onSurfaceVariant.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.48f)
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (isSelected) selectedBg else Color.Transparent)
+            .selectable(
+                selected = isSelected,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .padding(horizontal = horizontalPadding, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
+            EditPanelTabVectorIcon(
+                icon = icon,
+                tint = iconTint,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = title,
+                color = textColor,
+                style = labelStyle,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (isActive) {
             Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 2.dp)
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(AccentColor)
+            )
+        }
+    }
+}
+
+/**
+ * 编辑页功能切换矢量图标（与色彩配方工具坞统一的 1.4dp 无反相机仪器风线宽）
+ */
+@Composable
+private fun EditPanelTabVectorIcon(
+    icon: EditPanelTabIcon,
+    tint: Color,
+    modifier: Modifier = Modifier.size(16.dp),
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.4.dp.toPx()
+        val strokeStyle = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        when (icon) {
+            EditPanelTabIcon.PRESETS -> {
+                val r = 2.dp.toPx()
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.14f, h * 0.14f),
+                    size = Size(w * 0.56f, h * 0.56f),
+                    cornerRadius = CornerRadius(r, r),
+                    style = strokeStyle,
+                )
+                drawCircle(
+                    color = tint,
+                    radius = 1.45.dp.toPx(),
+                    center = Offset(w * 0.42f, h * 0.42f),
+                )
+                val backPath = Path().apply {
+                    moveTo(w * 0.36f, h * 0.86f)
+                    lineTo(w * 0.78f, h * 0.86f)
+                    quadraticTo(w * 0.86f, h * 0.86f, w * 0.86f, h * 0.78f)
+                    lineTo(w * 0.86f, h * 0.36f)
+                }
+                drawPath(backPath, color = tint.copy(alpha = 0.72f), style = strokeStyle)
+            }
+
+            EditPanelTabIcon.LOOK -> {
+                val r = w * 0.27f
+                drawCircle(
+                    color = tint,
+                    radius = r,
+                    center = Offset(w * 0.40f, h * 0.45f),
+                    style = strokeStyle,
+                )
+                drawCircle(
+                    color = tint,
+                    radius = r,
+                    center = Offset(w * 0.61f, h * 0.57f),
+                    style = strokeStyle,
                 )
             }
+
+            EditPanelTabIcon.ADJUSTMENTS -> {
+                val pad = w * 0.12f
+                listOf(0.26f to 0.34f, 0.50f to 0.68f, 0.74f to 0.46f).forEach { (yRatio, xRatio) ->
+                    val y = h * yRatio
+                    drawLine(tint, Offset(pad, y), Offset(w - pad, y), stroke, StrokeCap.Round)
+                    val cx = pad + (w - pad * 2f) * xRatio
+                    drawCircle(tint, radius = 2.0.dp.toPx(), center = Offset(cx, y))
+                }
+            }
+
+            EditPanelTabIcon.DETAIL -> {
+                val diamond = Path().apply {
+                    moveTo(w * 0.50f, h * 0.13f)
+                    lineTo(w * 0.87f, h * 0.50f)
+                    lineTo(w * 0.50f, h * 0.87f)
+                    lineTo(w * 0.13f, h * 0.50f)
+                    close()
+                }
+                drawPath(diamond, color = tint, style = strokeStyle)
+                drawCircle(
+                    color = tint,
+                    radius = 1.75.dp.toPx(),
+                    center = Offset(w * 0.50f, h * 0.50f),
+                )
+            }
+
+            EditPanelTabIcon.RAW -> {
+                val pad = w * 0.14f
+                val boxSize = w - pad * 2f
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(pad, pad),
+                    size = Size(boxSize, boxSize),
+                    cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+                    style = strokeStyle,
+                )
+                val dotR = 1.25.dp.toPx()
+                drawCircle(tint, radius = dotR, center = Offset(w * 0.38f, h * 0.38f))
+                drawCircle(tint.copy(alpha = 0.6f), radius = dotR, center = Offset(w * 0.62f, h * 0.38f))
+                drawCircle(tint.copy(alpha = 0.6f), radius = dotR, center = Offset(w * 0.38f, h * 0.62f))
+                drawCircle(tint, radius = dotR, center = Offset(w * 0.62f, h * 0.62f))
+            }
+
+            EditPanelTabIcon.CROP -> {
+                val topLeftL = Path().apply {
+                    moveTo(w * 0.28f, h * 0.13f)
+                    lineTo(w * 0.28f, h * 0.72f)
+                    lineTo(w * 0.87f, h * 0.72f)
+                }
+                val bottomRightL = Path().apply {
+                    moveTo(w * 0.13f, h * 0.28f)
+                    lineTo(w * 0.72f, h * 0.28f)
+                    lineTo(w * 0.72f, h * 0.87f)
+                }
+                drawPath(topLeftL, color = tint, style = strokeStyle)
+                drawPath(bottomRightL, color = tint, style = strokeStyle)
+            }
         }
-        return
-    }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onClick
-        )
-    ) {
-        Text(
-            text = title,
-            color = when {
-                isSelected && primaryTier -> AccentColor
-                isSelected -> Color.White
-                else -> Color.White.copy(alpha = 0.5f)
-            },
-            fontSize = 13.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1,
-            softWrap = false,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Box(
-            modifier = Modifier
-                .size(width = 24.dp, height = 2.dp)
-                .background(if (isSelected) AccentColor else Color.Transparent)
-        )
     }
 }
 
