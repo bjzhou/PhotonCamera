@@ -312,6 +312,8 @@
     <string name="settings_raw_metering_mode_description">다이내믹 레인지 최적화 및 자동 노출에서 사용하는 측광 범위와 방식을 제어합니다.</string>
     <string name="settings_raw_tuning_modified">수정됨</string>
     <string name="settings_raw_tuning_reapply">다시 적용</string>
+    <string name="settings_raw_tuning_default_name">내추럴 디테일</string>
+    <string name="settings_raw_tuning_clean_denoise_name">클린 노이즈 감소</string>
     <string name="settings_dro_off">꺼짐</string>
     <string name="settings_dro_dr100">DR100</string>
     <string name="settings_dro_dr200">DR200</string>

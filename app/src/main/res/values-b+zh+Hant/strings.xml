@@ -967,6 +967,8 @@
     <string name="settings_raw_adaptive_exposure_mode">動態範圍最佳化</string>
     <string name="settings_raw_tuning_modified">已修改</string>
     <string name="settings_raw_tuning_reapply">重新套用</string>
+    <string name="settings_raw_tuning_default_name">自然細節</string>
+    <string name="settings_raw_tuning_clean_denoise_name">純淨降噪</string>
     <string name="settings_raw_adaptive_exposure_mode_description">用於專業模式即時預覽與 RAW 相片顯影的曝光及局部色調處理。</string>
     <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_agx_white_relative_exposure">AgX 白色相對曝光</string>

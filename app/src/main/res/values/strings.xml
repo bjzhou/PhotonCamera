@@ -1284,7 +1284,8 @@
     <string name="settings_raw_tuning_camera_id">Camera %1$s</string>
     <string name="settings_raw_tuning_reset_common">Restore these defaults</string>
     <string name="settings_raw_tuning_reset_camera">Clear these camera overrides</string>
-    <string name="settings_raw_tuning_default_name">Default configuration</string>
+    <string name="settings_raw_tuning_default_name">Natural Detail</string>
+    <string name="settings_raw_tuning_clean_denoise_name">Clean Denoise</string>
     <string name="settings_raw_tuning_import">Import (.jsonc)</string>
     <string name="settings_raw_tuning_export">Export (.jsonc)</string>
     <string name="settings_raw_tuning_import_success">Configuration file imported</string>

@@ -1,0 +1,259 @@
+// RAW tuning (Clean Denoise). Lens entries inherit omitted fields from common.
+{
+  "format": "photon_raw_tuning",
+  "version": 1,
+  "common": {
+    // Capture controls shared with the professional RAW settings.
+    "raw_noise_profile_id": "builtin_noise_agc26_gc02m1_lmipro",
+    "hdr_plus_frame_count": 20,
+    "raw_max_noise_reduction": 1,
+    "raw_max_chroma_noise_reduction": 1,
+    "raw_max_sharpening": 1,
+    // LANCZOS3 supports output scales from 1 to 2. MGC_RAISR always outputs at 2x.
+    "raw_output_upscale_mode": "LANCZOS3",
+    "raw_max_output_scale": 1,
+    "raw_adaptive_exposure_mode": "GOOGLE_LTM",
+    "ultra_high_resolution_frame_count": 12,
+    "ultra_high_resolution_noise_reduction": 1,
+    "ultra_high_resolution_chroma_noise_reduction": 1,
+    "ultra_high_resolution_sharpening": 1,
+    "imaging": {
+      // Weights used to estimate scene brightness for RAW adaptive exposure.
+      "exposure_metering": {
+        "center_weight": 16,
+        "spot_weight": 25,
+        "spot_size_fraction": 0.1225,
+        "highlight_weight": 2,
+        "highlight_luma_strength": 0.9,
+        "face_short_fraction": 0.35,
+        "face_long_fraction": 0.35
+      },
+      // Sabre curves use the effective SNR of the reference frame.
+      "sabre_kernel": {
+        "snr_reference_frame_count": 12,
+        "directional_scale_by_effective_snr": {
+          "7.2": 0.33,
+          "14.4": 0.25
+        },
+        "isotropic_scale_by_effective_snr": {
+          "5.4": 4.2,
+          "11": 4,
+          "27": 3
+        },
+        "weak_texture_broadening_threshold": -31,
+        "weak_texture_broadening_threshold_by_effective_snr": {
+          "0.9": 0.01,
+          "1": 0.0012,
+          "3.6": 0.0012,
+          "12.6": 0.001,
+          "27": 0.001
+        },
+        "weak_texture_broadening_transition_by_effective_snr": {
+          "0.9": 0.028,
+          "2.7": 0.025,
+          "10.8": 0.015,
+          "27": 0.009
+        },
+        "anisotropy_scale_by_effective_snr": {
+          "16": 3
+        },
+        "coherence_scale_by_effective_snr": {
+          "16": 1.5
+        },
+        "filtered_reference_guide_max_snr": 10
+      },
+      "sabre_resolve": {
+        "coverage_by_stack_frame_count": {
+          "1": {
+            "full_demosaic_frame_coverage": 3,
+            "full_accumulated_rgb_frame_coverage": 4
+          }
+        },
+        "maximum_demosaic_exposure_ratio": 1,
+        "missing_demosaic_exposure_ratio": 1
+      },
+      "noise_model": {
+        "stack_denoise_noise_source": "PROPAGATED",
+        "missing_reference_signal": 0.18,
+        "default_spectrum_seed": 1,
+        "sabre_correlation_spectrum_scale": 0.5,
+        "sabre_merged_variance_scale_by_reference_snr": {
+          "0.5": 0.8,
+          "4": 1,
+          "10": 0.7
+        },
+        "sabre_merged_variance_lower_node_weight": 2
+      },
+      "denoise": {
+        "raw_max": {
+          // Native Sabre luma denoise curves at SNR 5 / 20 / 40.
+          "luma": {
+            "5": {
+              "strength": [1.2, 1.1, 1.2, 1.1, 1],
+              "revert_factor": [0.15, 0.1, 0.08, 0.12, 0],
+              "outlier_distance": [0.6340436, 0.23193581, 0.24472441, 0.23830435, 0.34727788]
+            },
+            "20": {
+              "strength": [1.2, 1, 1, 0.7, 0.1],
+              "revert_factor": [0.15, 0.1, 0.1, 0.14, 0],
+              "outlier_distance": [0.5038159, 0.3706992, 0.32202312, 0.5079724, 0.58202845]
+            },
+            "40": {
+              "strength": [1.2, 0.7, 0.4012414, 0.55654716, 0.3794141],
+              "revert_factor": [0.2, 0.1, 0.1, 0.1, 0],
+              "outlier_distance": [0.642869, 0.6271181, 0.47252142, 0.36297283, 0.07775246]
+            }
+          },
+          "chroma": {
+            "1": {
+              "strength": [10, 10, 10, 8, 3],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+            "5": {
+              "strength": [10, 10, 10, 2, 1.5],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+            "10": {
+              "strength": [10, 4, 4, 1, 0.375],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+            "20": {
+              "strength": [10, 4, 4, 0, 0],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0, 5, 5, 4, 4]
+            }
+          },
+          "filter_noise_variance_scale": 1,
+          "chroma_median_filter_type": 0
+        },
+        "single_frame": {
+          // Native default luma denoise curves at SNR 5 / 20 / 40.
+          "luma": {
+            "5": {
+              "strength": [1.5, 1.32, 0.71, 0.6, 0.8],
+              "revert_factor": [0.1, 0.1, 0.05, 0.05, 0],
+              "outlier_distance": [0.6340436, 0.23193581, 0.24472441, 0.23830435, 0.34727788]
+            },
+            "20": {
+              "strength": [0.92, 0.825, 0.68, 0.48, 0.56],
+              "revert_factor": [0.1, 0.1, 0.1, 0.075, 0],
+              "outlier_distance": [0.5038159, 0.3706992, 0.32202312, 0.5079724, 0.58202845]
+            },
+            "40": {
+              "strength": [1.454, 0.89, 0.36, 0.4, 0.28],
+              "revert_factor": [0.15, 0.1, 0.1, 0.1, 0],
+              "outlier_distance": [0.642869, 0.6271181, 0.47252142, 0.36297283, 0.07775246]
+            }
+          },
+          "chroma": {
+            "1": {
+              "strength": [5, 5, 5, 4, 1.5],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+            "5": {
+              "strength": [5, 5, 5, 1, 0.75],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+            "10": {
+              "strength": [5, 2, 2, 0.5, 0.185],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0, 5, 5, 4, 4]
+            },
+            "20": {
+              "strength": [5, 2, 2, 0, 0],
+              "revert_factor": [0, 0, 0, 0, 0],
+              "outlier_distance": [0, 5, 5, 4, 4]
+            }
+          },
+          "filter_noise_variance_scale": 1,
+          "chroma_median_filter_type": 2
+        },
+        "frequency_response": {
+          "response_offset": 1,
+          "cosine_offset": -1
+        }
+      },
+      "sharpen": {
+        "strength_scale": 1,
+        "snr_curve": {
+          "5": {
+            "fine": { "contrast_gain": 1.6, "detail_contrast": 0.05 },
+            "middle": { "contrast_gain": 1.2, "detail_contrast": 0.03 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
+          },
+          "10": {
+            "fine": { "contrast_gain": 1.8, "detail_contrast": 0.05 },
+            "middle": { "contrast_gain": 1.4, "detail_contrast": 0.03 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
+          },
+          "20": {
+            "fine": { "contrast_gain": 2.5, "detail_contrast": 0.05 },
+            "middle": { "contrast_gain": 0.6, "detail_contrast": 0.03 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
+          },
+          "40": {
+            "fine": { "contrast_gain": 3.5, "detail_contrast": 0.02 },
+            "middle": { "contrast_gain": 0.6, "detail_contrast": 0.02 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
+          },
+          "80": {
+            "fine": { "contrast_gain": 2.8, "detail_contrast": 0.02 },
+            "middle": { "contrast_gain": 0.6, "detail_contrast": 0.02 },
+            "coarse": { "contrast_gain": 1, "detail_contrast": 0.02 }
+          }
+        },
+        "strength_scale_by_resample": { "1": 1, "2": 0.9, "4": 0.7 },
+        "halo_attenuation": 0.15,
+        "halo_max_resample": 2
+      },
+      "super_resolution": {
+        // Lanczos sharpening uses the zoom of the Lanczos resample.
+        "lanczos_sharpen_by_zoom": { "1": 0, "2": 0.02, "4": 0.06 },
+        "raisr": {
+          "refine_strength_at_2x": 15,
+          "polysharp_max_strength": 1
+        }
+      }
+    }
+  },
+  // Lens keys match the full camera ID displayed in the settings, or sensor size groups ("small", "medium", "large").
+  "lenses": {
+    "small": {
+      "imaging": {
+        "noise_model": {
+          "sabre_correlation_spectrum_scale": 1.125
+        },
+        "denoise": {
+          "raw_max": {
+            "luma_strength_scale": 1,
+            "chroma_strength_scale": 1
+          }
+        },
+        "sharpen": {
+          "strength_scale": 1.15
+        }
+      }
+    },
+    "medium": {
+      "imaging": {
+        "noise_model": {
+          "sabre_correlation_spectrum_scale": 1
+        },
+        "denoise": {
+          "raw_max": {
+            "luma_strength_scale": 1,
+            "chroma_strength_scale": 1
+          }
+        },
+        "sharpen": {
+          "strength_scale": 1.15
+        }
+      }
+    }
+  }
+}

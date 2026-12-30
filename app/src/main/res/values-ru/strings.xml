@@ -966,6 +966,8 @@
     <string name="settings_raw_adaptive_exposure_mode">Оптимизация динамического диапазона</string>
     <string name="settings_raw_tuning_modified">Изменено</string>
     <string name="settings_raw_tuning_reapply">Применить заново</string>
+    <string name="settings_raw_tuning_default_name">Естественные детали</string>
+    <string name="settings_raw_tuning_clean_denoise_name">Чистое шумоподавление</string>
     <string name="settings_raw_adaptive_exposure_mode_description">Регулирует экспозицию и локальные тона в видоискателе профессионального режима и при обработке RAW.</string>
     <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_agx_white_relative_exposure">Относительная экспозиция белого (AgX)</string>

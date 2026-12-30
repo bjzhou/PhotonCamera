@@ -1736,7 +1736,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     var availableRawNoiseProfiles: List<RawNoiseProfileInfo> by mutableStateOf(emptyList())
         private set
     var availableRawTuningProfiles: List<RawTuningProfileInfo> by mutableStateOf(
-        listOf(RawTuningProfileManager.BUILT_IN_DEFAULT_PROFILE),
+        RawTuningProfileManager.BUILT_IN_PROFILES,
     )
         private set
     val rawTuningProfileModified: StateFlow<Boolean> = combine(
@@ -2801,7 +2801,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val success = try {
                 val configuration = withContext(Dispatchers.IO) {
-                    if (profileId == RawTuningProfileManager.DEFAULT_PROFILE_ID) {
+                    if (RawTuningProfileManager.isBuiltInProfileId(profileId)) {
                         RawTuningConfiguration.reloadBundled(getApplication<Application>().applicationContext)
                     }
                     contentRepository.rawTuningProfileManager.loadConfiguration(profileId)

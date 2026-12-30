@@ -142,7 +142,7 @@ internal fun RawTuningProfileSelector(
     onExportProfile: (profileId: String, outputUri: Uri, onComplete: (Boolean) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
-    val profiles = availableProfiles.ifEmpty { listOf(RawTuningProfileManager.BUILT_IN_DEFAULT_PROFILE) }
+    val profiles = availableProfiles.ifEmpty { RawTuningProfileManager.BUILT_IN_PROFILES }
     val effectiveSelectedId = selectedProfileId
         .takeIf { id -> profiles.any { it.id == id } }
         ?: RawTuningProfileManager.DEFAULT_PROFILE_ID
@@ -621,8 +621,9 @@ private fun RawTuningProfileRow(
 
 @Composable
 private fun rawTuningProfileDisplayName(profile: RawTuningProfileInfo): String =
-    if (profile.isBuiltIn) {
-        stringResource(R.string.settings_raw_tuning_default_name)
-    } else {
-        profile.name
-    }
+    profile.nameResId?.let { stringResource(it) }
+        ?: if (profile.isBuiltIn) {
+            stringResource(R.string.settings_raw_tuning_default_name)
+        } else {
+            profile.name
+        }

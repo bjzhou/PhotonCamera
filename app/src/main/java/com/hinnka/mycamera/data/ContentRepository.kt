@@ -75,7 +75,7 @@ class ContentRepository private constructor(context: Context) {
         _availableRawNoiseProfiles.asStateFlow()
 
     private val _availableRawTuningProfiles = MutableStateFlow<List<RawTuningProfileInfo>>(
-        listOf(RawTuningProfileManager.BUILT_IN_DEFAULT_PROFILE),
+        RawTuningProfileManager.BUILT_IN_PROFILES,
     )
     val availableRawTuningProfiles: StateFlow<List<RawTuningProfileInfo>> =
         _availableRawTuningProfiles.asStateFlow()

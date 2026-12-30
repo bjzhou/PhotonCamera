@@ -1256,7 +1256,8 @@
     <string name="settings_raw_tuning_camera_id">镜头 %1$s</string>
     <string name="settings_raw_tuning_reset_common">恢复这些默认设置</string>
     <string name="settings_raw_tuning_reset_camera">清除这些镜头覆盖设置</string>
-    <string name="settings_raw_tuning_default_name">默认配置</string>
+    <string name="settings_raw_tuning_default_name">自然细节</string>
+    <string name="settings_raw_tuning_clean_denoise_name">纯净降噪</string>
     <string name="settings_raw_tuning_import">导入（.jsonc）</string>
     <string name="settings_raw_tuning_export">导出（.jsonc）</string>
     <string name="settings_raw_tuning_import_success">已导入配置文件</string>

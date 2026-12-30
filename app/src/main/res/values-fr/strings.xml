@@ -1159,6 +1159,8 @@
     <string name="settings_raw_adaptive_exposure_mode">Optimisation de la plage dynamique</string>
     <string name="settings_raw_tuning_modified">Modifié</string>
     <string name="settings_raw_tuning_reapply">Réappliquer</string>
+    <string name="settings_raw_tuning_default_name">Détails naturels</string>
+    <string name="settings_raw_tuning_clean_denoise_name">Réduction du bruit nette</string>
     <string name="settings_raw_adaptive_exposure_mode_description">Ajuste l\'exposition et les tons locaux dans le viseur du mode professionnel et lors du développement RAW.</string>
     <string name="settings_raw_adaptive_exposure_mode_hdrnet">HDRNet</string>
     <string name="settings_raw_agx_white_relative_exposure">Exposition relative du blanc AgX</string>

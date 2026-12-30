@@ -2,6 +2,7 @@ package com.hinnka.mycamera.data
 
 import android.content.Context
 import android.net.Uri
+import com.hinnka.mycamera.R
 import com.hinnka.mycamera.utils.PLog
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,6 +20,7 @@ data class RawTuningProfileInfo(
     val name: String,
     val isBuiltIn: Boolean,
     val filePath: String? = null,
+    val nameResId: Int? = null,
 )
 
 internal data class RawTuningProfileImportResult(
@@ -38,7 +40,7 @@ class RawTuningProfileManager(context: Context) {
 
     fun getAvailableProfiles(): List<RawTuningProfileInfo> = synchronized(indexLock) {
         buildList {
-            add(BUILT_IN_DEFAULT_PROFILE)
+            addAll(BUILT_IN_PROFILES)
             addAll(readCustomProfilesLocked())
         }
     }
@@ -95,6 +97,15 @@ class RawTuningProfileManager(context: Context) {
         if (profileId == DEFAULT_PROFILE_ID) {
             return RawTuningConfiguration.empty
         }
+        val builtInProfile = BUILT_IN_PROFILES.firstOrNull { it.id == profileId }
+        if (builtInProfile != null) {
+            val assetPath = builtInProfile.filePath ?: return null
+            return runCatching {
+                appContext.assets.open(assetPath).use(RawTuningConfiguration::read)
+            }.onFailure { error ->
+                PLog.w(TAG, "Failed to load built-in RAW tuning profile $profileId", error)
+            }.getOrNull()
+        }
         val profile = getAvailableProfiles().firstOrNull { it.id == profileId && !it.isBuiltIn }
             ?: return null
         val file = profile.filePath?.let(::File)?.takeIf(File::isFile) ?: return null
@@ -117,7 +128,7 @@ class RawTuningProfileManager(context: Context) {
 
     fun renameProfile(profileId: String, newName: String): Boolean {
         val trimmed = newName.trim()
-        if (profileId == DEFAULT_PROFILE_ID || trimmed.isEmpty()) return false
+        if (isBuiltInProfileId(profileId) || trimmed.isEmpty()) return false
         return synchronized(indexLock) {
             runCatching {
                 val entries = readIndexArrayLocked()
@@ -142,7 +153,7 @@ class RawTuningProfileManager(context: Context) {
     }
 
     fun deleteProfile(profileId: String): Boolean {
-        if (profileId == DEFAULT_PROFILE_ID) return false
+        if (isBuiltInProfileId(profileId)) return false
         return synchronized(indexLock) {
             runCatching {
                 val entries = readIndexArrayLocked()
@@ -173,7 +184,7 @@ class RawTuningProfileManager(context: Context) {
         for (index in 0 until entries.length()) {
             val item = entries.optJSONObject(index) ?: continue
             val id = item.optString("id").takeIf(String::isNotBlank) ?: continue
-            if (id == DEFAULT_PROFILE_ID) continue
+            if (isBuiltInProfileId(id)) continue
             val fileName = item.optString("fileName").takeIf(String::isNotBlank) ?: continue
             val file = File(customDir, fileName)
             if (!file.isFile) continue
@@ -273,6 +284,8 @@ class RawTuningProfileManager(context: Context) {
         private const val CUSTOM_ID_PREFIX = "custom_raw_tuning_"
         private const val MAX_FILE_BYTES = 1024 * 1024
         const val DEFAULT_PROFILE_ID = "builtin_default"
+        const val CLEAN_DENOISE_PROFILE_ID = "builtin_clean_denoise"
+        private const val CLEAN_DENOISE_ASSET_PATH = "raw_tuning_clean_denoise.jsonc"
         const val CUSTOM_RAW_TUNING_DIR = "custom_raw_tunings"
         const val CUSTOM_RAW_TUNING_INDEX = "custom_raw_tunings.json"
 
@@ -283,10 +296,34 @@ class RawTuningProfileManager(context: Context) {
             name = "",
             isBuiltIn = true,
             filePath = null,
+            nameResId = R.string.settings_raw_tuning_default_name,
         )
 
+        val BUILT_IN_CLEAN_DENOISE_PROFILE = RawTuningProfileInfo(
+            id = CLEAN_DENOISE_PROFILE_ID,
+            name = "",
+            isBuiltIn = true,
+            filePath = CLEAN_DENOISE_ASSET_PATH,
+            nameResId = R.string.settings_raw_tuning_clean_denoise_name,
+        )
+
+        val BUILT_IN_PROFILES = listOf(
+            BUILT_IN_DEFAULT_PROFILE,
+            BUILT_IN_CLEAN_DENOISE_PROFILE,
+        )
+
+        private val BUILT_IN_PROFILE_IDS = BUILT_IN_PROFILES.mapTo(HashSet()) { it.id }
+
+        fun isBuiltInProfileId(profileId: String): Boolean = profileId in BUILT_IN_PROFILE_IDS
+
         fun suggestedExportFileName(profile: RawTuningProfileInfo): String {
-            if (profile.isBuiltIn) return "photon-raw-tuning-default.jsonc"
+            if (profile.isBuiltIn) {
+                return when (profile.id) {
+                    DEFAULT_PROFILE_ID -> "photon-raw-tuning-natural-detail.jsonc"
+                    CLEAN_DENOISE_PROFILE_ID -> "photon-raw-tuning-clean-denoise.jsonc"
+                    else -> "photon-raw-tuning-${profile.id}.jsonc"
+                }
+            }
             val sanitized = profile.name
                 .trim()
                 .replace(Regex("[\\\\/:*?\"<>|]"), "_")
