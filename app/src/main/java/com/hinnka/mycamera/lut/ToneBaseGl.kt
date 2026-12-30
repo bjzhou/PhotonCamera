@@ -153,7 +153,7 @@ internal class ToneBaseGl(private val tag: String) {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
 
-    fun release() {
+    fun releaseTargets() {
         for (level in levels) {
             if (level.texture != 0) GLES30.glDeleteTextures(1, intArrayOf(level.texture), 0)
             if (level.framebuffer != 0) {
@@ -166,6 +166,10 @@ internal class ToneBaseGl(private val tag: String) {
         }
         releaseStatsTarget()
         releasePlaceholderTarget()
+    }
+
+    fun release() {
+        releaseTargets()
         if (program != 0) {
             GLES30.glDeleteProgram(program)
             program = 0

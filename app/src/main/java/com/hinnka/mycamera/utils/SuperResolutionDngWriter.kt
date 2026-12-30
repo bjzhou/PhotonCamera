@@ -1,12 +1,16 @@
 package com.hinnka.mycamera.utils
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Rect
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.params.ColorSpaceTransform
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import com.hinnka.mycamera.camera.readMetadataOrThrow
 import com.hinnka.mycamera.camera.CaptureInfo
@@ -27,6 +31,7 @@ import com.hinnka.mycamera.raw.RawPhysicalCrop
 import com.hinnka.mycamera.raw.RawWhiteLevelCorrection
 import com.hinnka.mycamera.raw.resolveRawApertureFNumber
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -198,7 +203,13 @@ object SuperResolutionDngWriter {
     private const val TAG_PLANAR_CONFIGURATION = 284
     private const val TAG_SOFTWARE = 305
     private const val TAG_DATETIME = 306
+    private const val TAG_TILE_WIDTH = 322
+    private const val TAG_TILE_LENGTH = 323
+    private const val TAG_TILE_OFFSETS = 324
+    private const val TAG_TILE_BYTE_COUNTS = 325
     private const val TAG_SUB_IFDS = 330
+    private const val TAG_YCBCR_SUB_SAMPLING = 530
+    private const val TAG_YCBCR_POSITIONING = 531
     private const val TAG_XMP = DngCameraRawProfileXmp.TAG_XMP
     private const val TAG_EXIF_IFD_POINTER = 34665
     private const val TAG_EXPOSURE_TIME = 33434
@@ -234,6 +245,7 @@ object SuperResolutionDngWriter {
     private const val TAG_UNIQUE_CAMERA_MODEL = 50708
     private const val TAG_CFA_PLANE_COLOR = 50710
     private const val TAG_CFA_LAYOUT = 50711
+    private const val TAG_LINEARIZATION_TABLE = 50712
     private const val TAG_BLACK_LEVEL_REPEAT_DIM = 50713
     private const val TAG_BLACK_LEVEL = 50714
     private const val TAG_WHITE_LEVEL = 50717
@@ -260,6 +272,30 @@ object SuperResolutionDngWriter {
     private const val TAG_PROFILE_TONE_CURVE = 50940
     private const val TAG_PROFILE_GAIN_TABLE_MAP_2 = DngProfileGainTableMap.TAG_PROFILE_GAIN_TABLE_MAP2
     private const val PREVIEW_MAX_EDGE = 512
+    private const val DNG_PREVIEW_MAX_EDGE = 1280
+    private const val DNG_PREVIEW_JPEG_QUALITY = 85
+    private const val LOSSLESS_JPEG_TILE_SIZE = 512
+    private const val LOSSLESS_JPEG_FALLBACK_TILE_SIZE = 256
+    private const val NONLINEAR_12BIT_BITS = 12
+    private const val NONLINEAR_12BIT_TABLE_SIZE = 4096
+
+    private val linear12BitTableBytes: ByteArray by lazy {
+        val out = ByteArray(NONLINEAR_12BIT_TABLE_SIZE * 2)
+        for (i in 0 until NONLINEAR_12BIT_TABLE_SIZE) {
+            val t = i.toDouble() / (NONLINEAR_12BIT_TABLE_SIZE - 1).toDouble()
+            val mapped = when (i) {
+                0 -> 0
+                NONLINEAR_12BIT_TABLE_SIZE - 1 -> MAX_TIFF_SHORT
+                else -> Math.round((0.08 * t + 0.92 * t * t) * MAX_TIFF_SHORT.toDouble())
+                    .toInt()
+                    .coerceIn(0, MAX_TIFF_SHORT)
+            }
+            out[i * 2] = (mapped and 0xFF).toByte()
+            out[i * 2 + 1] = ((mapped ushr 8) and 0xFF).toByte()
+        }
+        out
+    }
+
     init {
         runCatching { System.loadLibrary("my-native-lib") }
     }
@@ -273,6 +309,265 @@ object SuperResolutionDngWriter {
         rowStep: Int,
         colStep: Int,
     ): ByteArray?
+
+    private external fun encodeLosslessJpegTilesToFdNative(
+        rawBuffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        samplesPerPixel: Int,
+        bitsPerSample: Int,
+        rowStep: Int,
+        colStep: Int,
+        tileWidth: Int,
+        tileLength: Int,
+        useNonlinear12BitLut: Boolean,
+        fd: Int,
+        dataStartOffset: Long,
+    ): IntArray?
+
+    private external fun encodeLosslessJpegTilesNative(
+        rawBuffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        samplesPerPixel: Int,
+        bitsPerSample: Int,
+        rowStep: Int,
+        colStep: Int,
+        tileWidth: Int,
+        tileLength: Int,
+        useNonlinear12BitLut: Boolean,
+        outTileByteCounts: IntArray,
+    ): ByteArray?
+
+    private external fun encodeRgbaBufferToDngPreviewJpegNative(
+        rgbaBuffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        inverseRotationDegrees: Int,
+        quality: Int,
+        originalJpegFd: Int,
+        originalQuality: Int,
+    ): ByteArray?
+
+    private external fun encodeBitmapToDngPreviewJpegNative(
+        bitmap: Bitmap,
+        inverseRotationDegrees: Int,
+        quality: Int,
+        originalJpegFd: Int,
+        originalQuality: Int,
+    ): ByteArray?
+
+    data class EncodedDngPreview(
+        val width: Int,
+        val height: Int,
+        val jpegBytes: ByteArray,
+    )
+
+    private inline fun <T> withStagedOriginalJpegFd(
+        targetFile: File?,
+        block: (fd: Int) -> T,
+    ): Pair<T, Boolean> {
+        if (targetFile == null) {
+            return block(-1) to false
+        }
+        val parent = targetFile.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tempFile = File(parent ?: targetFile.absoluteFile.parentFile, "temp_dng_orig_${System.nanoTime()}.jpg")
+        var published = false
+        val result = try {
+            val mode = ParcelFileDescriptor.MODE_WRITE_ONLY or
+                ParcelFileDescriptor.MODE_CREATE or
+                ParcelFileDescriptor.MODE_TRUNCATE
+            ParcelFileDescriptor.open(tempFile, mode).use { pfd ->
+                block(pfd.fd)
+            }
+        } catch (e: Exception) {
+            tempFile.delete()
+            throw e
+        }
+        if (tempFile.exists() && tempFile.length() > 0L) {
+            published = tempFile.renameTo(targetFile) || (
+                (!targetFile.exists() || targetFile.delete()) && tempFile.renameTo(targetFile)
+            )
+            if (!published) tempFile.delete()
+        } else {
+            tempFile.delete()
+        }
+        return result to published
+    }
+
+    /**
+     * Encodes a full-resolution ungraded RGBA8 direct buffer directly into a sensor-oriented
+     * pure JFIF 4:2:0 Baseline JPEG for IFD0 DNG preview without creating a Java Bitmap.
+     * Optionally writes the upright full-resolution ungraded JPEG to [originalJpegOutputFile]
+     * from the same cached memory copy.
+     */
+    fun encodeSensorOrientedPreviewJpegFromRgbaBuffer(
+        rgbaBuffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        rotationDegrees: Int,
+        quality: Int = DNG_PREVIEW_JPEG_QUALITY,
+        originalJpegOutputFile: File? = null,
+        originalQuality: Int = 95,
+    ): EncodedDngPreview? {
+        if (width <= 0 || height <= 0 || !rgbaBuffer.isDirect) return null
+        val startNs = SystemClock.elapsedRealtimeNanos()
+        val inverseDegrees = ((-rotationDegrees % 360) + 360) % 360
+        val swapsAxes = inverseDegrees == 90 || inverseDegrees == 270
+        val dstW = if (swapsAxes) height else width
+        val dstH = if (swapsAxes) width else height
+        val (bytes, originalPublished) = runCatching {
+            withStagedOriginalJpegFd(originalJpegOutputFile) { origFd ->
+                encodeRgbaBufferToDngPreviewJpegNative(
+                    rgbaBuffer = rgbaBuffer,
+                    width = width,
+                    height = height,
+                    inverseRotationDegrees = inverseDegrees,
+                    quality = quality.coerceIn(50, 95),
+                    originalJpegFd = origFd,
+                    originalQuality = originalQuality.coerceIn(50, 100),
+                )
+            }
+        }.onFailure {
+            PLog.w(TAG, "Native DNG preview JPEG encode from RGBA buffer failed", it)
+        }.getOrNull() ?: return null
+        if (bytes == null || bytes.size < 4 || bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) {
+            return null
+        }
+        val elapsedMs = (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000L
+        PLog.i(
+            TAG,
+            "Built full-res ungraded DNG preview from GPU buffer: ${dstW}x$dstH " +
+                "(from ${width}x$height rot=$rotationDegrees inv=$inverseDegrees) " +
+                "bytes=${bytes.size} originalPublished=$originalPublished took=${elapsedMs}ms",
+        )
+        return EncodedDngPreview(width = dstW, height = dstH, jpegBytes = bytes)
+    }
+
+    /**
+     * Builds a full-resolution sensor-oriented pure JFIF 4:2:0 Baseline JPEG preview from an
+     * ungraded display-oriented Bitmap. Keeping full resolution ensures Android MediaStore and
+     * system galleries report the true DNG dimensions from IFD0.
+     */
+    fun buildSensorOrientedPreviewJpeg(
+        displayBitmap: Bitmap,
+        rotationDegrees: Int,
+        quality: Int = DNG_PREVIEW_JPEG_QUALITY,
+        originalJpegOutputFile: File? = null,
+        originalQuality: Int = 95,
+    ): EncodedDngPreview? {
+        if (displayBitmap.isRecycled || displayBitmap.width <= 0 || displayBitmap.height <= 0) {
+            return null
+        }
+        val startNs = SystemClock.elapsedRealtimeNanos()
+        val srcW = displayBitmap.width
+        val srcH = displayBitmap.height
+        val inverseDegrees = ((-rotationDegrees % 360) + 360) % 360
+        val swapsAxes = inverseDegrees == 90 || inverseDegrees == 270
+        val dstW = if (swapsAxes) srcH else srcW
+        val dstH = if (swapsAxes) srcW else srcH
+
+        var copiedArgb8888: Bitmap? = null
+        try {
+            val argbSource = if (displayBitmap.config == Bitmap.Config.ARGB_8888) {
+                displayBitmap
+            } else {
+                displayBitmap.copy(Bitmap.Config.ARGB_8888, false)?.also { copiedArgb8888 = it }
+            }
+            val nativePair = argbSource?.let { src ->
+                runCatching {
+                    withStagedOriginalJpegFd(originalJpegOutputFile) { origFd ->
+                        encodeBitmapToDngPreviewJpegNative(
+                            bitmap = src,
+                            inverseRotationDegrees = inverseDegrees,
+                            quality = quality.coerceIn(50, 95),
+                            originalJpegFd = origFd,
+                            originalQuality = originalQuality.coerceIn(50, 100),
+                        )
+                    }
+                }.onFailure {
+                    PLog.w(TAG, "Native DNG preview JPEG encode from Bitmap failed", it)
+                }.getOrNull()
+            }
+            val nativeBytes = nativePair?.first
+            if (nativeBytes != null && nativeBytes.size >= 4 &&
+                nativeBytes[0] == 0xFF.toByte() && nativeBytes[1] == 0xD8.toByte()
+            ) {
+                val elapsedMs = (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000L
+                PLog.i(
+                    TAG,
+                    "Built full-res ungraded DNG preview from Bitmap: ${dstW}x$dstH " +
+                        "(from ${srcW}x$srcH rot=$rotationDegrees inv=$inverseDegrees) " +
+                        "bytes=${nativeBytes.size} originalPublished=${nativePair.second} took=${elapsedMs}ms",
+                )
+                return EncodedDngPreview(width = dstW, height = dstH, jpegBytes = nativeBytes)
+            }
+        } finally {
+            copiedArgb8888?.let { if (!it.isRecycled) it.recycle() }
+        }
+
+        val previewBitmap = Bitmap.createBitmap(
+            dstW,
+            dstH,
+            Bitmap.Config.ARGB_8888,
+            false,
+            android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB),
+        )
+        return try {
+            val canvas = Canvas(previewBitmap)
+            val matrix = Matrix().apply {
+                postTranslate(-srcW * 0.5f, -srcH * 0.5f)
+                if (inverseDegrees != 0) {
+                    postRotate(inverseDegrees.toFloat())
+                }
+                postTranslate(dstW * 0.5f, dstH * 0.5f)
+            }
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+            canvas.drawBitmap(displayBitmap, matrix, paint)
+
+            val out = ByteArrayOutputStream(128 * 1024)
+            if (!previewBitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 95), out)) {
+                return null
+            }
+            val bytes = out.toByteArray()
+            if (bytes.size < 4 || bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) {
+                return null
+            }
+            val elapsedMs = (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000L
+            PLog.i(
+                TAG,
+                "Built full-res DNG preview fallback: ${dstW}x$dstH " +
+                    "(from ${srcW}x$srcH rot=$rotationDegrees inv=$inverseDegrees) " +
+                    "bytes=${bytes.size} took=${elapsedMs}ms",
+            )
+            EncodedDngPreview(width = dstW, height = dstH, jpegBytes = bytes)
+        } catch (e: Exception) {
+            PLog.w(TAG, "Failed to build DNG preview JPEG", e)
+            null
+        } finally {
+            if (!previewBitmap.isRecycled) previewBitmap.recycle()
+        }
+    }
+
+    private data class TileGrid(
+        val tileWidth: Int,
+        val tileLength: Int,
+        val tileCount: Int,
+    )
+
+    private fun resolveLosslessJpegTileGrid(width: Int, height: Int): TileGrid? {
+        for (candidate in intArrayOf(LOSSLESS_JPEG_TILE_SIZE, LOSSLESS_JPEG_FALLBACK_TILE_SIZE)) {
+            val tilesAcross = (width + candidate - 1) / candidate
+            val tilesDown = (height + candidate - 1) / candidate
+            val count = tilesAcross * tilesDown
+            // Avoid tileCount == 1 (LibRaw clears tile dims) and tileCount == 4 (LibRaw Sinar 4-shot branch).
+            if (count > 4) {
+                return TileGrid(tileWidth = candidate, tileLength = candidate, tileCount = count)
+            }
+        }
+        return null
+    }
 
     fun write(
         outputStream: OutputStream,
@@ -308,6 +603,7 @@ object SuperResolutionDngWriter {
         defaultCrop: Rect,
         physicalRawCrop: RawPhysicalCrop? = null,
         makerNote: ByteArray? = null,
+        preview: EncodedDngPreview? = null,
     ): Boolean {
         if (width <= 0 || height <= 0) return false
 
@@ -371,22 +667,15 @@ object SuperResolutionDngWriter {
                     "Uncompressed DNG input must be tightly packed"
                 }
             }
-            val encodeStartNs = SystemClock.elapsedRealtimeNanos()
-            val imageBytes = if (compression == Compression.JPEG_LOSSLESS) {
-                encodeLosslessJpegNative(
-                    input,
-                    width,
-                    height,
-                    samplesPerPixel,
-                    16,
-                    rowStepSamples,
-                    colStepSamples,
-                ) ?: throw IllegalStateException("DNG SDK lossless JPEG encoder failed")
+            val tileGrid = if (compression == Compression.JPEG_LOSSLESS) {
+                resolveLosslessJpegTileGrid(width, height)
             } else {
                 null
             }
-            val metadataStartNs = SystemClock.elapsedRealtimeNanos()
-            val imageByteCount = imageBytes?.size?.toLong() ?: uncompressedByteCount
+            val useNonlinear12BitLut = tileGrid != null &&
+                imageLayout == ImageLayout.LINEAR_RAW_RGB &&
+                valueDomain == RawProcessor.RawBufferValueDomain.NORMALIZED_SENSOR_RANGE
+            val bitsPerSample = if (useNonlinear12BitLut) NONLINEAR_12BIT_BITS else 16
 
             val writtenProfileGainTableMap = profileGainTableMap
                 ?.also { require(it.isValid) { "Invalid ProfileGainTableMap" } }
@@ -402,55 +691,246 @@ object SuperResolutionDngWriter {
                 isLinearRaw = imageLayout == ImageLayout.LINEAR_RAW_RGB,
                 hasGainMap = writtenProfileGainTableMap != null,
             )
-            val directories = buildEntries(
-                width = width,
-                height = height,
-                characteristics = characteristics,
-                captureResult = captureResult,
-                captureMetadataResult = captureMetadataResult,
-                effectiveFocalLengthMm = effectiveFocalLengthMm,
-                effectiveFocalLength35mm = effectiveFocalLength35mm,
-                captureInfo = captureInfo,
-                orientation = orientation,
-                cfaPattern = cfaPattern,
-                blackLevel = encodedBlackLevel,
-                whiteLevel = encodedWhiteLevel,
-                imageByteCount = imageByteCount,
-                baselineExposureEv = baselineExposureEv,
-                profileGainTableMap = writtenProfileGainTableMap,
-                defaultBlackRender = defaultBlackRender,
-                noiseProfileOverride = noiseProfile,
-                profileName = profileName,
-                profileToneCurve = writtenProfileToneCurve,
-                rawSceneExposureSummaryText = rawSceneExposureSummaryText,
-                imageLayout = imageLayout,
-                compression = compression,
-                valueDomain = valueDomain,
-                pixelsIncludeLensShadingCorrection = pixelsIncludeLensShadingCorrection,
-                defaultCrop = defaultCrop,
-                physicalRawCrop = physicalRawCrop,
-                makerNote = makerNote,
-            )
-            val header = buildHeader(
-                primaryEntries = directories.primaryEntries,
-                exifEntries = directories.exifEntries,
-            )
-            val writeStartNs = SystemClock.elapsedRealtimeNanos()
-            outputStream.write(header)
-            if (imageBytes != null) {
-                outputStream.write(imageBytes)
+
+            var encodeMs = 0L
+            var metadataAndHeaderMs = 0L
+            var outputWriteMs = 0L
+            var headerByteCount = 0
+            var imageByteCount: Long
+
+            if (tileGrid != null) {
+                val metadataStartNs = SystemClock.elapsedRealtimeNanos()
+                val directories = buildEntries(
+                    width = width,
+                    height = height,
+                    characteristics = characteristics,
+                    captureResult = captureResult,
+                    captureMetadataResult = captureMetadataResult,
+                    effectiveFocalLengthMm = effectiveFocalLengthMm,
+                    effectiveFocalLength35mm = effectiveFocalLength35mm,
+                    captureInfo = captureInfo,
+                    orientation = orientation,
+                    cfaPattern = cfaPattern,
+                    blackLevel = encodedBlackLevel,
+                    whiteLevel = encodedWhiteLevel,
+                    imageByteCount = 0L,
+                    baselineExposureEv = baselineExposureEv,
+                    profileGainTableMap = writtenProfileGainTableMap,
+                    defaultBlackRender = defaultBlackRender,
+                    noiseProfileOverride = noiseProfile,
+                    profileName = profileName,
+                    profileToneCurve = writtenProfileToneCurve,
+                    rawSceneExposureSummaryText = rawSceneExposureSummaryText,
+                    imageLayout = imageLayout,
+                    compression = compression,
+                    valueDomain = valueDomain,
+                    pixelsIncludeLensShadingCorrection = pixelsIncludeLensShadingCorrection,
+                    defaultCrop = defaultCrop,
+                    physicalRawCrop = physicalRawCrop,
+                    makerNote = makerNote,
+                    bitsPerSample = bitsPerSample,
+                    includeNonlinear12BitTable = useNonlinear12BitLut,
+                    tileGrid = tileGrid,
+                    preview = preview,
+                )
+                val builtHeader = buildHeaderWithLayout(
+                    primaryEntries = directories.primaryEntries,
+                    exifEntries = directories.exifEntries,
+                    rawEntries = directories.rawEntries,
+                    previewByteCount = preview?.jpegBytes?.size ?: 0,
+                )
+                val header = builtHeader.bytes
+                headerByteCount = header.size
+                val tileOffsetsDataPos = builtHeader.tileOffsetsDataPos
+                val tileByteCountsDataPos = builtHeader.tileByteCountsDataPos
+                check(tileOffsetsDataPos > 0 && tileByteCountsDataPos > 0) {
+                    "Missing tile offset/count positions in tiled DNG header"
+                }
+                val encodeStartNs = SystemClock.elapsedRealtimeNanos()
+                metadataAndHeaderMs = (encodeStartNs - metadataStartNs) / 1_000_000
+
+                val fileStream = outputStream as? FileOutputStream
+                val directFileChannel = fileStream?.channel?.takeIf {
+                    runCatching { it.position() == 0L }.getOrDefault(false)
+                }
+                if (fileStream != null && directFileChannel != null) {
+                    val layout = ParcelFileDescriptor.dup(fileStream.fd).use { pfd ->
+                        encodeLosslessJpegTilesToFdNative(
+                            input,
+                            width,
+                            height,
+                            samplesPerPixel,
+                            bitsPerSample,
+                            rowStepSamples,
+                            colStepSamples,
+                            tileGrid.tileWidth,
+                            tileGrid.tileLength,
+                            useNonlinear12BitLut,
+                            pfd.fd,
+                            builtHeader.rawOffset.toLong(),
+                        )
+                    } ?: throw IllegalStateException("DNG SDK tiled lossless JPEG fd encoder failed")
+                    check(layout.size == tileGrid.tileCount * 2) {
+                        "Unexpected tiled DNG layout length: ${layout.size}"
+                    }
+                    val writeHeaderStartNs = SystemClock.elapsedRealtimeNanos()
+                    encodeMs = (writeHeaderStartNs - encodeStartNs) / 1_000_000
+
+                    var totalImageBytes = 0L
+                    var fileEndOffset = builtHeader.rawOffset.toLong()
+                    for (i in 0 until tileGrid.tileCount) {
+                        val tileOffset = layout[i].toLong() and 0xFFFFFFFFL
+                        val tileBytes = layout[tileGrid.tileCount + i].toLong() and 0xFFFFFFFFL
+                        writeUint32Le(header, tileOffsetsDataPos + i * 4, tileOffset)
+                        writeUint32Le(header, tileByteCountsDataPos + i * 4, tileBytes)
+                        totalImageBytes += tileBytes
+                        val tileEnd = tileOffset + tileBytes
+                        if (tileEnd > fileEndOffset) {
+                            fileEndOffset = tileEnd
+                        }
+                    }
+                    imageByteCount = totalImageBytes
+                    writeFullyToChannelAt(directFileChannel, header, 0L)
+                    if (preview != null) {
+                        writeFullyToChannelAt(directFileChannel, preview.jpegBytes, builtHeader.previewOffset.toLong())
+                        if ((preview.jpegBytes.size and 1) != 0) {
+                            writeFullyToChannelAt(
+                                directFileChannel,
+                                byteArrayOf(0),
+                                (builtHeader.previewOffset + preview.jpegBytes.size).toLong(),
+                            )
+                        }
+                    }
+                    directFileChannel.position(fileEndOffset)
+                    fileStream.flush()
+                    outputWriteMs = (SystemClock.elapsedRealtimeNanos() - writeHeaderStartNs) / 1_000_000
+                } else {
+                    val tileCounts = IntArray(tileGrid.tileCount)
+                    val combinedTiles = encodeLosslessJpegTilesNative(
+                        input,
+                        width,
+                        height,
+                        samplesPerPixel,
+                        bitsPerSample,
+                        rowStepSamples,
+                        colStepSamples,
+                        tileGrid.tileWidth,
+                        tileGrid.tileLength,
+                        useNonlinear12BitLut,
+                        tileCounts,
+                    ) ?: throw IllegalStateException("DNG SDK tiled lossless JPEG encoder failed")
+                    val writeStartNs = SystemClock.elapsedRealtimeNanos()
+                    encodeMs = (writeStartNs - encodeStartNs) / 1_000_000
+
+                    var currentOffset = builtHeader.rawOffset.toLong()
+                    var totalImageBytes = 0L
+                    for (i in 0 until tileGrid.tileCount) {
+                        val tileBytes = tileCounts[i].toLong() and 0xFFFFFFFFL
+                        writeUint32Le(header, tileOffsetsDataPos + i * 4, currentOffset)
+                        writeUint32Le(header, tileByteCountsDataPos + i * 4, tileBytes)
+                        currentOffset += tileBytes
+                        totalImageBytes += tileBytes
+                        if ((currentOffset and 1L) != 0L && i + 1 < tileGrid.tileCount) {
+                            currentOffset += 1L
+                        }
+                    }
+                    imageByteCount = totalImageBytes
+                    outputStream.write(header)
+                    if (preview != null) {
+                        outputStream.write(preview.jpegBytes)
+                        if ((preview.jpegBytes.size and 1) != 0) {
+                            outputStream.write(0)
+                        }
+                    }
+                    outputStream.write(combinedTiles)
+                    outputStream.flush()
+                    outputWriteMs = (SystemClock.elapsedRealtimeNanos() - writeStartNs) / 1_000_000
+                }
             } else {
-                writeRawImage(outputStream, input, imageByteCount.toInt())
+                val encodeStartNs = SystemClock.elapsedRealtimeNanos()
+                val imageBytes = if (compression == Compression.JPEG_LOSSLESS) {
+                    encodeLosslessJpegNative(
+                        input,
+                        width,
+                        height,
+                        samplesPerPixel,
+                        bitsPerSample,
+                        rowStepSamples,
+                        colStepSamples,
+                    ) ?: throw IllegalStateException("DNG SDK lossless JPEG encoder failed")
+                } else {
+                    null
+                }
+                val metadataStartNs = SystemClock.elapsedRealtimeNanos()
+                encodeMs = (metadataStartNs - encodeStartNs) / 1_000_000
+                imageByteCount = imageBytes?.size?.toLong() ?: uncompressedByteCount
+
+                val directories = buildEntries(
+                    width = width,
+                    height = height,
+                    characteristics = characteristics,
+                    captureResult = captureResult,
+                    captureMetadataResult = captureMetadataResult,
+                    effectiveFocalLengthMm = effectiveFocalLengthMm,
+                    effectiveFocalLength35mm = effectiveFocalLength35mm,
+                    captureInfo = captureInfo,
+                    orientation = orientation,
+                    cfaPattern = cfaPattern,
+                    blackLevel = encodedBlackLevel,
+                    whiteLevel = encodedWhiteLevel,
+                    imageByteCount = imageByteCount,
+                    baselineExposureEv = baselineExposureEv,
+                    profileGainTableMap = writtenProfileGainTableMap,
+                    defaultBlackRender = defaultBlackRender,
+                    noiseProfileOverride = noiseProfile,
+                    profileName = profileName,
+                    profileToneCurve = writtenProfileToneCurve,
+                    rawSceneExposureSummaryText = rawSceneExposureSummaryText,
+                    imageLayout = imageLayout,
+                    compression = compression,
+                    valueDomain = valueDomain,
+                    pixelsIncludeLensShadingCorrection = pixelsIncludeLensShadingCorrection,
+                    defaultCrop = defaultCrop,
+                    physicalRawCrop = physicalRawCrop,
+                    makerNote = makerNote,
+                    bitsPerSample = bitsPerSample,
+                    includeNonlinear12BitTable = false,
+                    tileGrid = null,
+                    preview = preview,
+                )
+                val header = buildHeader(
+                    primaryEntries = directories.primaryEntries,
+                    exifEntries = directories.exifEntries,
+                    rawEntries = directories.rawEntries,
+                    previewByteCount = preview?.jpegBytes?.size ?: 0,
+                )
+                headerByteCount = header.size
+                val writeStartNs = SystemClock.elapsedRealtimeNanos()
+                metadataAndHeaderMs = (writeStartNs - metadataStartNs) / 1_000_000
+                outputStream.write(header)
+                if (preview != null) {
+                    outputStream.write(preview.jpegBytes)
+                    if ((preview.jpegBytes.size and 1) != 0) {
+                        outputStream.write(0)
+                    }
+                }
+                if (imageBytes != null) {
+                    outputStream.write(imageBytes)
+                } else {
+                    writeRawImage(outputStream, input, imageByteCount.toInt())
+                }
+                outputStream.flush()
+                outputWriteMs = (SystemClock.elapsedRealtimeNanos() - writeStartNs) / 1_000_000
             }
-            outputStream.flush()
-            val writeEndNs = SystemClock.elapsedRealtimeNanos()
             PLog.i(
                 TAG,
                 "DNG write timing size=${width}x$height compression=$compression " +
-                    "encodeMs=${(metadataStartNs - encodeStartNs) / 1_000_000} " +
-                    "metadataAndHeaderMs=${(writeStartNs - metadataStartNs) / 1_000_000} " +
-                    "outputWriteMs=${(writeEndNs - writeStartNs) / 1_000_000} " +
-                    "headerBytes=${header.size} imageBytes=$imageByteCount",
+                    "bps=$bitsPerSample lut12=$useNonlinear12BitLut " +
+                    "tiles=${tileGrid?.let { "${it.tileCount}(${it.tileWidth}x${it.tileLength})" } ?: "strip"} " +
+                    "encodeMs=$encodeMs " +
+                    "metadataAndHeaderMs=$metadataAndHeaderMs " +
+                    "outputWriteMs=$outputWriteMs " +
+                    "headerBytes=$headerByteCount imageBytes=$imageByteCount",
             )
             PLog.i(
                 TAG,
@@ -460,7 +940,8 @@ object SuperResolutionDngWriter {
                     "blackLevel=${encodedBlackLevel.joinToString()} whiteLevel=$encodedWhiteLevel " +
                     "lscInPixels=$pixelsIncludeLensShadingCorrection " +
                     "baselineExposureEv=$baselineExposureEv " +
-                    "ifdLayout=raw-ifd0 preview=none " +
+                    "ifdLayout=${if (preview != null) "preview-ifd0+raw-subifd" else "raw-ifd0"} " +
+                    "preview=${preview?.let { "${it.width}x${it.height}(${it.jpegBytes.size}B)" } ?: "none"} " +
                     "defaultBlackRender=$defaultBlackRender " +
                     "profileToneCurvePoints=${writtenProfileToneCurve?.size?.div(2) ?: 0} " +
                     "rawAeSummary=${rawSceneExposureSummaryText != null} " +
@@ -509,6 +990,10 @@ object SuperResolutionDngWriter {
         defaultCrop: Rect,
         physicalRawCrop: RawPhysicalCrop?,
         makerNote: ByteArray?,
+        bitsPerSample: Int = 16,
+        includeNonlinear12BitTable: Boolean = false,
+        tileGrid: TileGrid? = null,
+        preview: EncodedDngPreview? = null,
     ): TiffDirectories {
         // The custom writer is used when the fused RAW dimensions no longer
         // match the camera sensor. The fused buffer already lives in its final
@@ -683,34 +1168,76 @@ object SuperResolutionDngWriter {
             lensModel?.let { add(ascii(TAG_LENS_MODEL, it)) }
         }.sortedBy { it.tag }
 
-        val primaryEntries = buildList {
+        val rawImageEntries = buildList {
+            add(long(TAG_NEW_SUBFILE_TYPE, 0))
+            add(long(TAG_IMAGE_WIDTH, width.toLong()))
+            add(long(TAG_IMAGE_LENGTH, height.toLong()))
+            add(shortArray(TAG_BITS_PER_SAMPLE, IntArray(samplesPerPixel) { bitsPerSample }))
+            add(short(TAG_COMPRESSION, compression.tagValue))
+            add(short(TAG_PHOTOMETRIC_INTERPRETATION, imageLayout.photometricInterpretation))
+            add(short(TAG_SAMPLES_PER_PIXEL, samplesPerPixel))
+            if (tileGrid != null) {
+                add(long(TAG_TILE_WIDTH, tileGrid.tileWidth.toLong()))
+                add(long(TAG_TILE_LENGTH, tileGrid.tileLength.toLong()))
+                add(longArray(TAG_TILE_OFFSETS, LongArray(tileGrid.tileCount)))
+                add(longArray(TAG_TILE_BYTE_COUNTS, LongArray(tileGrid.tileCount)))
+            } else {
+                add(long(TAG_STRIP_OFFSETS, 0))
+                add(long(TAG_ROWS_PER_STRIP, height.toLong()))
+                add(long(TAG_STRIP_BYTE_COUNTS, imageByteCount))
+            }
+            add(short(TAG_PLANAR_CONFIGURATION, 1))
+            if (isCfa) {
+                add(shortArray(TAG_CFA_REPEAT_PATTERN_DIM, RawCfaCorrection.repeatPatternDim(cfaPattern)))
+                add(byteArray(TAG_CFA_PATTERN, RawCfaCorrection.cfaPatternBytes(cfaPattern)))
+                add(byteArray(TAG_CFA_PLANE_COLOR, byteArrayOf(0, 1, 2)))
+                add(short(TAG_CFA_LAYOUT, 1))
+                add(shortArray(TAG_BLACK_LEVEL_REPEAT_DIM, blackLevelRepeatDim))
+            }
+            if (includeNonlinear12BitTable) {
+                add(
+                    TiffEntry(
+                        tag = TAG_LINEARIZATION_TABLE,
+                        type = TYPE_SHORT,
+                        count = NONLINEAR_12BIT_TABLE_SIZE.toLong(),
+                        value = linear12BitTableBytes,
+                    )
+                )
+            }
+            add(rationalArray(TAG_BLACK_LEVEL, encodedBlackLevels.map { it.toDouble() }))
+            if (samplesPerPixel == 1) {
+                add(long(TAG_WHITE_LEVEL, whiteLevel.coerceAtLeast(1).toLong()))
+            } else {
+                add(longArray(TAG_WHITE_LEVEL, LongArray(samplesPerPixel) { whiteLevel.coerceAtLeast(1).toLong() }))
+            }
+            add(rationalArray(TAG_DEFAULT_SCALE, listOf(defaultScaleX, defaultScaleY)))
+            add(rationalArray(TAG_DEFAULT_CROP_ORIGIN, listOf(geometry.defaultCropLeft, geometry.defaultCropTop)))
+            add(rationalArray(TAG_DEFAULT_CROP_SIZE, listOf(geometry.defaultCropWidth, geometry.defaultCropHeight)))
+            if (defaultBlackRender != DcpDefaultBlackRender.Auto) {
+                add(long(TAG_DEFAULT_BLACK_RENDER, defaultBlackRender.tagValue.toLong()))
+            }
+            add(longArray(TAG_ACTIVE_AREA, geometry.activeArea))
+            opcodeList2?.let { add(undefined(TAG_OPCODE_LIST_2, it)) }
+            opcodeList3?.let { add(undefined(TAG_OPCODE_LIST_3, it)) }
+            noiseProfile?.let { add(doubleArray(TAG_NOISE_PROFILE, it)) }
+            profileGainTableMap?.let {
+                add(undefined(TAG_PROFILE_GAIN_TABLE_MAP_2, it.encodeProfileGainTableMap2(ByteOrder.LITTLE_ENDIAN)))
+            }
+        }
+
+        val sharedDocumentEntries = buildList {
             if (makerNote != null && makerNote.isNotEmpty()) {
                 // Photon notes are self-contained and remain valid after TIFF data is relocated.
                 add(short(TAG_MAKER_NOTE_SAFETY, 1))
             }
-            add(long(TAG_NEW_SUBFILE_TYPE, 0))
-            add(long(TAG_IMAGE_WIDTH, width.toLong()))
-            add(long(TAG_IMAGE_LENGTH, height.toLong()))
-            add(shortArray(TAG_BITS_PER_SAMPLE, IntArray(samplesPerPixel) { 16 }))
-            add(short(TAG_COMPRESSION, compression.tagValue))
-            add(short(TAG_PHOTOMETRIC_INTERPRETATION, imageLayout.photometricInterpretation))
             add(ascii(TAG_MAKE, captureInfo.make))
             add(ascii(TAG_MODEL, captureInfo.model))
-            add(long(TAG_STRIP_OFFSETS, 0))
             add(short(TAG_ORIENTATION, orientation))
-            add(short(TAG_SAMPLES_PER_PIXEL, samplesPerPixel))
-            add(long(TAG_ROWS_PER_STRIP, height.toLong()))
-            add(long(TAG_STRIP_BYTE_COUNTS, imageByteCount))
-            add(short(TAG_PLANAR_CONFIGURATION, 1))
             cameraRawProfileXmp?.let { add(byteArray(TAG_XMP, it)) }
             add(ascii(TAG_SOFTWARE, "PhotonCamera"))
             add(ascii(TAG_DATETIME, dateTime))
             if (exifEntries.isNotEmpty()) {
                 add(long(TAG_EXIF_IFD_POINTER, 0))
-            }
-            if (isCfa) {
-                add(shortArray(TAG_CFA_REPEAT_PATTERN_DIM, RawCfaCorrection.repeatPatternDim(cfaPattern)))
-                add(byteArray(TAG_CFA_PATTERN, RawCfaCorrection.cfaPatternBytes(cfaPattern)))
             }
             add(byteArray(TAG_DNG_VERSION, when {
                 profileGainTableMap != null -> byteArrayOf(1, 7, 0, 0)
@@ -723,20 +1250,6 @@ object SuperResolutionDngWriter {
                 else -> byteArrayOf(1, 3, 0, 0)
             }))
             add(ascii(TAG_UNIQUE_CAMERA_MODEL, cameraModel))
-            if (isCfa) {
-                add(byteArray(TAG_CFA_PLANE_COLOR, byteArrayOf(0, 1, 2)))
-                add(short(TAG_CFA_LAYOUT, 1))
-                add(shortArray(TAG_BLACK_LEVEL_REPEAT_DIM, blackLevelRepeatDim))
-            }
-            add(rationalArray(TAG_BLACK_LEVEL, encodedBlackLevels.map { it.toDouble() }))
-            if (samplesPerPixel == 1) {
-                add(long(TAG_WHITE_LEVEL, whiteLevel.coerceAtLeast(1).toLong()))
-            } else {
-                add(longArray(TAG_WHITE_LEVEL, LongArray(samplesPerPixel) { whiteLevel.coerceAtLeast(1).toLong() }))
-            }
-            add(rationalArray(TAG_DEFAULT_SCALE, listOf(defaultScaleX, defaultScaleY)))
-            add(rationalArray(TAG_DEFAULT_CROP_ORIGIN, listOf(geometry.defaultCropLeft, geometry.defaultCropTop)))
-            add(rationalArray(TAG_DEFAULT_CROP_SIZE, listOf(geometry.defaultCropWidth, geometry.defaultCropHeight)))
             colorMatrix1?.let { add(sRationalArray(TAG_COLOR_MATRIX_1, colorTransformToDngMatrix(it))) }
             colorMatrix2?.let { add(sRationalArray(TAG_COLOR_MATRIX_2, colorTransformToDngMatrix(it))) }
             calibrationMatrix1?.let { add(sRationalArray(TAG_CAMERA_CALIBRATION_1, colorTransformToExactDngMatrix(it))) }
@@ -752,9 +1265,6 @@ object SuperResolutionDngWriter {
                 }
             }
             add(rationalArray(TAG_AS_SHOT_NEUTRAL, resolveAsShotNeutral(captureResult, calibration.asShotNeutral)))
-            if (defaultBlackRender != DcpDefaultBlackRender.Auto) {
-                add(long(TAG_DEFAULT_BLACK_RENDER, defaultBlackRender.tagValue.toLong()))
-            }
             add(sRationalArray(TAG_BASELINE_EXPOSURE, listOf(resolvedBaselineExposureEv.toDouble())))
             profileName
                 ?.trim()
@@ -765,18 +1275,35 @@ object SuperResolutionDngWriter {
             if (illuminant2 != null && colorMatrix2 != null) {
                 add(short(TAG_CALIBRATION_ILLUMINANT_2, illuminant2))
             }
-            add(longArray(TAG_ACTIVE_AREA, geometry.activeArea))
-            opcodeList2?.let { add(undefined(TAG_OPCODE_LIST_2, it)) }
-            opcodeList3?.let { add(undefined(TAG_OPCODE_LIST_3, it)) }
-            noiseProfile?.let { add(doubleArray(TAG_NOISE_PROFILE, it)) }
-            profileGainTableMap?.let {
-                add(undefined(TAG_PROFILE_GAIN_TABLE_MAP_2, it.encodeProfileGainTableMap2(ByteOrder.LITTLE_ENDIAN)))
-            }
-        }.sortedBy { it.tag }
+        }
+
+        val (primaryEntries, rawEntries) = if (preview != null) {
+            val previewIfdEntries = buildList {
+                add(long(TAG_NEW_SUBFILE_TYPE, 1))
+                add(long(TAG_IMAGE_WIDTH, preview.width.toLong()))
+                add(long(TAG_IMAGE_LENGTH, preview.height.toLong()))
+                add(shortArray(TAG_BITS_PER_SAMPLE, intArrayOf(8, 8, 8)))
+                add(short(TAG_COMPRESSION, Compression.JPEG_LOSSLESS.tagValue))
+                add(short(TAG_PHOTOMETRIC_INTERPRETATION, 6))
+                add(long(TAG_STRIP_OFFSETS, 0))
+                add(short(TAG_SAMPLES_PER_PIXEL, 3))
+                add(long(TAG_ROWS_PER_STRIP, preview.height.toLong()))
+                add(long(TAG_STRIP_BYTE_COUNTS, preview.jpegBytes.size.toLong()))
+                add(short(TAG_PLANAR_CONFIGURATION, 1))
+                add(long(TAG_SUB_IFDS, 0))
+                add(shortArray(TAG_YCBCR_SUB_SAMPLING, intArrayOf(2, 2)))
+                add(short(TAG_YCBCR_POSITIONING, 1))
+                addAll(sharedDocumentEntries)
+            }.sortedBy { it.tag }
+            previewIfdEntries to rawImageEntries.sortedBy { it.tag }
+        } else {
+            (sharedDocumentEntries + rawImageEntries).sortedBy { it.tag } to emptyList()
+        }
 
         return TiffDirectories(
             primaryEntries = primaryEntries,
             exifEntries = exifEntries,
+            rawEntries = rawEntries,
         ).also {
             PLog.i(
                 TAG,
@@ -794,47 +1321,118 @@ object SuperResolutionDngWriter {
         return points.copyOf()
     }
 
-    private fun encodeDirectoryEntries(
-        entries: List<TiffEntry>,
-        dataBaseOffset: Int,
-    ): Pair<List<EncodedEntry>, ByteArray> {
-        var expectedBytes = 0
+    private data class BuiltHeader(
+        val bytes: ByteArray,
+        val tileOffsetsDataPos: Int,
+        val tileByteCountsDataPos: Int,
+        val previewOffset: Int,
+        val rawOffset: Int,
+    )
+
+    private fun writeUint16Le(dst: ByteArray, pos: Int, value: Int) {
+        dst[pos] = (value and 0xFF).toByte()
+        dst[pos + 1] = ((value ushr 8) and 0xFF).toByte()
+    }
+
+    private fun writeUint32Le(dst: ByteArray, pos: Int, value: Long) {
+        dst[pos] = (value and 0xFFL).toByte()
+        dst[pos + 1] = ((value ushr 8) and 0xFFL).toByte()
+        dst[pos + 2] = ((value ushr 16) and 0xFFL).toByte()
+        dst[pos + 3] = ((value ushr 24) and 0xFFL).toByte()
+    }
+
+    private fun writeFullyToChannelAt(
+        channel: java.nio.channels.FileChannel,
+        data: ByteArray,
+        offset: Long,
+    ) {
+        val buf = ByteBuffer.wrap(data)
+        var pos = offset
+        while (buf.hasRemaining()) {
+            val written = channel.write(buf, pos)
+            if (written <= 0) {
+                throw java.io.IOException("Short write while writing DNG header at offset=$pos")
+            }
+            pos += written.toLong()
+        }
+    }
+
+    private fun measureDirectoryDataSize(entries: List<TiffEntry>): Int {
+        var size = 0
         for (entry in entries) {
             if (entry.value.size > 4) {
-                expectedBytes += entry.value.size + (entry.value.size and 1)
+                if ((size and 1) != 0) size += 1
+                size += entry.value.size
             }
         }
-        val dataArea = ByteArrayOutputStream(expectedBytes.coerceAtLeast(32))
-        val encodedEntries = entries.map { entry ->
-            if (entry.value.size <= 4) {
-                EncodedEntry(entry, inlineValue(entry.value))
+        if ((size and 1) != 0) size += 1
+        return size
+    }
+
+    private fun writeDirectoryToBuffer(
+        dst: ByteArray,
+        ifdOffset: Int,
+        entries: List<TiffEntry>,
+        dataBaseOffset: Int,
+        overrideValue: ((TiffEntry) -> ByteArray?)? = null,
+        onDataEntryOffset: ((TiffEntry, Int) -> Unit)? = null,
+    ): Int {
+        var pos = ifdOffset
+        writeUint16Le(dst, pos, entries.size)
+        pos += 2
+
+        var dataPos = dataBaseOffset
+        for (entry in entries) {
+            writeUint16Le(dst, pos, entry.tag)
+            writeUint16Le(dst, pos + 2, entry.type)
+            writeUint32Le(dst, pos + 4, entry.count)
+            val overridden = overrideValue?.invoke(entry)
+            if (overridden != null) {
+                System.arraycopy(overridden, 0, dst, pos + 8, 4)
+            } else if (entry.value.size <= 4) {
+                System.arraycopy(entry.value, 0, dst, pos + 8, entry.value.size)
             } else {
-                if ((dataArea.size() and 1) != 0) dataArea.write(0)
-                val offset = dataBaseOffset + dataArea.size()
-                dataArea.write(entry.value)
-                EncodedEntry(entry, uintBytes(offset.toLong()))
+                if ((dataPos and 1) != 0) dataPos += 1
+                writeUint32Le(dst, pos + 8, dataPos.toLong())
+                onDataEntryOffset?.invoke(entry, dataPos)
+                System.arraycopy(entry.value, 0, dst, dataPos, entry.value.size)
+                dataPos += entry.value.size
             }
+            pos += 12
         }
-        if ((dataArea.size() and 1) != 0) dataArea.write(0)
-        return encodedEntries to dataArea.toByteArray()
+        writeUint32Le(dst, pos, 0L)
+        if ((dataPos and 1) != 0) dataPos += 1
+        return dataPos
     }
 
     private fun buildHeader(
         primaryEntries: List<TiffEntry>,
         exifEntries: List<TiffEntry>,
-    ): ByteArray = buildHeader(
+    ): ByteArray = buildHeaderWithLayout(
         primaryEntries = primaryEntries,
         exifEntries = exifEntries,
         rawEntries = emptyList(),
         previewByteCount = 0,
-    )
+    ).bytes
 
     private fun buildHeader(
         primaryEntries: List<TiffEntry>,
         exifEntries: List<TiffEntry>,
         rawEntries: List<TiffEntry>,
         previewByteCount: Int,
-    ): ByteArray {
+    ): ByteArray = buildHeaderWithLayout(
+        primaryEntries = primaryEntries,
+        exifEntries = exifEntries,
+        rawEntries = rawEntries,
+        previewByteCount = previewByteCount,
+    ).bytes
+
+    private fun buildHeaderWithLayout(
+        primaryEntries: List<TiffEntry>,
+        exifEntries: List<TiffEntry>,
+        rawEntries: List<TiffEntry> = emptyList(),
+        previewByteCount: Int = 0,
+    ): BuiltHeader {
         require(previewByteCount >= 0)
         require(rawEntries.isNotEmpty() || previewByteCount == 0) {
             "Preview image requires a RAW SubIFD"
@@ -843,106 +1441,101 @@ object SuperResolutionDngWriter {
         // reference DNG. The IFD0 tags still own that payload; only its physical byte order moves.
         val primaryEntryCount = primaryEntries.size
         val primaryIfdEndOffset = 8 + 2 + primaryEntryCount * 12 + 4
-        val exifIfdOffset = if (exifEntries.isNotEmpty()) {
-            primaryIfdEndOffset
-        } else {
-            0
-        }
+        val exifIfdOffset = if (exifEntries.isNotEmpty()) primaryIfdEndOffset else 0
         val exifDataBaseOffset = if (exifEntries.isNotEmpty()) {
             exifIfdOffset + 2 + exifEntries.size * 12 + 4
         } else {
             primaryIfdEndOffset
         }
-        val (encodedExifEntries, exifData) = encodeDirectoryEntries(
-            entries = exifEntries,
-            dataBaseOffset = exifDataBaseOffset,
-        )
-        val rawIfdOffset = if (rawEntries.isNotEmpty()) {
-            exifDataBaseOffset + exifData.size
-        } else {
-            0
-        }
+        val exifDataSize = measureDirectoryDataSize(exifEntries)
+        val rawIfdOffset = if (rawEntries.isNotEmpty()) exifDataBaseOffset + exifDataSize else 0
         val rawDataBaseOffset = if (rawEntries.isNotEmpty()) {
             rawIfdOffset + 2 + rawEntries.size * 12 + 4
         } else {
-            exifDataBaseOffset + exifData.size
+            exifDataBaseOffset + exifDataSize
         }
-        val (encodedRawEntries, rawIfdData) = encodeDirectoryEntries(
-            entries = rawEntries,
-            dataBaseOffset = rawDataBaseOffset,
-        )
-        val primaryDataBaseOffset = rawDataBaseOffset + rawIfdData.size
-        val (encodedPrimaryEntries, primaryData) = encodeDirectoryEntries(
-            entries = primaryEntries,
-            dataBaseOffset = primaryDataBaseOffset,
-        )
-        val previewOffset = primaryDataBaseOffset + primaryData.size
+        val rawDataSize = measureDirectoryDataSize(rawEntries)
+        val primaryDataBaseOffset = rawDataBaseOffset + rawDataSize
+        val primaryDataSize = measureDirectoryDataSize(primaryEntries)
+        val previewOffset = primaryDataBaseOffset + primaryDataSize
         val previewPadding = if ((previewByteCount and 1) != 0) 1 else 0
         val rawOffset = previewOffset + previewByteCount + previewPadding
         val headerEndOffset = if (rawEntries.isNotEmpty()) previewOffset else rawOffset
-        val out = ByteArrayOutputStream(headerEndOffset)
-        out.write(byteArrayOf('I'.code.toByte(), 'I'.code.toByte()))
-        out.write(ushortBytes(42))
-        out.write(uintBytes(8))
-        out.write(ushortBytes(primaryEntryCount))
-        for (encoded in encodedPrimaryEntries) {
-            out.write(ushortBytes(encoded.entry.tag))
-            out.write(ushortBytes(encoded.entry.type))
-            out.write(uintBytes(encoded.entry.count))
-            val value = when (encoded.entry.tag) {
-                TAG_STRIP_OFFSETS -> uintBytes(
-                    if (rawEntries.isNotEmpty()) previewOffset.toLong() else rawOffset.toLong()
-                )
-                TAG_EXIF_IFD_POINTER -> uintBytes(exifIfdOffset.toLong())
-                TAG_SUB_IFDS -> uintBytes(rawIfdOffset.toLong())
-                else -> encoded.valueOrOffset
-            }
-            out.write(value)
+
+        val header = ByteArray(headerEndOffset)
+        header[0] = 'I'.code.toByte()
+        header[1] = 'I'.code.toByte()
+        writeUint16Le(header, 2, 42)
+        writeUint32Le(header, 4, 8L)
+
+        var tileOffsetsDataPos = -1
+        var tileByteCountsDataPos = -1
+        val primaryDataEnd = writeDirectoryToBuffer(
+            dst = header,
+            ifdOffset = 8,
+            entries = primaryEntries,
+            dataBaseOffset = primaryDataBaseOffset,
+            overrideValue = { entry ->
+                when (entry.tag) {
+                    TAG_STRIP_OFFSETS -> uintBytes(
+                        if (rawEntries.isNotEmpty()) previewOffset.toLong() else rawOffset.toLong()
+                    )
+                    TAG_EXIF_IFD_POINTER -> uintBytes(exifIfdOffset.toLong())
+                    TAG_SUB_IFDS -> uintBytes(rawIfdOffset.toLong())
+                    else -> null
+                }
+            },
+            onDataEntryOffset = { entry, dataPos ->
+                when (entry.tag) {
+                    TAG_TILE_OFFSETS -> tileOffsetsDataPos = dataPos
+                    TAG_TILE_BYTE_COUNTS -> tileByteCountsDataPos = dataPos
+                }
+            },
+        )
+        check(primaryDataEnd == previewOffset) {
+            "DNG primary data end mismatch: expected=$previewOffset actual=$primaryDataEnd"
         }
-        out.write(uintBytes(0))
 
         if (exifEntries.isNotEmpty()) {
-            check(out.size() == exifIfdOffset) {
-                "ExifIFD offset mismatch: expected=$exifIfdOffset actual=${out.size()}"
+            val exifDataEnd = writeDirectoryToBuffer(
+                dst = header,
+                ifdOffset = exifIfdOffset,
+                entries = exifEntries,
+                dataBaseOffset = exifDataBaseOffset,
+            )
+            check(exifDataEnd == exifDataBaseOffset + exifDataSize) {
+                "ExifIFD data end mismatch: expected=${exifDataBaseOffset + exifDataSize} actual=$exifDataEnd"
             }
-            out.write(ushortBytes(exifEntries.size))
-            for (encoded in encodedExifEntries) {
-                out.write(ushortBytes(encoded.entry.tag))
-                out.write(ushortBytes(encoded.entry.type))
-                out.write(uintBytes(encoded.entry.count))
-                out.write(encoded.valueOrOffset)
-            }
-            out.write(uintBytes(0))
-            out.write(exifData)
         }
 
         if (rawEntries.isNotEmpty()) {
-            check(out.size() == rawIfdOffset) {
-                "RAW SubIFD offset mismatch: expected=$rawIfdOffset actual=${out.size()}"
+            val rawDataEnd = writeDirectoryToBuffer(
+                dst = header,
+                ifdOffset = rawIfdOffset,
+                entries = rawEntries,
+                dataBaseOffset = rawDataBaseOffset,
+                overrideValue = { entry ->
+                    if (entry.tag == TAG_STRIP_OFFSETS) uintBytes(rawOffset.toLong()) else null
+                },
+                onDataEntryOffset = { entry, dataPos ->
+                    when (entry.tag) {
+                        TAG_TILE_OFFSETS -> tileOffsetsDataPos = dataPos
+                        TAG_TILE_BYTE_COUNTS -> tileByteCountsDataPos = dataPos
+                    }
+                },
+            )
+            check(rawDataEnd == primaryDataBaseOffset) {
+                "RAW SubIFD data end mismatch: expected=$primaryDataBaseOffset actual=$rawDataEnd"
             }
-            out.write(ushortBytes(rawEntries.size))
-            for (encoded in encodedRawEntries) {
-                out.write(ushortBytes(encoded.entry.tag))
-                out.write(ushortBytes(encoded.entry.type))
-                out.write(uintBytes(encoded.entry.count))
-                val value = if (encoded.entry.tag == TAG_STRIP_OFFSETS) {
-                    uintBytes(rawOffset.toLong())
-                } else {
-                    encoded.valueOrOffset
-                }
-                out.write(value)
-            }
-            out.write(uintBytes(0))
-            out.write(rawIfdData)
         }
-        check(out.size() == primaryDataBaseOffset) {
-            "IFD0 data offset mismatch: expected=$primaryDataBaseOffset actual=${out.size()}"
-        }
-        out.write(primaryData)
-        check(out.size() == headerEndOffset) {
-            "DNG header offset mismatch: expected=$headerEndOffset actual=${out.size()}"
-        }
-        return out.toByteArray()
+
+        return BuiltHeader(
+            bytes = header,
+            tileOffsetsDataPos = tileOffsetsDataPos,
+            tileByteCountsDataPos = tileByteCountsDataPos,
+            previewOffset = previewOffset,
+            rawOffset = rawOffset,
+        )
     }
 
     private fun buildPreview(
@@ -1800,6 +2393,7 @@ object SuperResolutionDngWriter {
     private data class TiffDirectories(
         val primaryEntries: List<TiffEntry>,
         val exifEntries: List<TiffEntry>,
+        val rawEntries: List<TiffEntry> = emptyList(),
     )
 
     private data class DngPreview(

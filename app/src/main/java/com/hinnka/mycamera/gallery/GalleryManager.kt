@@ -148,6 +148,7 @@ object GalleryManager {
     private const val BURST_DIR = "burst"
     private const val PHOTO_FILE = "original.jpg"
     private const val HIGH_QUALITY_PHOTO_FILE = "original.heic"
+    private const val BAKED_PREVIEW_FILE = "preview.jpg"
     private const val LEGACY_JXL_FILE = "original.jxl"
     private const val INTERNAL_ORIGINAL_JPEG_QUALITY = 98
     private const val HDR_FILE = "original_hdr.bin"
@@ -562,7 +563,7 @@ object GalleryManager {
         if (photoId !in _processingPhotos.value) return
         withContext(Dispatchers.IO) {
             // Remove only an unsuccessful capture's empty draft; never discard saved image/RAW data.
-            if (!saved && getOriginalImageFile(context, photoId) == null &&
+            if (!saved && getDisplayImageFile(context, photoId) == null &&
                 !isDeferredRawDngPending(photoId) && getDngFile(context, photoId).length() == 0L
             ) {
                 GalleryMediaStore.deleteMedia(context, photoId)
@@ -578,7 +579,7 @@ object GalleryManager {
     internal fun isDeferredRawDngPending(photoId: String): Boolean = deferredRawDngWrites.containsKey(photoId)
 
     internal fun hasPublishedOrPendingInternalPhoto(context: Context, photoId: String): Boolean =
-        getOriginalImageFile(context, photoId) != null || pendingInternalBitmaps.containsKey(photoId)
+        getDisplayImageFile(context, photoId) != null || pendingInternalBitmaps.containsKey(photoId)
 
     internal suspend fun awaitDeferredRawDng(photoId: String) {
         deferredRawDngWrites[photoId]?.job?.join()
@@ -663,7 +664,9 @@ object GalleryManager {
                 }
                 if (write != null) {
                     val current = loadMetadata(appContext, photoId)
-                    if (current?.manualHdrEffectEnabled == true && supportsRawHdrSidecar(current) &&
+                    val usesBakedExportPreview = getExistingBakedPreviewFile(appContext, photoId) != null
+                    if (!usesBakedExportPreview &&
+                        current?.manualHdrEffectEnabled == true && supportsRawHdrSidecar(current) &&
                         !hasRawHdrSidecar(appContext, photoId, current)
                     ) {
                         queueDetailHdrCacheBuild(appContext, photoId)
@@ -775,7 +778,7 @@ object GalleryManager {
     suspend fun awaitInternalPhotoReady(context: Context, photoId: String): Boolean {
         val photoDir = getPhotoDir(context, photoId)
         if (!photoDir.isDirectory) return false
-        if (getOriginalImageFile(context, photoId) != null) return true
+        if (getDisplayImageFile(context, photoId) != null) return true
 
         return suspendCancellableCoroutine { continuation ->
             val completed = AtomicBoolean(false)
@@ -788,7 +791,7 @@ object GalleryManager {
             }
 
             fun completeIfReady() {
-                if (getOriginalImageFile(context, photoId) != null) {
+                if (getDisplayImageFile(context, photoId) != null) {
                     PLog.d(TAG, "Observed internal photo ready: $photoId")
                     complete(true)
                 }
@@ -807,7 +810,7 @@ object GalleryManager {
                         complete(false)
                         return
                     }
-                    if (path != PHOTO_FILE && path != HIGH_QUALITY_PHOTO_FILE) return
+                    if (path != PHOTO_FILE && path != HIGH_QUALITY_PHOTO_FILE && path != BAKED_PREVIEW_FILE) return
                     if (
                         eventType == FileObserver.CREATE ||
                         eventType == FileObserver.CLOSE_WRITE ||
@@ -845,6 +848,174 @@ object GalleryManager {
         val photoFile = getPhotoFile(context, photoId)
         if (photoFile.exists() && photoFile.length() > 0L) return photoFile
         return null
+    }
+
+    fun getBakedPreviewFile(context: Context, photoId: String): File {
+        return File(getPhotoDir(context, photoId), BAKED_PREVIEW_FILE)
+    }
+
+    fun getExistingBakedPreviewFile(context: Context, photoId: String): File? {
+        val file = getBakedPreviewFile(context, photoId)
+        return file.takeIf { it.exists() && it.length() > 0L }
+    }
+
+    fun getDisplayImageFile(context: Context, photoId: String): File? {
+        return getOriginalImageFile(context, photoId) ?: getExistingBakedPreviewFile(context, photoId)
+    }
+
+    fun deleteBakedPreviewFile(context: Context, photoId: String) {
+        val file = getBakedPreviewFile(context, photoId)
+        if (file.exists()) {
+            file.delete()
+        }
+    }
+
+    private fun publishBakedPreviewFromFile(context: Context, photoId: String, sourceFile: File): Boolean {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return false
+        val photoDir = getPhotoDir(context, photoId)
+        if (!photoDir.exists() && !photoDir.mkdirs()) return false
+        val targetFile = File(photoDir, BAKED_PREVIEW_FILE)
+        val tempFile = File(photoDir, "temp_preview_${System.nanoTime()}.jpg")
+        return try {
+            sourceFile.inputStream().use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (!tempFile.exists() || tempFile.length() <= 0L) {
+                tempFile.delete()
+                return false
+            }
+            val published = tempFile.renameTo(targetFile) || (
+                (!targetFile.exists() || targetFile.delete()) && tempFile.renameTo(targetFile)
+            )
+            if (!published) {
+                tempFile.delete()
+            } else {
+                PLog.i(TAG, "Published baked preview from export for photo=$photoId bytes=${targetFile.length()}")
+            }
+            published
+        } catch (e: Exception) {
+            tempFile.delete()
+            PLog.w(TAG, "Failed to publish baked preview from file for photo=$photoId", e)
+            false
+        }
+    }
+
+    private fun publishBakedPreviewFromUri(context: Context, photoId: String, sourceUri: Uri): Boolean {
+        val photoDir = getPhotoDir(context, photoId)
+        if (!photoDir.exists() && !photoDir.mkdirs()) return false
+        val targetFile = File(photoDir, BAKED_PREVIEW_FILE)
+        val tempFile = File(photoDir, "temp_preview_${System.nanoTime()}.jpg")
+        return try {
+            val copied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: 0L
+            if (copied <= 0L || !tempFile.exists() || tempFile.length() <= 0L) {
+                tempFile.delete()
+                return false
+            }
+            val published = tempFile.renameTo(targetFile) || (
+                (!targetFile.exists() || targetFile.delete()) && tempFile.renameTo(targetFile)
+            )
+            if (!published) {
+                tempFile.delete()
+            } else {
+                PLog.i(TAG, "Published baked preview from exported URI for photo=$photoId bytes=${targetFile.length()}")
+            }
+            published
+        } catch (e: Exception) {
+            tempFile.delete()
+            PLog.w(TAG, "Failed to publish baked preview from URI for photo=$photoId", e)
+            false
+        }
+    }
+
+    private suspend fun resolveInlineRawLutStack(
+        context: Context,
+        photoProcessor: PhotoProcessor,
+        metadata: MediaMetadata,
+        shouldAutoSave: Boolean,
+    ): Pair<com.hinnka.mycamera.lut.LutRenderLayer?, com.hinnka.mycamera.lut.LutRenderLayer?>? {
+        if (!shouldAutoSave) return null
+        if (metadata.manualHdrEffectEnabled) return null
+        if ((metadata.computationalAperture ?: 0f) > 0f) return null
+        if (metadata.isMirrored || metadata.hasAiDenoisedBase) return null
+        val preferHeic = ContentRepository.getInstance(context)
+            .userPreferencesRepository
+            .userPreferences
+            .firstOrNull()
+            ?.useHeicExport == true
+        if (preferHeic) return null
+        val colorCorrection = photoProcessor.resolveColorCorrection(metadata)
+        val hasBaseline = colorCorrection.baselineLayer?.let {
+            it.lutConfig != null || (it.colorRecipeParams != null && !it.colorRecipeParams.copy(remarks = "").isDefault())
+        } == true
+        val hasCreative = colorCorrection.creativeLayer?.let {
+            it.lutConfig != null || (it.colorRecipeParams != null && !it.colorRecipeParams.copy(remarks = "").isDefault())
+        } == true
+        if (!hasBaseline && !hasCreative) return null
+        return colorCorrection.baselineLayer to colorCorrection.creativeLayer
+    }
+
+    private fun publishBakedPreviewFromBitmap(
+        context: Context,
+        photoId: String,
+        bitmap: Bitmap,
+        quality: Int,
+    ): Boolean {
+        if (bitmap.isRecycled) return false
+        val photoDir = getPhotoDir(context, photoId)
+        if (!photoDir.exists() && !photoDir.mkdirs()) return false
+        val targetFile = File(photoDir, BAKED_PREVIEW_FILE)
+        val tempFile = File(photoDir, "temp_preview_${System.nanoTime()}.jpg")
+        return try {
+            val written = FileOutputStream(tempFile).use { outputStream ->
+                writeFinalJpeg(bitmap, outputStream, quality)
+            }
+            if (!written || !tempFile.exists() || tempFile.length() <= 0L) {
+                tempFile.delete()
+                return false
+            }
+            val published = tempFile.renameTo(targetFile) || (
+                (!targetFile.exists() || targetFile.delete()) && tempFile.renameTo(targetFile)
+            )
+            if (!published) tempFile.delete()
+            published
+        } catch (e: Exception) {
+            tempFile.delete()
+            PLog.w(TAG, "Failed to publish baked preview from bitmap for photo=$photoId", e)
+            false
+        }
+    }
+
+    suspend fun ensureOriginalImageForEdit(context: Context, photoId: String): Boolean {
+        if (getOriginalImageFile(context, photoId) != null) return true
+        if (isDeferredRawDngPending(photoId)) {
+            awaitDeferredRawDng(photoId)
+        }
+        if (getOriginalImageFile(context, photoId) != null) return true
+        val dngFile = getDngFile(context, photoId)
+        if (!dngFile.isFile) return false
+        val startNs = System.nanoTime()
+        val decoded = refreshRawPreview(
+            context = context,
+            photoId = photoId,
+            updateThumbnail = false,
+            deleteBakedPreview = false,
+        )
+        decoded?.let {
+            if (!it.isRecycled) it.recycle()
+        }
+        val ready = getOriginalImageFile(context, photoId) != null
+        PLog.i(
+            TAG,
+            "Decoded DNG to internal original on demand photo=$photoId " +
+                "ready=$ready took=${(System.nanoTime() - startNs) / 1_000_000}ms",
+        )
+        return ready
     }
 
     fun getHdrFile(context: Context, photoId: String): File {
@@ -1547,7 +1718,7 @@ object GalleryManager {
     }
 
     private fun getExistingMediaFile(context: Context, photoId: String): File? {
-        getOriginalImageFile(context, photoId)?.let { return it }
+        getDisplayImageFile(context, photoId)?.let { return it }
         val videoFile = getVideoFile(context, photoId)
         if (videoFile.exists()) return videoFile
         return null
@@ -1767,7 +1938,7 @@ object GalleryManager {
                 bitmap, outputFile, quality, gainmapResult, captureInfo, use444Base = preferJpeg444,
             )
         }
-        if (preferJpeg444 || (gainmapResult != null && Jpeg444ExportEncoder.isSupported)) {
+        if (Jpeg444ExportEncoder.isSupported) {
             val encoded = Jpeg444ExportEncoder.write(
                 bitmap = bitmap,
                 outputFile = outputFile,
@@ -1782,7 +1953,7 @@ object GalleryManager {
             PLog.w(
                 TAG,
                 if (preferJpeg444) "JPEG 4:4:4 export failed, falling back to standard JPEG"
-                else "Ultra HDR EXIF-first JPEG export failed, falling back to standard JPEG",
+                else "Native EXIF-first JPEG export failed, falling back to Android JPEG",
             )
         }
 
@@ -2185,8 +2356,9 @@ object GalleryManager {
         return uri
     }
 
-    private fun exportJpeg444ToMediaStore(
+    private fun exportJpegToMediaStoreDirect(
         context: Context,
+        photoId: String,
         destination: PhotoExportDestination,
         displayName: String,
         dateTaken: Long,
@@ -2194,7 +2366,10 @@ object GalleryManager {
         quality: Int,
         captureInfo: CaptureInfo,
         gainmapResult: GainmapResult?,
+        use444Base: Boolean,
+        saveBakedPreview: Boolean,
         fallbackFile: File,
+        onBakedPreviewSaved: (() -> Unit)? = null,
     ): Uri? {
         val mimeType = "image/jpeg"
         val uri = createPhotoExportUri(
@@ -2206,25 +2381,65 @@ object GalleryManager {
             dateTaken = dateTaken,
         ) ?: return null
         var published = false
+        var tempPreviewFile: File? = null
+        var bakedPreviewPublishedFromDualWrite = false
         try {
             var encoded = false
+            val useDualWritePreview = saveBakedPreview && gainmapResult == null
+            val previewDir = if (useDualWritePreview) {
+                getPhotoDir(context, photoId).apply { mkdirs() }
+            } else {
+                null
+            }
+            if (previewDir != null) {
+                tempPreviewFile = File(previewDir, "temp_preview_${System.nanoTime()}.jpg")
+            }
             val elapsed = measureTimeMillis {
                 val descriptor = context.contentResolver.openFileDescriptor(uri, "w") ?: return null
-                encoded = descriptor.use {
-                    Jpeg444ExportEncoder.write(
-                        bitmap = bitmap,
-                        outputFd = it.fd,
-                        cacheDir = context.cacheDir,
-                        quality = quality,
-                        gainmapResult = gainmapResult,
-                        captureInfo = captureInfo,
-                    )
+                encoded = descriptor.use { primaryPfd ->
+                    val previewTarget = tempPreviewFile
+                    if (previewTarget != null) {
+                        val previewMode = android.os.ParcelFileDescriptor.MODE_WRITE_ONLY or
+                            android.os.ParcelFileDescriptor.MODE_CREATE or
+                            android.os.ParcelFileDescriptor.MODE_TRUNCATE
+                        android.os.ParcelFileDescriptor.open(previewTarget, previewMode).use { previewPfd ->
+                            Jpeg444ExportEncoder.write(
+                                bitmap = bitmap,
+                                outputFd = primaryPfd.fd,
+                                cacheDir = context.cacheDir,
+                                quality = quality,
+                                gainmapResult = null,
+                                captureInfo = captureInfo,
+                                use444Base = use444Base,
+                                secondaryOutputFd = previewPfd.fd,
+                            )
+                        }
+                    } else {
+                        Jpeg444ExportEncoder.write(
+                            bitmap = bitmap,
+                            outputFd = primaryPfd.fd,
+                            cacheDir = context.cacheDir,
+                            quality = quality,
+                            gainmapResult = gainmapResult,
+                            captureInfo = captureInfo,
+                            use444Base = use444Base,
+                        )
+                    }
                 }
             }
-            PLog.d(TAG, "exportPhoto JPEG 4:4:4 encode and write took ${elapsed}ms, success=$encoded")
+            PLog.d(
+                TAG,
+                "exportPhoto direct JPEG ${if (use444Base) "4:4:4" else "4:2:0"} " +
+                    "encode and write took ${elapsed}ms, dualPreview=${tempPreviewFile != null}, success=$encoded",
+            )
             if (!encoded) {
-                PLog.w(TAG, "JPEG 4:4:4 export failed, falling back to standard JPEG")
-                if (!writeExportJpeg(bitmap, fallbackFile, quality, captureInfo, gainmapResult)) {
+                tempPreviewFile?.delete()
+                tempPreviewFile = null
+                PLog.w(
+                    TAG,
+                    "Direct native JPEG ${if (use444Base) "4:4:4" else "4:2:0"} export failed, falling back to standard JPEG",
+                )
+                if (!writeExportJpeg(bitmap, fallbackFile, quality, captureInfo, gainmapResult, preferJpeg444 = false)) {
                     return null
                 }
                 val output = context.contentResolver.openOutputStream(uri, "wt") ?: return null
@@ -2232,12 +2447,44 @@ object GalleryManager {
             }
             published = publishPhotoExportUri(context, destination, uri)
             if (!published) return null
+            tempPreviewFile?.let { staged ->
+                if (staged.exists() && staged.length() > 0L) {
+                    val targetPreview = getBakedPreviewFile(context, photoId)
+                    val renamed = staged.renameTo(targetPreview) || (
+                        (!targetPreview.exists() || targetPreview.delete()) && staged.renameTo(targetPreview)
+                    )
+                    if (renamed) {
+                        bakedPreviewPublishedFromDualWrite = true
+                        PLog.i(
+                            TAG,
+                            "Published baked preview via direct dual-write for photo=$photoId bytes=${targetPreview.length()}",
+                        )
+                        onBakedPreviewSaved?.invoke()
+                    } else {
+                        staged.delete()
+                    }
+                } else {
+                    staged.delete()
+                }
+                tempPreviewFile = null
+            }
+            if (saveBakedPreview && !bakedPreviewPublishedFromDualWrite) {
+                val previewSaved = if (fallbackFile.exists() && fallbackFile.length() > 0L) {
+                    publishBakedPreviewFromFile(context, photoId, fallbackFile)
+                } else {
+                    publishBakedPreviewFromUri(context, photoId, uri)
+                }
+                if (previewSaved) {
+                    onBakedPreviewSaved?.invoke()
+                }
+            }
             PLog.d(TAG, "Published photo export: uri=$uri, mimeType=$mimeType")
             return uri
         } catch (error: Exception) {
             PLog.e(TAG, "Failed to write JPEG export: $uri", error)
             return null
         } finally {
+            tempPreviewFile?.delete()
             if (!published) discardPhotoExportUri(context, uri)
         }
     }
@@ -2260,10 +2507,20 @@ object GalleryManager {
         preferJpeg444Export: Boolean? = null,
         bitmapComputationalBokehApplied: Boolean = false,
         bitmapIsRenderedRaw: Boolean = false,
+        bitmapLutApplied: Boolean = false,
         bitmapIsBurstFrame: Boolean = false,
+        saveBakedPreview: Boolean = false,
+        onBakedPreviewSaved: (() -> Unit)? = null,
+        deferExportedUriPersist: ((Uri) -> Unit)? = null,
         onProcessedBitmap: (suspend (Bitmap) -> Unit)? = null,
     ): Boolean {
         if (bitmapIsBurstFrame && bitmap == null) return false
+        if (bitmap == null && getOriginalImageFile(context, id) == null && getDngFile(context, id).isFile) {
+            if (!ensureOriginalImageForEdit(context, id)) {
+                PLog.e(TAG, "exportPhoto failed to decode DNG for $id")
+                return false
+            }
+        }
         return withContext(Dispatchers.IO) {
             val tempExportFile = File(context.cacheDir, "temp_export_${System.nanoTime()}.jpg")
             var ownedRawHdrSource: GainmapSourceSet? = null
@@ -2384,6 +2641,7 @@ object GalleryManager {
                         metadata = bitmapPostMetadata,
                         sharpening = bitmapSharpeningValue,
                         useComputationalAperture = !bitmapComputationalBokehApplied && !renderBurstFrameBokeh,
+                        applyLutStack = !bitmapLutApplied,
                     )
                 } ?: photoProcessor.process(
                     context, id, metadata,
@@ -2449,9 +2707,9 @@ object GalleryManager {
                     imageWidth = outputBitmap.width,
                     imageHeight = outputBitmap.height
                 )
-                val directJpeg444 = shouldPreferJpeg444 && !isLivePhoto &&
+                val directJpeg = !isLivePhoto &&
                     exportDestination.savePath != PhotoSavePath.EXTERNAL_TREE && Jpeg444ExportEncoder.isSupported
-                if (!directJpeg444) {
+                if (!directJpeg) {
                     var jpegEncoded = false
                     val exportWriteElapsed = measureTimeMillis {
                         jpegEncoded = writeExportJpeg(
@@ -2479,9 +2737,11 @@ object GalleryManager {
                     }
                 }
 
-                val uri = if (directJpeg444) {
-                    exportJpeg444ToMediaStore(
+                var directBakedPreviewNotified = false
+                val uri = if (directJpeg) {
+                    exportJpegToMediaStoreDirect(
                         context = context,
+                        photoId = id,
                         destination = exportDestination,
                         displayName = filename,
                         dateTaken = date,
@@ -2489,7 +2749,13 @@ object GalleryManager {
                         quality = photoQuality,
                         captureInfo = captureInfo,
                         gainmapResult = outputGainmapResult,
+                        use444Base = shouldPreferJpeg444,
+                        saveBakedPreview = saveBakedPreview,
                         fallbackFile = tempExportFile,
+                        onBakedPreviewSaved = {
+                            directBakedPreviewNotified = true
+                            onBakedPreviewSaved?.invoke()
+                        },
                     )
                 } else if (isLivePhoto) {
                     val preferences = exportPreferences ?: ContentRepository.getInstance(context)
@@ -2610,13 +2876,28 @@ object GalleryManager {
                 }
 
                 uri?.let {
-                    // Save exported URI to metadata
-                    updateMetadata(context, id) { current ->
-                        current.copy(
-                            exportedUris = current.exportedUris + uri.toString()
-                        )
+                    if (saveBakedPreview && !directBakedPreviewNotified) {
+                        val previewSaved = if (directJpeg) {
+                            publishBakedPreviewFromUri(context, id, it)
+                        } else {
+                            publishBakedPreviewFromFile(context, id, tempExportFile)
+                        }
+                        if (previewSaved) {
+                            onBakedPreviewSaved?.invoke()
+                        }
                     }
-                    PLog.d(TAG, "Exported URI saved: $uri for photo $id")
+                    if (deferExportedUriPersist != null) {
+                        deferExportedUriPersist.invoke(uri)
+                        PLog.d(TAG, "Exported URI deferred to capture metadata save: $uri for photo $id")
+                    } else {
+                        // Save exported URI to metadata
+                        updateMetadata(context, id) { current ->
+                            current.copy(
+                                exportedUris = current.exportedUris + uri.toString()
+                            )
+                        }
+                        PLog.d(TAG, "Exported URI saved: $uri for photo $id")
+                    }
 
                     if (outputBitmap !== processedBitmap && !outputBitmap.isRecycled) {
                         outputBitmap.recycle()
@@ -3304,6 +3585,7 @@ object GalleryManager {
         var ownsDngWriteSlot = true
         var rawBufferToRelease: ByteBuffer? = null
         var preparedDemosaicSourceToRelease: GpuDemosaicedRawSource? = null
+        var singleRawUngradedGpuSourceToRelease: com.hinnka.mycamera.raw.GpuSdrTextureSource? = null
         var hdrSidecarTexture: RawHdrSidecarTexture? = null
         var pendingInternalToRelease: PendingInternalBitmap? = null
         DngCaptureDiagnostics.put("pipeline", "SINGLE_FRAME_RAW")
@@ -3460,8 +3742,58 @@ object GalleryManager {
                 ),
             )
 
+            val jpegRenderSettings = resolveRawJpegRenderSettings(
+                context,
+                updatedMetadata,
+                capturedNoiseProfileId = rawNoiseProfileId,
+            )
+            var singleRawDngPreview: SuperResolutionDngWriter.EncodedDngPreview? = null
+            var singleRawUngradedGpuSource: com.hinnka.mycamera.raw.GpuSdrTextureSource? = null
+            var singleRawUngradedPendingBitmap: PendingInternalBitmap? = null
             suspend fun persistDng(): Boolean {
                 return try {
+                    val originalWasMissing = !photoFile.exists() || photoFile.length() == 0L
+                    var requestedOriginalWithDng = false
+                    val previewForDng = singleRawDngPreview ?: singleRawUngradedGpuSource?.let { source ->
+                        singleRawUngradedGpuSource = null
+                        val originalOutput = photoFile.takeIf { originalWasMissing && !updatedMetadata.isMirrored }
+                        requestedOriginalWithDng = originalOutput != null
+                        processor.materializeGpuSdrTextureToDngPreview(
+                            source = source,
+                            rotationDegrees = rotation,
+                            originalJpegOutputFile = originalOutput,
+                            originalQuality = photoQuality,
+                        )
+                    } ?: singleRawUngradedPendingBitmap?.let { pending ->
+                        singleRawUngradedPendingBitmap = null
+                        val originalOutput = photoFile.takeIf { originalWasMissing }
+                        requestedOriginalWithDng = originalOutput != null
+                        try {
+                            synchronized(pending.lock) {
+                                if (!pending.recycled && !pending.bitmap.isRecycled) {
+                                    SuperResolutionDngWriter.buildSensorOrientedPreviewJpeg(
+                                        displayBitmap = pending.bitmap,
+                                        rotationDegrees = rotation,
+                                        originalJpegOutputFile = originalOutput,
+                                        originalQuality = photoQuality,
+                                    )
+                                } else {
+                                    null
+                                }
+                            }
+                        } finally {
+                            releasePendingInternalBitmap(photoId, pending)
+                        }
+                    }
+                    if (requestedOriginalWithDng && photoFile.exists() && photoFile.length() > 0L) {
+                        updateMetadata(context.applicationContext, photoId) { current ->
+                            RawHdrSidecarStore.recordOriginalSource(photoFile, current, jpegRenderSettings)
+                        }
+                        PLog.i(
+                            TAG,
+                            "RAW output schedule stage=ORIGINAL_JPEG_PUBLISHED_WITH_DNG photo=$photoId bytes=${photoFile.length()}",
+                        )
+                    }
                     val written = FileOutputStream(tempDngFile).use { outputStream ->
                         RawProcessor.saveRawBufferToDng(
                             rawBuffer = rawBuffer.duplicate(),
@@ -3472,6 +3804,7 @@ object GalleryManager {
                             outputStream = outputStream,
                             rotation = rotation,
                             thumbnail = dngThumbnail,
+                            encodedPreview = previewForDng,
                             cfaPattern = sourceRawMetadata.cfaPattern,
                             blackLevel = sourceRawMetadata.blackLevel,
                             whiteLevel = sourceRawMetadata.whiteLevel.toInt(),
@@ -3504,10 +3837,11 @@ object GalleryManager {
                 }
             }
 
-            val jpegRenderSettings = resolveRawJpegRenderSettings(
-                context,
-                updatedMetadata,
-                capturedNoiseProfileId = rawNoiseProfileId,
+            val inlineLutStack = resolveInlineRawLutStack(
+                context = context,
+                photoProcessor = photoProcessor,
+                metadata = updatedMetadata,
+                shouldAutoSave = shouldAutoSave,
             )
             suspend fun renderPersistedDng() = processor.processForHdrSources(
                 context,
@@ -3556,6 +3890,8 @@ object GalleryManager {
                 spectralFilmPrint = updatedMetadata.spectralFilmPrint,
                 spectralFilmTuning = updatedMetadata.decodeSpectralFilmTuning(),
                 fotufilmDocument = FotufilmDocumentStorage.decode(updatedMetadata.fotufilmDocument, "photo metadata"),
+                inlineLutBaselineLayer = inlineLutStack?.first,
+                inlineLutCreativeLayer = inlineLutStack?.second,
                 onMetadata = { raw -> updatedMetadata = updatedMetadata.merge(raw) },
             )
 
@@ -3649,6 +3985,9 @@ object GalleryManager {
                     spectralFilmPrint = updatedMetadata.spectralFilmPrint,
                     spectralFilmTuning = updatedMetadata.decodeSpectralFilmTuning(),
                     fotufilmDocument = FotufilmDocumentStorage.decode(updatedMetadata.fotufilmDocument, "photo metadata"),
+                    inlineLutBaselineLayer = inlineLutStack?.first,
+                    inlineLutCreativeLayer = inlineLutStack?.second,
+                    retainUngradedSdrGpuTexture = inlineLutStack != null,
                     onMetadata = { raw -> updatedMetadata = updatedMetadata.merge(raw) },
                 )
             } else {
@@ -3683,13 +4022,17 @@ object GalleryManager {
                 sharpening = rawSharpening,
                 chromaNoiseReduction = rawChromaNoiseReduction
             )
-            val pendingInternal = PendingInternalBitmap(bitmap)
-            pendingInternalBitmaps[photoId] = pendingInternal
-            pendingInternalToRelease = pendingInternal
-            if (!photoFile.exists()) {
-                photoFile.createNewFile()
+            val lutAppliedInGpu = rawResult.lutAppliedInGpu
+            singleRawUngradedGpuSource = rawResult.ungradedSdrGpuSource
+            singleRawUngradedGpuSourceToRelease = rawResult.ungradedSdrGpuSource
+            val pendingInternal = if (lutAppliedInGpu) null else PendingInternalBitmap(bitmap).also {
+                pendingInternalBitmaps[photoId] = it
+                pendingInternalToRelease = it
             }
-            saveMetadata(context, photoId, updatedMetadata)
+            val coalesceCaptureMetadataSave = shouldAutoSave && !File(photoDir, VIDEO_FILE).exists()
+            if (!coalesceCaptureMetadataSave) {
+                saveMetadata(context, photoId, updatedMetadata)
+            }
 
             val bokehBitmap = renderAndSaveBokehPhoto(context, photoId, updatedMetadata, bitmap)
             val preparedUltraHdrSource = if (updatedMetadata.manualHdrEffectEnabled && shouldAutoSave) {
@@ -3717,6 +4060,8 @@ object GalleryManager {
                 result
             }
             var thumbnailUpdatedFromExport = false
+            var bakedPreviewSaved = false
+            var deferredExportedUri: Uri? = null
             if (shouldAutoSave) {
                 val jpegExported = exportPhoto(
                     context,
@@ -3731,6 +4076,14 @@ object GalleryManager {
                     preparedUltraHdrSource = preparedUltraHdrSource,
                     preparedGainmapResult = preparedGainmapResult,
                     bitmapIsRenderedRaw = true,
+                    bitmapLutApplied = lutAppliedInGpu,
+                    saveBakedPreview = true,
+                    onBakedPreviewSaved = { bakedPreviewSaved = true },
+                    deferExportedUriPersist = if (coalesceCaptureMetadataSave) {
+                        { uri -> deferredExportedUri = uri }
+                    } else {
+                        null
+                    },
                     onProcessedBitmap = { exportedBitmap ->
                         updateThumbnailFromProcessedBitmap(context, photoId, exportedBitmap)
                         thumbnailUpdatedFromExport = true
@@ -3740,8 +4093,40 @@ object GalleryManager {
                     PLog.e(TAG, "RAW JPEG auto-export failed for photo $photoId")
                 }
             }
+            if (coalesceCaptureMetadataSave) {
+                deferredExportedUri?.let { uri ->
+                    updatedMetadata = updatedMetadata.copy(
+                        exportedUris = updatedMetadata.exportedUris + uri.toString(),
+                    )
+                }
+                saveMetadata(context, photoId, updatedMetadata)
+            }
+            if (lutAppliedInGpu && !bakedPreviewSaved) {
+                val fallbackPreview = photoProcessor.processBitmap(
+                    context = context,
+                    photoId = photoId,
+                    input = bitmap,
+                    metadata = updatedMetadata.copy(sharpening = 0f, noiseReduction = 0f, chromaNoiseReduction = 0f),
+                    sharpening = 0f,
+                    useComputationalAperture = false,
+                    applyLutStack = false,
+                )
+                try {
+                    bakedPreviewSaved = publishBakedPreviewFromBitmap(context, photoId, fallbackPreview, photoQuality)
+                    if (!thumbnailUpdatedFromExport) {
+                        updateThumbnailFromProcessedBitmap(context, photoId, fallbackPreview)
+                        thumbnailUpdatedFromExport = true
+                    }
+                } finally {
+                    if (fallbackPreview !== bitmap && !fallbackPreview.isRecycled) fallbackPreview.recycle()
+                }
+            }
             if (!thumbnailUpdatedFromExport) {
-                updateThumbnail(context, photoId, photoProcessor, updatedMetadata, bitmap)
+                if (lutAppliedInGpu) {
+                    updateThumbnailFromProcessedBitmap(context, photoId, bitmap)
+                } else {
+                    updateThumbnail(context, photoId, photoProcessor, updatedMetadata, bitmap)
+                }
             }
             rawResult.hdrReferenceBitmap?.takeIf { it !== preparedUltraHdrSource?.referenceBitmap }?.recycle()
             preparedUltraHdrSource?.referenceBitmap?.let {
@@ -3763,6 +4148,26 @@ object GalleryManager {
                 bokehBitmap.recycle()
             }
 
+            val skipDeferredInternalJpeg = bakedPreviewSaved || lutAppliedInGpu
+            if (skipDeferredInternalJpeg) {
+                // Reusing the exported JPEG as preview avoids foreground double-encoding;
+                // internal original.jpg is written in the background alongside DNG IFD0 preview.
+                releaseProcessingRawHdrSidecar(photoId, hdrSidecarTexture)
+                hdrSidecarTexture = null
+                if (pendingInternal != null) {
+                    if (inMemoryResult != null && !lutAppliedInGpu) {
+                        singleRawUngradedPendingBitmap = pendingInternal
+                    } else {
+                        releasePendingInternalBitmap(photoId, pendingInternal)
+                        pendingInternalToRelease = null
+                    }
+                } else if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            } else if (!photoFile.exists()) {
+                photoFile.createNewFile()
+            }
+
             val archive = if (RawAdrcReplayCapture.isEnabled()) {
                 val snapshot = RawAdrcReplayCapture.takePreparedSnapshot()
                 val archiveMetadata = updatedMetadata
@@ -3774,7 +4179,7 @@ object GalleryManager {
                         mediaMetadata = archiveMetadata,
                         rawMetadata = renderMetadata ?: sourceRawMetadata,
                         dngFile = dngFile,
-                        sdrJpegFile = photoFile,
+                        sdrJpegFile = getDisplayImageFile(context, photoId) ?: photoFile,
                         viewfinderBitmap = dngThumbnail,
                         rotation = rotation,
                         viewfinderRotationDegrees = viewfinderPreviewToCaptureRotationDegrees(
@@ -3803,44 +4208,69 @@ object GalleryManager {
                 metadata = deferredMetadataSnapshot,
                 shouldExport = shouldExportDng,
                 diagnostics = diagnostics,
-                writeInternalPhoto = {
-                    val jpegWritten = FileOutputStream(tempFile).use { outputStream ->
-                        writeFinalJpeg(pendingInternal.bitmap, outputStream, photoQuality)
+                writeInternalPhoto = if (skipDeferredInternalJpeg || pendingInternal == null) {
+                    null
+                } else {
+                    {
+                        val jpegWritten = FileOutputStream(tempFile).use { outputStream ->
+                            writeFinalJpeg(pendingInternal.bitmap, outputStream, photoQuality)
+                        }
+                        if (!jpegWritten) {
+                            tempFile.delete()
+                            return@queueCaptureDngWork false
+                        }
+                        val hdrSidecarGeneration = sidecarTextureForDeferred?.let {
+                            RawHdrSidecarStore.originalGeneration(tempFile)
+                        }
+                        if (!tempFile.renameTo(photoFile)) {
+                            tempFile.delete()
+                            return@queueCaptureDngWork false
+                        }
+                        val latestMetadata = updateMetadata(appContext, photoId) { current ->
+                            RawHdrSidecarStore.recordOriginalSource(photoFile, current, jpegRenderSettings)
+                        } ?: RawHdrSidecarStore.recordOriginalSource(photoFile, deferredMetadataSnapshot, jpegRenderSettings)
+                        PLog.i(TAG, "RAW output schedule stage=SDR_JPEG_PUBLISHED photo=$photoId")
+                        val sidecarSaved = saveRawHdrSidecar(
+                            photoId, photoFile, latestMetadata, sidecarTextureForDeferred, hdrSidecarGeneration,
+                        )
+                        if (inMemoryResult != null && singleRawDngPreview == null) {
+                            synchronized(pendingInternal.lock) {
+                                if (!pendingInternal.recycled && !pendingInternal.bitmap.isRecycled) {
+                                    singleRawDngPreview = SuperResolutionDngWriter.buildSensorOrientedPreviewJpeg(
+                                        displayBitmap = pendingInternal.bitmap,
+                                        rotationDegrees = rotation,
+                                    )
+                                }
+                            }
+                        }
+                        if (!sidecarSaved && latestMetadata.manualHdrEffectEnabled) {
+                            _detailHdrReadyEvents.tryEmit(photoId)
+                        }
+                        true
                     }
-                    if (!jpegWritten) {
-                        tempFile.delete()
-                        return@queueCaptureDngWork false
-                    }
-                    val hdrSidecarGeneration = sidecarTextureForDeferred?.let {
-                        RawHdrSidecarStore.originalGeneration(tempFile)
-                    }
-                    if (!tempFile.renameTo(photoFile)) {
-                        tempFile.delete()
-                        return@queueCaptureDngWork false
-                    }
-                    val latestMetadata = updateMetadata(appContext, photoId) { current ->
-                        RawHdrSidecarStore.recordOriginalSource(photoFile, current, jpegRenderSettings)
-                    } ?: RawHdrSidecarStore.recordOriginalSource(photoFile, deferredMetadataSnapshot, jpegRenderSettings)
-                    PLog.i(TAG, "RAW output schedule stage=SDR_JPEG_PUBLISHED photo=$photoId")
-                    val sidecarSaved = saveRawHdrSidecar(
-                        photoId, photoFile, latestMetadata, sidecarTextureForDeferred, hdrSidecarGeneration,
-                    )
-                    if (!sidecarSaved && latestMetadata.manualHdrEffectEnabled) {
-                        _detailHdrReadyEvents.tryEmit(photoId)
-                    }
-                    true
                 },
-                releaseInternalPhoto = {
-                    releaseProcessingRawHdrSidecar(photoId, sidecarTextureForDeferred)
-                    releasePendingInternalBitmap(photoId, pendingInternal)
+                releaseInternalPhoto = if (skipDeferredInternalJpeg || pendingInternal == null) {
+                    null
+                } else {
+                    {
+                        releaseProcessingRawHdrSidecar(photoId, sidecarTextureForDeferred)
+                        releasePendingInternalBitmap(photoId, pendingInternal)
+                    }
                 },
                 write = if (inMemoryResult != null) ::persistDng else null,
-                releaseInput = { LargeDirectBuffer.free(rawBuffer) },
+                releaseInput = {
+                    releasePendingInternalBitmap(photoId, singleRawUngradedPendingBitmap)
+                    singleRawUngradedPendingBitmap = null
+                    processor.releaseGpuSdrTextureSource(singleRawUngradedGpuSource)
+                    singleRawUngradedGpuSource = null
+                    LargeDirectBuffer.free(rawBuffer)
+                },
                 ownsWriteSlot = true,
                 archive = archive,
             )
             pendingInternalToRelease = null
             hdrSidecarTexture = null
+            singleRawUngradedGpuSourceToRelease = null
             if (inMemoryResult != null) {
                 rawBufferToRelease = null
             }
@@ -3852,6 +4282,7 @@ object GalleryManager {
                 withContext(NonCancellable) {
                     releaseProcessingRawHdrSidecar(photoId, hdrSidecarTexture)
                     releasePendingInternalBitmap(photoId, pendingInternalToRelease)
+                    RawDemosaicProcessor.getInstance().releaseGpuSdrTextureSource(singleRawUngradedGpuSourceToRelease)
                     RawDemosaicProcessor.getInstance().releaseGpuDemosaicedRawSource(preparedDemosaicSourceToRelease)
                 }
             } finally {
@@ -4643,6 +5074,10 @@ object GalleryManager {
         var stackProcessor: RawDemosaicProcessor? = null
         var gpuSourceToRelease: GpuLinearRgbSource? = null
         var deferredDngWrite: (suspend () -> Boolean)? = null
+        var stackedDngPreview: SuperResolutionDngWriter.EncodedDngPreview? = null
+        var stackedUngradedGpuSource: com.hinnka.mycamera.raw.GpuSdrTextureSource? = null
+        var stackedUngradedGpuSourceToRelease: com.hinnka.mycamera.raw.GpuSdrTextureSource? = null
+        var stackedUngradedPendingBitmap: PendingInternalBitmap? = null
         var hdrSidecarTexture: RawHdrSidecarTexture? = null
         var pendingInternalToRelease: PendingInternalBitmap? = null
         var releaseStackCpuBuffer: (() -> Unit)? = null
@@ -5156,6 +5591,51 @@ object GalleryManager {
                         lensShadingMapHeight = lscForDenoise?.lensShadingMapHeight ?: 0,
                         lensShadingMapGrid = lscForDenoise?.lensShadingMapGrid,
                     )
+                    val originalWasMissing = !photoFile.exists() || photoFile.length() == 0L
+                    var requestedOriginalWithDng = false
+                    val previewForDng = stackedDngPreview ?: stackedUngradedGpuSource?.let { source ->
+                        stackedUngradedGpuSource = null
+                        val originalOutput = photoFile.takeIf { originalWasMissing && !updatedMetadata.isMirrored }
+                        requestedOriginalWithDng = originalOutput != null
+                        processor.materializeGpuSdrTextureToDngPreview(
+                            source = source,
+                            rotationDegrees = rotation,
+                            originalJpegOutputFile = originalOutput,
+                            originalQuality = photoQuality,
+                        )
+                    } ?: stackedUngradedPendingBitmap?.let { pending ->
+                        stackedUngradedPendingBitmap = null
+                        val originalOutput = photoFile.takeIf { originalWasMissing }
+                        requestedOriginalWithDng = originalOutput != null
+                        try {
+                            synchronized(pending.lock) {
+                                if (!pending.recycled && !pending.bitmap.isRecycled) {
+                                    SuperResolutionDngWriter.buildSensorOrientedPreviewJpeg(
+                                        displayBitmap = pending.bitmap,
+                                        rotationDegrees = rotation,
+                                        originalJpegOutputFile = originalOutput,
+                                        originalQuality = photoQuality,
+                                    )
+                                } else {
+                                    null
+                                }
+                            }
+                        } finally {
+                            releasePendingInternalBitmap(photoId, pending)
+                        }
+                    }
+                    if (requestedOriginalWithDng && photoFile.exists() && photoFile.length() > 0L) {
+                        val originalRenderSettings = jpegRenderSettings.copy(
+                            mgcSharpenAttenuationScale = finalStackResult.mgcSharpenAttenuationScale,
+                        )
+                        updateMetadata(context.applicationContext, photoId) { current ->
+                            RawHdrSidecarStore.recordOriginalSource(photoFile, current, originalRenderSettings)
+                        }
+                        PLog.i(
+                            TAG,
+                            "RAW output schedule stage=ORIGINAL_JPEG_PUBLISHED_WITH_DNG photo=$photoId bytes=${photoFile.length()}",
+                        )
+                    }
                     val dngBuffer = processor.materializeGpuLinearRgbSource(
                         defaultDenoisedGpuSource,
                     ) ?: return false
@@ -5177,6 +5657,7 @@ object GalleryManager {
                             aspectRatio = aspectRatio,
                             capturePreviewThumbnail = capturePreviewThumbnail,
                             thumbnail = null,
+                            encodedPreview = previewForDng,
                             metadata = stackedMetadata,
                             imageLayout = imageLayout,
                             compression = SuperResolutionDngWriter.Compression.JPEG_LOSSLESS,
@@ -5285,6 +5766,12 @@ object GalleryManager {
                 }
                 val canBypassDngPixels = directBufferCompatible &&
                     renderMetadata != null && embeddedRenderPlan != null
+                val inlineLutStack = resolveInlineRawLutStack(
+                    context = context,
+                    photoProcessor = photoProcessor,
+                    metadata = updatedMetadata,
+                    shouldAutoSave = shouldAutoSave,
+                )
 
                 if (canBypassDngPixels) {
                     val renderStartMs = System.currentTimeMillis()
@@ -5341,6 +5828,9 @@ object GalleryManager {
                         spectralFilmPrint = updatedMetadata.spectralFilmPrint,
                         spectralFilmTuning = updatedMetadata.decodeSpectralFilmTuning(),
                         fotufilmDocument = FotufilmDocumentStorage.decode(updatedMetadata.fotufilmDocument, "photo metadata"),
+                        inlineLutBaselineLayer = inlineLutStack?.first,
+                        inlineLutCreativeLayer = inlineLutStack?.second,
+                        retainUngradedSdrGpuTexture = inlineLutStack != null,
                         onMetadata = { raw -> updatedMetadata = updatedMetadata.merge(raw) },
                     )
                     val renderCompletedMs = System.currentTimeMillis()
@@ -5397,13 +5887,17 @@ object GalleryManager {
                 sharpening = rawSharpening,
                 chromaNoiseReduction = rawChromaNoiseReduction,
             )
-            val pendingInternal = PendingInternalBitmap(bitmap)
-            pendingInternalBitmaps[photoId] = pendingInternal
-            pendingInternalToRelease = pendingInternal
-            if (!photoFile.exists()) {
-                photoFile.createNewFile()
+            val lutAppliedInGpu = rawResult.lutAppliedInGpu
+            stackedUngradedGpuSource = rawResult.ungradedSdrGpuSource
+            stackedUngradedGpuSourceToRelease = rawResult.ungradedSdrGpuSource
+            val pendingInternal = if (lutAppliedInGpu) null else PendingInternalBitmap(bitmap).also {
+                pendingInternalBitmaps[photoId] = it
+                pendingInternalToRelease = it
             }
-            saveMetadata(context, photoId, updatedMetadata)
+            val coalesceCaptureMetadataSave = shouldAutoSave && !File(photoDir, VIDEO_FILE).exists()
+            if (!coalesceCaptureMetadataSave) {
+                saveMetadata(context, photoId, updatedMetadata)
+            }
 
             val bokehBitmap = renderAndSaveBokehPhoto(context, photoId, updatedMetadata, bitmap)
 
@@ -5432,6 +5926,8 @@ object GalleryManager {
                 result
             }
             var thumbnailUpdatedFromExport = false
+            var bakedPreviewSaved = false
+            var deferredExportedUri: Uri? = null
             // Auto Save
             if (shouldAutoSave) {
                 val jpegExported = exportPhoto(
@@ -5447,6 +5943,14 @@ object GalleryManager {
                     preparedUltraHdrSource = preparedUltraHdrSource,
                     preparedGainmapResult = preparedGainmapResult,
                     bitmapIsRenderedRaw = true,
+                    bitmapLutApplied = lutAppliedInGpu,
+                    saveBakedPreview = true,
+                    onBakedPreviewSaved = { bakedPreviewSaved = true },
+                    deferExportedUriPersist = if (coalesceCaptureMetadataSave) {
+                        { uri -> deferredExportedUri = uri }
+                    } else {
+                        null
+                    },
                     onProcessedBitmap = { exportedBitmap ->
                         updateThumbnailFromProcessedBitmap(context, photoId, exportedBitmap)
                         thumbnailUpdatedFromExport = true
@@ -5456,8 +5960,40 @@ object GalleryManager {
                     PLog.e(TAG, "Stacked RAW JPEG auto-export failed for photo $photoId")
                 }
             }
+            if (coalesceCaptureMetadataSave) {
+                deferredExportedUri?.let { uri ->
+                    updatedMetadata = updatedMetadata.copy(
+                        exportedUris = updatedMetadata.exportedUris + uri.toString(),
+                    )
+                }
+                saveMetadata(context, photoId, updatedMetadata)
+            }
+            if (lutAppliedInGpu && !bakedPreviewSaved) {
+                val fallbackPreview = photoProcessor.processBitmap(
+                    context = context,
+                    photoId = photoId,
+                    input = bitmap,
+                    metadata = updatedMetadata.copy(sharpening = 0f, noiseReduction = 0f, chromaNoiseReduction = 0f),
+                    sharpening = 0f,
+                    useComputationalAperture = false,
+                    applyLutStack = false,
+                )
+                try {
+                    bakedPreviewSaved = publishBakedPreviewFromBitmap(context, photoId, fallbackPreview, photoQuality)
+                    if (!thumbnailUpdatedFromExport) {
+                        updateThumbnailFromProcessedBitmap(context, photoId, fallbackPreview)
+                        thumbnailUpdatedFromExport = true
+                    }
+                } finally {
+                    if (fallbackPreview !== bitmap && !fallbackPreview.isRecycled) fallbackPreview.recycle()
+                }
+            }
             if (!thumbnailUpdatedFromExport) {
-                updateThumbnail(context, photoId, photoProcessor, updatedMetadata, bitmap)
+                if (lutAppliedInGpu) {
+                    updateThumbnailFromProcessedBitmap(context, photoId, bitmap)
+                } else {
+                    updateThumbnail(context, photoId, photoProcessor, updatedMetadata, bitmap)
+                }
             }
 
             rawResult.hdrReferenceBitmap?.takeIf { it !== preparedUltraHdrSource?.referenceBitmap }?.recycle()
@@ -5480,6 +6016,26 @@ object GalleryManager {
                 bokehBitmap.recycle()
             }
 
+            val skipDeferredInternalJpeg = bakedPreviewSaved || lutAppliedInGpu
+            if (skipDeferredInternalJpeg) {
+                // Reusing the exported JPEG as preview avoids foreground double-encoding;
+                // internal original.jpg is written in the background alongside DNG IFD0 preview.
+                releaseProcessingRawHdrSidecar(photoId, hdrSidecarTexture)
+                hdrSidecarTexture = null
+                if (pendingInternal != null) {
+                    if (deferredDngWrite != null && !lutAppliedInGpu) {
+                        stackedUngradedPendingBitmap = pendingInternal
+                    } else {
+                        releasePendingInternalBitmap(photoId, pendingInternal)
+                        pendingInternalToRelease = null
+                    }
+                } else if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            } else if (!photoFile.exists()) {
+                photoFile.createNewFile()
+            }
+
             val archive = if (RawAdrcReplayCapture.isEnabled()) {
                 val snapshot = RawAdrcReplayCapture.takePreparedSnapshot()
                 val archiveMetadata = updatedMetadata
@@ -5491,7 +6047,7 @@ object GalleryManager {
                         mediaMetadata = archiveMetadata,
                         rawMetadata = adrcReplayRawMeta,
                         dngFile = dngFile,
-                        sdrJpegFile = photoFile,
+                        sdrJpegFile = getDisplayImageFile(context, photoId) ?: photoFile,
                         viewfinderBitmap = capturePreviewThumbnail,
                         rotation = rotation,
                         viewfinderRotationDegrees = viewfinderPreviewToCaptureRotationDegrees(rotation, characteristics),
@@ -5521,44 +6077,69 @@ object GalleryManager {
                 metadata = deferredMetadataSnapshot,
                 shouldExport = shouldExportDng,
                 diagnostics = diagnostics,
-                writeInternalPhoto = {
-                    val jpegWritten = FileOutputStream(tempFile).use { outputStream ->
-                        writeFinalJpeg(pendingInternal.bitmap, outputStream, photoQuality)
+                writeInternalPhoto = if (skipDeferredInternalJpeg || pendingInternal == null) {
+                    null
+                } else {
+                    {
+                        val jpegWritten = FileOutputStream(tempFile).use { outputStream ->
+                            writeFinalJpeg(pendingInternal.bitmap, outputStream, photoQuality)
+                        }
+                        if (!jpegWritten) {
+                            tempFile.delete()
+                            return@queueCaptureDngWork false
+                        }
+                        val hdrSidecarGeneration = sidecarTextureForDeferred?.let {
+                            RawHdrSidecarStore.originalGeneration(tempFile)
+                        }
+                        if (!tempFile.renameTo(photoFile)) {
+                            tempFile.delete()
+                            return@queueCaptureDngWork false
+                        }
+                        val latestMetadata = updateMetadata(appContext, photoId) { current ->
+                            RawHdrSidecarStore.recordOriginalSource(photoFile, current, deferredRenderSettings)
+                        } ?: RawHdrSidecarStore.recordOriginalSource(photoFile, deferredMetadataSnapshot, deferredRenderSettings)
+                        PLog.i(TAG, "RAW output schedule stage=SDR_JPEG_PUBLISHED photo=$photoId")
+                        val sidecarSaved = saveRawHdrSidecar(
+                            photoId, photoFile, latestMetadata, sidecarTextureForDeferred, hdrSidecarGeneration,
+                        )
+                        if (deferredDngWrite != null && stackedDngPreview == null) {
+                            synchronized(pendingInternal.lock) {
+                                if (!pendingInternal.recycled && !pendingInternal.bitmap.isRecycled) {
+                                    stackedDngPreview = SuperResolutionDngWriter.buildSensorOrientedPreviewJpeg(
+                                        displayBitmap = pendingInternal.bitmap,
+                                        rotationDegrees = rotation,
+                                    )
+                                }
+                            }
+                        }
+                        if (!sidecarSaved && latestMetadata.manualHdrEffectEnabled && dngFile.isFile) {
+                            _detailHdrReadyEvents.tryEmit(photoId)
+                        }
+                        true
                     }
-                    if (!jpegWritten) {
-                        tempFile.delete()
-                        return@queueCaptureDngWork false
-                    }
-                    val hdrSidecarGeneration = sidecarTextureForDeferred?.let {
-                        RawHdrSidecarStore.originalGeneration(tempFile)
-                    }
-                    if (!tempFile.renameTo(photoFile)) {
-                        tempFile.delete()
-                        return@queueCaptureDngWork false
-                    }
-                    val latestMetadata = updateMetadata(appContext, photoId) { current ->
-                        RawHdrSidecarStore.recordOriginalSource(photoFile, current, deferredRenderSettings)
-                    } ?: RawHdrSidecarStore.recordOriginalSource(photoFile, deferredMetadataSnapshot, deferredRenderSettings)
-                    PLog.i(TAG, "RAW output schedule stage=SDR_JPEG_PUBLISHED photo=$photoId")
-                    val sidecarSaved = saveRawHdrSidecar(
-                        photoId, photoFile, latestMetadata, sidecarTextureForDeferred, hdrSidecarGeneration,
-                    )
-                    if (!sidecarSaved && latestMetadata.manualHdrEffectEnabled && dngFile.isFile) {
-                        _detailHdrReadyEvents.tryEmit(photoId)
-                    }
-                    true
                 },
-                releaseInternalPhoto = {
-                    releaseProcessingRawHdrSidecar(photoId, sidecarTextureForDeferred)
-                    releasePendingInternalBitmap(photoId, pendingInternal)
+                releaseInternalPhoto = if (skipDeferredInternalJpeg || pendingInternal == null) {
+                    null
+                } else {
+                    {
+                        releaseProcessingRawHdrSidecar(photoId, sidecarTextureForDeferred)
+                        releasePendingInternalBitmap(photoId, pendingInternal)
+                    }
                 },
                 write = deferredDngWrite,
-                releaseInput = { processor.releaseGpuLinearRgbSource(defaultDenoisedGpuSource) },
+                releaseInput = {
+                    releasePendingInternalBitmap(photoId, stackedUngradedPendingBitmap)
+                    stackedUngradedPendingBitmap = null
+                    processor.releaseGpuSdrTextureSource(stackedUngradedGpuSource)
+                    stackedUngradedGpuSource = null
+                    processor.releaseGpuLinearRgbSource(defaultDenoisedGpuSource)
+                },
                 ownsWriteSlot = true,
                 archive = archive,
             )
             pendingInternalToRelease = null
             hdrSidecarTexture = null
+            stackedUngradedGpuSourceToRelease = null
             if (deferredDngWrite != null) {
                 gpuSourceToRelease = null
             }
@@ -5572,6 +6153,7 @@ object GalleryManager {
                     releaseProcessingRawHdrSidecar(photoId, hdrSidecarTexture)
                     releasePendingInternalBitmap(photoId, pendingInternalToRelease)
                     releaseStackCpuBuffer?.invoke()
+                    stackProcessor?.releaseGpuSdrTextureSource(stackedUngradedGpuSourceToRelease)
                     stackProcessor?.releaseGpuLinearRgbSource(gpuSourceToRelease)
                 }
             } finally {
@@ -5811,6 +6393,7 @@ object GalleryManager {
         aspectRatio: AspectRatio?,
         capturePreviewThumbnail: Bitmap?,
         thumbnail: Bitmap?,
+        encodedPreview: SuperResolutionDngWriter.EncodedDngPreview? = null,
         metadata: MediaMetadata,
         baselineExposureEv: Float? = null,
         profileGainTableMap: DngProfileGainTableMap? = null,
@@ -5854,6 +6437,7 @@ object GalleryManager {
                     outputStream = outputStream,
                     rotation = rotation,
                     thumbnail = thumbnail,
+                    encodedPreview = encodedPreview,
                     cfaPattern = rawMetadata.cfaPattern,
                     blackLevel = stackBlackLevel,
                     whiteLevel = stackWhiteLevel,
@@ -6299,6 +6883,7 @@ object GalleryManager {
                 val thumbnailFile = File(photoDir, THUMBNAIL_FILE)
 
                 if (burstFile.exists()) {
+                    deleteBakedPreviewFile(context, photoId)
                     burstFile.copyTo(mainPhotoFile, overwrite = true)
                     val metadata = loadMetadata(context, photoId)
                     if (metadata != null && (metadata.computationalAperture ?: 0f) > 0f) {
@@ -6738,6 +7323,9 @@ object GalleryManager {
             loadBitmap(context, Uri.fromFile(bokehFile), maxEdge, preserveHdr)?.let { return it }
         }
         loadOriginalBitmap(context, photoId, maxEdge, preserveHdr)?.let { return it }
+        getExistingBakedPreviewFile(context, photoId)?.let { previewFile ->
+            loadBitmap(context, Uri.fromFile(previewFile), maxEdge, preserveHdr)?.let { return it }
+        }
         val thumbnailFile = getThumbnailFile(context, photoId)
         if (thumbnailFile.exists()) {
             return loadBitmap(context, Uri.fromFile(thumbnailFile), maxEdge, preserveHdr)
@@ -7245,6 +7833,8 @@ object GalleryManager {
         photoId: String,
         forceRegeneratePhotonPgtm: Boolean = false,
         refreshLegacyExposure: Boolean = false,
+        updateThumbnail: Boolean = true,
+        deleteBakedPreview: Boolean = true,
     ): Bitmap? {
         return withContext(Dispatchers.IO) {
             var hdrSidecarTexture: RawHdrSidecarTexture? = null
@@ -7343,6 +7933,9 @@ object GalleryManager {
                         tempPhotoFile.delete()
                         return@withContext null
                     }
+                    if (deleteBakedPreview) {
+                        deleteBakedPreviewFile(context, photoId)
+                    }
                     deleteDetailHdrFile(context, photoId)
                     // 刷新 RAW 后，AI 降噪结果已失效，清理之
                     getAiDenoiseFile(context, photoId).takeIf { it.exists() }?.delete()
@@ -7373,7 +7966,9 @@ object GalleryManager {
                         }
                     }
                     // 生成缩略图
-                    generateThumbnail(processedBitmap, thumbnailFile)
+                    if (updateThumbnail) {
+                        generateThumbnail(processedBitmap, thumbnailFile)
+                    }
                 }
                 processedBitmap
             } catch (e: Exception) {

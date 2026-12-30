@@ -65,6 +65,7 @@ object Jpeg444ExportEncoder {
         gainmapResult: GainmapResult? = null,
         captureInfo: CaptureInfo? = null,
         use444Base: Boolean = true,
+        secondaryOutputFd: Int = -1,
     ): Boolean {
         if (!isSupported || bitmap.isRecycled || outputFd < 0) return false
 
@@ -99,7 +100,15 @@ object Jpeg444ExportEncoder {
             val clampedQuality = quality.coerceIn(1, 100)
             val gainmap = gainmapResult?.gainmap
             val bytes = if (gainmap == null) {
-                writeNative(source, outputFd, clampedQuality, iccProfile, exif)
+                writeNative(
+                    bitmap = source,
+                    outputFd = outputFd,
+                    quality = clampedQuality,
+                    iccProfile = iccProfile,
+                    exif = exif,
+                    use444Base = use444Base,
+                    secondaryOutputFd = secondaryOutputFd,
+                )
             } else {
                 writeJpegR(
                     baseBitmap = source,
@@ -122,13 +131,13 @@ object Jpeg444ExportEncoder {
             }
             PLog.d(
                 TAG,
-                "JPEG 4:4:4 export encode result=$success, " +
+                "JPEG ${if (use444Base) "4:4:4" else "4:2:0"} export encode result=$success, " +
                     "size=${source.width}x${source.height}, gainmap=${gainmap != null}$gainmapSummary, " +
                     "bytes=$bytes"
             )
             success
         } catch (error: Throwable) {
-            PLog.w(TAG, "JPEG 4:4:4 export encode failed: ${error.message}")
+            PLog.w(TAG, "JPEG ${if (use444Base) "4:4:4" else "4:2:0"} export encode failed: ${error.message}")
             false
         } finally {
             encoderBitmap?.recycle()
@@ -233,6 +242,8 @@ object Jpeg444ExportEncoder {
         quality: Int,
         iccProfile: ByteArray?,
         exif: ByteArray?,
+        use444Base: Boolean,
+        secondaryOutputFd: Int,
     ): Long
 
     private fun buildIccProfile(colorSpace: ColorSpace): ByteArray? {

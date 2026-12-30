@@ -1,5 +1,6 @@
 package com.hinnka.mycamera.lut
 
+import android.util.Half
 import com.hinnka.mycamera.color.TransferCurve
 import com.hinnka.mycamera.model.ColorRecipeParams
 import com.hinnka.mycamera.raw.ColorSpace
@@ -26,9 +27,68 @@ data class LutConfig(
     val outputColorSpace: android.graphics.ColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB),
     val authoredCube: LutAuthoredCube? = null,
 ) {
+    @Volatile
+    private var cachedHalfFloatBuffer: ByteBuffer? = null
+
     companion object {
         const val CONFIG_DATA_TYPE_UINT8 = 0
         const val CONFIG_DATA_TYPE_UINT16 = 1
+
+        private val nativeLoaded: Boolean by lazy {
+            runCatching {
+                System.loadLibrary("my-native-lib")
+                true
+            }.getOrDefault(false)
+        }
+
+        @JvmStatic
+        private external fun convertUint16LutToHalfFloatNative(
+            srcBuffer: ByteBuffer,
+            dstBuffer: ByteBuffer,
+            sampleCount: Int,
+        ): Boolean
+    }
+
+    /**
+     * 获取紧密排列的 IEEE-754 FP16 (GL_HALF_FLOAT) Direct ByteBuffer 用于上传 GL_RGB16F 3D 纹理。
+     * 相比上传 GL_FLOAT：数据量减半且避免驱动 CPU 侧 FP32 -> FP16 转换，结果缓存在当前 LutConfig 实例中。
+     */
+    fun toHalfFloatBuffer(): ByteBuffer {
+        cachedHalfFloatBuffer?.let { cached ->
+            return cached.duplicate().order(ByteOrder.nativeOrder()).apply { position(0) }
+        }
+        val sampleCount = size * size * size * 3
+        val halfBytes = ByteBuffer.allocateDirect(sampleCount * 2).order(ByteOrder.nativeOrder())
+        val srcDirect = byteBuffer?.takeIf {
+            it.isDirect && configDataType == CONFIG_DATA_TYPE_UINT16 && it.capacity() >= sampleCount * 2
+        }
+        val convertedNative = srcDirect != null && nativeLoaded &&
+            convertUint16LutToHalfFloatNative(srcDirect, halfBytes, sampleCount)
+        if (!convertedNative) {
+            val dstShort = halfBytes.asShortBuffer()
+            if (data != null) {
+                for (i in 0 until sampleCount) {
+                    dstShort.put(Half.toHalf(data[i]))
+                }
+            } else {
+                val src = byteBuffer?.duplicate()?.order(ByteOrder.nativeOrder())
+                    ?: throw IllegalStateException("No data available in LutConfig")
+                src.position(0)
+                if (configDataType == CONFIG_DATA_TYPE_UINT16) {
+                    val srcShort = src.asShortBuffer()
+                    for (i in 0 until sampleCount) {
+                        dstShort.put(Half.toHalf((srcShort.get().toInt() and 0xFFFF) / 65535f))
+                    }
+                } else {
+                    for (i in 0 until sampleCount) {
+                        dstShort.put(Half.toHalf((src.get().toInt() and 0xFF) / 255f))
+                    }
+                }
+            }
+        }
+        halfBytes.position(0)
+        cachedHalfFloatBuffer = halfBytes
+        return halfBytes.duplicate().order(ByteOrder.nativeOrder()).apply { position(0) }
     }
 
     /**

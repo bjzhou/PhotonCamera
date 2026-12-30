@@ -843,6 +843,7 @@ object RawProcessor {
         outputStream: java.io.OutputStream,
         rotation: Int = 0,
         thumbnail: Bitmap? = null,
+        encodedPreview: SuperResolutionDngWriter.EncodedDngPreview? = null,
         cfaPattern: Int = RawMetadata.CFA_RGGB,
         blackLevel: FloatArray = floatArrayOf(0f, 0f, 0f, 0f),
         whiteLevel: Int = 65535,
@@ -975,6 +976,7 @@ object RawProcessor {
             pixelsIncludeLensShadingCorrection = pixelsIncludeLensShadingCorrection,
             defaultCrop = defaultCrop,
             physicalRawCrop = physicalRawCrop,
+            preview = encodedPreview,
             makerNote = DngCaptureDiagnostics.makerNote(linkedMapOf(
                 "dng.width" to width.toString(),
                 "dng.height" to height.toString(),

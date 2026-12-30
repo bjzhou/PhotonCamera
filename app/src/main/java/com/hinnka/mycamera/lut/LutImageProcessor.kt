@@ -78,7 +78,10 @@ data class LutStackRenderResult(
  * 使用 EGL 离屏渲染对静态图片应用 3D LUT
  * 所有 GPU 操作在独立单线程完成，确保 EGL 上下文线程安全
  */
-class LutImageProcessor(context: Context? = null) {
+class LutImageProcessor(
+    context: Context? = null,
+    private val useExternalEglContext: Boolean = false,
+) {
     private val appContext = context?.applicationContext
 
     @Volatile
@@ -87,13 +90,16 @@ class LutImageProcessor(context: Context? = null) {
     @Volatile
     private var isReleased = false
 
-    // 单线程调度器，确保所有 EGL 操作在同一线程
-    private val glDispatcher = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "LutImageProcessor-GL").apply {
-            isDaemon = true
-            glThread = this
-        }
-    }.asCoroutineDispatcher()
+    // 单线程调度器，确保所有 EGL 操作在同一线程；外部共享上下文模式下不创建额外线程
+    private val glDispatcherDelegate = lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "LutImageProcessor-GL").apply {
+                isDaemon = true
+                glThread = this
+            }
+        }.asCoroutineDispatcher()
+    }
+    private val glDispatcher by glDispatcherDelegate
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglConfig: EGLConfig? = null
@@ -708,6 +714,202 @@ class LutImageProcessor(context: Context? = null) {
      * @param lutConfig LUT 配置
      * @param colorRecipeParams 色彩配方参数
      */
+    internal data class CurrentContextLutTarget(
+        val textureId: Int,
+        val framebufferId: Int,
+    )
+
+    internal fun initInCurrentContext(): Boolean {
+        if (isReleased) return false
+        if (isInitialized) return shaderProgram != 0 && vertexBuffer != null && texCoordBuffer != null && indexBuffer != null
+        return try {
+            initShaderProgram()
+            initBuffers()
+            val linked = IntArray(1)
+            GLES30.glGetProgramiv(shaderProgram, GLES30.GL_LINK_STATUS, linked, 0)
+            val ok = shaderProgram != 0 && linked[0] == GLES30.GL_TRUE &&
+                vertexBuffer != null && texCoordBuffer != null && indexBuffer != null
+            if (ok) {
+                isInitialized = true
+                PLog.d(TAG, "LutImageProcessor initialized in external EGL context")
+            } else {
+                PLog.e(TAG, "LutImageProcessor failed to initialize shaders in external EGL context")
+                releaseGlResourcesInCurrentContext()
+            }
+            ok
+        } catch (e: Exception) {
+            PLog.e(TAG, "Failed to initialize LutImageProcessor in external EGL context", e)
+            releaseGlResourcesInCurrentContext()
+            false
+        }
+    }
+
+    /**
+     * 在当前已激活的外部 EGL Context 内直接对 GPU 纹理执行完整 LUT Stack（baseline + creative），
+     * 避免 GPU -> CPU -> GPU -> CPU 往返。返回的纹理在调用 [releaseTransientTargetsInCurrentContext] 前有效。
+     */
+    internal fun renderLutStackInCurrentContext(
+        inputTextureId: Int,
+        width: Int,
+        height: Int,
+        inputColorSpace: ColorSpace,
+        baselineLayer: LutRenderLayer?,
+        creativeLayer: LutRenderLayer?,
+    ): CurrentContextLutTarget? {
+        val layers = listOfNotNull(baselineLayer, creativeLayer).filter {
+            it.lutConfig != null || hasVisualAdjustments(it.colorRecipeParams)
+        }
+        if (layers.isEmpty() || inputTextureId == 0 || width <= 0 || height <= 0) return null
+        val initStartNs = System.nanoTime()
+        if (!initInCurrentContext()) return null
+        val initMs = (System.nanoTime() - initStartNs) / 1_000_000.0
+
+        var intermediateTextureId = 0
+        var uploadLutNs = 0L
+        var softLightNs = 0L
+        var renderNs = 0L
+        return try {
+            clearGlErrors()
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTextureId)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+            setupFramebuffer(width, height)
+            if (framebufferId == 0 || outputTextureId == 0) return null
+
+            var currentInputTexId = inputTextureId
+            var lastTarget: RenderedTextureTarget? = null
+            for ((index, layer) in layers.withIndex()) {
+                if (index > 0) {
+                    val prev = lastTarget ?: return null
+                    if (intermediateTextureId == 0) {
+                        val tex = IntArray(1)
+                        GLES30.glGenTextures(1, tex, 0)
+                        intermediateTextureId = tex[0]
+                        if (intermediateTextureId == 0) return null
+                        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, intermediateTextureId)
+                        GLES30.glTexImage2D(
+                            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, width, height, 0,
+                            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
+                        )
+                        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+                        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+                        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+                        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+                    }
+                    GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, prev.framebufferId)
+                    GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, intermediateTextureId)
+                    GLES30.glCopyTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height)
+                    GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
+                    currentInputTexId = intermediateTextureId
+                }
+
+                val lutConfig = layer.lutConfig
+                val recipeParams = layer.colorRecipeParams
+                if (lutConfig != null) {
+                    val t0 = System.nanoTime()
+                    uploadLutTexture(lutConfig)
+                    uploadLutNs += System.nanoTime() - t0
+                }
+                val softLight = recipeParams?.softLight ?: 0f
+                if (softLight > 0f) {
+                    val t0 = System.nanoTime()
+                    renderSoftLightBlur(currentInputTexId, width, height)
+                    softLightNs += System.nanoTime() - t0
+                }
+                val sharpening = recipeParams?.sharpness?.coerceIn(-1f, 1f) ?: 0f
+                val tRender = System.nanoTime()
+                lastTarget = performRenderToTexture(
+                    width = width,
+                    height = height,
+                    inputTextureId = currentInputTexId,
+                    inputColorSpace = inputColorSpace,
+                    lutConfig = lutConfig,
+                    colorRecipeParams = recipeParams,
+                    sharpening = sharpening,
+                    lutMaskType = 0,
+                    forDetailTiles = false,
+                )
+                renderNs += System.nanoTime() - tRender
+            }
+
+            val finalTarget = lastTarget ?: return null
+            if (finalTarget.textureId == 0 || finalTarget.framebufferId == 0) return null
+            GLES31.glMemoryBarrier(
+                GLES31.GL_TEXTURE_FETCH_BARRIER_BIT or GLES31.GL_FRAMEBUFFER_BARRIER_BIT
+            )
+            GLES30.glUseProgram(0)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            val glErr = GLES30.glGetError()
+            if (glErr != GLES30.GL_NO_ERROR) {
+                PLog.e(TAG, "renderLutStackInCurrentContext GL error=0x${Integer.toHexString(glErr)}")
+                return null
+            }
+            PLog.i(
+                TAG,
+                "Inline LUT timing layers=${layers.size} initMs=$initMs " +
+                    "uploadLutMs=${uploadLutNs / 1_000_000.0} " +
+                    "softLightMs=${softLightNs / 1_000_000.0} " +
+                    "renderMs=${renderNs / 1_000_000.0}",
+            )
+            CurrentContextLutTarget(finalTarget.textureId, finalTarget.framebufferId)
+        } catch (e: Exception) {
+            PLog.e(TAG, "renderLutStackInCurrentContext failed", e)
+            null
+        } finally {
+            if (intermediateTextureId != 0) {
+                GLES30.glDeleteTextures(1, intArrayOf(intermediateTextureId), 0)
+            }
+        }
+    }
+
+    internal fun releaseTransientTargetsInCurrentContext() {
+        if (!isInitialized) return
+        // Release full-resolution FBO/textures while preserving compiled shader programs
+        // (filmGrainGl, highlightDiffusionGl, toneBase, softLight, clarity) for subsequent shots.
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        if (imageTextureId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(imageTextureId), 0)
+            imageTextureId = 0
+        }
+        releaseOutputFramebuffer()
+        releaseClarityFramebuffers()
+        filmGrainGl.releaseTargets()
+        highlightDiffusionGl.releaseTargets()
+        toneBase.releaseTargets()
+        GLES30.glDeleteFramebuffers(hdfFboId.size, hdfFboId, 0)
+        GLES30.glDeleteFramebuffers(softLightFboId.size, softLightFboId, 0)
+        GLES30.glDeleteTextures(hdfTexId.size, hdfTexId, 0)
+        GLES30.glDeleteTextures(softLightTexId.size, softLightTexId, 0)
+        hdfFboId.fill(0)
+        softLightFboId.fill(0)
+        hdfTexId.fill(0)
+        softLightTexId.fill(0)
+        hdfWidth = 0
+        hdfHeight = 0
+        softLightWidth = 0
+        softLightHeight = 0
+        GLES30.glUseProgram(0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+    }
+
+    internal fun releaseInCurrentContext() {
+        if (isReleased) return
+        if (isInitialized) {
+            releaseGlResourcesInCurrentContext()
+            isInitialized = false
+        }
+        isReleased = true
+    }
+
     private fun hasVisualAdjustments(params: ColorRecipeParams?): Boolean =
         params != null && !params.copy(remarks = "").isDefault()
 
@@ -2446,11 +2648,13 @@ void main() {
         val type: Int
 
         if (lutConfig.configDataType == LutConfig.CONFIG_DATA_TYPE_UINT16) {
-            buffer = lutConfig.toFloatBuffer()
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2)
+            buffer = lutConfig.toHalfFloatBuffer()
             internalFormat = GLES30.GL_RGB16F
             format = GLES30.GL_RGB
-            type = GLES30.GL_FLOAT
+            type = GLES30.GL_HALF_FLOAT
         } else {
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
             buffer = lutConfig.toByteBuffer()
             internalFormat = GLES30.GL_RGB8
             format = GLES30.GL_RGB
@@ -3338,17 +3542,23 @@ void main() {
      */
     fun release() {
         if (isReleased) return
+        if (useExternalEglContext) {
+            releaseInCurrentContext()
+            return
+        }
 
         if (Thread.currentThread() === glThread) {
             releaseOnGlThread()
-        } else {
+        } else if (glDispatcherDelegate.isInitialized()) {
             runBlocking(glDispatcher) {
                 releaseOnGlThread()
             }
         }
 
         isReleased = true
-        glDispatcher.close()
+        if (glDispatcherDelegate.isInitialized()) {
+            glDispatcher.close()
+        }
     }
 
     private fun releaseOnGlThread() {
@@ -3367,6 +3577,13 @@ void main() {
         EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
         GLES30.glFinish()
 
+        releaseGlResourcesInCurrentContext()
+        releaseEgl()
+        isInitialized = false
+        PLog.d(TAG, "LutImageProcessor released")
+    }
+
+    private fun releaseGlResourcesInCurrentContext() {
         releaseLiveWindowSurface()
         releaseLivePreviewTextures()
         if (liveBlitProgram != 0) {
@@ -3375,6 +3592,7 @@ void main() {
         }
         if (shaderProgram != 0) {
             GLES30.glDeleteProgram(shaderProgram)
+            shaderProgram = 0
         }
         releaseImageRenderTargets()
         if (lutTextureId != 0) {
@@ -3410,15 +3628,26 @@ void main() {
             lutLuminanceGainProgram = 0
         }
         // 释放 HDF 资源
-        if (hdfExtractBlurHProgram != 0) GLES30.glDeleteProgram(hdfExtractBlurHProgram)
-        if (hdfBlurVProgram != 0) GLES30.glDeleteProgram(hdfBlurVProgram)
-        if (softLightBlurHProgram != 0) GLES30.glDeleteProgram(softLightBlurHProgram)
-        if (clarityDownsampleProgram != 0) GLES30.glDeleteProgram(clarityDownsampleProgram)
-        if (clarityCompositeProgram != 0) GLES30.glDeleteProgram(clarityCompositeProgram)
-
-        releaseEgl()
-        isInitialized = false
-        PLog.d(TAG, "LutImageProcessor released")
+        if (hdfExtractBlurHProgram != 0) {
+            GLES30.glDeleteProgram(hdfExtractBlurHProgram)
+            hdfExtractBlurHProgram = 0
+        }
+        if (hdfBlurVProgram != 0) {
+            GLES30.glDeleteProgram(hdfBlurVProgram)
+            hdfBlurVProgram = 0
+        }
+        if (softLightBlurHProgram != 0) {
+            GLES30.glDeleteProgram(softLightBlurHProgram)
+            softLightBlurHProgram = 0
+        }
+        if (clarityDownsampleProgram != 0) {
+            GLES30.glDeleteProgram(clarityDownsampleProgram)
+            clarityDownsampleProgram = 0
+        }
+        if (clarityCompositeProgram != 0) {
+            GLES30.glDeleteProgram(clarityCompositeProgram)
+            clarityCompositeProgram = 0
+        }
     }
 
     private fun releaseEgl() {

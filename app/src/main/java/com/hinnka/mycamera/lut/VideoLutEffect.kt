@@ -1033,11 +1033,12 @@ private class VideoLutShaderProgram(
             val type: Int
 
             if (lutConfig.configDataType == LutConfig.CONFIG_DATA_TYPE_UINT16) {
-                buffer = lutConfig.toFloatBuffer()
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2)
+                buffer = lutConfig.toHalfFloatBuffer()
                 internalFormat = GLES30.GL_RGB16F
                 format = GLES30.GL_RGB
-                type = GLES30.GL_FLOAT
-                PLog.d("VideoLutShaderProgram", "Prepared float buffer for LUT. size: ${buffer.capacity()}")
+                type = GLES30.GL_HALF_FLOAT
+                PLog.d("VideoLutShaderProgram", "Prepared half-float buffer for LUT. size: ${buffer.capacity()}")
             } else {
                 buffer = lutConfig.toByteBuffer()
                 internalFormat = GLES30.GL_RGB8

@@ -8,7 +8,9 @@
 #include <GLES3/gl31.h>
 #include <array>
 #include <arm_neon.h>
+#include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <chrono>
 #include <cstring>
@@ -19,7 +21,9 @@
 #include <map>
 #include <omp.h>
 #include <string>
+#include <thread>
 #include <turbojpeg.h>
+#include <unistd.h>
 #include <vector>
 
 #include "common.h"
@@ -4126,6 +4130,460 @@ Java_com_hinnka_mycamera_processor_GlesPixelBufferTransfer_uploadRgba16fPboToTex
   return JNI_TRUE;
 }
 
+namespace {
+
+class VectorDngStream final : public dng_stream {
+public:
+  explicit VectorDngStream(std::vector<uint8_t> &buffer,
+                           uint32 bufferSize = 64 * 1024)
+      : dng_stream(static_cast<dng_abort_sniffer *>(nullptr), bufferSize),
+        buffer_(buffer) {}
+
+protected:
+  uint64 DoGetLength() override { return static_cast<uint64>(buffer_.size()); }
+
+  void DoRead(void *data, uint32 count, uint64 offset) override {
+    if (count == 0 || offset >= buffer_.size()) {
+      return;
+    }
+    const size_t available =
+        std::min<size_t>(count, buffer_.size() - static_cast<size_t>(offset));
+    std::memcpy(data, buffer_.data() + offset, available);
+  }
+
+  void DoSetLength(uint64 length) override {
+    buffer_.resize(static_cast<size_t>(length));
+  }
+
+  void DoWrite(const void *data, uint32 count, uint64 offset) override {
+    if (count == 0) {
+      return;
+    }
+    const size_t end = static_cast<size_t>(offset) + count;
+    if (end > buffer_.size()) {
+      buffer_.resize(end);
+    }
+    std::memcpy(buffer_.data() + offset, data, count);
+  }
+
+private:
+  std::vector<uint8_t> &buffer_;
+};
+
+// Matches SuperResolutionDngWriter's 12-bit perceptual LinearizationTable:
+// decode[i] = round((0.08 * t + 0.92 * t^2) * 65535), t = i / 4095.
+const std::array<uint16_t, 65536> &getLinear16ToNonlinear12Lut() {
+  static const std::array<uint16_t, 65536> kEncodeLut = []() {
+    std::array<uint16_t, 4096> decode{};
+    for (int i = 0; i < 4096; ++i) {
+      const double t = static_cast<double>(i) / 4095.0;
+      const double mapped = (0.08 * t + 0.92 * t * t) * 65535.0;
+      const long long rounded = std::llround(mapped);
+      decode[i] = static_cast<uint16_t>(std::clamp<long long>(rounded, 0, 65535));
+    }
+    decode[0] = 0;
+    decode[4095] = 65535;
+
+    std::array<uint16_t, 65536> encode{};
+    size_t idx = 0;
+    for (int v = 0; v <= 65535; ++v) {
+      while (idx + 1 < decode.size() &&
+             std::abs(static_cast<int>(decode[idx + 1]) - v) <=
+                 std::abs(static_cast<int>(decode[idx]) - v)) {
+        ++idx;
+      }
+      encode[v] = static_cast<uint16_t>(idx);
+    }
+    return encode;
+  }();
+  return kEncodeLut;
+}
+
+bool pwriteAll(int fd, const uint8_t *data, size_t size, off_t offset) {
+  size_t written = 0;
+  while (written < size) {
+    const ssize_t n =
+        ::pwrite(fd, data + written, size - written, offset + static_cast<off_t>(written));
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      LOGE("pwriteAll failed: errno=%d offset=%lld written=%zu/%zu",
+           errno, static_cast<long long>(offset), written, size);
+      return false;
+    }
+    if (n == 0) {
+      return false;
+    }
+    written += static_cast<size_t>(n);
+  }
+  return true;
+}
+
+bool encodeLosslessJpegTilesImpl(
+    const uint16_t *rawPtr,
+    int width,
+    int height,
+    int samplesPerPixel,
+    int bitsPerSample,
+    int rowStep,
+    int colStep,
+    int tileWidth,
+    int tileLength,
+    bool useNonlinear12BitLut,
+    std::vector<std::vector<uint8_t>> &encodedTiles,
+    double &encodeWallMs) {
+  const int tilesAcross = (width + tileWidth - 1) / tileWidth;
+  const int tilesDown = (height + tileLength - 1) / tileLength;
+  const int tileCount = tilesAcross * tilesDown;
+  if (tileCount <= 0) {
+    return false;
+  }
+
+  const uint16_t *encodeLut =
+      useNonlinear12BitLut ? getLinear16ToNonlinear12Lut().data() : nullptr;
+
+  encodedTiles.clear();
+  encodedTiles.resize(static_cast<size_t>(tileCount));
+
+  const unsigned int hwThreads = std::thread::hardware_concurrency();
+  const int maxThreads = hwThreads > 0 ? std::min<int>(static_cast<int>(hwThreads), 6) : 4;
+  const int workerCount = std::max(1, std::min(tileCount, maxThreads));
+  const size_t tileSamples =
+      static_cast<size_t>(tileWidth) * static_cast<size_t>(tileLength) *
+      static_cast<size_t>(samplesPerPixel);
+  const int tileRowStep = tileWidth * samplesPerPixel;
+
+  std::atomic<int> nextTile{0};
+  std::atomic<bool> failed{false};
+
+  using Clock = std::chrono::steady_clock;
+  const auto startTime = Clock::now();
+
+  auto worker = [&]() {
+    std::vector<uint16_t> tileScratch;
+    tileScratch.resize(tileSamples);
+
+    while (!failed.load(std::memory_order_relaxed)) {
+      const int tileIdx = nextTile.fetch_add(1, std::memory_order_relaxed);
+      if (tileIdx >= tileCount) {
+        break;
+      }
+
+      const int tileCol = tileIdx % tilesAcross;
+      const int tileRow = tileIdx / tilesAcross;
+      const int x0 = tileCol * tileWidth;
+      const int y0 = tileRow * tileLength;
+      const int validW = std::min(tileWidth, width - x0);
+      const int validH = std::min(tileLength, height - y0);
+
+      try {
+        const bool packedFullTile =
+            !useNonlinear12BitLut && validW == tileWidth && validH == tileLength;
+        const uint16_t *tileSrcPtr = nullptr;
+        int srcRowStep = rowStep;
+        int srcColStep = colStep;
+
+        if (packedFullTile) {
+          tileSrcPtr = rawPtr + static_cast<size_t>(y0) * rowStep +
+                       static_cast<size_t>(x0) * colStep;
+        } else {
+          for (int ty = 0; ty < tileLength; ++ty) {
+            const int sy = y0 + std::min(ty, validH - 1);
+            const uint16_t *srcRow = rawPtr + static_cast<size_t>(sy) * rowStep;
+            uint16_t *dstRow = tileScratch.data() + static_cast<size_t>(ty) * tileRowStep;
+            if (colStep == samplesPerPixel && !useNonlinear12BitLut) {
+              const size_t validSamples =
+                  static_cast<size_t>(validW) * static_cast<size_t>(samplesPerPixel);
+              std::memcpy(dstRow,
+                          srcRow + static_cast<size_t>(x0) * colStep,
+                          validSamples * sizeof(uint16_t));
+              if (validW < tileWidth) {
+                const uint16_t *edgePixel =
+                    dstRow + static_cast<size_t>(validW - 1) * samplesPerPixel;
+                for (int tx = validW; tx < tileWidth; ++tx) {
+                  uint16_t *dstPixel = dstRow + static_cast<size_t>(tx) * samplesPerPixel;
+                  for (int c = 0; c < samplesPerPixel; ++c) {
+                    dstPixel[c] = edgePixel[c];
+                  }
+                }
+              }
+            } else if (useNonlinear12BitLut) {
+              for (int tx = 0; tx < validW; ++tx) {
+                const uint16_t *srcPixel =
+                    srcRow + static_cast<size_t>(x0 + tx) * colStep;
+                uint16_t *dstPixel = dstRow + static_cast<size_t>(tx) * samplesPerPixel;
+                for (int c = 0; c < samplesPerPixel; ++c) {
+                  dstPixel[c] = encodeLut[srcPixel[c]];
+                }
+              }
+              if (validW < tileWidth) {
+                const uint16_t *edgePixel =
+                    dstRow + static_cast<size_t>(validW - 1) * samplesPerPixel;
+                for (int tx = validW; tx < tileWidth; ++tx) {
+                  uint16_t *dstPixel = dstRow + static_cast<size_t>(tx) * samplesPerPixel;
+                  for (int c = 0; c < samplesPerPixel; ++c) {
+                    dstPixel[c] = edgePixel[c];
+                  }
+                }
+              }
+            } else {
+              for (int tx = 0; tx < validW; ++tx) {
+                const uint16_t *srcPixel =
+                    srcRow + static_cast<size_t>(x0 + tx) * colStep;
+                uint16_t *dstPixel = dstRow + static_cast<size_t>(tx) * samplesPerPixel;
+                for (int c = 0; c < samplesPerPixel; ++c) {
+                  dstPixel[c] = srcPixel[c];
+                }
+              }
+              if (validW < tileWidth) {
+                const uint16_t *edgePixel =
+                    dstRow + static_cast<size_t>(validW - 1) * samplesPerPixel;
+                for (int tx = validW; tx < tileWidth; ++tx) {
+                  uint16_t *dstPixel = dstRow + static_cast<size_t>(tx) * samplesPerPixel;
+                  for (int c = 0; c < samplesPerPixel; ++c) {
+                    dstPixel[c] = edgePixel[c];
+                  }
+                }
+              }
+            }
+          }
+          tileSrcPtr = tileScratch.data();
+          srcRowStep = tileRowStep;
+          srcColStep = samplesPerPixel;
+        }
+
+        std::vector<uint8_t> &tileOut = encodedTiles[static_cast<size_t>(tileIdx)];
+        tileOut.reserve(tileSamples);
+        VectorDngStream stream(tileOut);
+        DoEncodeLosslessJPEG(tileSrcPtr,
+                             static_cast<uint32>(tileLength),
+                             static_cast<uint32>(tileWidth),
+                             static_cast<uint32>(samplesPerPixel),
+                             static_cast<uint32>(bitsPerSample),
+                             static_cast<int32>(srcRowStep),
+                             static_cast<int32>(srcColStep),
+                             stream);
+        stream.Flush();
+        if (tileOut.empty()) {
+          LOGE("encodeLosslessJpegTilesImpl: empty JPEG stream for tile=%d", tileIdx);
+          failed.store(true, std::memory_order_relaxed);
+          return;
+        }
+      } catch (const std::exception &e) {
+        LOGE("encodeLosslessJpegTilesImpl: tile=%d exception=%s", tileIdx, e.what());
+        failed.store(true, std::memory_order_relaxed);
+        return;
+      } catch (...) {
+        LOGE("encodeLosslessJpegTilesImpl: tile=%d unknown exception", tileIdx);
+        failed.store(true, std::memory_order_relaxed);
+        return;
+      }
+    }
+  };
+
+  if (workerCount == 1) {
+    worker();
+  } else {
+    std::vector<std::thread> threads;
+    threads.reserve(static_cast<size_t>(workerCount - 1));
+    for (int t = 0; t < workerCount - 1; ++t) {
+      threads.emplace_back(worker);
+    }
+    worker();
+    for (auto &thread : threads) {
+      thread.join();
+    }
+  }
+
+  encodeWallMs =
+      std::chrono::duration<double, std::milli>(Clock::now() - startTime).count();
+  return !failed.load(std::memory_order_relaxed);
+}
+
+bool validateLosslessJpegBuffer(JNIEnv *env, jobject rawBuffer,
+                                int width, int height, int samplesPerPixel,
+                                int bitsPerSample, int rowStep, int colStep,
+                                const uint16_t *&outRawPtr) {
+  if (!rawBuffer || width <= 0 || height <= 0 || samplesPerPixel <= 0 ||
+      samplesPerPixel > 4 || bitsPerSample <= 0 || bitsPerSample > 16 ||
+      rowStep <= 0 || colStep <= 0) {
+    LOGE("Lossless JPEG invalid args w=%d h=%d spp=%d bps=%d rowStep=%d colStep=%d",
+         width, height, samplesPerPixel, bitsPerSample, rowStep, colStep);
+    return false;
+  }
+  void *rawPtr = env->GetDirectBufferAddress(rawBuffer);
+  const jlong capacity = env->GetDirectBufferCapacity(rawBuffer);
+  const jlong requiredBytes =
+      static_cast<jlong>(height - 1) * rowStep * 2 +
+      static_cast<jlong>(width - 1) * colStep * 2 +
+      static_cast<jlong>(samplesPerPixel) * 2;
+  if (!rawPtr || capacity < requiredBytes) {
+    LOGE("Lossless JPEG buffer invalid ptr=%p capacity=%lld required=%lld",
+         rawPtr, static_cast<long long>(capacity),
+         static_cast<long long>(requiredBytes));
+    return false;
+  }
+  outRawPtr = reinterpret_cast<const uint16_t *>(rawPtr);
+  return true;
+}
+
+}  // namespace
+
+JNIEXPORT jintArray JNICALL
+Java_com_hinnka_mycamera_utils_SuperResolutionDngWriter_encodeLosslessJpegTilesToFdNative(
+    JNIEnv *env, jobject, jobject rawBuffer, jint width, jint height,
+    jint samplesPerPixel, jint bitsPerSample, jint rowStep, jint colStep,
+    jint tileWidth, jint tileLength, jboolean useNonlinear12BitLut,
+    jint fd, jlong dataStartOffset) {
+  if (tileWidth <= 0 || tileLength <= 0 || fd < 0 || dataStartOffset < 0) {
+    LOGE("encodeLosslessJpegTilesToFdNative: invalid tile/fd args tw=%d th=%d fd=%d offset=%lld",
+         tileWidth, tileLength, fd, static_cast<long long>(dataStartOffset));
+    return nullptr;
+  }
+  const uint16_t *rawPtr = nullptr;
+  if (!validateLosslessJpegBuffer(env, rawBuffer, width, height, samplesPerPixel,
+                                  bitsPerSample, rowStep, colStep, rawPtr)) {
+    return nullptr;
+  }
+
+  using Clock = std::chrono::steady_clock;
+  std::vector<std::vector<uint8_t>> encodedTiles;
+  double encodeWallMs = 0.0;
+  if (!encodeLosslessJpegTilesImpl(
+          rawPtr, width, height, samplesPerPixel, bitsPerSample, rowStep, colStep,
+          tileWidth, tileLength, useNonlinear12BitLut == JNI_TRUE,
+          encodedTiles, encodeWallMs)) {
+    return nullptr;
+  }
+
+  const auto writeStart = Clock::now();
+  const size_t tileCount = encodedTiles.size();
+  std::vector<jint> layout(tileCount * 2);
+  uint64_t currentOffset = static_cast<uint64_t>(dataStartOffset);
+  uint64_t totalCompressedBytes = 0;
+  const uint8_t zeroPad = 0;
+
+  for (size_t i = 0; i < tileCount; ++i) {
+    const auto &tile = encodedTiles[i];
+    if (currentOffset > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) ||
+        tile.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
+        currentOffset + tile.size() > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+      LOGE("encodeLosslessJpegTilesToFdNative: classic TIFF 32-bit offset overflow");
+      return nullptr;
+    }
+    if (!pwriteAll(fd, tile.data(), tile.size(), static_cast<off_t>(currentOffset))) {
+      return nullptr;
+    }
+    layout[i] = static_cast<jint>(currentOffset);
+    layout[tileCount + i] = static_cast<jint>(tile.size());
+    currentOffset += tile.size();
+    totalCompressedBytes += tile.size();
+    if ((currentOffset & 1ULL) != 0ULL && i + 1 < tileCount) {
+      if (!pwriteAll(fd, &zeroPad, 1, static_cast<off_t>(currentOffset))) {
+        return nullptr;
+      }
+      currentOffset += 1;
+    }
+  }
+  const double pwriteMs =
+      std::chrono::duration<double, std::milli>(Clock::now() - writeStart).count();
+
+  jintArray result = env->NewIntArray(static_cast<jsize>(layout.size()));
+  if (!result) {
+    LOGE("encodeLosslessJpegTilesToFdNative: failed to allocate layout int array");
+    return nullptr;
+  }
+  env->SetIntArrayRegion(result, 0, static_cast<jsize>(layout.size()), layout.data());
+  LOGI("DNG tiled lossless JPEG fd timing size=%dx%d channels=%d bps=%d lut12=%d "
+       "tile=%dx%d tiles=%zu bytes=%llu encodeMs=%.2f pwriteMs=%.2f",
+       width, height, samplesPerPixel, bitsPerSample,
+       useNonlinear12BitLut == JNI_TRUE ? 1 : 0,
+       tileWidth, tileLength, tileCount,
+       static_cast<unsigned long long>(totalCompressedBytes),
+       encodeWallMs, pwriteMs);
+  return result;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_hinnka_mycamera_utils_SuperResolutionDngWriter_encodeLosslessJpegTilesNative(
+    JNIEnv *env, jobject, jobject rawBuffer, jint width, jint height,
+    jint samplesPerPixel, jint bitsPerSample, jint rowStep, jint colStep,
+    jint tileWidth, jint tileLength, jboolean useNonlinear12BitLut,
+    jintArray outTileByteCounts) {
+  if (tileWidth <= 0 || tileLength <= 0 || !outTileByteCounts) {
+    LOGE("encodeLosslessJpegTilesNative: invalid tile args tw=%d th=%d", tileWidth, tileLength);
+    return nullptr;
+  }
+  const uint16_t *rawPtr = nullptr;
+  if (!validateLosslessJpegBuffer(env, rawBuffer, width, height, samplesPerPixel,
+                                  bitsPerSample, rowStep, colStep, rawPtr)) {
+    return nullptr;
+  }
+
+  using Clock = std::chrono::steady_clock;
+  std::vector<std::vector<uint8_t>> encodedTiles;
+  double encodeWallMs = 0.0;
+  if (!encodeLosslessJpegTilesImpl(
+          rawPtr, width, height, samplesPerPixel, bitsPerSample, rowStep, colStep,
+          tileWidth, tileLength, useNonlinear12BitLut == JNI_TRUE,
+          encodedTiles, encodeWallMs)) {
+    return nullptr;
+  }
+
+  const size_t tileCount = encodedTiles.size();
+  if (static_cast<size_t>(env->GetArrayLength(outTileByteCounts)) < tileCount) {
+    LOGE("encodeLosslessJpegTilesNative: outTileByteCounts too small");
+    return nullptr;
+  }
+
+  const auto copyStart = Clock::now();
+  uint64_t totalBytes = 0;
+  std::vector<jint> counts(tileCount);
+  for (size_t i = 0; i < tileCount; ++i) {
+    const size_t tileBytes = encodedTiles[i].size();
+    counts[i] = static_cast<jint>(tileBytes);
+    totalBytes += tileBytes;
+    if ((totalBytes & 1ULL) != 0ULL && i + 1 < tileCount) {
+      totalBytes += 1;
+    }
+  }
+  if (totalBytes > static_cast<uint64_t>(std::numeric_limits<jsize>::max())) {
+    LOGE("encodeLosslessJpegTilesNative: combined stream too large: %llu",
+         static_cast<unsigned long long>(totalBytes));
+    return nullptr;
+  }
+  jbyteArray result = env->NewByteArray(static_cast<jsize>(totalBytes));
+  if (!result) {
+    LOGE("encodeLosslessJpegTilesNative: failed to allocate result byte array");
+    return nullptr;
+  }
+  jsize cursor = 0;
+  const jbyte zeroByte = 0;
+  for (size_t i = 0; i < tileCount; ++i) {
+    const auto &tile = encodedTiles[i];
+    const auto tileSize = static_cast<jsize>(tile.size());
+    env->SetByteArrayRegion(
+        result, cursor, tileSize, reinterpret_cast<const jbyte *>(tile.data()));
+    cursor += tileSize;
+    if ((cursor & 1) != 0 && i + 1 < tileCount) {
+      env->SetByteArrayRegion(result, cursor, 1, &zeroByte);
+      cursor += 1;
+    }
+  }
+  env->SetIntArrayRegion(outTileByteCounts, 0, static_cast<jsize>(tileCount), counts.data());
+  const double copyMs =
+      std::chrono::duration<double, std::milli>(Clock::now() - copyStart).count();
+  LOGI("DNG tiled lossless JPEG buffer timing size=%dx%d channels=%d bps=%d lut12=%d "
+       "tile=%dx%d tiles=%zu bytes=%llu encodeMs=%.2f jniCopyMs=%.2f",
+       width, height, samplesPerPixel, bitsPerSample,
+       useNonlinear12BitLut == JNI_TRUE ? 1 : 0,
+       tileWidth, tileLength, tileCount,
+       static_cast<unsigned long long>(totalBytes),
+       encodeWallMs, copyMs);
+  return result;
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_com_hinnka_mycamera_utils_SuperResolutionDngWriter_encodeLosslessJpegNative(
     JNIEnv *env, jobject, jobject rawBuffer, jint width, jint height,
@@ -4200,6 +4658,46 @@ Java_com_hinnka_mycamera_utils_SuperResolutionDngWriter_encodeLosslessJpegNative
     LOGE("encodeLosslessJpegNative: unknown exception");
     return nullptr;
   }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_hinnka_mycamera_lut_LutConfig_convertUint16LutToHalfFloatNative(
+    JNIEnv *env, jclass, jobject srcBuffer, jobject dstBuffer, jint sampleCount) {
+  if (!srcBuffer || !dstBuffer || sampleCount <= 0) {
+    return JNI_FALSE;
+  }
+  const auto *src =
+      reinterpret_cast<const uint16_t *>(env->GetDirectBufferAddress(srcBuffer));
+  auto *dst =
+      reinterpret_cast<uint16_t *>(env->GetDirectBufferAddress(dstBuffer));
+  const jlong srcCap = env->GetDirectBufferCapacity(srcBuffer);
+  const jlong dstCap = env->GetDirectBufferCapacity(dstBuffer);
+  const jlong requiredBytes = static_cast<jlong>(sampleCount) * 2;
+  if (!src || !dst || srcCap < requiredBytes || dstCap < requiredBytes) {
+    return JNI_FALSE;
+  }
+
+  constexpr float kInv65535 = 1.0f / 65535.0f;
+  int i = 0;
+#if defined(__aarch64__)
+  const float32x4_t scale = vdupq_n_f32(kInv65535);
+  for (; i + 8 <= sampleCount; i += 8) {
+    const uint16x8_t u16 = vld1q_u16(src + i);
+    const float32x4_t f0 = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(u16))), scale);
+    const float32x4_t f1 = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(u16))), scale);
+    const float16x4_t h0 = vcvt_f16_f32(f0);
+    const float16x4_t h1 = vcvt_f16_f32(f1);
+    vst1_u16(dst + i, vreinterpret_u16_f16(h0));
+    vst1_u16(dst + i + 4, vreinterpret_u16_f16(h1));
+  }
+#endif
+  for (; i < sampleCount; ++i) {
+    const __fp16 h = static_cast<__fp16>(static_cast<float>(src[i]) * kInv65535);
+    uint16_t bits = 0;
+    std::memcpy(&bits, &h, sizeof(bits));
+    dst[i] = bits;
+  }
+  return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL

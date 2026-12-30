@@ -223,9 +223,13 @@ internal class HighlightDiffusionGl(private val logTag: String) {
         check(error == GLES30.GL_NO_ERROR) { "$stage glError=$error" }
     }
 
+    fun releaseTargets() {
+        listOf(halationEffect, bloomEffect).forEach { effect -> effect.targets().forEach { it.release() } }
+    }
+
     fun release() {
         programs.forEach { GlUtils.deleteProgram(it.id); it.reset() }
-        listOf(halationEffect, bloomEffect).forEach { effect -> effect.targets().forEach { it.release() } }
+        releaseTargets()
     }
 
     fun resetAfterContextLoss() {

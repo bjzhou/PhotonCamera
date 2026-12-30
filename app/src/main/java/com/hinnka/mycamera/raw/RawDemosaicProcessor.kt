@@ -28,6 +28,8 @@ import com.hinnka.mycamera.hdr.RawGainmapMath
 import com.hinnka.mycamera.hdr.RawHdrSidecarEncoding
 import com.hinnka.mycamera.hdr.RawHdrSidecarPixels
 import com.hinnka.mycamera.hdr.RawHdrSidecarTexture
+import com.hinnka.mycamera.lut.LutImageProcessor
+import com.hinnka.mycamera.lut.LutRenderLayer
 import com.hinnka.mycamera.ml.SharedDepthEstimator
 import com.hinnka.mycamera.processor.GlesGpuCompletion
 import com.hinnka.mycamera.processor.GlesGpuScheduler
@@ -47,6 +49,7 @@ import com.hinnka.mycamera.utils.DirectBufferPixelPacker
 import com.hinnka.mycamera.utils.LargeDirectBuffer
 import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.utils.RawProcessor
+import com.hinnka.mycamera.utils.SuperResolutionDngWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -639,6 +642,121 @@ class RawDemosaicProcessor {
             if (exportedStackTextureIds.remove(source.textureId)) {
                 GLES30.glDeleteTextures(1, intArrayOf(source.textureId), 0)
                 checkGlError("release prepared single-frame demosaic texture")
+            }
+        }
+    }
+
+    internal suspend fun releaseGpuSdrTextureSource(source: GpuSdrTextureSource?) {
+        if (source == null || source.released) return
+        withContext(glDispatcher) {
+            if (source.released) return@withContext
+            source.released = true
+            if (exportedStackTextureIds.remove(source.textureId)) {
+                if (isInitialized && eglDisplay != EGL14.EGL_NO_DISPLAY && eglContext != EGL14.EGL_NO_CONTEXT) {
+                    EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+                    GLES30.glDeleteTextures(1, intArrayOf(source.textureId), 0)
+                    checkGlError("release ungraded SDR GPU texture")
+                }
+            }
+        }
+    }
+
+    internal suspend fun materializeGpuSdrTextureToDngPreview(
+        source: GpuSdrTextureSource?,
+        rotationDegrees: Int,
+        quality: Int = 85,
+        originalJpegOutputFile: File? = null,
+        originalQuality: Int = 95,
+    ): SuperResolutionDngWriter.EncodedDngPreview? {
+        if (source == null || source.released) return null
+        return withContext(glDispatcher) {
+            if (source.released || !isInitialized) return@withContext null
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                PLog.e(TAG, "Unable to make EGL current for ungraded DNG preview materialization")
+                return@withContext null
+            }
+            try {
+                var encoded: SuperResolutionDngWriter.EncodedDngPreview? = null
+                var transferReady = outputRgba8TransferAvailable
+                if (transferReady) {
+                    try {
+                        outputRgba8Transfer.read(
+                            texture = source.textureId,
+                            width = source.width,
+                            height = source.height,
+                            label = "DNG ungraded preview",
+                            writable = false,
+                            logTag = TAG,
+                            consume = { pixels ->
+                                encoded = SuperResolutionDngWriter.encodeSensorOrientedPreviewJpegFromRgbaBuffer(
+                                    rgbaBuffer = pixels,
+                                    width = source.width,
+                                    height = source.height,
+                                    rotationDegrees = rotationDegrees,
+                                    quality = quality,
+                                    originalJpegOutputFile = originalJpegOutputFile,
+                                    originalQuality = originalQuality,
+                                )
+                            },
+                        )
+                    } catch (error: RawFloatTextureTransfer.BufferUnavailableException) {
+                        outputRgba8Transfer.releaseBuffers()
+                        outputRgba8TransferAvailable = false
+                        transferReady = false
+                        PLog.w(TAG, "DNG ungraded preview SSBO unavailable; using direct readback: ${error.message}")
+                    }
+                }
+                if (!transferReady && encoded == null) {
+                    val byteCount = source.width.toLong() * source.height * 4L
+                    val pixels = LargeDirectBuffer.allocate(byteCount, "DNG ungraded preview readback")
+                    val fbos = IntArray(1)
+                    if (pixels != null) {
+                        try {
+                            GLES30.glGenFramebuffers(1, fbos, 0)
+                            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, fbos[0])
+                            GLES30.glFramebufferTexture2D(
+                                GLES30.GL_READ_FRAMEBUFFER,
+                                GLES30.GL_COLOR_ATTACHMENT0,
+                                GLES30.GL_TEXTURE_2D,
+                                source.textureId,
+                                0,
+                            )
+                            GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0)
+                            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                            GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1)
+                            GLES30.glPixelStorei(GLES30.GL_PACK_ROW_LENGTH, 0)
+                            GLES30.glReadPixels(
+                                0, 0, source.width, source.height,
+                                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels,
+                            )
+                            checkGlError("DNG ungraded preview direct readback")
+                            pixels.position(0)
+                            encoded = SuperResolutionDngWriter.encodeSensorOrientedPreviewJpegFromRgbaBuffer(
+                                rgbaBuffer = pixels,
+                                width = source.width,
+                                height = source.height,
+                                rotationDegrees = rotationDegrees,
+                                quality = quality,
+                                originalJpegOutputFile = originalJpegOutputFile,
+                                originalQuality = originalQuality,
+                            )
+                        } finally {
+                            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
+                            if (fbos[0] != 0) GLES30.glDeleteFramebuffers(1, fbos, 0)
+                            LargeDirectBuffer.free(pixels)
+                        }
+                    }
+                }
+                encoded
+            } catch (e: Exception) {
+                PLog.w(TAG, "Failed to materialize ungraded SDR GPU texture for DNG preview", e)
+                null
+            } finally {
+                source.released = true
+                if (exportedStackTextureIds.remove(source.textureId)) {
+                    GLES30.glDeleteTextures(1, intArrayOf(source.textureId), 0)
+                }
+                releaseOutputTransfers()
             }
         }
     }
@@ -1284,6 +1402,7 @@ class RawDemosaicProcessor {
     /** Lifted MGC RAISR finish-stage magnification; only used at the 2x output scale. */
     private val mgcRaisrUpscale = MgcRaisrUpscale()
     private val outputPass = RawOutputPass(fullscreenQuad)
+    private var inlineLutProcessor: LutImageProcessor? = null
     private val linearUintToFloatPass = RawLinearUintToFloatPass()
     private val linearRgbExpandPass = RawLinearRgbExpandPass()
     private val linearFloatToUintPass = RawLinearFloatToUintPass()
@@ -1962,6 +2081,9 @@ class RawDemosaicProcessor {
         includeHdrSidecar: Boolean = false,
         forceRegeneratePhotonPgtm: Boolean = false,
         refreshLegacyExposure: Boolean = false,
+        inlineLutBaselineLayer: LutRenderLayer? = null,
+        inlineLutCreativeLayer: LutRenderLayer? = null,
+        retainUngradedSdrGpuTexture: Boolean = false,
         onMetadata: ((RawMetadata) -> Unit)? = null
     ): RawHdrRenderResult? = withRawHdrRenderResult {
         val dngFile = File(dngFilePath)
@@ -2024,6 +2146,9 @@ class RawDemosaicProcessor {
                 photonHdrRatio = photonHdrRatio,
                 photonSourceToShortGain = photonSourceToShortGain,
                 mgcTuningSnr = mgcTuningSnr,
+                inlineLutBaselineLayer = inlineLutBaselineLayer,
+                inlineLutCreativeLayer = inlineLutCreativeLayer,
+                retainUngradedSdrGpuTexture = retainUngradedSdrGpuTexture,
             )
         } catch (e: CancellationException) {
             throw e
@@ -2095,6 +2220,9 @@ class RawDemosaicProcessor {
         /** Persisted tuning SNRs of a merged capture ([RawMgcTuningSnr]). */
         mgcTuningSnr: RawMgcTuningSnr? = null,
         includeHdrSidecar: Boolean = false,
+        inlineLutBaselineLayer: LutRenderLayer? = null,
+        inlineLutCreativeLayer: LutRenderLayer? = null,
+        retainUngradedSdrGpuTexture: Boolean = false,
         onMetadata: ((RawMetadata) -> Unit)? = null,
     ): RawHdrRenderResult? = withRawHdrRenderResult {
         if ((rawData == null && gpuLinearRgbSource == null) ||
@@ -2199,6 +2327,9 @@ class RawDemosaicProcessor {
                 photonHdrRatio = photonHdrRatio,
                 photonSourceToShortGain = photonSourceToShortGain,
                 mgcTuningSnr = mgcTuningSnr,
+                inlineLutBaselineLayer = inlineLutBaselineLayer,
+                inlineLutCreativeLayer = inlineLutCreativeLayer,
+                retainUngradedSdrGpuTexture = retainUngradedSdrGpuTexture,
                 onMetadata = onMetadata,
                 defaultCropIsAuthoritative = true,
             )
@@ -2217,6 +2348,9 @@ class RawDemosaicProcessor {
         } catch (cancellation: CancellationException) {
             // A cancelled dispatcher handoff can discard a result produced by the GL thread.
             rendered?.hdrSidecarTexture?.release()
+            withContext(NonCancellable) {
+                releaseGpuSdrTextureSource(rendered?.ungradedSdrGpuSource)
+            }
             throw cancellation
         }
     }
@@ -2295,6 +2429,9 @@ class RawDemosaicProcessor {
         onCaptureProfilePrepared: ((RawDngCaptureProfileResult?) -> Unit)? = null,
         sourceDngRenderPlan: DcpRenderPlan? = null,
         defaultCropIsAuthoritative: Boolean = false,
+        inlineLutBaselineLayer: LutRenderLayer? = null,
+        inlineLutCreativeLayer: LutRenderLayer? = null,
+        retainUngradedSdrGpuTexture: Boolean = false,
     ): RawHdrRenderResult? = withContext(glDispatcher) {
         var actualRawData = rawData
         var actualWidth = width
@@ -4027,73 +4164,127 @@ class RawDemosaicProcessor {
             PLog.d(TAG, "Output Pass took: ${System.currentTimeMillis() - outputStart}ms")
             if (raisrNativeGeometry == null) releaseSharpenFramebuffer()
 
+            val inlineLutRequested = useRgba8SdrOutput &&
+                raisrNativeGeometry == null &&
+                (inlineLutBaselineLayer != null || inlineLutCreativeLayer != null)
+            val inlineLutTarget = if (inlineLutRequested) {
+                val lutSubmitStartNs = System.nanoTime()
+                val lutProcessor = inlineLutProcessor ?: LutImageProcessor(
+                    context = context.applicationContext,
+                    useExternalEglContext = true,
+                ).also { inlineLutProcessor = it }
+                lutProcessor.renderLutStackInCurrentContext(
+                    inputTextureId = outputTextureId,
+                    width = finalWidth,
+                    height = finalHeight,
+                    inputColorSpace = workingColorSpace,
+                    baselineLayer = inlineLutBaselineLayer,
+                    creativeLayer = inlineLutCreativeLayer,
+                ).also { target ->
+                    PLog.i(
+                        TAG,
+                        "RAW inline LUT GPU pass submitMs=" +
+                            "${(System.nanoTime() - lutSubmitStartNs) / 1_000_000.0} " +
+                            "applied=${target != null} size=${finalWidth}x$finalHeight",
+                    )
+                }
+            } else {
+                null
+            }
+
             // 8. 读取结果。先单独等待 GPU，避免把前面所有异步 shader 工作记到 readPixels。
             val upstreamStackTiming = borrowedGpuSource?.stackCompletionTimeline?.awaitPending(
                 syncPoint = "RAW_DISPLAY_OUTPUT",
                 checkGlError = ::checkGlError,
             )
             val outputGpuQueueWaitMs = GlesGpuCompletion.awaitSubmittedWork(
-                label = "RAW display output",
+                label = if (inlineLutTarget != null) "RAW display+LUT output" else "RAW display output",
                 checkGlError = ::checkGlError,
             )
             val materializationStartNs = System.nanoTime()
             var pixelTransferAndBitmapNs = 0L
             var raisrUpscaleNs = 0L
             var fallbackRenderNs = 0L
-            fun readSdrPixels(width: Int, height: Int, label: String = "SDR"): Bitmap? {
+            fun readSdrPixels(
+                width: Int,
+                height: Int,
+                label: String = "SDR",
+                sourceTextureId: Int = outputTextureId,
+                sourceFramebufferId: Int = outputFramebufferId,
+            ): Bitmap? {
                 val startNs = System.nanoTime()
                 return try {
-                    readPixels(width, height, workingColorSpace, label, useRgba8 = useRgba8SdrOutput)
+                    readPixels(
+                        width = width,
+                        height = height,
+                        colorSpace = workingColorSpace,
+                        label = label,
+                        useRgba8 = useRgba8SdrOutput,
+                        sourceTextureId = sourceTextureId,
+                        sourceFramebufferId = sourceFramebufferId,
+                    )
                 } finally {
                     pixelTransferAndBitmapNs += System.nanoTime() - startNs
                 }
             }
             var raisrApplied = false
-            val finalBitmap = if (raisrNativeGeometry != null) {
-                val nativeBitmap = readSdrPixels(
-                    raisrNativeGeometry.width,
-                    raisrNativeGeometry.height,
-                    label = "SDR RAISR input",
-                )
-                val upscaled = nativeBitmap?.let {
-                    val raisrStartNs = System.nanoTime()
-                    try {
-                        mgcRaisrUpscale.upscale(it, raisrResampleRate, outputGeometry.superResolutionTuning)
-                    } finally {
-                        raisrUpscaleNs += System.nanoTime() - raisrStartNs
-                        it.recycle()
+            val finalBitmap = try {
+                if (raisrNativeGeometry != null) {
+                    val nativeBitmap = readSdrPixels(
+                        raisrNativeGeometry.width,
+                        raisrNativeGeometry.height,
+                        label = "SDR RAISR input",
+                    )
+                    val upscaled = nativeBitmap?.let {
+                        val raisrStartNs = System.nanoTime()
+                        try {
+                            mgcRaisrUpscale.upscale(it, raisrResampleRate, outputGeometry.superResolutionTuning)
+                        } finally {
+                            raisrUpscaleNs += System.nanoTime() - raisrStartNs
+                            it.recycle()
+                        }
                     }
-                }
-                raisrApplied = upscaled != null
-                if (upscaled != null) {
-                    releaseSharpenFramebuffer()
-                    upscaled
+                    raisrApplied = upscaled != null
+                    if (upscaled != null) {
+                        releaseSharpenFramebuffer()
+                        upscaled
+                    } else {
+                        // The lifted chain can refuse a frame - no band scratch, or a
+                        // driver status - and the shot still has to complete. Reset
+                        // the output pass to the Lanczos-3 grid, exactly as when
+                        // RAISR is not the selected algorithm at all.
+                        PLog.w(
+                            TAG,
+                            "MGC RAISR unavailable for the untiled ${raisrNativeGeometry.width}x" +
+                                "${raisrNativeGeometry.height} output; using Lanczos-3",
+                        )
+                        val fallbackRenderStartNs = System.nanoTime()
+                        renderOutputPass(
+                            actualRotation,
+                            actualWidth,
+                            actualHeight,
+                            bounds,
+                            sourceTextureForOutput,
+                            geometry = outputGeometry,
+                        )
+                        fallbackRenderNs += System.nanoTime() - fallbackRenderStartNs
+                        val fallback = readSdrPixels(finalWidth, finalHeight, "SDR Lanczos fallback")
+                        releaseSharpenFramebuffer()
+                        fallback
+                    }
                 } else {
-                    // The lifted chain can refuse a frame - no band scratch, or a
-                    // driver status - and the shot still has to complete. Reset
-                    // the output pass to the Lanczos-3 grid, exactly as when
-                    // RAISR is not the selected algorithm at all.
-                    PLog.w(
-                        TAG,
-                        "MGC RAISR unavailable for the untiled ${raisrNativeGeometry.width}x" +
-                            "${raisrNativeGeometry.height} output; using Lanczos-3",
+                    readSdrPixels(
+                        width = finalWidth,
+                        height = finalHeight,
+                        label = if (inlineLutTarget != null) "SDR+LUT" else "SDR",
+                        sourceTextureId = inlineLutTarget?.textureId ?: outputTextureId,
+                        sourceFramebufferId = inlineLutTarget?.framebufferId ?: outputFramebufferId,
                     )
-                    val fallbackRenderStartNs = System.nanoTime()
-                    renderOutputPass(
-                        actualRotation,
-                        actualWidth,
-                        actualHeight,
-                        bounds,
-                        sourceTextureForOutput,
-                        geometry = outputGeometry,
-                    )
-                    fallbackRenderNs += System.nanoTime() - fallbackRenderStartNs
-                    val fallback = readSdrPixels(finalWidth, finalHeight, "SDR Lanczos fallback")
-                    releaseSharpenFramebuffer()
-                    fallback
                 }
-            } else {
-                readSdrPixels(finalWidth, finalHeight)
+            } finally {
+                if (inlineLutRequested) {
+                    inlineLutProcessor?.releaseTransientTargetsInCurrentContext()
+                }
             }
             val outputMaterializationNs = System.nanoTime() - materializationStartNs
             val outputOverheadNs = outputMaterializationNs - pixelTransferAndBitmapNs -
@@ -4256,6 +4447,38 @@ class RawDemosaicProcessor {
                 PLog.i(TAG, "RAW output schedule stage=HDR_BITMAP_SKIPPED reason=disabled")
             }
 
+            val ungradedSdrGpuSource = if (
+                retainUngradedSdrGpuTexture &&
+                inlineLutTarget != null &&
+                useRgba8SdrOutput &&
+                outputTextureId != 0
+            ) {
+                val exportedTex = outputTextureId
+                if (outputFramebufferId != 0) {
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, outputFramebufferId)
+                    GLES30.glFramebufferTexture2D(
+                        GLES30.GL_FRAMEBUFFER,
+                        GLES30.GL_COLOR_ATTACHMENT0,
+                        GLES30.GL_TEXTURE_2D,
+                        0,
+                        0,
+                    )
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                    MgcGlesSurfaces.deleteFramebuffers(outputFramebufferId)
+                }
+                outputFramebufferId = 0
+                outputTextureId = 0
+                outputTextureIsRgba8 = false
+                exportedStackTextureIds += exportedTex
+                GpuSdrTextureSource(
+                    textureId = exportedTex,
+                    width = finalWidth,
+                    height = finalHeight,
+                )
+            } else {
+                null
+            }
+
             PLog.d(TAG, "RAW processing complete: ${finalBitmap.width}x${finalBitmap.height}")
             RawHdrRenderResult(
                 sdrBitmap = finalBitmap,
@@ -4266,6 +4489,8 @@ class RawDemosaicProcessor {
                 outputRotation = actualRotation,
                 effectiveDefaultCrop = effectiveDefaultCrop?.let(::Rect),
                 hdrSidecarTexture = hdrSidecarTexture,
+                lutAppliedInGpu = inlineLutTarget != null,
+                ungradedSdrGpuSource = ungradedSdrGpuSource,
             )
         } finally {
             mgcDenoise.clearPool()
@@ -8522,6 +8747,8 @@ class RawDemosaicProcessor {
         colorSpace: android.graphics.ColorSpace,
         label: String = "SDR",
         useRgba8: Boolean = false,
+        sourceTextureId: Int = outputTextureId,
+        sourceFramebufferId: Int = outputFramebufferId,
     ): Bitmap? {
         var bitmap: Bitmap? = null
         var completed = false
@@ -8550,7 +8777,7 @@ class RawDemosaicProcessor {
             if (transferReady) {
                 try {
                     activeTransfer.read(
-                        texture = outputTextureId,
+                        texture = sourceTextureId,
                         width = width,
                         height = height,
                         label = "RAW output $label",
@@ -8577,7 +8804,7 @@ class RawDemosaicProcessor {
                 val pixels = LargeDirectBuffer.allocate(byteCount, "RAW output $label readback")
                     ?: throw OutOfMemoryError("Unable to allocate $byteCount output readback bytes")
                 try {
-                    GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, outputFramebufferId)
+                    GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, sourceFramebufferId)
                     GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0)
                     GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
                     GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1)
@@ -8703,6 +8930,8 @@ class RawDemosaicProcessor {
         mgcDenoise.release()
         raisrTransfer.release()
         outputPass.release()
+        inlineLutProcessor?.releaseInCurrentContext()
+        inlineLutProcessor = null
         hdrReferencePass.release()
         hdrSidecarPass.release()
         if (hdrSidecarTextures.isNotEmpty()) {

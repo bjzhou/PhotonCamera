@@ -255,6 +255,7 @@ class ApplyLutActivity : AppCompatActivity() {
             error("Metadata save failed")
         }
 
+        GalleryManager.deleteBakedPreviewFile(this, photoId)
         GalleryManager.deleteDetailHdrFile(this, photoId)
         GalleryManager.queueDetailHdrCacheBuild(
             context = this,

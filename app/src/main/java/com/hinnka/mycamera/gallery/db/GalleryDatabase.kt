@@ -987,6 +987,15 @@ abstract class GalleryDatabase : RoomDatabase() {
                     )
                     .fallbackToDestructiveMigrationOnDowngrade(false)
                     .fallbackToDestructiveMigration(false)
+                    .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+                    .addCallback(object : RoomDatabase.Callback() {
+                        override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            // In WAL mode, NORMAL synchronous is crash-safe and avoids a full UFS
+                            // fdatasync barrier on every single metadata commit after heavy JPEG writes.
+                            runCatching { db.execSQL("PRAGMA synchronous = NORMAL") }
+                        }
+                    })
                     .build()
                     .also { INSTANCE = it }
             }

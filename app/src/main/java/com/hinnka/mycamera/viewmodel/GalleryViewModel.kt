@@ -856,6 +856,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 invalidatePreviewCache(photo.id)
                 
                 // Clear and rebuild HDR cache so the user sees the new denoised image in HDR view
+                GalleryManager.deleteBakedPreviewFile(context, photo.id)
                 GalleryManager.deleteDetailHdrFile(context, photo.id)
                 GalleryManager.queueDetailHdrCacheBuild(
                     context = context,
@@ -902,6 +903,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 refreshBokehRendition(context, photo.id, updatedMetadata)
 
                 if (!isRawInGallery(photo.id)) buildPhotonDenoiseBase(context, photo.id, updatedMetadata)
+                GalleryManager.deleteBakedPreviewFile(context, photo.id)
                 GalleryManager.deleteDetailHdrFile(context, photo.id)
                 if (updatedMetadata.manualHdrEffectEnabled) {
                     GalleryManager.queueDetailHdrCacheBuild(
@@ -2486,30 +2488,56 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun preparePhotoForEdit(photo: MediaData): Boolean {
-        if (selectedTab != GalleryTab.SYSTEM || !photo.isRawLikeMedia()) return true
-
         val context = getApplication<Application>()
-        loadPhotos(reset = true)
-        val importedPhotoId = photo.relatedPhoto?.id
-            ?: findPhotonPhotoBySourceUri(photo.uri)?.id
-            ?: GalleryManager.importPhoto(context, photo.uri, null)
+        if (selectedTab == GalleryTab.SYSTEM && photo.isRawLikeMedia()) {
+            loadPhotos(reset = true)
+            val importedPhotoId = photo.relatedPhoto?.id
+                ?: findPhotonPhotoBySourceUri(photo.uri)?.id
+                ?: GalleryManager.importPhoto(context, photo.uri, null)
 
-        if (importedPhotoId == null) {
-            PLog.w(TAG, "Unable to import system RAW for editing: ${photo.uri}")
-            return false
-        }
-
-        loadPhotos(reset = true)
-        val importedPhoto = _photos.value.firstOrNull { it.id == importedPhotoId }
-        if (importedPhoto != null) {
-            linkSystemPhotoToPhoton(photo.id, importedPhoto)
-        }
-        GalleryManager.loadMetadata(context, importedPhotoId)?.let { metadata ->
-            applyPhotoMetadataUpdateToMemory(importedPhotoId, metadata)
-            applyMetadataToEditState(metadata)
-            _photos.value.firstOrNull { it.id == importedPhotoId }?.let { updatedPhoto ->
-                linkSystemPhotoToPhoton(photo.id, updatedPhoto)
+            if (importedPhotoId == null) {
+                PLog.w(TAG, "Unable to import system RAW for editing: ${photo.uri}")
+                return false
             }
+
+            if (GalleryManager.getOriginalImageFile(context, importedPhotoId) == null &&
+                GalleryManager.getDngFile(context, importedPhotoId).isFile
+            ) {
+                if (!GalleryManager.ensureOriginalImageForEdit(context, importedPhotoId)) {
+                    PLog.w(TAG, "Unable to decode imported RAW DNG for editing: $importedPhotoId")
+                    return false
+                }
+            }
+
+            loadPhotos(reset = true)
+            val importedPhoto = _photos.value.firstOrNull { it.id == importedPhotoId }
+            if (importedPhoto != null) {
+                linkSystemPhotoToPhoton(photo.id, importedPhoto)
+            }
+            GalleryManager.loadMetadata(context, importedPhotoId)?.let { metadata ->
+                applyPhotoMetadataUpdateToMemory(importedPhotoId, metadata)
+                applyMetadataToEditState(metadata)
+                _photos.value.firstOrNull { it.id == importedPhotoId }?.let { updatedPhoto ->
+                    linkSystemPhotoToPhoton(photo.id, updatedPhoto)
+                }
+            }
+            return true
+        }
+
+        val targetPhotoId = photo.relatedPhoto?.id ?: photo.id
+        if (GalleryManager.getOriginalImageFile(context, targetPhotoId) == null &&
+            GalleryManager.getDngFile(context, targetPhotoId).isFile
+        ) {
+            if (!GalleryManager.ensureOriginalImageForEdit(context, targetPhotoId)) {
+                PLog.w(TAG, "Unable to decode RAW DNG for editing: $targetPhotoId")
+                return false
+            }
+            GalleryManager.loadMetadata(context, targetPhotoId)?.let { metadata ->
+                applyPhotoMetadataUpdateToMemory(targetPhotoId, metadata)
+                applyMetadataToEditState(metadata)
+            }
+            invalidatePreviewCache(targetPhotoId)
+            photoRefreshKeys[targetPhotoId] = System.currentTimeMillis()
         }
         return true
     }
@@ -3445,6 +3473,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         GalleryManager.patchDngCorrections(context, mediaData.id, updated)
                     }
                     invalidatePreviewCache(mediaData.id)
+                    GalleryManager.deleteBakedPreviewFile(context, mediaData.id)
                     GalleryManager.deleteDetailHdrFile(context, mediaData.id)
                     if (currentPhotoMetadataId == mediaData.id || currentMediaMetadata != null) {
                         currentMediaMetadata = updated
@@ -4037,10 +4066,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             bokeh != null -> add(Uri.fromFile(bokeh))
             !showOrigin && metadata.hasAiDenoisedBase -> add(Uri.fromFile(GalleryManager.getAiDenoiseFile(context, photo.id)))
             else -> {
-                GalleryManager.getOriginalImageFile(context, photo.id)?.let { original ->
+                val original = GalleryManager.getOriginalImageFile(context, photo.id)
+                if (original != null) {
                     add(Uri.fromFile(original))
                     val jpeg = GalleryManager.getPhotoFile(context, photo.id)
                     if (original != jpeg && jpeg.length() > 0L) add(Uri.fromFile(jpeg))
+                } else {
+                    GalleryManager.getExistingBakedPreviewFile(context, photo.id)?.let { bakedPreview ->
+                        add(Uri.fromFile(bakedPreview))
+                    }
                 }
             }
         }
@@ -4333,6 +4367,35 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val cached = previewBitmapCache.get(previewCacheKey)
                 if (cached != null && !cached.isRecycled) {
                     return@withContext cached
+                }
+
+                // Reused export preview already has capture LUT, geometry, and frame baked in.
+                // Serve it directly in gallery viewing even after background original.jpg is ready;
+                // any edit/save/refresh invalidates preview.jpg so subsequent views render from original.jpg.
+                if (
+                    bitmap == null &&
+                    !useGlobalEdit &&
+                    !showOrigin &&
+                    !ignoreCrop &&
+                    !ignoreStraighten &&
+                    !ignoreFrame &&
+                    recipeParamsOverride == null
+                ) {
+                    val bakedPreview = GalleryManager.getExistingBakedPreviewFile(context, photo.id)
+                    if (bakedPreview != null) {
+                        val decoded = GalleryManager.loadBitmap(
+                            context,
+                            Uri.fromFile(bakedPreview),
+                            maxEdge,
+                            preserveHdr = false,
+                        )
+                        if (decoded != null) {
+                            if (maxEdge >= FULL_QUALITY_PREVIEW_MAX_EDGE) {
+                                previewBitmapCache.put(previewCacheKey, decoded)
+                            }
+                            return@withContext decoded
+                        }
+                    }
                 }
 
                 val timeBokehPreview = useGlobalEdit && !showOrigin && (finalMetadata.computationalAperture ?: 0f) > 0f
@@ -4659,6 +4722,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val isRaw = isRawCapture(context, photo.id)
             val wantsHdr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                 metadata.manualHdrEffectEnabled
+            GalleryManager.getExistingBakedPreviewFile(context, photo.id)?.let { bakedPreview ->
+                return@withContext DetailTileSource(Uri.fromFile(bakedPreview), isHdr = wantsHdr)
+            }
             if (wantsHdr) {
                 if (GalleryManager.isHdrWorkInFlight(photo.id)) return@withContext null
                 val hdr = GalleryManager.getDetailHdrTileFile(context, photo.id, metadata)
@@ -4895,6 +4961,26 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     return@withContext cachedDetail
                 }
 
+                val bakedPreview = GalleryManager.getExistingBakedPreviewFile(context, photo.id)
+                if (bakedPreview != null) {
+                    val bakedHdr = GalleryManager.loadBitmap(
+                        context = context,
+                        uri = Uri.fromFile(bakedPreview),
+                        maxEdge = maxEdge,
+                        preserveHdr = true,
+                        maxByteCount = detailMaxBytes,
+                    )
+                    if (bakedHdr != null) {
+                        val hasGainmap = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                            bakedHdr.hasGainmap()
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || hasGainmap) {
+                            detailBitmapCache.put(detailCacheKey, bakedHdr)
+                            return@withContext bakedHdr
+                        }
+                        bakedHdr.recycle()
+                    }
+                }
+
                 val detailFile = GalleryManager.getDetailHdrFile(context, photo.id)
                 if (detailFile.exists()) {
                     val diskCached = GalleryManager.loadBitmap(
@@ -4984,6 +5070,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             return true
         }
         if (GalleryManager.getDetailHdrFile(context, photo.id).exists()) {
+            return true
+        }
+        if (GalleryManager.getExistingBakedPreviewFile(context, photo.id) != null) {
             return true
         }
         return metadata.hasEmbeddedGainmap
@@ -5186,6 +5275,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
                     exitEditMode()
                     invalidatePreviewCache(targetPhotoId)
+                    GalleryManager.deleteBakedPreviewFile(context, targetPhotoId)
                     GalleryManager.deleteDetailHdrFile(context, targetPhotoId)
                     GalleryManager.queueDetailHdrCacheBuild(
                         context = context,
@@ -5551,6 +5641,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
                     refreshPastedBokeh(context, targetPhotoId, updated, bokehChanged)
                     invalidatePreviewCache(targetPhotoId)
+                    GalleryManager.deleteBakedPreviewFile(context, targetPhotoId)
                     GalleryManager.deleteDetailHdrFile(context, targetPhotoId)
                     GalleryManager.queueDetailHdrCacheBuild(
                         context = context,
@@ -5674,6 +5765,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                 if (updated != null) {
                                     refreshPastedBokeh(context, targetPhotoId, updated, bokehChanged)
                                     invalidatePreviewCache(targetPhotoId)
+                                    GalleryManager.deleteBakedPreviewFile(context, targetPhotoId)
                                     GalleryManager.deleteDetailHdrFile(context, targetPhotoId)
                                     GalleryManager.queueDetailHdrCacheBuild(
                                         context = context,
@@ -5972,6 +6064,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (updatedMetadata != null) {
                     invalidatePreviewCache(photo.id)
+                    GalleryManager.deleteBakedPreviewFile(context, photo.id)
                     if (updatedMetadata.manualHdrEffectEnabled) {
                         GalleryManager.queueDetailHdrCacheBuild(
                             context = context,
@@ -6014,6 +6107,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (updatedMetadata != null) {
                     invalidatePreviewCache(photo.id)
+                    GalleryManager.deleteBakedPreviewFile(context, photo.id)
                     GalleryManager.deleteDetailHdrFile(context, photo.id)
                     GalleryManager.queueDetailHdrCacheBuild(
                         context = context,

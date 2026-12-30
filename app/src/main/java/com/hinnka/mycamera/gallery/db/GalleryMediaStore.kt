@@ -42,6 +42,7 @@ object GalleryMediaStore {
     private const val BURST_DIR = "burst"
     private const val PHOTO_FILE = "original.jpg"
     private const val HIGH_QUALITY_PHOTO_FILE = "original.heic"
+    private const val BAKED_PREVIEW_FILE = "preview.jpg"
     private const val VIDEO_FILE = "video.mp4"
     private const val DNG_FILE = "original.dng"
     private const val THUMBNAIL_FILE = "thumbnail.jpg"
@@ -86,16 +87,22 @@ object GalleryMediaStore {
         ensureMigrated(context)
         return withContext(Dispatchers.IO) {
             try {
+                val startNs = System.nanoTime()
                 val dao = GalleryDatabase.getInstance(context.applicationContext).galleryMediaDao()
                 val existingDateAdded = dao.getById(photoId)?.dateAdded?.takeIf { it > 0L }
-                dao.upsert(
-                    buildEntity(
-                        context.applicationContext,
-                        photoId,
-                        metadata,
-                        existingDateAdded = existingDateAdded
-                    )
+                val entity = buildEntity(
+                    context.applicationContext,
+                    photoId,
+                    metadata,
+                    existingDateAdded = existingDateAdded
                 )
+                val upsertStartNs = System.nanoTime()
+                dao.upsert(entity)
+                val totalMs = (System.nanoTime() - startNs) / 1_000_000L
+                val upsertMs = (System.nanoTime() - upsertStartNs) / 1_000_000L
+                if (totalMs >= 15L) {
+                    PLog.d(TAG, "saveMetadata timing photo=$photoId total=${totalMs}ms upsert=${upsertMs}ms")
+                }
                 true
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -110,9 +117,33 @@ object GalleryMediaStore {
         photoId: String,
         update: (MediaMetadata) -> MediaMetadata
     ): MediaMetadata? {
-        val current = loadMetadata(context, photoId) ?: return null
-        val updated = update(current)
-        return if (saveMetadata(context, photoId, updated)) updated else null
+        ensureMigrated(context)
+        return withContext(Dispatchers.IO) {
+            try {
+                val startNs = System.nanoTime()
+                val dao = GalleryDatabase.getInstance(context.applicationContext).galleryMediaDao()
+                val existing = dao.getById(photoId) ?: return@withContext null
+                val updated = update(existing.toMetadata())
+                val entity = buildEntity(
+                    context.applicationContext,
+                    photoId,
+                    updated,
+                    existingDateAdded = existing.dateAdded.takeIf { it > 0L }
+                )
+                val upsertStartNs = System.nanoTime()
+                dao.upsert(entity)
+                val totalMs = (System.nanoTime() - startNs) / 1_000_000L
+                val upsertMs = (System.nanoTime() - upsertStartNs) / 1_000_000L
+                if (totalMs >= 15L) {
+                    PLog.d(TAG, "updateMetadata timing photo=$photoId total=${totalMs}ms upsert=${upsertMs}ms")
+                }
+                updated
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                PLog.e(TAG, "Failed to update metadata in DB for photo: $photoId", e)
+                null
+            }
+        }
     }
 
     suspend fun deleteMedia(context: Context, photoId: String) {
@@ -180,8 +211,17 @@ object GalleryMediaStore {
         val videoFile = File(photoDir, VIDEO_FILE)
         val dngFile = File(photoDir, DNG_FILE)
         val highQualityPhotoFile = File(photoDir, HIGH_QUALITY_PHOTO_FILE)
-        val displayFile = photoFile.takeIf { it.exists() } ?: highQualityPhotoFile.takeIf { it.exists() }
-        val originalFile = dngFile.takeIf { it.exists() } ?: highQualityPhotoFile.takeIf { it.exists() } ?: photoFile
+        val bakedPreviewFile = File(photoDir, BAKED_PREVIEW_FILE)
+        val displayFile = photoFile.takeIf { it.exists() && it.length() > 0L }
+            ?: highQualityPhotoFile.takeIf { it.exists() && it.length() > 0L }
+            ?: bakedPreviewFile.takeIf { it.exists() && it.length() > 0L }
+            ?: photoFile.takeIf { it.exists() }
+            ?: highQualityPhotoFile.takeIf { it.exists() }
+        val originalFile = dngFile.takeIf { it.exists() }
+            ?: highQualityPhotoFile.takeIf { it.exists() && it.length() > 0L }
+            ?: photoFile.takeIf { it.exists() && it.length() > 0L }
+            ?: bakedPreviewFile.takeIf { it.exists() && it.length() > 0L }
+            ?: photoFile
         val sourceOnlySize = if (displayFile == null) {
             metadata.sourceUri?.let { runCatching { queryContentSize(context, Uri.parse(it)) }.getOrNull() } ?: 0L
         } else {
@@ -353,6 +393,7 @@ object GalleryMediaStore {
         val videoFile = File(photoDir, VIDEO_FILE)
         val dngFile = File(photoDir, DNG_FILE)
         val highQualityPhotoFile = File(photoDir, HIGH_QUALITY_PHOTO_FILE)
+        val bakedPreviewFile = File(photoDir, BAKED_PREVIEW_FILE)
         val thumbnailUri = when {
             thumbnailFile.exists() -> Uri.fromFile(thumbnailFile)
             sourceUri != null -> sourceUri.toUri()
@@ -378,7 +419,11 @@ object GalleryMediaStore {
             )
         }
 
-        val displayFile = photoFile.takeIf { it.exists() } ?: highQualityPhotoFile.takeIf { it.exists() }
+        val displayFile = photoFile.takeIf { it.exists() && it.length() > 0L }
+            ?: highQualityPhotoFile.takeIf { it.exists() && it.length() > 0L }
+            ?: bakedPreviewFile.takeIf { it.exists() && it.length() > 0L }
+            ?: photoFile.takeIf { it.exists() }
+            ?: highQualityPhotoFile.takeIf { it.exists() }
         if (displayFile == null) {
             val resolvedSourceUri = sourceUri?.let(Uri::parse) ?: return null
             return MediaData(

@@ -101,6 +101,10 @@ internal class FilmGrainGl(
         outputHeight = 0
     }
 
+    fun releaseTargets() {
+        releaseOutput()
+    }
+
     fun release() {
         GlUtils.deleteProgram(programId)
         programId = 0

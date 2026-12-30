@@ -106,8 +106,9 @@ object GlUtils {
         
         // 上传 LUT 数据
         if (lutConfig.configDataType == LutConfig.CONFIG_DATA_TYPE_UINT16) {
-            // 对于 16 位 LUT，使用 GL_RGB16F 以保持精度
-            val buffer = lutConfig.toFloatBuffer()
+            // 对于 16 位 LUT，上传预打包的 GL_HALF_FLOAT 到 GL_RGB16F（奇数宽度按 2 字节对齐）
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2)
+            val buffer = lutConfig.toHalfFloatBuffer()
             GLES30.glTexImage3D(
                 GLES30.GL_TEXTURE_3D,
                 0,
@@ -117,7 +118,7 @@ object GlUtils {
                 lutConfig.size,
                 0,
                 GLES30.GL_RGB,
-                GLES30.GL_FLOAT,
+                GLES30.GL_HALF_FLOAT,
                 buffer
             )
         } else {

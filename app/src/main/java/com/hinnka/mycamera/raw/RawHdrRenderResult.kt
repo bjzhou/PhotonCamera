@@ -9,6 +9,15 @@ data class RawRenderPlan(
     val sdrCurveLut: FloatArray? = null,
 )
 
+class GpuSdrTextureSource internal constructor(
+    internal val textureId: Int,
+    val width: Int,
+    val height: Int,
+) {
+    @Volatile
+    internal var released: Boolean = false
+}
+
 data class RawHdrRenderResult(
     val sdrBitmap: Bitmap,
     val hdrReferenceBitmap: Bitmap? = null,
@@ -18,4 +27,6 @@ data class RawHdrRenderResult(
     val outputRotation: Int = 0,
     val effectiveDefaultCrop: Rect? = null,
     val hdrSidecarTexture: RawHdrSidecarTexture? = null,
+    val lutAppliedInGpu: Boolean = false,
+    val ungradedSdrGpuSource: GpuSdrTextureSource? = null,
 )
