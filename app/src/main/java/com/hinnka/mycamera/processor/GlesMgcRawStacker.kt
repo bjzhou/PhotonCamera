@@ -493,6 +493,7 @@ internal class GlesMgcRawStacker(
     private var unpackPackedRawProgram = 0
     private var packedRawStagingTexture = 0
     private var packedRawStagingWidth = 0
+    private var packedRawStagingSpec: TextureSpec? = null
     private var packedUnpackScratch: ByteBuffer? = null
     private var maxTextureSize = 0
     private var supportsComputePrograms = false
@@ -1995,7 +1996,7 @@ internal class GlesMgcRawStacker(
                     }
                 }
                 val retained = buildList {
-                    if (packedRawStagingTexture != 0) add(packedRawStagingTexture)
+                    hotPixelSuppressionTextures().forEach(::add)
                     if (hasShadowLong) add(referenceHighlightMask)
                     acceptedShort?.let {
                         add(it.raw)
@@ -7481,16 +7482,21 @@ internal class GlesMgcRawStacker(
             return accepted
         } finally {
             val selected = accepted
-            if (selected == null) {
+            val retained = buildList {
+                // Packed RAW staging is run-scoped and may be lazily allocated on this ultrashort
+                // upload when the reference frame was already unpacked on the CPU.
+                hotPixelSuppressionTextures().forEach(::add)
+                if (selected != null) {
+                    add(selected.mask)
+                    add(selected.flow.texture)
+                    add(selected.bayerAlignmentTexture)
+                    add(selected.covarianceTexture)
+                }
+            }
+            if (retained.isEmpty()) {
                 releaseTexturesFrom(transientTextureStart)
             } else {
-                releaseTexturesFromExcept(
-                    transientTextureStart,
-                    intArrayOf(
-                        selected.mask, selected.flow.texture,
-                        selected.bayerAlignmentTexture, selected.covarianceTexture,
-                    ),
-                )
+                releaseTexturesFromExcept(transientTextureStart, retained.toIntArray())
             }
         }
     }
@@ -8603,8 +8609,17 @@ internal class GlesMgcRawStacker(
     }
 
     /** Run-scoped textures that phase arenas must keep while RAW frames can still be uploaded. */
-    private fun hotPixelSuppressionTextures(): IntArray =
-        (hotPixelStagingRaw + hotPixelMask + packedRawStagingTexture).filter { it != 0 }.toIntArray()
+    private fun hotPixelSuppressionTextures(): IntArray = buildList {
+        for (texture in hotPixelStagingRaw) {
+            if (texture != 0) add(texture)
+        }
+        if (hotPixelMask != 0) add(hotPixelMask)
+        val packedStaging = packedRawStagingTexture
+        val packedSpec = packedRawStagingSpec
+        if (packedStaging != 0 && packedSpec != null && textureSpecs[packedStaging] === packedSpec) {
+            add(packedStaging)
+        }
+    }.toIntArray()
 
     /**
      * Called by the final arena handoffs, which delete every texture but their output: no RAW
@@ -8622,6 +8637,7 @@ internal class GlesMgcRawStacker(
         hotPixelStagingSlot = 0
         packedRawStagingTexture = 0
         packedRawStagingWidth = 0
+        packedRawStagingSpec = null
         LargeDirectBuffer.free(packedUnpackScratch)
         packedUnpackScratch = null
     }
@@ -8807,6 +8823,7 @@ internal class GlesMgcRawStacker(
                     GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
                     GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
                 }
+                checkGlError("upload packed staging $label")
                 GLES30.glUseProgram(unpackPackedRawProgram)
                 bindTexture(unpackPackedRawProgram, "uPackedRaw", 0, staging)
                 uniform2i(unpackPackedRawProgram, "uRawPacking", groupShift, packedXOffset)
@@ -8907,24 +8924,26 @@ internal class GlesMgcRawStacker(
     }
 
     private fun ensurePackedRawStagingTexture(packedWidth: Int): Int {
-        if (packedRawStagingTexture != 0 &&
-            packedRawStagingWidth == packedWidth &&
-            textures.contains(packedRawStagingTexture)
-        ) {
-            return packedRawStagingTexture
+        val current = packedRawStagingTexture
+        val currentSpec = packedRawStagingSpec
+        val isLive = current != 0 &&
+            currentSpec != null &&
+            textureSpecs[current] === currentSpec
+        if (isLive && packedRawStagingWidth == packedWidth) {
+            return current
         }
-        if (packedRawStagingTexture != 0 && textures.contains(packedRawStagingTexture)) {
-            releaseSingleTexture(packedRawStagingTexture)
+        if (isLive) {
+            releaseSingleTexture(current)
         }
-        packedRawStagingTexture = allocateTexture(
-            TextureSpec(
-                width = packedWidth,
-                height = height,
-                internalFormat = GLES30.GL_R8UI,
-                filter = GLES30.GL_NEAREST,
-            ),
+        val spec = TextureSpec(
+            width = packedWidth,
+            height = height,
+            internalFormat = GLES30.GL_R8UI,
+            filter = GLES30.GL_NEAREST,
         )
+        packedRawStagingTexture = allocateTexture(spec)
         packedRawStagingWidth = packedWidth
+        packedRawStagingSpec = spec
         return packedRawStagingTexture
     }
 
@@ -9102,6 +9121,7 @@ internal class GlesMgcRawStacker(
 
     private fun releaseTexturesFrom(startIndex: Int) {
         if (startIndex >= textures.size) return
+        detachRenderTargets()
         val count = textures.size - startIndex
         val transientTextures = IntArray(count) { offset -> textures[startIndex + offset] }
         GLES30.glDeleteTextures(count, transientTextures, 0)
@@ -9119,6 +9139,7 @@ internal class GlesMgcRawStacker(
             .filterNot { it in retained }
             .toIntArray()
         if (toDelete.isNotEmpty()) {
+            detachRenderTargets()
             GLES30.glDeleteTextures(toDelete.size, toDelete, 0)
             toDelete.forEach(textureSpecs::remove)
         }
@@ -9782,6 +9803,7 @@ internal class GlesMgcRawStacker(
         unpackPackedRawProgram = 0
         packedRawStagingTexture = 0
         packedRawStagingWidth = 0
+        packedRawStagingSpec = null
         maxTextureSize = 0
         LargeDirectBuffer.free(packedUnpackScratch)
         packedUnpackScratch = null
