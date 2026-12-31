@@ -1583,4 +1583,7 @@
     <string name="settings_app_icon_classic_silver">シルバー</string>
     <string name="settings_app_icon_monochrome">モノクロ</string>
     <string name="settings_app_icon_film_amber">フィルム</string>
+    <string name="settings_retain_internal_raw">アプリ内に RAW ファイルを保持</string>
+    <string name="settings_retain_internal_raw_description">プロ・超高解像度・モノクロモードで撮影した RAW ファイルをアプリ内に保持します。オフにすると RAW ファイルを保存せず、RAW 関連の再編集もできなくなります。</string>
+    <string name="settings_info_retain_internal_raw">オンにすると、プロ・超高解像度・モノクロモードで撮影した RAW ファイルをアプリ内に保持し、後から RAW 関連オプションの再編集や DNG 書き出しを行えます。オフにすると現像済み画像のみを保持してストレージ容量を節約できますが、RAW 関連の再編集オプションは利用できなくなります。今後の撮影のみに適用され、保存済みの RAW ファイルは削除されません。</string>
 </resources>

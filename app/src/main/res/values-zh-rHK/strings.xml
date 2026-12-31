@@ -1681,4 +1681,7 @@
     <string name="settings_app_icon_classic_silver">經典銀</string>
     <string name="settings_app_icon_monochrome">黑白</string>
     <string name="settings_app_icon_film_amber">菲林</string>
+    <string name="settings_retain_internal_raw">保留內部 RAW 檔案</string>
+    <string name="settings_retain_internal_raw_description">在應用程式內部保留專業、超清和黑白模式拍攝的 RAW 檔案。關閉後不再儲存 RAW 檔案，也不再支援二次編輯 RAW 相關選項。</string>
+    <string name="settings_info_retain_internal_raw">開啟後，專業、超清和黑白模式拍攝的照片會在應用程式內部保留 RAW 檔案，支援後續在相簿中二次編輯 RAW 相關選項或匯出 DNG；關閉後僅保留顯影後的成片，不再在應用程式內部儲存 RAW 檔案，可顯著節省儲存空間，但不再支援二次編輯 RAW 相關選項。僅影響後續拍攝的照片，不會刪除已儲存的 RAW 檔案。</string>
 </resources>

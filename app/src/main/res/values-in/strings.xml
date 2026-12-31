@@ -753,4 +753,7 @@
     <string name="settings_app_icon_classic_silver">Perak</string>
     <string name="settings_app_icon_monochrome">Mono</string>
     <string name="settings_app_icon_film_amber">Film</string>
+    <string name="settings_retain_internal_raw">Simpan file RAW internal</string>
+    <string name="settings_retain_internal_raw_description">Menyimpan file RAW hasil jepretan di dalam aplikasi untuk mode Profesional, Ultra HD, dan Monokrom. Jika dimatikan, file RAW tidak lagi disimpan dan opsi edit ulang RAW tidak tersedia.</string>
+    <string name="settings_info_retain_internal_raw">Jika diaktifkan, aplikasi menyimpan file RAW secara internal untuk mode Profesional, Ultra HD, dan Monokrom agar opsi RAW dapat diedit ulang dan DNG dapat diekspor nanti. Jika dinonaktifkan, hanya gambar hasil olahan yang disimpan secara internal untuk menghemat ruang penyimpanan dan opsi edit ulang RAW tidak tersedia. Hanya berlaku untuk pemotretan berikutnya dan tidak menghapus file RAW yang sudah ada.</string>
 </resources>

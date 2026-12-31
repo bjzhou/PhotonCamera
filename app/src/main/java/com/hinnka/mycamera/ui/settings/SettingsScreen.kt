@@ -371,6 +371,7 @@ fun SettingsScreen(
     val customAspectRatios by preferenceValue { it.customAspectRatios }
     val availablePhotoAspectRatios by viewModel.availablePhotoAspectRatios.collectAsState()
     var autoSaveAfterCapture by rememberPreference(UserPreferences::autoSaveAfterCapture)
+    var retainInternalRaw by rememberPreference(UserPreferences::retainInternalRaw)
     var nrLevel by rememberPreference(UserPreferences::nrLevel)
     var edgeLevel by rememberPreference(UserPreferences::edgeLevel)
     val retainCaptureSettings by preferenceValue { it.retainCaptureSettings }
@@ -1654,6 +1655,19 @@ fun SettingsScreen(
                             checked = autoSaveAfterCapture,
                             onCheckedChange = { autoSaveAfterCapture = it },
                             infoText = stringResource(R.string.settings_info_auto_save)
+                        )
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+
+                        SwitchSettingItem(
+                            title = stringResource(R.string.settings_retain_internal_raw),
+                            description = stringResource(R.string.settings_retain_internal_raw_description),
+                            checked = retainInternalRaw,
+                            onCheckedChange = { retainInternalRaw = it },
+                            infoText = stringResource(R.string.settings_info_retain_internal_raw)
                         )
 
                         HorizontalDivider(

@@ -1746,4 +1746,7 @@
     <string name="settings_app_icon_classic_silver">Серебро</string>
     <string name="settings_app_icon_monochrome">Моно</string>
     <string name="settings_app_icon_film_amber">Плёнка</string>
+    <string name="settings_retain_internal_raw">Сохранять RAW-файлы в приложении</string>
+    <string name="settings_retain_internal_raw_description">Сохраняет снятые RAW-файлы внутри приложения в режимах Про, Ультра HD и Чёрно-белом. При отключении RAW-файлы не сохраняются, а повторное редактирование параметров RAW недоступно.</string>
+    <string name="settings_info_retain_internal_raw">Если включено, приложение сохраняет RAW-файлы в режимах Про, Ультра HD и Чёрно-белом, позволяя повторно редактировать параметры RAW и экспортировать DNG. Если отключено, сохраняется только проявленный снимок для экономии памяти, а параметры повторного редактирования RAW недоступны. Действует только для новых снимков и не удаляет уже сохранённые RAW-файлы.</string>
 </resources>

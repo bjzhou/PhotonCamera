@@ -6295,6 +6295,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     exposureBias = captureExposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = settings.preferences.exportDngWithRawExport,
+                    retainInternalRaw = settings.preferences.retainInternalRaw,
                     rawNoiseProfileId = settings.rawTuningSettings.rawNoiseProfileId,
                     imagingTuningJson = if (isRawCapture) settings.rawTuningImaging.json else null,
                 )
@@ -6748,6 +6749,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     exposureBias = captureExposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = settings.preferences.exportDngWithRawExport,
+                    retainInternalRaw = settings.preferences.retainInternalRaw,
                     capturePreviewThumbnail = settings.originalThumbnail,
                     rawStackFrames = frames,
                     rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,

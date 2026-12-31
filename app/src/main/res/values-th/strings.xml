@@ -1367,4 +1367,7 @@
     <string name="settings_app_icon_classic_silver">เงินคลาสสิก</string>
     <string name="settings_app_icon_monochrome">ขาวดำ</string>
     <string name="settings_app_icon_film_amber">ฟิล์ม</string>
+    <string name="settings_retain_internal_raw">เก็บไฟล์ RAW ภายในแอป</string>
+    <string name="settings_retain_internal_raw_description">เก็บไฟล์ RAW ที่ถ่ายไว้ภายในแอปสำหรับโหมดโปร โหมดคมชัดสูง และโหมดขาวดำ หากปิดจะไม่จัดเก็บไฟล์ RAW และไม่รองรับการแก้ไขตัวเลือก RAW ซ้ำ</string>
+    <string name="settings_info_retain_internal_raw">เมื่อเปิดใช้งาน แอปจะเก็บไฟล์ RAW ไว้ภายในสำหรับโหมดโปร โหมดคมชัดสูง และโหมดขาวดำ เพื่อให้แก้ไขตัวเลือก RAW และส่งออก DNG ภายหลังได้ เมื่อปิดใช้งาน จะจัดเก็บเฉพาะภาพที่ประมวลผลแล้วเพื่อประหยัดพื้นที่ และไม่รองรับการแก้ไขตัวเลือก RAW ซ้ำ มีผลเฉพาะภาพที่ถ่ายใหม่เท่านั้น และไม่ลบไฟล์ RAW ที่มีอยู่</string>
 </resources>

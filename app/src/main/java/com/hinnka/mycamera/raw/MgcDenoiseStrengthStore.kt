@@ -33,6 +33,10 @@ internal object MgcDenoiseStrengthStore {
         val lensShadingMapGrid: FloatArray?,
     )
 
+    fun delete(photoDir: File) {
+        File(photoDir, FILE_NAME).delete()
+    }
+
     fun write(
         photoDir: File,
         strengthMap: MgcSpatialStrengthMap?,

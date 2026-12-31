@@ -1769,4 +1769,7 @@
     <string name="settings_app_icon_classic_silver">经典银</string>
     <string name="settings_app_icon_monochrome">黑白</string>
     <string name="settings_app_icon_film_amber">胶片</string>
+    <string name="settings_retain_internal_raw">保留内部 RAW 文件</string>
+    <string name="settings_retain_internal_raw_description">在应用内部保留专业、超清和黑白模式拍摄的 RAW 文件。关闭后不再存储 RAW 文件，也不再支持二次编辑 RAW 相关选项。</string>
+    <string name="settings_info_retain_internal_raw">开启后，专业、超清和黑白模式拍摄的照片会在应用内部保留 RAW 文件，支持后续在相册中二次编辑 RAW 相关选项或导出 DNG；关闭后仅保留显影后的成片，不再在应用内部存储 RAW 文件，可显著节省存储空间，但不再支持二次编辑 RAW 相关选项。仅影响后续拍摄的照片，不会删除已保存的 RAW 文件。</string>
 </resources>

@@ -754,4 +754,7 @@
     <string name="settings_app_icon_classic_silver">실버</string>
     <string name="settings_app_icon_monochrome">모노</string>
     <string name="settings_app_icon_film_amber">필름</string>
+    <string name="settings_retain_internal_raw">앱 내부에 RAW 파일 보관</string>
+    <string name="settings_retain_internal_raw_description">전문가, 초고화질, 흑백 모드에서 촬영한 RAW 파일을 앱 내부에 보관합니다. 끄면 RAW 파일을 저장하지 않으며 RAW 관련 재편집도 지원되지 않습니다.</string>
+    <string name="settings_info_retain_internal_raw">켜면 전문가, 초고화질, 흑백 모드에서 촬영한 RAW 파일을 앱 내부에 보관하여 나중에 RAW 옵션을 다시 편집하거나 DNG로 내보낼 수 있습니다. 끄면 현상된 이미지 만 내부에 저장해 저장 공간을 절약하지만 RAW 관련 재편집 옵션은 사용할 수 없습니다. 이후 촬영되는 사진에만 적용되며 기존 RAW 파일은 삭제되지 않습니다.</string>
 </resources>

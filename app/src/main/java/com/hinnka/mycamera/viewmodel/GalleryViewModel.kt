@@ -2457,14 +2457,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 preparingEditPhotoId = requestedPhoto.id
                 val requestedTab = selectedTab
                 val sourceId = requestedPhoto.relatedPhoto?.id ?: requestedPhoto.id
-                if (GalleryManager.isDeferredRawDngPending(sourceId)) {
+                val deferredRawDngPending = GalleryManager.isDeferredRawDngPending(sourceId)
+                if (deferredRawDngPending || GalleryManager.isDeferredCaptureWorkPending(sourceId)) {
                     GalleryManager.awaitDeferredRawDng(sourceId)
-                    val dngAvailable = withContext(Dispatchers.IO) {
-                        GalleryManager.getDngFile(getApplication(), sourceId).isFile
-                    }
-                    if (!dngAvailable) {
-                        onFailure()
-                        return@launch
+                    if (deferredRawDngPending) {
+                        val dngAvailable = withContext(Dispatchers.IO) {
+                            GalleryManager.getDngFile(getApplication(), sourceId).isFile
+                        }
+                        if (!dngAvailable) {
+                            onFailure()
+                            return@launch
+                        }
                     }
                 }
                 if (selectedTab != requestedTab || getCurrentPhoto()?.id != requestedPhoto.id) return@launch

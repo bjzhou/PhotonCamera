@@ -661,22 +661,20 @@ class RawDemosaicProcessor {
         }
     }
 
-    internal suspend fun materializeGpuSdrTextureToDngPreview(
+    private suspend fun <T> consumeGpuSdrTextureRgba(
         source: GpuSdrTextureSource?,
-        rotationDegrees: Int,
-        quality: Int = 85,
-        originalJpegOutputFile: File? = null,
-        originalQuality: Int = 95,
-    ): SuperResolutionDngWriter.EncodedDngPreview? {
+        label: String,
+        consume: (ByteBuffer, Int, Int) -> T?,
+    ): T? {
         if (source == null || source.released) return null
         return withContext(glDispatcher) {
             if (source.released || !isInitialized) return@withContext null
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-                PLog.e(TAG, "Unable to make EGL current for ungraded DNG preview materialization")
+                PLog.e(TAG, "Unable to make EGL current for $label")
                 return@withContext null
             }
             try {
-                var encoded: SuperResolutionDngWriter.EncodedDngPreview? = null
+                var result: T? = null
                 var transferReady = outputRgba8TransferAvailable
                 if (transferReady) {
                     try {
@@ -684,31 +682,23 @@ class RawDemosaicProcessor {
                             texture = source.textureId,
                             width = source.width,
                             height = source.height,
-                            label = "DNG ungraded preview",
+                            label = label,
                             writable = false,
                             logTag = TAG,
                             consume = { pixels ->
-                                encoded = SuperResolutionDngWriter.encodeSensorOrientedPreviewJpegFromRgbaBuffer(
-                                    rgbaBuffer = pixels,
-                                    width = source.width,
-                                    height = source.height,
-                                    rotationDegrees = rotationDegrees,
-                                    quality = quality,
-                                    originalJpegOutputFile = originalJpegOutputFile,
-                                    originalQuality = originalQuality,
-                                )
+                                result = consume(pixels, source.width, source.height)
                             },
                         )
                     } catch (error: RawFloatTextureTransfer.BufferUnavailableException) {
                         outputRgba8Transfer.releaseBuffers()
                         outputRgba8TransferAvailable = false
                         transferReady = false
-                        PLog.w(TAG, "DNG ungraded preview SSBO unavailable; using direct readback: ${error.message}")
+                        PLog.w(TAG, "$label SSBO unavailable; using direct readback: ${error.message}")
                     }
                 }
-                if (!transferReady && encoded == null) {
+                if (!transferReady && result == null) {
                     val byteCount = source.width.toLong() * source.height * 4L
-                    val pixels = LargeDirectBuffer.allocate(byteCount, "DNG ungraded preview readback")
+                    val pixels = LargeDirectBuffer.allocate(byteCount, "$label readback")
                     val fbos = IntArray(1)
                     if (pixels != null) {
                         try {
@@ -729,17 +719,9 @@ class RawDemosaicProcessor {
                                 0, 0, source.width, source.height,
                                 GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels,
                             )
-                            checkGlError("DNG ungraded preview direct readback")
+                            checkGlError("$label direct readback")
                             pixels.position(0)
-                            encoded = SuperResolutionDngWriter.encodeSensorOrientedPreviewJpegFromRgbaBuffer(
-                                rgbaBuffer = pixels,
-                                width = source.width,
-                                height = source.height,
-                                rotationDegrees = rotationDegrees,
-                                quality = quality,
-                                originalJpegOutputFile = originalJpegOutputFile,
-                                originalQuality = originalQuality,
-                            )
+                            result = consume(pixels, source.width, source.height)
                         } finally {
                             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0)
                             if (fbos[0] != 0) GLES30.glDeleteFramebuffers(1, fbos, 0)
@@ -747,9 +729,9 @@ class RawDemosaicProcessor {
                         }
                     }
                 }
-                encoded
+                result
             } catch (e: Exception) {
-                PLog.w(TAG, "Failed to materialize ungraded SDR GPU texture for DNG preview", e)
+                PLog.w(TAG, "Failed to materialize $label", e)
                 null
             } finally {
                 source.released = true
@@ -760,6 +742,63 @@ class RawDemosaicProcessor {
             }
         }
     }
+
+    internal suspend fun materializeGpuSdrTextureToDngPreview(
+        source: GpuSdrTextureSource?,
+        rotationDegrees: Int,
+        quality: Int = 85,
+        originalJpegOutputFile: File? = null,
+        originalQuality: Int = 95,
+    ): SuperResolutionDngWriter.EncodedDngPreview? = consumeGpuSdrTextureRgba(
+        source = source,
+        label = "DNG ungraded preview",
+    ) { pixels, width, height ->
+        SuperResolutionDngWriter.encodeSensorOrientedPreviewJpegFromRgbaBuffer(
+            rgbaBuffer = pixels,
+            width = width,
+            height = height,
+            rotationDegrees = rotationDegrees,
+            quality = quality,
+            originalJpegOutputFile = originalJpegOutputFile,
+            originalQuality = originalQuality,
+        )
+    }
+
+    internal suspend fun materializeGpuSdrTextureToJpeg(
+        source: GpuSdrTextureSource?,
+        outputFile: File,
+        quality: Int = 95,
+    ): Boolean = consumeGpuSdrTextureRgba(
+        source = source,
+        label = "ungraded internal JPEG",
+    ) { pixels, width, height ->
+        val parentDir = outputFile.parentFile ?: return@consumeGpuSdrTextureRgba false
+        if (!parentDir.exists() && !parentDir.mkdirs()) return@consumeGpuSdrTextureRgba false
+        val tempFile = File(parentDir, "temp_original_${System.nanoTime()}.jpg")
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            pixels.rewind()
+            bitmap.copyPixelsFromBuffer(pixels)
+            val compressed = java.io.FileOutputStream(tempFile).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 100), out)
+            }
+            if (!compressed || !tempFile.exists() || tempFile.length() <= 0L) {
+                tempFile.delete()
+                return@consumeGpuSdrTextureRgba false
+            }
+            val published = tempFile.renameTo(outputFile) || (
+                (!outputFile.exists() || outputFile.delete()) && tempFile.renameTo(outputFile)
+            )
+            if (!published) tempFile.delete()
+            published
+        } catch (e: Exception) {
+            tempFile.delete()
+            PLog.w(TAG, "Failed to write ungraded internal JPEG to ${outputFile.name}", e)
+            false
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    } == true
 
     internal suspend fun releaseGpuBayerSource(source: GpuBayerSource?) {
         if (source == null) return

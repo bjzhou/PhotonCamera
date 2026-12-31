@@ -232,7 +232,11 @@ object GalleryManager {
     // Bound native RAW inputs to one background writer and one foreground capture.
     private val rawDngWriteSlots = Semaphore(2)
     private val rawDngWriteMutex = Mutex()
-    private class DeferredRawDngWrite(val start: CompletableDeferred<Unit>, val job: Job)
+    private class DeferredRawDngWrite(
+        val start: CompletableDeferred<Unit>,
+        val job: Job,
+        val persistsInternalDng: Boolean,
+    )
     private val deferredRawDngWrites = ConcurrentHashMap<String, DeferredRawDngWrite>()
     private class PendingInternalBitmap(val bitmap: Bitmap) {
         val lock = Any()
@@ -564,7 +568,7 @@ object GalleryManager {
         withContext(Dispatchers.IO) {
             // Remove only an unsuccessful capture's empty draft; never discard saved image/RAW data.
             if (!saved && getDisplayImageFile(context, photoId) == null &&
-                !isDeferredRawDngPending(photoId) && getDngFile(context, photoId).length() == 0L
+                !isDeferredCaptureWorkPending(photoId) && getDngFile(context, photoId).length() == 0L
             ) {
                 GalleryMediaStore.deleteMedia(context, photoId)
                 getPhotoDir(context, photoId).deleteRecursively()
@@ -576,7 +580,10 @@ object GalleryManager {
         deferredRawDngWrites[photoId]?.start?.complete(Unit)
     }
 
-    internal fun isDeferredRawDngPending(photoId: String): Boolean = deferredRawDngWrites.containsKey(photoId)
+    internal fun isDeferredCaptureWorkPending(photoId: String): Boolean = deferredRawDngWrites.containsKey(photoId)
+
+    internal fun isDeferredRawDngPending(photoId: String): Boolean =
+        deferredRawDngWrites[photoId]?.persistsInternalDng == true
 
     internal fun hasPublishedOrPendingInternalPhoto(context: Context, photoId: String): Boolean =
         getDisplayImageFile(context, photoId) != null || pendingInternalBitmaps.containsKey(photoId)
@@ -597,6 +604,8 @@ object GalleryManager {
         write: (suspend () -> Boolean)?,
         releaseInput: suspend () -> Unit,
         ownsWriteSlot: Boolean = write != null,
+        persistsInternalDng: Boolean = true,
+        deleteDngAfterWork: Boolean = false,
         archive: (suspend () -> Unit)?,
     ) {
         val appContext = context.applicationContext
@@ -656,42 +665,46 @@ object GalleryManager {
                         }
                     }
                 }
-                if (!written) {
-                    if (write != null) {
-                        PLog.e(TAG, "Deferred RAW DNG write failed for photo $photoId")
+                if (written) {
+                    if (persistsInternalDng && write != null) {
+                        val current = loadMetadata(appContext, photoId)
+                        val usesBakedExportPreview = getExistingBakedPreviewFile(appContext, photoId) != null
+                        if (!usesBakedExportPreview &&
+                            current?.manualHdrEffectEnabled == true && supportsRawHdrSidecar(current) &&
+                            !hasRawHdrSidecar(appContext, photoId, current)
+                        ) {
+                            queueDetailHdrCacheBuild(appContext, photoId)
+                        } else {
+                            _detailHdrReadyEvents.tryEmit(photoId)
+                        }
+                        notifyPhotoLibraryChanged()
                     }
-                    return@launch
-                }
-                if (write != null) {
-                    val current = loadMetadata(appContext, photoId)
-                    val usesBakedExportPreview = getExistingBakedPreviewFile(appContext, photoId) != null
-                    if (!usesBakedExportPreview &&
-                        current?.manualHdrEffectEnabled == true && supportsRawHdrSidecar(current) &&
-                        !hasRawHdrSidecar(appContext, photoId, current)
-                    ) {
-                        queueDetailHdrCacheBuild(appContext, photoId)
-                    } else {
-                        _detailHdrReadyEvents.tryEmit(photoId)
+                    if (shouldExport && !exportDng(appContext, photoId, dngFile, metadata)) {
+                        PLog.e(TAG, "RAW DNG auto-export failed for photo $photoId")
                     }
-                    notifyPhotoLibraryChanged()
+                } else if (write != null) {
+                    PLog.e(TAG, "Deferred RAW DNG write failed for photo $photoId")
                 }
-                if (shouldExport && !exportDng(appContext, photoId, dngFile, metadata)) {
-                    PLog.e(TAG, "RAW DNG auto-export failed for photo $photoId")
+                if (written || !persistsInternalDng) {
+                    archive?.invoke()
                 }
-                archive?.invoke()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: OutOfMemoryError) {
                 PLog.e(TAG, "Deferred RAW DNG allocation failed for photo $photoId", e)
             } catch (e: Exception) {
                 PLog.e(TAG, "Deferred RAW DNG task failed for photo $photoId", e)
+            } finally {
+                if (deleteDngAfterWork) {
+                    dngFile.delete()
+                }
             }
         }
-        val pending = DeferredRawDngWrite(start, job)
+        val pending = DeferredRawDngWrite(start, job, persistsInternalDng)
         deferredRawDngWrites[photoId] = pending
         job.invokeOnCompletion {
             deferredRawDngWrites.remove(photoId, pending)
-            if (write != null && !dngFile.isFile) {
+            if (persistsInternalDng && write != null && !dngFile.isFile) {
                 notifyPhotoLibraryChanged()
                 _detailHdrReadyEvents.tryEmit(photoId)
             }
@@ -993,7 +1006,7 @@ object GalleryManager {
 
     suspend fun ensureOriginalImageForEdit(context: Context, photoId: String): Boolean {
         if (getOriginalImageFile(context, photoId) != null) return true
-        if (isDeferredRawDngPending(photoId)) {
+        if (isDeferredCaptureWorkPending(photoId)) {
             awaitDeferredRawDng(photoId)
         }
         if (getOriginalImageFile(context, photoId) != null) return true
@@ -3641,6 +3654,7 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
+        retainInternalRaw: Boolean = true,
         rawNoiseProfileId: String? = null,
         imagingTuningJson: String? = null,
     ) = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
@@ -3672,6 +3686,7 @@ object GalleryManager {
                 exposureBias = exposureBias,
                 captureExposureCompensationEv = captureExposureCompensationEv,
                 exportDngWithRawExport = exportDngWithRawExport,
+                retainInternalRaw = retainInternalRaw,
                 rawNoiseProfileId = rawNoiseProfileId,
                 imagingTuningJson = imagingTuningJson,
             )
@@ -3730,6 +3745,7 @@ object GalleryManager {
         exposureBias: Float?,
         captureExposureCompensationEv: Float,
         exportDngWithRawExport: Boolean,
+        retainInternalRaw: Boolean,
         rawNoiseProfileId: String?,
         imagingTuningJson: String?,
     ) {
@@ -3887,10 +3903,14 @@ object GalleryManager {
                 updatedMetadata,
                 capturedNoiseProfileId = rawNoiseProfileId,
             )
+            val shouldExportDng = shouldAutoSave && exportDngWithRawExport
+            val shouldProduceDng = retainInternalRaw || shouldExportDng
+            val targetDngFile = if (retainInternalRaw) dngFile else File(photoDir, "temp_export_raw.dng")
+            val fallbackDngFile = if (retainInternalRaw) dngFile else File(photoDir, "temp_render_raw.dng")
             var singleRawDngPreview: SuperResolutionDngWriter.EncodedDngPreview? = null
             var singleRawUngradedGpuSource: com.hinnka.mycamera.raw.GpuSdrTextureSource? = null
             var singleRawUngradedPendingBitmap: PendingInternalBitmap? = null
-            suspend fun persistDng(): Boolean {
+            suspend fun persistDng(outputDngFile: File = targetDngFile): Boolean {
                 return try {
                     val originalWasMissing = !photoFile.exists() || photoFile.length() == 0L
                     var requestedOriginalWithDng = false
@@ -3965,7 +3985,7 @@ object GalleryManager {
                     }
                     if (!written || tempDngFile.length() <= 0L) return false
                     patchSavedDngCorrections(tempDngFile, metadata)
-                    if (!tempDngFile.renameTo(dngFile)) {
+                    if (!tempDngFile.renameTo(outputDngFile)) {
                         throw IOException("Failed to publish capture DNG for $photoId")
                     }
                     true
@@ -3983,9 +4003,9 @@ object GalleryManager {
                 metadata = updatedMetadata,
                 shouldAutoSave = shouldAutoSave,
             )
-            suspend fun renderPersistedDng() = processor.processForHdrSources(
+            suspend fun renderPersistedDng(sourceDngFile: File = fallbackDngFile) = processor.processForHdrSources(
                 context,
-                dngFile.absolutePath,
+                sourceDngFile.absolutePath,
                 includeHdrReference = updatedMetadata.manualHdrEffectEnabled && shouldAutoSave,
                 includeHdrSidecar = updatedMetadata.manualHdrEffectEnabled && supportsRawHdrSidecar(updatedMetadata),
                 photonHdrRatio = preparedProfile.hdrRatio,
@@ -4030,8 +4050,8 @@ object GalleryManager {
                 spectralFilmPrint = updatedMetadata.spectralFilmPrint,
                 spectralFilmTuning = updatedMetadata.decodeSpectralFilmTuning(),
                 fotufilmDocument = FotufilmDocumentStorage.decode(updatedMetadata.fotufilmDocument, "photo metadata"),
-                inlineLutBaselineLayer = inlineLutStack?.first,
-                inlineLutCreativeLayer = inlineLutStack?.second,
+                inlineLutBaselineLayer = inlineLutStack?.first.takeIf { retainInternalRaw },
+                inlineLutCreativeLayer = inlineLutStack?.second.takeIf { retainInternalRaw },
                 onMetadata = { raw -> updatedMetadata = updatedMetadata.merge(raw) },
             )
 
@@ -4143,8 +4163,12 @@ object GalleryManager {
                 // full-resolution RGBA16F demosaics alive at the same time.
                 processor.releaseGpuDemosaicedRawSource(resources.preparedDemosaicSourceToRelease)
                 resources.preparedDemosaicSourceToRelease = null
-                if (!persistDng()) return
-                renderPersistedDng() ?: return
+                if (!persistDng(fallbackDngFile)) return
+                val fallbackResult = renderPersistedDng(fallbackDngFile)
+                if (!retainInternalRaw && (fallbackResult == null || !shouldExportDng)) {
+                    fallbackDngFile.delete()
+                }
+                fallbackResult ?: return
             }
             resources.hdrSidecarTexture = rawResult.hdrSidecarTexture
             var bitmap = rawResult.sdrBitmap
@@ -4159,8 +4183,9 @@ object GalleryManager {
             updatedMetadata = updatedMetadata.copy(
                 width = bitmap.width,
                 height = bitmap.height,
-                sharpening = rawSharpening,
-                chromaNoiseReduction = rawChromaNoiseReduction
+                sharpening = if (retainInternalRaw) rawSharpening else 0f,
+                noiseReduction = if (retainInternalRaw) updatedMetadata.noiseReduction else 0f,
+                chromaNoiseReduction = if (retainInternalRaw) rawChromaNoiseReduction else 0f,
             )
             val lutAppliedInGpu = rawResult.lutAppliedInGpu
             singleRawUngradedGpuSource = rawResult.ungradedSdrGpuSource
@@ -4288,14 +4313,18 @@ object GalleryManager {
                 bokehBitmap.recycle()
             }
 
-            val skipDeferredInternalJpeg = bakedPreviewSaved || lutAppliedInGpu
-            if (skipDeferredInternalJpeg) {
+            val willWriteDngDeferred = inMemoryResult != null && shouldProduceDng
+            val deferOriginalIntoDng = willWriteDngDeferred &&
+                (bakedPreviewSaved || lutAppliedInGpu) &&
+                !(resources.hdrSidecarTexture != null && !retainInternalRaw)
+            var ungradedGpuForInternal: com.hinnka.mycamera.raw.GpuSdrTextureSource? = null
+            if (deferOriginalIntoDng) {
                 // Reusing the exported JPEG as preview avoids foreground double-encoding;
                 // internal original.jpg is written in the background alongside DNG IFD0 preview.
                 releaseProcessingRawHdrSidecar(photoId, resources.hdrSidecarTexture)
                 resources.hdrSidecarTexture = null
                 if (pendingInternal != null) {
-                    if (inMemoryResult != null && !lutAppliedInGpu) {
+                    if (!lutAppliedInGpu) {
                         singleRawUngradedPendingBitmap = pendingInternal
                     } else {
                         releasePendingInternalBitmap(photoId, pendingInternal)
@@ -4304,10 +4333,20 @@ object GalleryManager {
                 } else if (!bitmap.isRecycled) {
                     bitmap.recycle()
                 }
-            } else if (!photoFile.exists()) {
+            } else if (pendingInternal == null) {
+                // Inline GPU LUT without deferred DNG write: materialize ungraded GPU texture to original.jpg.
+                releaseProcessingRawHdrSidecar(photoId, resources.hdrSidecarTexture)
+                resources.hdrSidecarTexture = null
+                ungradedGpuForInternal = singleRawUngradedGpuSource
+                singleRawUngradedGpuSource = null
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            } else if (!bakedPreviewSaved && !photoFile.exists()) {
                 photoFile.createNewFile()
             }
 
+            val queueDngFile = if (inMemoryResult == null && !retainInternalRaw) fallbackDngFile else targetDngFile
             val archive = if (RawAdrcReplayCapture.isEnabled()) {
                 val snapshot = RawAdrcReplayCapture.takePreparedSnapshot()
                 val archiveMetadata = updatedMetadata
@@ -4318,7 +4357,7 @@ object GalleryManager {
                         captureType = "SINGLE_RAW",
                         mediaMetadata = archiveMetadata,
                         rawMetadata = renderMetadata ?: sourceRawMetadata,
-                        dngFile = dngFile,
+                        dngFile = queueDngFile,
                         sdrJpegFile = getDisplayImageFile(context, photoId) ?: photoFile,
                         viewfinderBitmap = dngThumbnail,
                         rotation = rotation,
@@ -4337,67 +4376,103 @@ object GalleryManager {
             } else {
                 null
             }
-            val shouldExportDng = shouldAutoSave && exportDngWithRawExport
             val appContext = context.applicationContext
             val sidecarTextureForDeferred = resources.hdrSidecarTexture
             val deferredMetadataSnapshot = updatedMetadata
-            queueCaptureDngWork(
-                context = context,
-                photoId = photoId,
-                dngFile = dngFile,
-                metadata = deferredMetadataSnapshot,
-                shouldExport = shouldExportDng,
-                diagnostics = diagnostics,
-                writeInternalPhoto = if (skipDeferredInternalJpeg || pendingInternal == null) {
-                    null
-                } else {
-                    {
+            val writeInternalPhoto: (suspend () -> Boolean)?
+            val releaseInternalPhoto: (suspend () -> Unit)?
+            when {
+                deferOriginalIntoDng -> {
+                    writeInternalPhoto = null
+                    releaseInternalPhoto = null
+                }
+                pendingInternal != null -> {
+                    writeInternalPhoto = {
                         val jpegWritten = FileOutputStream(tempFile).use { outputStream ->
                             writeFinalJpeg(pendingInternal.bitmap, outputStream, photoQuality)
                         }
                         if (!jpegWritten) {
                             tempFile.delete()
-                            return@queueCaptureDngWork false
-                        }
-                        val hdrSidecarGeneration = sidecarTextureForDeferred?.let {
-                            RawHdrSidecarStore.originalGeneration(tempFile)
-                        }
-                        if (!tempFile.renameTo(photoFile)) {
-                            tempFile.delete()
-                            return@queueCaptureDngWork false
-                        }
-                        val latestMetadata = updateMetadata(appContext, photoId) { current ->
-                            RawHdrSidecarStore.recordOriginalSource(photoFile, current, jpegRenderSettings)
-                        } ?: RawHdrSidecarStore.recordOriginalSource(photoFile, deferredMetadataSnapshot, jpegRenderSettings)
-                        PLog.i(TAG, "RAW output schedule stage=SDR_JPEG_PUBLISHED photo=$photoId")
-                        val sidecarSaved = saveRawHdrSidecar(
-                            photoId, photoFile, latestMetadata, sidecarTextureForDeferred, hdrSidecarGeneration,
-                        )
-                        if (inMemoryResult != null && singleRawDngPreview == null) {
-                            synchronized(pendingInternal.lock) {
-                                if (!pendingInternal.recycled && !pendingInternal.bitmap.isRecycled) {
-                                    singleRawDngPreview = SuperResolutionDngWriter.buildSensorOrientedPreviewJpeg(
-                                        displayBitmap = pendingInternal.bitmap,
-                                        rotationDegrees = rotation,
-                                    )
+                            false
+                        } else {
+                            val hdrSidecarGeneration = sidecarTextureForDeferred?.let {
+                                RawHdrSidecarStore.originalGeneration(tempFile)
+                            }
+                            if (!tempFile.renameTo(photoFile)) {
+                                tempFile.delete()
+                                false
+                            } else {
+                                val latestMetadata = updateMetadata(appContext, photoId) { current ->
+                                    RawHdrSidecarStore.recordOriginalSource(photoFile, current, jpegRenderSettings)
+                                } ?: RawHdrSidecarStore.recordOriginalSource(photoFile, deferredMetadataSnapshot, jpegRenderSettings)
+                                PLog.i(TAG, "RAW output schedule stage=SDR_JPEG_PUBLISHED photo=$photoId")
+                                val sidecarSaved = saveRawHdrSidecar(
+                                    photoId, photoFile, latestMetadata, sidecarTextureForDeferred, hdrSidecarGeneration,
+                                )
+                                if (willWriteDngDeferred && singleRawDngPreview == null) {
+                                    synchronized(pendingInternal.lock) {
+                                        if (!pendingInternal.recycled && !pendingInternal.bitmap.isRecycled) {
+                                            singleRawDngPreview = SuperResolutionDngWriter.buildSensorOrientedPreviewJpeg(
+                                                displayBitmap = pendingInternal.bitmap,
+                                                rotationDegrees = rotation,
+                                            )
+                                        }
+                                    }
                                 }
+                                if (!sidecarSaved && latestMetadata.manualHdrEffectEnabled) {
+                                    _detailHdrReadyEvents.tryEmit(photoId)
+                                }
+                                true
                             }
                         }
-                        if (!sidecarSaved && latestMetadata.manualHdrEffectEnabled) {
-                            _detailHdrReadyEvents.tryEmit(photoId)
-                        }
-                        true
                     }
-                },
-                releaseInternalPhoto = if (skipDeferredInternalJpeg || pendingInternal == null) {
-                    null
-                } else {
-                    {
+                    releaseInternalPhoto = {
                         releaseProcessingRawHdrSidecar(photoId, sidecarTextureForDeferred)
                         releasePendingInternalBitmap(photoId, pendingInternal)
                     }
+                }
+                ungradedGpuForInternal != null -> {
+                    val gpuSource = ungradedGpuForInternal
+                    writeInternalPhoto = {
+                        val written = processor.materializeGpuSdrTextureToJpeg(
+                            source = gpuSource,
+                            outputFile = photoFile,
+                            quality = photoQuality,
+                        )
+                        if (written && photoFile.exists() && photoFile.length() > 0L) {
+                            updateMetadata(appContext, photoId) { current ->
+                                RawHdrSidecarStore.recordOriginalSource(photoFile, current, jpegRenderSettings)
+                            }
+                            PLog.i(
+                                TAG,
+                                "RAW output schedule stage=ORIGINAL_JPEG_PUBLISHED photo=$photoId bytes=${photoFile.length()}",
+                            )
+                        }
+                        written
+                    }
+                    releaseInternalPhoto = {
+                        processor.releaseGpuSdrTextureSource(gpuSource)
+                    }
+                }
+                else -> {
+                    writeInternalPhoto = null
+                    releaseInternalPhoto = null
+                }
+            }
+            queueCaptureDngWork(
+                context = context,
+                photoId = photoId,
+                dngFile = queueDngFile,
+                metadata = deferredMetadataSnapshot,
+                shouldExport = shouldExportDng,
+                diagnostics = diagnostics,
+                writeInternalPhoto = writeInternalPhoto,
+                releaseInternalPhoto = releaseInternalPhoto,
+                write = if (willWriteDngDeferred) {
+                    { persistDng(targetDngFile) }
+                } else {
+                    null
                 },
-                write = if (inMemoryResult != null) ::persistDng else null,
                 releaseInput = {
                     releasePendingInternalBitmap(photoId, singleRawUngradedPendingBitmap)
                     singleRawUngradedPendingBitmap = null
@@ -4406,12 +4481,14 @@ object GalleryManager {
                     LargeDirectBuffer.free(rawBuffer)
                 },
                 ownsWriteSlot = true,
+                persistsInternalDng = retainInternalRaw,
+                deleteDngAfterWork = !retainInternalRaw,
                 archive = archive,
             )
             resources.pendingInternalToRelease = null
             resources.hdrSidecarTexture = null
             resources.singleRawUngradedGpuSourceToRelease = null
-            if (inMemoryResult != null) {
+            if (willWriteDngDeferred) {
                 resources.rawBufferToRelease = null
             }
             resources.ownsDngWriteSlot = false
@@ -4443,6 +4520,7 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
+        retainInternalRaw: Boolean = true,
         rawNoiseProfileId: String? = null,
         imagingTuningJson: String? = null,
     ) {
@@ -4483,6 +4561,7 @@ object GalleryManager {
                     exposureBias = exposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = exportDngWithRawExport,
+                    retainInternalRaw = retainInternalRaw,
                     rawNoiseProfileId = rawNoiseProfileId,
                     imagingTuningJson = imagingTuningJson,
                 )
@@ -5184,6 +5263,7 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
+        retainInternalRaw: Boolean = true,
         capturePreviewThumbnail: Bitmap? = null,
         frameExposureProducts: List<Double?> = emptyList(),
         frameFocusDistances: List<Float?> = emptyList(),
@@ -5223,6 +5303,7 @@ object GalleryManager {
                 exposureBias = exposureBias,
                 captureExposureCompensationEv = captureExposureCompensationEv,
                 exportDngWithRawExport = exportDngWithRawExport,
+                retainInternalRaw = retainInternalRaw,
                 capturePreviewThumbnail = capturePreviewThumbnail,
                 frameExposureProducts = frameExposureProducts,
                 frameFocusDistances = frameFocusDistances,
@@ -5287,6 +5368,7 @@ object GalleryManager {
         exposureBias: Float?,
         captureExposureCompensationEv: Float,
         exportDngWithRawExport: Boolean,
+        retainInternalRaw: Boolean,
         capturePreviewThumbnail: Bitmap?,
         frameExposureProducts: List<Double?>,
         frameFocusDistances: List<Float?>,
@@ -5794,16 +5876,25 @@ object GalleryManager {
                     ),
                 )
                 val profileElapsedMs = System.currentTimeMillis() - profileStartMs
+                val shouldExportDng = shouldAutoSave && exportDngWithRawExport
+                val shouldProduceDng = retainInternalRaw || shouldExportDng
+                val targetDngFile = if (retainInternalRaw) dngFile else File(photoDir, "temp_export_raw.dng")
+                val fallbackDngFile = if (retainInternalRaw) dngFile else File(photoDir, "temp_render_raw.dng")
 
-                suspend fun materializeAndPersistDng(): Boolean {
-                    MgcDenoiseStrengthStore.write(
-                        photoDir = photoDir,
-                        strengthMap = finalStackResult.mgcSpatialStrengthMap,
-                        lensShadingMap = lscForDenoise?.lensShadingMap,
-                        lensShadingMapWidth = lscForDenoise?.lensShadingMapWidth ?: 0,
-                        lensShadingMapHeight = lscForDenoise?.lensShadingMapHeight ?: 0,
-                        lensShadingMapGrid = lscForDenoise?.lensShadingMapGrid,
-                    )
+                suspend fun materializeAndPersistDng(
+                    outputDngFile: File = targetDngFile,
+                    writeMgcStrengthStore: Boolean = retainInternalRaw,
+                ): Boolean {
+                    if (writeMgcStrengthStore) {
+                        MgcDenoiseStrengthStore.write(
+                            photoDir = photoDir,
+                            strengthMap = finalStackResult.mgcSpatialStrengthMap,
+                            lensShadingMap = lscForDenoise?.lensShadingMap,
+                            lensShadingMapWidth = lscForDenoise?.lensShadingMapWidth ?: 0,
+                            lensShadingMapHeight = lscForDenoise?.lensShadingMapHeight ?: 0,
+                            lensShadingMapGrid = lscForDenoise?.lensShadingMapGrid,
+                        )
+                    }
                     val originalWasMissing = !photoFile.exists() || photoFile.length() == 0L
                     var requestedOriginalWithDng = false
                     val previewForDng = stackedDngPreview ?: stackedUngradedGpuSource?.let { source ->
@@ -5856,7 +5947,7 @@ object GalleryManager {
                         trySaveStackedRawDng(
                             context = context,
                             photoId = photoId,
-                            dngFile = dngFile,
+                            dngFile = outputDngFile,
                             fusedBayerBuffer = dngBuffer,
                             width = finalStackResult.width,
                             height = finalStackResult.height,
@@ -5889,9 +5980,9 @@ object GalleryManager {
                     }
                 }
 
-                suspend fun renderPersistedDng() = processor.processForHdrSources(
+                suspend fun renderPersistedDng(sourceDngFile: File = fallbackDngFile) = processor.processForHdrSources(
                     context,
-                    dngFile.absolutePath,
+                    sourceDngFile.absolutePath,
                     includeHdrReference = updatedMetadata.manualHdrEffectEnabled && shouldAutoSave,
                     includeHdrSidecar = updatedMetadata.manualHdrEffectEnabled && supportsRawHdrSidecar(updatedMetadata),
                     photonHdrRatio = dngProfilePreparation.hdrRatio,
@@ -6054,17 +6145,35 @@ object GalleryManager {
                             "cpuMaterializationBeforeRender=false",
                     )
                     if (inMemoryResult != null) {
-                        deferredDngWrite = ::materializeAndPersistDng
+                        if (shouldProduceDng) {
+                            deferredDngWrite = {
+                                materializeAndPersistDng(
+                                    outputDngFile = targetDngFile,
+                                    writeMgcStrengthStore = retainInternalRaw,
+                                )
+                            }
+                        }
                         inMemoryResult
                     } else {
                         PLog.w(TAG, "In-memory LinearRaw render failed; using persisted DNG fallback")
-                        if (!materializeAndPersistDng()) {
+                        if (!materializeAndPersistDng(outputDngFile = fallbackDngFile, writeMgcStrengthStore = true)) {
                             PLog.e(TAG, "Failed to persist stacked RAW DNG for render fallback")
+                            if (!retainInternalRaw) {
+                                MgcDenoiseStrengthStore.delete(photoDir)
+                                fallbackDngFile.delete()
+                            }
                             null
                         } else {
                             @Suppress("ExplicitGarbageCollectionCall")
                             System.gc()
-                            renderPersistedDng()
+                            val fallbackRendered = renderPersistedDng(fallbackDngFile)
+                            if (!retainInternalRaw) {
+                                MgcDenoiseStrengthStore.delete(photoDir)
+                                if (fallbackRendered == null || !shouldExportDng) {
+                                    fallbackDngFile.delete()
+                                }
+                            }
+                            fallbackRendered
                         }
                     }
                 } else {
@@ -6075,13 +6184,24 @@ object GalleryManager {
                             "bufferCompatible=$directBufferCompatible embeddedProfile=${embeddedRenderPlan != null}; " +
                             "using persisted DNG"
                     )
-                    if (!materializeAndPersistDng()) {
+                    if (!materializeAndPersistDng(outputDngFile = fallbackDngFile, writeMgcStrengthStore = true)) {
                         PLog.e(TAG, "Failed to persist stacked RAW DNG before rendering preview")
+                        if (!retainInternalRaw) {
+                            MgcDenoiseStrengthStore.delete(photoDir)
+                            fallbackDngFile.delete()
+                        }
                         null
                     } else {
                         @Suppress("ExplicitGarbageCollectionCall")
                         System.gc()
-                        renderPersistedDng()
+                        val fallbackRendered = renderPersistedDng(fallbackDngFile)
+                        if (!retainInternalRaw) {
+                            MgcDenoiseStrengthStore.delete(photoDir)
+                            if (fallbackRendered == null || !shouldExportDng) {
+                                fallbackDngFile.delete()
+                            }
+                        }
+                        fallbackRendered
                     }
                 }
 
@@ -6101,8 +6221,9 @@ object GalleryManager {
             updatedMetadata = updatedMetadata.copy(
                 width = bitmap.width,
                 height = bitmap.height,
-                sharpening = rawSharpening,
-                chromaNoiseReduction = rawChromaNoiseReduction,
+                sharpening = if (retainInternalRaw) rawSharpening else 0f,
+                noiseReduction = if (retainInternalRaw) updatedMetadata.noiseReduction else 0f,
+                chromaNoiseReduction = if (retainInternalRaw) rawChromaNoiseReduction else 0f,
             )
             val lutAppliedInGpu = rawResult.lutAppliedInGpu
             stackedUngradedGpuSource = rawResult.ungradedSdrGpuSource
@@ -6233,14 +6354,23 @@ object GalleryManager {
                 bokehBitmap.recycle()
             }
 
-            val skipDeferredInternalJpeg = bakedPreviewSaved || lutAppliedInGpu
-            if (skipDeferredInternalJpeg) {
+            val shouldExportDng = shouldAutoSave && exportDngWithRawExport
+            val queueDngFile = when {
+                retainInternalRaw -> dngFile
+                deferredDngWrite != null -> File(photoDir, "temp_export_raw.dng")
+                else -> File(photoDir, "temp_render_raw.dng")
+            }
+            val deferOriginalIntoDng = deferredDngWrite != null &&
+                (bakedPreviewSaved || lutAppliedInGpu) &&
+                !(resources.hdrSidecarTexture != null && !retainInternalRaw)
+            var ungradedGpuForInternal: com.hinnka.mycamera.raw.GpuSdrTextureSource? = null
+            if (deferOriginalIntoDng) {
                 // Reusing the exported JPEG as preview avoids foreground double-encoding;
                 // internal original.jpg is written in the background alongside DNG IFD0 preview.
                 releaseProcessingRawHdrSidecar(photoId, resources.hdrSidecarTexture)
                 resources.hdrSidecarTexture = null
                 if (pendingInternal != null) {
-                    if (deferredDngWrite != null && !lutAppliedInGpu) {
+                    if (!lutAppliedInGpu) {
                         stackedUngradedPendingBitmap = pendingInternal
                     } else {
                         releasePendingInternalBitmap(photoId, pendingInternal)
@@ -6249,7 +6379,16 @@ object GalleryManager {
                 } else if (!bitmap.isRecycled) {
                     bitmap.recycle()
                 }
-            } else if (!photoFile.exists()) {
+            } else if (pendingInternal == null) {
+                // Inline GPU LUT without deferred DNG write: materialize ungraded GPU texture to original.jpg.
+                releaseProcessingRawHdrSidecar(photoId, resources.hdrSidecarTexture)
+                resources.hdrSidecarTexture = null
+                ungradedGpuForInternal = stackedUngradedGpuSource
+                stackedUngradedGpuSource = null
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            } else if (!bakedPreviewSaved && !photoFile.exists()) {
                 photoFile.createNewFile()
             }
 
@@ -6263,7 +6402,7 @@ object GalleryManager {
                         captureType = "MULTI_FRAME_RAW",
                         mediaMetadata = archiveMetadata,
                         rawMetadata = adrcReplayRawMeta,
-                        dngFile = dngFile,
+                        dngFile = queueDngFile,
                         sdrJpegFile = getDisplayImageFile(context, photoId) ?: photoFile,
                         viewfinderBitmap = capturePreviewThumbnail,
                         rotation = rotation,
@@ -6279,7 +6418,6 @@ object GalleryManager {
             } else {
                 null
             }
-            val shouldExportDng = shouldAutoSave && exportDngWithRawExport
             val appContext = context.applicationContext
             val sidecarTextureForDeferred = resources.hdrSidecarTexture
             val deferredMetadataSnapshot = updatedMetadata
@@ -6287,62 +6425,95 @@ object GalleryManager {
                 mgcSharpenAttenuationScale = finalStackResult.mgcSharpenAttenuationScale
                     .takeIf { deferredDngWrite != null },
             )
-            queueCaptureDngWork(
-                context = context,
-                photoId = photoId,
-                dngFile = dngFile,
-                metadata = deferredMetadataSnapshot,
-                shouldExport = shouldExportDng,
-                diagnostics = diagnostics,
-                writeInternalPhoto = if (skipDeferredInternalJpeg || pendingInternal == null) {
-                    null
-                } else {
-                    {
+            val writeInternalPhoto: (suspend () -> Boolean)?
+            val releaseInternalPhoto: (suspend () -> Unit)?
+            when {
+                deferOriginalIntoDng -> {
+                    writeInternalPhoto = null
+                    releaseInternalPhoto = null
+                }
+                pendingInternal != null -> {
+                    writeInternalPhoto = {
                         val jpegWritten = FileOutputStream(tempFile).use { outputStream ->
                             writeFinalJpeg(pendingInternal.bitmap, outputStream, photoQuality)
                         }
                         if (!jpegWritten) {
                             tempFile.delete()
-                            return@queueCaptureDngWork false
-                        }
-                        val hdrSidecarGeneration = sidecarTextureForDeferred?.let {
-                            RawHdrSidecarStore.originalGeneration(tempFile)
-                        }
-                        if (!tempFile.renameTo(photoFile)) {
-                            tempFile.delete()
-                            return@queueCaptureDngWork false
-                        }
-                        val latestMetadata = updateMetadata(appContext, photoId) { current ->
-                            RawHdrSidecarStore.recordOriginalSource(photoFile, current, deferredRenderSettings)
-                        } ?: RawHdrSidecarStore.recordOriginalSource(photoFile, deferredMetadataSnapshot, deferredRenderSettings)
-                        PLog.i(TAG, "RAW output schedule stage=SDR_JPEG_PUBLISHED photo=$photoId")
-                        val sidecarSaved = saveRawHdrSidecar(
-                            photoId, photoFile, latestMetadata, sidecarTextureForDeferred, hdrSidecarGeneration,
-                        )
-                        if (deferredDngWrite != null && stackedDngPreview == null) {
-                            synchronized(pendingInternal.lock) {
-                                if (!pendingInternal.recycled && !pendingInternal.bitmap.isRecycled) {
-                                    stackedDngPreview = SuperResolutionDngWriter.buildSensorOrientedPreviewJpeg(
-                                        displayBitmap = pendingInternal.bitmap,
-                                        rotationDegrees = rotation,
-                                    )
+                            false
+                        } else {
+                            val hdrSidecarGeneration = sidecarTextureForDeferred?.let {
+                                RawHdrSidecarStore.originalGeneration(tempFile)
+                            }
+                            if (!tempFile.renameTo(photoFile)) {
+                                tempFile.delete()
+                                false
+                            } else {
+                                val latestMetadata = updateMetadata(appContext, photoId) { current ->
+                                    RawHdrSidecarStore.recordOriginalSource(photoFile, current, deferredRenderSettings)
+                                } ?: RawHdrSidecarStore.recordOriginalSource(photoFile, deferredMetadataSnapshot, deferredRenderSettings)
+                                PLog.i(TAG, "RAW output schedule stage=SDR_JPEG_PUBLISHED photo=$photoId")
+                                val sidecarSaved = saveRawHdrSidecar(
+                                    photoId, photoFile, latestMetadata, sidecarTextureForDeferred, hdrSidecarGeneration,
+                                )
+                                if (deferredDngWrite != null && stackedDngPreview == null) {
+                                    synchronized(pendingInternal.lock) {
+                                        if (!pendingInternal.recycled && !pendingInternal.bitmap.isRecycled) {
+                                            stackedDngPreview = SuperResolutionDngWriter.buildSensorOrientedPreviewJpeg(
+                                                displayBitmap = pendingInternal.bitmap,
+                                                rotationDegrees = rotation,
+                                            )
+                                        }
+                                    }
                                 }
+                                if (!sidecarSaved && latestMetadata.manualHdrEffectEnabled && dngFile.isFile) {
+                                    _detailHdrReadyEvents.tryEmit(photoId)
+                                }
+                                true
                             }
                         }
-                        if (!sidecarSaved && latestMetadata.manualHdrEffectEnabled && dngFile.isFile) {
-                            _detailHdrReadyEvents.tryEmit(photoId)
-                        }
-                        true
                     }
-                },
-                releaseInternalPhoto = if (skipDeferredInternalJpeg || pendingInternal == null) {
-                    null
-                } else {
-                    {
+                    releaseInternalPhoto = {
                         releaseProcessingRawHdrSidecar(photoId, sidecarTextureForDeferred)
                         releasePendingInternalBitmap(photoId, pendingInternal)
                     }
-                },
+                }
+                ungradedGpuForInternal != null -> {
+                    val gpuSource = ungradedGpuForInternal
+                    writeInternalPhoto = {
+                        val written = processor.materializeGpuSdrTextureToJpeg(
+                            source = gpuSource,
+                            outputFile = photoFile,
+                            quality = photoQuality,
+                        )
+                        if (written && photoFile.exists() && photoFile.length() > 0L) {
+                            updateMetadata(appContext, photoId) { current ->
+                                RawHdrSidecarStore.recordOriginalSource(photoFile, current, deferredRenderSettings)
+                            }
+                            PLog.i(
+                                TAG,
+                                "RAW output schedule stage=ORIGINAL_JPEG_PUBLISHED photo=$photoId bytes=${photoFile.length()}",
+                            )
+                        }
+                        written
+                    }
+                    releaseInternalPhoto = {
+                        processor.releaseGpuSdrTextureSource(gpuSource)
+                    }
+                }
+                else -> {
+                    writeInternalPhoto = null
+                    releaseInternalPhoto = null
+                }
+            }
+            queueCaptureDngWork(
+                context = context,
+                photoId = photoId,
+                dngFile = queueDngFile,
+                metadata = deferredMetadataSnapshot,
+                shouldExport = shouldExportDng,
+                diagnostics = diagnostics,
+                writeInternalPhoto = writeInternalPhoto,
+                releaseInternalPhoto = releaseInternalPhoto,
                 write = deferredDngWrite,
                 releaseInput = {
                     releasePendingInternalBitmap(photoId, stackedUngradedPendingBitmap)
@@ -6352,6 +6523,8 @@ object GalleryManager {
                     processor.releaseGpuLinearRgbSource(defaultDenoisedGpuSource)
                 },
                 ownsWriteSlot = true,
+                persistsInternalDng = retainInternalRaw,
+                deleteDngAfterWork = !retainInternalRaw,
                 archive = archive,
             )
             resources.pendingInternalToRelease = null
@@ -6758,6 +6931,7 @@ object GalleryManager {
         exposureBias: Float? = null,
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
+        retainInternalRaw: Boolean = true,
         capturePreviewThumbnail: Bitmap? = null,
         frameExposureProducts: List<Double?> = emptyList(),
         frameFocusDistances: List<Float?> = emptyList(),
@@ -6806,6 +6980,7 @@ object GalleryManager {
                     exposureBias = exposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = exportDngWithRawExport,
+                    retainInternalRaw = retainInternalRaw,
                     capturePreviewThumbnail = capturePreviewThumbnail,
                     frameExposureProducts = frameExposureProducts,
                     frameFocusDistances = frameFocusDistances,

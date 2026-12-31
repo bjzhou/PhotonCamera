@@ -753,4 +753,7 @@
     <string name="settings_app_icon_classic_silver">Silber</string>
     <string name="settings_app_icon_monochrome">Mono</string>
     <string name="settings_app_icon_film_amber">Film</string>
+    <string name="settings_retain_internal_raw">Interne RAW-Dateien behalten</string>
+    <string name="settings_retain_internal_raw_description">Behält aufgenommene RAW-Dateien in der App für Profi-, Ultra-HD- und Monochrom-Modus. Beim Deaktivieren werden keine RAW-Dateien gespeichert und RAW-Bearbeitungsoptionen sind nicht mehr verfügbar.</string>
+    <string name="settings_info_retain_internal_raw">Wenn aktiviert, speichert die App aufgenommene RAW-Dateien im Profi-, Ultra-HD- und Monochrom-Modus intern, damit RAW-Optionen später erneut bearbeitet und DNG-Dateien exportiert werden können. Wenn deaktiviert, wird intern nur das entwickelte Bild gespeichert, um Speicherplatz zu sparen, und RAW-Bearbeitungsoptionen entfallen. Gilt nur für neue Aufnahmen und löscht keine vorhandenen RAW-Dateien.</string>
 </resources>

@@ -1718,4 +1718,7 @@
     <string name="settings_app_icon_classic_silver">Argent</string>
     <string name="settings_app_icon_monochrome">Mono</string>
     <string name="settings_app_icon_film_amber">Argentique</string>
+    <string name="settings_retain_internal_raw">Conserver les fichiers RAW internes</string>
+    <string name="settings_retain_internal_raw_description">Conserve les fichiers RAW capturés dans l\'application pour les modes Professionnel, Ultra HD et Monochrome. Si désactivé, aucun fichier RAW n\'est stocké et la réédition des options RAW est désactivée.</string>
+    <string name="settings_info_retain_internal_raw">Lorsqu\'elle est activée, l\'application conserve en interne les fichiers RAW des modes Professionnel, Ultra HD et Monochrome afin de rééditer les options RAW et d\'exporter en DNG ultérieurement. Lorsqu\'elle est désactivée, seule l\'image développée est stockée pour économiser de l\'espace, sans options de réédition RAW. S\'applique uniquement aux nouvelles prises de vue sans supprimer les RAW existants.</string>
 </resources>
