@@ -399,6 +399,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private var rawPhotoStates by mutableStateOf<Map<String, RawPhotoState>>(emptyMap())
     private val rawPhotoStatesMutex = Mutex()
+    private val systemPhotosLoadMutex = Mutex()
 
     // 正在刷新的照片 ID 集合
     val refreshingPhotos = mutableStateListOf<String>()
@@ -974,7 +975,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
         // 检查系统相册权限
         StartupTrace.measure("GalleryViewModel.checkGalleryPermission") {
-            checkGalleryPermission()
+            checkGalleryPermission(autoLoadSystemPhotos = false)
         }
 
         refreshLatestPhoto()
@@ -1005,6 +1006,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 .distinctUntilChanged()
                 .collect { retainInternal ->
                     val changed = _retainInternalPhotos.value != retainInternal
+                    if (!changed) return@collect
                     _retainInternalPhotos.value = retainInternal
                     if (!retainInternal) {
                         if (selectedTab != GalleryTab.SYSTEM) {
@@ -1016,13 +1018,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         }
                         copiedEditSettings = null
                         _hasCopiedEditSettings.value = false
-                        checkGalleryPermission()
+                        checkGalleryPermission(autoLoadSystemPhotos = false)
                         if (hasGalleryPermission) {
                             loadSystemPhotos(reset = true)
                         } else {
                             _latestPhoto.value = null
                         }
-                    } else if (changed) {
+                    } else {
                         loadPhotos(reset = true)
                     }
                 }
@@ -1031,7 +1033,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             GalleryManager.systemGalleryExportedEvents.collect {
                 if (!_retainInternalPhotos.value) {
-                    checkGalleryPermission()
+                    checkGalleryPermission(autoLoadSystemPhotos = false)
                     if (hasGalleryPermission) {
                         loadSystemPhotos(reset = true)
                     }
@@ -1151,7 +1153,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /**
      * 检查并更新权限状态
      */
-    fun checkGalleryPermission() {
+    fun checkGalleryPermission(autoLoadSystemPhotos: Boolean = true) {
         val context = getApplication<Application>()
         hasGalleryPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
@@ -1159,7 +1161,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         } else {
             context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
         }
-        if (hasGalleryPermission && selectedTab == GalleryTab.SYSTEM && _systemPhotos.value.isEmpty()) {
+        if (autoLoadSystemPhotos && hasGalleryPermission && selectedTab == GalleryTab.SYSTEM && _systemPhotos.value.isEmpty()) {
             viewModelScope.launch {
                 loadSystemPhotos(reset = true)
             }
@@ -1175,26 +1177,28 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun loadSystemPhotosInternal() {
-        try {
-            if (_systemPhotos.value.isEmpty()) {
-                _isLoading.value = true
-            }
-            systemOffset = 0
-            hasMoreSystemPhotos = false
+        systemPhotosLoadMutex.withLock {
+            try {
+                if (_systemPhotos.value.isEmpty()) {
+                    _isLoading.value = true
+                }
+                systemOffset = 0
+                hasMoreSystemPhotos = false
 
-            val newPhotos = repository.getAllSystemPhotos()
-            _systemPhotos.value = newPhotos
-            systemOffset = newPhotos.size
-            hasMoreSystemPhotos = false
-            if (!_retainInternalPhotos.value) {
-                _latestPhoto.value = newPhotos.firstOrNull()
+                val newPhotos = repository.getAllSystemPhotos()
+                _systemPhotos.value = newPhotos
+                systemOffset = newPhotos.size
+                hasMoreSystemPhotos = false
+                if (!_retainInternalPhotos.value) {
+                    _latestPhoto.value = newPhotos.firstOrNull()
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                PLog.e(TAG, "Failed to load system photos", e)
+            } finally {
+                _isLoading.value = false
+                _isSystemLoadingMore.value = false
             }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            PLog.e(TAG, "Failed to load system photos", e)
-        } finally {
-            _isLoading.value = false
-            _isSystemLoadingMore.value = false
         }
     }
 
@@ -1362,9 +1366,19 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun refreshLatestPhoto() {
         viewModelScope.launch {
             if (!_retainInternalPhotos.value) {
-                checkGalleryPermission()
+                checkGalleryPermission(autoLoadSystemPhotos = false)
                 if (hasGalleryPermission) {
-                    loadSystemPhotos(reset = true)
+                    val latest = repository.getLatestSystemPhoto()
+                    _latestPhoto.value = latest
+                    latest?.let { item ->
+                        _systemPhotos.update { current ->
+                            if (current.none { existing -> existing.id == item.id }) {
+                                listOf(item) + current
+                            } else {
+                                current.map { existing -> if (existing.id == item.id) item else existing }
+                            }
+                        }
+                    }
                 } else {
                     _latestPhoto.value = null
                 }

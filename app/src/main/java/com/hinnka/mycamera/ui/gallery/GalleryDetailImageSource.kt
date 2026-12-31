@@ -149,7 +149,8 @@ internal fun GalleryDetailImageViewport(
                 val isAnimatingHdr = sdrImage != null
                 // Hold off switching to full-HDR SubSamplingImage tiles until the SDR -> HDR fade
                 // finishes so cached tiles never cut off the smooth transition.
-                if (!isAnimatingHdr && tileState != null &&
+                val tilesCompatible = tiles?.matchesAspect(bitmap) == true
+                if (!isAnimatingHdr && tileState != null && tilesCompatible &&
                     (tileState.isImageDisplayedInFullQuality || tilesPresented && tileState.isImageDisplayed)
                 ) {
                     drawContent()
@@ -244,10 +245,13 @@ private class HdrTransitionHolder {
     }
 }
 
-private fun hasMatchingAspect(first: Bitmap, second: Bitmap): Boolean {
-    if (first.width <= 0 || first.height <= 0 || second.width <= 0 || second.height <= 0) return false
-    val firstAspect = first.width.toFloat() / first.height.toFloat()
-    val secondAspect = second.width.toFloat() / second.height.toFloat()
+private fun hasMatchingAspect(first: Bitmap, second: Bitmap): Boolean =
+    hasMatchingAspect(first.width, first.height, second.width, second.height)
+
+private fun hasMatchingAspect(firstWidth: Int, firstHeight: Int, secondWidth: Int, secondHeight: Int): Boolean {
+    if (firstWidth <= 0 || firstHeight <= 0 || secondWidth <= 0 || secondHeight <= 0) return false
+    val firstAspect = firstWidth.toFloat() / firstHeight.toFloat()
+    val secondAspect = secondWidth.toFloat() / secondHeight.toFloat()
     return abs(firstAspect - secondAspect) <= 0.02f
 }
 
@@ -315,6 +319,12 @@ internal class GalleryDetailTiles(
     private val samplingBorder: Int,
 ) : SubSamplingImageSource by source {
     private var imageSize by mutableStateOf(IntSize.Zero)
+
+    fun matchesAspect(preview: Bitmap): Boolean {
+        val size = imageSize
+        return size.width > 0 && size.height > 0 &&
+            hasMatchingAspect(size.width, size.height, preview.width, preview.height)
+    }
 
     fun transformation(zoom: ZoomableState): ZoomableContentTransformation {
         val transformation = zoom.contentTransformation

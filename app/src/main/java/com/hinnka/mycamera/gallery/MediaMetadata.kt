@@ -666,13 +666,24 @@ data class MediaMetadata(
                     if (exifWidth > 0) width = exifWidth
                     if (exifHeight > 0) height = exifHeight
 
-                    rotation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL).let {
-                        when (it) {
-                            ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                            ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                            ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                            else -> 0
-                        }
+                    val exifOrientation = exif.getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL,
+                    )
+                    rotation = when (exifOrientation) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                        else -> 0
+                    }
+                    val swapsDimensions = exifOrientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                        exifOrientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                        exifOrientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                        exifOrientation == ExifInterface.ORIENTATION_TRANSVERSE
+                    if (swapsDimensions && width > 0 && height > 0) {
+                        val swappedWidth = height
+                        height = width
+                        width = swappedWidth
                     }
 
                     val dateTaken = dateStr?.let {

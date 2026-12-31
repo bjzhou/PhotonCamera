@@ -8116,7 +8116,6 @@ object GalleryManager {
         preserveHdr: Boolean = false,
         maxByteCount: Long? = null,
     ): Bitmap? {
-        var infoSize: android.util.Size? = null
         var infoMimeType: String? = null
         val source = ImageDecoder.createSource(context.contentResolver, uri)
 
@@ -8128,7 +8127,6 @@ object GalleryManager {
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
                 // 记录原始信息
-                infoSize = info.size
                 infoMimeType = info.mimeType
 
                 val target = calculateBitmapDecodeTarget(
@@ -8157,40 +8155,79 @@ object GalleryManager {
             decodedBitmap.recycle()
             return null
         }
-        val isDng = infoMimeType?.contains("dng", ignoreCase = true) == true
+        val isRaw = infoMimeType?.let {
+            it.contains("dng", ignoreCase = true) ||
+                it.contains("raw", ignoreCase = true) ||
+                it.contains("tiff", ignoreCase = true)
+        } == true || GalleryRawSource.isImportable(uri.lastPathSegment, context.contentResolver.getType(uri))
 
-        if (!isDng) return decodedBitmap
+        if (!isRaw) return decodedBitmap
 
         return try {
-            val orientation = context.contentResolver.openInputStream(uri)?.use { input ->
-                ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            } ?: ExifInterface.ORIENTATION_NORMAL
+            val (orientation, exifWidth, exifHeight) = context.contentResolver.openInputStream(uri)?.use { input ->
+                val exif = ExifInterface(input)
+                val orient = exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+                val rawW = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
+                    .takeIf { it > 0 }
+                    ?: exif.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 0)
+                val rawH = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
+                    .takeIf { it > 0 }
+                    ?: exif.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 0)
+                Triple(orient, rawW, rawH)
+            } ?: return decodedBitmap
 
-            // 如果方向正常，直接返回
             if (orientation == ExifInterface.ORIENTATION_NORMAL || orientation == ExifInterface.ORIENTATION_UNDEFINED) {
                 return decodedBitmap
             }
 
-            val (infoW, infoH) = infoSize?.let { it.width to it.height } ?: (0 to 0)
-
-            // 准确判断方向是否已被处理：
-            // 1. 检查当前方向是否涉及宽高交换。180 度和翻转不会交换宽高，无法通过尺寸判断，
-            //    对 DNG 内嵌预览按 EXIF 显式处理。
+            // ImageDecoder (API 28+) applies EXIF orientation to both ImageInfo.size and the
+            // decoded Bitmap. Only rotate manually when the codec left a 90°/270° RAW unrotated
+            // compared against its pre-rotation EXIF/file pixel dimensions.
             val rotationSwapsSize = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
-                    orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
-                    orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
-                    orientation == ExifInterface.ORIENTATION_TRANSVERSE
+                orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                orientation == ExifInterface.ORIENTATION_TRANSVERSE
+            if (!rotationSwapsSize) {
+                return decodedBitmap
+            }
 
-            val alreadyHandled = if (rotationSwapsSize && infoW != infoH && infoW > 0) {
-                // 如果是 90/270 度旋转且非正方形，检查 Bitmap 宽高比是否相对于原图已反转
-                // (bitmapW > bitmapH) 不等于 (infoW > infoH) 说明发生了交换，即已被处理
-                (decodedBitmap.width > decodedBitmap.height) != (infoW > infoH)
-            } else false
+            val (preRotationW, preRotationH) = if (exifWidth > 0 && exifHeight > 0) {
+                exifWidth to exifHeight
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    BitmapFactory.decodeStream(input, null, bounds)
+                }
+                bounds.outWidth to bounds.outHeight
+            }
+
+            val alreadyHandled = if (preRotationW > 0 && preRotationH > 0 && preRotationW != preRotationH) {
+                (decodedBitmap.width > decodedBitmap.height) != (preRotationW > preRotationH)
+            } else {
+                true
+            }
 
             if (alreadyHandled) {
                 decodedBitmap
             } else {
-                rotateImageIfRequired(decodedBitmap, orientation)
+                val softwareBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    decodedBitmap.config == Bitmap.Config.HARDWARE
+                ) {
+                    decodedBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return decodedBitmap
+                } else {
+                    decodedBitmap
+                }
+                val rotated = rotateImageIfRequired(softwareBitmap, orientation)
+                if (softwareBitmap !== decodedBitmap && softwareBitmap !== rotated && !softwareBitmap.isRecycled) {
+                    softwareBitmap.recycle()
+                }
+                if (rotated !== decodedBitmap && !decodedBitmap.isRecycled) {
+                    decodedBitmap.recycle()
+                }
+                rotated
             }
         } catch (e: Exception) {
             decodedBitmap
