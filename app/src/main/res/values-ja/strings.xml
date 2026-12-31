@@ -1586,4 +1586,11 @@
     <string name="settings_retain_internal_raw">アプリ内に RAW ファイルを保持</string>
     <string name="settings_retain_internal_raw_description">プロ・超高解像度・モノクロモードで撮影した RAW ファイルをアプリ内に保持します。オフにすると RAW ファイルを保存せず、RAW 関連の再編集もできなくなります。</string>
     <string name="settings_info_retain_internal_raw">オンにすると、プロ・超高解像度・モノクロモードで撮影した RAW ファイルをアプリ内に保持し、後から RAW 関連オプションの再編集や DNG 書き出しを行えます。オフにすると現像済み画像のみを保持してストレージ容量を節約できますが、RAW 関連の再編集オプションは利用できなくなります。今後の撮影のみに適用され、保存済みの RAW ファイルは削除されません。</string>
+    <string name="settings_retain_internal_photos">アプリ内に写真を保持</string>
+    <string name="settings_retain_internal_photos_description">撮影した写真をアプリ内に保持し、Photon ギャラリーを表示します。オフにすると全モードで撮影後に直接書き出し、システムギャラリーのみを表示し、編集保存時は元の画像を上書きまたは別名保存を選べます。</string>
+    <string name="settings_info_retain_internal_photos">オンにすると写真をアプリ内に保持し、Photon ギャラリーの閲覧や非破壊編集が行えます。オフにすると全モードで撮影後にシステムギャラリーへ直接書き出され、アプリ内には写真を保存せず、システムギャラリーのみを表示します。編集保存時は元ファイルの上書きまたは新規保存を選択でき、自動保存およびアプリ内 RAW 保持とは排他動作します。既存のアプリ内写真は削除されません。</string>
+    <string name="edit_save_mode_title">編集を保存</string>
+    <string name="edit_save_mode_message">元の画像を上書きするか、新しい写真として保存するかを選択してください。</string>
+    <string name="edit_save_overwrite_original">元の画像を上書き</string>
+    <string name="edit_save_as_new">新しい写真として保存</string>
 </resources>

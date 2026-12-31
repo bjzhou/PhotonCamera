@@ -448,6 +448,9 @@ object GalleryManager {
 
     private val _photoLibraryChangedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
     val photoLibraryChangedEvents: SharedFlow<Unit> = _photoLibraryChangedEvents.asSharedFlow()
+    private val _systemGalleryExportedEvents = MutableSharedFlow<Uri>(extraBufferCapacity = 16)
+    val systemGalleryExportedEvents: SharedFlow<Uri> = _systemGalleryExportedEvents.asSharedFlow()
+    private val exportedSystemPhotoIds = ConcurrentHashMap<String, String>()
     private val _photoThumbnailUpdatedEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val photoThumbnailUpdatedEvents: SharedFlow<String> = _photoThumbnailUpdatedEvents.asSharedFlow()
     private val _preparedPhotoThumbnailEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -563,20 +566,34 @@ object GalleryManager {
         }
     }
 
-    suspend fun finishProcessingPhoto(context: Context, photoId: String, saved: Boolean) {
-        if (photoId !in _processingPhotos.value) return
+    suspend fun finishProcessingPhoto(
+        context: Context,
+        photoId: String,
+        saved: Boolean,
+        retainInternalPhoto: Boolean = true,
+    ) {
+        val hadProcessingPhoto = photoId in _processingPhotos.value
         withContext(Dispatchers.IO) {
-            // Remove only an unsuccessful capture's empty draft; never discard saved image/RAW data.
-            if (!saved && getDisplayImageFile(context, photoId) == null &&
+            if (!retainInternalPhoto) {
+                if (!isDeferredCaptureWorkPending(photoId)) {
+                    GalleryMediaStore.deleteMedia(context, photoId)
+                    getPhotoDir(context, photoId).deleteRecursively()
+                }
+            } else if (hadProcessingPhoto && !saved && getDisplayImageFile(context, photoId) == null &&
                 !isDeferredCaptureWorkPending(photoId) && getDngFile(context, photoId).length() == 0L
             ) {
+                // Remove only an unsuccessful capture's empty draft; never discard saved image/RAW data.
                 GalleryMediaStore.deleteMedia(context, photoId)
                 getPhotoDir(context, photoId).deleteRecursively()
             }
         }
-        _processingPhotos.update { it - photoId }
-        PLog.d(TAG, "Finished processing photo: $photoId, saved=$saved")
-        notifyPhotoLibraryChanged()
+        if (hadProcessingPhoto) {
+            _processingPhotos.update { it - photoId }
+            PLog.d(TAG, "Finished processing photo: $photoId, saved=$saved")
+            if (retainInternalPhoto) {
+                notifyPhotoLibraryChanged()
+            }
+        }
         deferredRawDngWrites[photoId]?.start?.complete(Unit)
     }
 
@@ -606,6 +623,7 @@ object GalleryManager {
         ownsWriteSlot: Boolean = write != null,
         persistsInternalDng: Boolean = true,
         deleteDngAfterWork: Boolean = false,
+        cleanupPhotoDirAfterWork: Boolean = false,
         archive: (suspend () -> Unit)?,
     ) {
         val appContext = context.applicationContext
@@ -698,6 +716,10 @@ object GalleryManager {
                 if (deleteDngAfterWork) {
                     dngFile.delete()
                 }
+                if (cleanupPhotoDirAfterWork) {
+                    GalleryMediaStore.deleteMedia(appContext, photoId)
+                    getPhotoDir(appContext, photoId).deleteRecursively()
+                }
             }
         }
         val pending = DeferredRawDngWrite(start, job, persistsInternalDng)
@@ -721,6 +743,57 @@ object GalleryManager {
 
     fun notifyPhotoLibraryChanged() {
         _photoLibraryChangedEvents.tryEmit(Unit)
+    }
+
+    fun notifySystemGalleryExported(uri: Uri) {
+        _systemGalleryExportedEvents.tryEmit(uri)
+    }
+
+    fun consumeExportedSystemPhotoId(photoId: String): String? =
+        exportedSystemPhotoIds.remove(photoId)
+
+    fun canWriteUriDirectly(context: Context, uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "rw")?.use { true } ?: false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun createWriteRequest(context: Context, uri: Uri): android.app.PendingIntent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return try {
+            MediaStore.createWriteRequest(context.contentResolver, listOf(uri))
+        } catch (e: Exception) {
+            PLog.e(TAG, "Failed to create write request for $uri", e)
+            null
+        }
+    }
+
+    internal fun overwriteUriFromFile(context: Context, targetUri: Uri, sourceFile: File): Boolean {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return false
+        return try {
+            val pfd = context.contentResolver.openFileDescriptor(targetUri, "wt")
+                ?: context.contentResolver.openFileDescriptor(targetUri, "w")
+                ?: return false
+            pfd.use { descriptor ->
+                FileOutputStream(descriptor.fileDescriptor).use { out ->
+                    out.channel.truncate(0L)
+                    java.io.FileInputStream(sourceFile).use { input ->
+                        input.copyTo(out)
+                    }
+                    out.flush()
+                    runCatching { descriptor.fileDescriptor.sync() }
+                }
+            }
+            context.contentResolver.notifyChange(targetUri, null)
+            true
+        } catch (e: Exception) {
+            PLog.e(TAG, "Failed to overwrite target uri: $targetUri", e)
+            false
+        }
     }
 
     private fun notifyPhotoThumbnailUpdated(photoId: String) {
@@ -2526,6 +2599,7 @@ object GalleryManager {
         onBakedPreviewSaved: (() -> Unit)? = null,
         deferExportedUriPersist: ((Uri) -> Unit)? = null,
         onProcessedBitmap: (suspend (Bitmap) -> Unit)? = null,
+        overwriteTargetUri: Uri? = null,
     ): Boolean {
         if (bitmapIsBurstFrame && bitmap == null) return false
         if (bitmap == null && getOriginalImageFile(context, id) == null && getDngFile(context, id).isFile) {
@@ -2563,6 +2637,7 @@ object GalleryManager {
                     onBakedPreviewSaved = onBakedPreviewSaved,
                     deferExportedUriPersist = deferExportedUriPersist,
                     onProcessedBitmap = onProcessedBitmap,
+                    overwriteTargetUri = overwriteTargetUri,
                 )
             } catch (e: Exception) {
                 PLog.e(TAG, "Failed to export photo", e)
@@ -2616,6 +2691,7 @@ object GalleryManager {
         onBakedPreviewSaved: (() -> Unit)?,
         deferExportedUriPersist: ((Uri) -> Unit)?,
         onProcessedBitmap: (suspend (Bitmap) -> Unit)?,
+        overwriteTargetUri: Uri?,
     ): Boolean {
                 val hasEncodingOverride =
                     preferHeicExport != null || preferJpeg444Export != null
@@ -2627,7 +2703,14 @@ object GalleryManager {
                 } else {
                     null
                 }
-                val shouldPreferHeic = if (hasEncodingOverride) {
+                val overwriteTargetMime = overwriteTargetUri?.let {
+                    context.contentResolver.getType(it)
+                }
+                val shouldPreferHeic = if (overwriteTargetUri != null) {
+                    (overwriteTargetMime == HeicExportEncoder.MIME_TYPE ||
+                        overwriteTargetMime == "image/heif") &&
+                        HeicExportEncoder.isSupported
+                } else if (hasEncodingOverride) {
                     preferHeicExport == true
                 } else {
                     exportPreferences?.useHeicExport ?: false
@@ -2663,7 +2746,8 @@ object GalleryManager {
                             metadata = metadata,
                             photoQuality = photoQuality,
                             suffix = suffix,
-                            destination = exportDestination
+                            destination = exportDestination,
+                            overwriteTargetUri = overwriteTargetUri,
                         )
                     }
                 }
@@ -2783,7 +2867,8 @@ object GalleryManager {
                         extension = HeicExportEncoder.EXTENSION,
                         mimeType = HeicExportEncoder.MIME_TYPE,
                         gainmapResult = outputGainmapResult,
-                        destination = exportDestination
+                        destination = exportDestination,
+                        overwriteTargetUri = overwriteTargetUri,
                     )
                     if (heicExported) {
                         if (outputBitmap !== bitmap) outputBitmap.recycle()
@@ -2797,7 +2882,7 @@ object GalleryManager {
                     imageWidth = outputBitmap.width,
                     imageHeight = outputBitmap.height
                 )
-                val directJpeg = !isLivePhoto &&
+                val directJpeg = overwriteTargetUri == null && !isLivePhoto &&
                     exportDestination.savePath != PhotoSavePath.EXTERNAL_TREE && Jpeg444ExportEncoder.isSupported
                 if (!directJpeg) {
                     var jpegEncoded = false
@@ -2917,21 +3002,29 @@ object GalleryManager {
                             resources.tempExportFile
                         }
 
-                        val exportedPhotoUri = exportFileToConfiguredPhotoStorage(
-                            context = context,
-                            destination = exportDestination,
-                            collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                            displayName = if (success && creator is GoogleLivePhotoCreator) {
-                                "$baseFilename.${UUID.randomUUID().toString().take(8)}_MP.jpg"
+                        val exportedPhotoUri = if (overwriteTargetUri != null) {
+                            if (overwriteUriFromFile(context, overwriteTargetUri, photoExportFile)) {
+                                overwriteTargetUri
                             } else {
-                                filename
-                            },
-                            mimeType = "image/jpeg",
-                            sourceFile = photoExportFile,
-                            dateTaken = date,
-                        )
+                                null
+                            }
+                        } else {
+                            exportFileToConfiguredPhotoStorage(
+                                context = context,
+                                destination = exportDestination,
+                                collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                displayName = if (success && creator is GoogleLivePhotoCreator) {
+                                    "$baseFilename.${UUID.randomUUID().toString().take(8)}_MP.jpg"
+                                } else {
+                                    filename
+                                },
+                                mimeType = "image/jpeg",
+                                sourceFile = photoExportFile,
+                                dateTaken = date,
+                            )
+                        }
 
-                        if (success && exportedPhotoUri != null && tempMotionVideoFile?.exists() == true) {
+                        if (overwriteTargetUri == null && success && exportedPhotoUri != null && tempMotionVideoFile?.exists() == true) {
                             exportFileToConfiguredPhotoStorage(
                                 context = context,
                                 destination = exportDestination,
@@ -2953,6 +3046,12 @@ object GalleryManager {
                         tempMotionVideoFile?.delete()
                         tempProcessedVideoFile?.delete()
                     }
+                } else if (overwriteTargetUri != null) {
+                    if (overwriteUriFromFile(context, overwriteTargetUri, resources.tempExportFile)) {
+                        overwriteTargetUri
+                    } else {
+                        null
+                    }
                 } else {
                     exportFileToConfiguredPhotoStorage(
                         context = context,
@@ -2966,27 +3065,33 @@ object GalleryManager {
                 }
 
                 uri?.let {
-                    if (saveBakedPreview && !directBakedPreviewNotified) {
-                        val previewSaved = if (directJpeg) {
-                            publishBakedPreviewFromUri(context, id, it)
-                        } else {
-                            publishBakedPreviewFromFile(context, id, resources.tempExportFile)
-                        }
-                        if (previewSaved) {
-                            onBakedPreviewSaved?.invoke()
-                        }
+                    it.lastPathSegment?.takeIf { segment -> segment.isNotBlank() }?.let { systemId ->
+                        exportedSystemPhotoIds[id] = systemId
                     }
-                    if (deferExportedUriPersist != null) {
-                        deferExportedUriPersist.invoke(uri)
-                        PLog.d(TAG, "Exported URI deferred to capture metadata save: $uri for photo $id")
-                    } else {
-                        // Save exported URI to metadata
-                        updateMetadata(context, id) { current ->
-                            current.copy(
-                                exportedUris = current.exportedUris + uri.toString()
-                            )
+                    notifySystemGalleryExported(it)
+                    if (overwriteTargetUri == null) {
+                        if (saveBakedPreview && !directBakedPreviewNotified) {
+                            val previewSaved = if (directJpeg) {
+                                publishBakedPreviewFromUri(context, id, it)
+                            } else {
+                                publishBakedPreviewFromFile(context, id, resources.tempExportFile)
+                            }
+                            if (previewSaved) {
+                                onBakedPreviewSaved?.invoke()
+                            }
                         }
-                        PLog.d(TAG, "Exported URI saved: $uri for photo $id")
+                        if (deferExportedUriPersist != null) {
+                            deferExportedUriPersist.invoke(uri)
+                            PLog.d(TAG, "Exported URI deferred to capture metadata save: $uri for photo $id")
+                        } else {
+                            // Save exported URI to metadata
+                            updateMetadata(context, id) { current ->
+                                current.copy(
+                                    exportedUris = current.exportedUris + uri.toString()
+                                )
+                            }
+                            PLog.d(TAG, "Exported URI saved: $uri for photo $id")
+                        }
                     }
 
                     if (outputBitmap !== processedBitmap && !outputBitmap.isRecycled) {
@@ -3011,6 +3116,7 @@ object GalleryManager {
         photoQuality: Int,
         suffix: String?,
         destination: PhotoExportDestination,
+        overwriteTargetUri: Uri? = null,
     ): Boolean {
         val tempExportFile = File(context.cacheDir, "temp_export_${System.nanoTime()}.jpg")
         try {
@@ -3031,20 +3137,34 @@ object GalleryManager {
                     imageHeight = bitmap.height
                 )
             )
-            val uri = exportFileToConfiguredPhotoStorage(
-                context = context,
-                destination = destination,
-                collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                displayName = filename,
-                mimeType = "image/jpeg",
-                sourceFile = tempExportFile,
-                dateTaken = date,
-            ) ?: return false
-
-            updateMetadata(context, id) { current ->
-                current.copy(
-                    exportedUris = current.exportedUris + uri.toString()
+            val uri = if (overwriteTargetUri != null) {
+                if (overwriteUriFromFile(context, overwriteTargetUri, tempExportFile)) {
+                    overwriteTargetUri
+                } else {
+                    null
+                }
+            } else {
+                exportFileToConfiguredPhotoStorage(
+                    context = context,
+                    destination = destination,
+                    collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    displayName = filename,
+                    mimeType = "image/jpeg",
+                    sourceFile = tempExportFile,
+                    dateTaken = date,
                 )
+            } ?: return false
+
+            uri.lastPathSegment?.takeIf { segment -> segment.isNotBlank() }?.let { systemId ->
+                exportedSystemPhotoIds[id] = systemId
+            }
+            notifySystemGalleryExported(uri)
+            if (overwriteTargetUri == null) {
+                updateMetadata(context, id) { current ->
+                    current.copy(
+                        exportedUris = current.exportedUris + uri.toString()
+                    )
+                }
             }
             PLog.d(TAG, "Exported embedded-gainmap URI saved: $uri for photo $id")
             return true
@@ -3064,6 +3184,7 @@ object GalleryManager {
         mimeType: String,
         gainmapResult: GainmapResult? = null,
         destination: PhotoExportDestination,
+        overwriteTargetUri: Uri? = null,
     ): Boolean {
         val tempExportFile = File(context.cacheDir, "temp_export_${System.nanoTime()}.$extension")
         try {
@@ -3090,20 +3211,34 @@ object GalleryManager {
 
             val filename = "$baseFilename.$extension"
             val dateTaken = metadata.dateTaken ?: System.currentTimeMillis()
-            val uri = exportFileToConfiguredPhotoStorage(
-                context = context,
-                destination = destination,
-                collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                displayName = filename,
-                mimeType = mimeType,
-                sourceFile = tempExportFile,
-                dateTaken = dateTaken,
-            ) ?: return false
-
-            updateMetadata(context, id) { current ->
-                current.copy(
-                    exportedUris = current.exportedUris + uri.toString()
+            val uri = if (overwriteTargetUri != null) {
+                if (overwriteUriFromFile(context, overwriteTargetUri, tempExportFile)) {
+                    overwriteTargetUri
+                } else {
+                    null
+                }
+            } else {
+                exportFileToConfiguredPhotoStorage(
+                    context = context,
+                    destination = destination,
+                    collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    displayName = filename,
+                    mimeType = mimeType,
+                    sourceFile = tempExportFile,
+                    dateTaken = dateTaken,
                 )
+            } ?: return false
+
+            uri.lastPathSegment?.takeIf { segment -> segment.isNotBlank() }?.let { systemId ->
+                exportedSystemPhotoIds[id] = systemId
+            }
+            notifySystemGalleryExported(uri)
+            if (overwriteTargetUri == null) {
+                updateMetadata(context, id) { current ->
+                    current.copy(
+                        exportedUris = current.exportedUris + uri.toString()
+                    )
+                }
             }
             PLog.d(TAG, "Exported $mimeType URI saved: $uri for photo $id")
             return true
@@ -3456,6 +3591,8 @@ object GalleryManager {
         photoProcessor: PhotoProcessor,
         shouldAutoSave: Boolean,
         photoQuality: Int,
+        retainInternalPhoto: Boolean = true,
+        suffix: String? = null,
     ) {
         val bokehBitmap = renderAndSaveBokehPhoto(context, photoId, metadata, bitmap)
         var hdrSource: GainmapSourceSet? = null
@@ -3468,16 +3605,18 @@ object GalleryManager {
             gainmapResult = hdrSource?.let {
                 gainmapProducer.build(it, HdrGainmapStrength.coerce(metadata.hdrEffectStrength))
             }
-            buildDetailHdrCache(
-                context = context,
-                photoId = photoId,
-                metadata = metadata,
-                sharpening = sharpening,
-                preparedUltraHdrSource = hdrSource,
-                preparedGainmapResult = gainmapResult,
-            )
-            updateThumbnail(context, photoId, photoProcessor, metadata, bokehBitmap)
-            if (shouldAutoSave) {
+            if (retainInternalPhoto) {
+                buildDetailHdrCache(
+                    context = context,
+                    photoId = photoId,
+                    metadata = metadata,
+                    sharpening = sharpening,
+                    preparedUltraHdrSource = hdrSource,
+                    preparedGainmapResult = gainmapResult,
+                )
+                updateThumbnail(context, photoId, photoProcessor, metadata, bokehBitmap)
+            }
+            if (shouldAutoSave || !retainInternalPhoto) {
                 exportPhoto(
                     context = context,
                     id = photoId,
@@ -3488,6 +3627,7 @@ object GalleryManager {
                     noiseReductionValue = metadata.noiseReduction ?: 0f,
                     chromaNoiseReductionValue = metadata.chromaNoiseReduction ?: 0f,
                     photoQuality = photoQuality,
+                    suffix = suffix,
                     preparedUltraHdrSource = hdrSource,
                     preparedGainmapResult = gainmapResult,
                     bitmapComputationalBokehApplied = true,
@@ -3528,8 +3668,9 @@ object GalleryManager {
         sharpeningValue: Float,
         noiseReductionValue: Float,
         chromaNoiseReductionValue: Float,
-        photoQuality: Int = 95
-    ) = withContext(Dispatchers.IO) {
+        photoQuality: Int = 95,
+        retainInternalPhoto: Boolean = true,
+    ): Boolean = withContext(Dispatchers.IO) {
         beginHdrWork(photoId)
         var previewBitmap: Bitmap? = null
         var bokehBitmap: Bitmap? = null
@@ -3539,7 +3680,7 @@ object GalleryManager {
 
             deleteDeprecatedJxlStorage(photoDir)
 
-            val metadata = loadMetadata(context, photoId) ?: return@withContext
+            val metadata = loadMetadata(context, photoId) ?: return@withContext false
 
             PLog.d(TAG, "saveYuvPhoto: ${metadata.width} ${metadata.height} ${metadata.colorSpace.name}")
 
@@ -3551,7 +3692,7 @@ object GalleryManager {
             }
             PLog.d(TAG, "saveYuvPhoto processAndToBitmap took ${nativeProcessElapsed}ms, success=${processedPreview != null}")
 
-            previewBitmap = processedPreview ?: return@withContext
+            previewBitmap = processedPreview ?: return@withContext false
 
             if (metadata.isMirrored) {
                 val sourcePreview = checkNotNull(previewBitmap)
@@ -3562,10 +3703,12 @@ object GalleryManager {
                 previewBitmap = mirroredPreview
             }
 
-            val originalFile = writeInternalOriginalPhoto(photoDir, checkNotNull(previewBitmap), photoQuality)
-                ?: return@withContext
-            PLog.d(TAG, "saveYuvPhoto internal original saved=${originalFile.name}")
-            markProcessingPhotoDisplayReady(photoId, originalFile, metadata)
+            if (retainInternalPhoto) {
+                val originalFile = writeInternalOriginalPhoto(photoDir, checkNotNull(previewBitmap), photoQuality)
+                    ?: return@withContext false
+                PLog.d(TAG, "saveYuvPhoto internal original saved=${originalFile.name}")
+                markProcessingPhotoDisplayReady(photoId, originalFile, metadata)
+            }
             bokehBitmap = renderAndSaveBokehPhoto(context, photoId, metadata, checkNotNull(previewBitmap))
 
             preparedUltraHdrSource = photoProcessor.prepareUltraHdrSourceFromProcessedSdr(
@@ -3578,25 +3721,27 @@ object GalleryManager {
             val preparedGainmapResult = preparedUltraHdrSource?.let { source ->
                 gainmapProducer.build(source, HdrGainmapStrength.coerce(metadata.hdrEffectStrength))
             }
-            if (preparedUltraHdrSource != null) {
-                PLog.d(TAG, "saveYuvPhoto reusing one in-memory bokeh/HDR source: $photoId")
-                buildDetailHdrCache(
-                    context = context,
-                    photoId = photoId,
-                    metadata = metadata,
-                    sharpening = sharpeningValue,
-                    noiseReduction = noiseReductionValue,
-                    chromaNoiseReduction = chromaNoiseReductionValue,
-                    preparedUltraHdrSource = preparedUltraHdrSource,
-                    preparedGainmapResult = preparedGainmapResult,
-                )
-            } else {
-                deleteDetailHdrFile(context, photoId)
+            if (retainInternalPhoto) {
+                if (preparedUltraHdrSource != null) {
+                    PLog.d(TAG, "saveYuvPhoto reusing one in-memory bokeh/HDR source: $photoId")
+                    buildDetailHdrCache(
+                        context = context,
+                        photoId = photoId,
+                        metadata = metadata,
+                        sharpening = sharpeningValue,
+                        noiseReduction = noiseReductionValue,
+                        chromaNoiseReduction = chromaNoiseReductionValue,
+                        preparedUltraHdrSource = preparedUltraHdrSource,
+                        preparedGainmapResult = preparedGainmapResult,
+                    )
+                } else {
+                    deleteDetailHdrFile(context, photoId)
+                }
+                if ((metadata.computationalAperture ?: 0f) > 0f) {
+                    updateThumbnail(context, photoId, photoProcessor, metadata, bokehBitmap)
+                }
             }
-            if ((metadata.computationalAperture ?: 0f) > 0f) {
-                updateThumbnail(context, photoId, photoProcessor, metadata, bokehBitmap)
-            }
-            if (shouldAutoSave) {
+            val exported = if (shouldAutoSave || !retainInternalPhoto) {
                 exportPhoto(
                     context = context,
                     id = photoId,
@@ -3611,9 +3756,13 @@ object GalleryManager {
                     preparedGainmapResult = preparedGainmapResult,
                     bitmapComputationalBokehApplied = true,
                 )
+            } else {
+                true
             }
+            if (retainInternalPhoto) true else exported
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to savePhoto", e)
+            false
         } finally {
             preparedUltraHdrSource?.referenceBitmap?.let { bitmap ->
                 if (!bitmap.isRecycled) bitmap.recycle()
@@ -3655,9 +3804,10 @@ object GalleryManager {
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
         retainInternalRaw: Boolean = true,
+        retainInternalPhoto: Boolean = true,
         rawNoiseProfileId: String? = null,
         imagingTuningJson: String? = null,
-    ) = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
+    ): Boolean = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
         val diagnostics = DngCaptureDiagnostics.currentContext()
         rawDngWriteSlots.acquire()
         val resources = SaveRawPhotoResources()
@@ -3677,7 +3827,7 @@ object GalleryManager {
                 aspectRatio = aspectRatio,
                 characteristics = characteristics,
                 captureResult = captureResult,
-                shouldAutoSave = shouldAutoSave,
+                shouldAutoSave = shouldAutoSave || !retainInternalPhoto,
                 photoProcessor = photoProcessor,
                 sharpeningValue = sharpeningValue,
                 noiseReductionValue = noiseReductionValue,
@@ -3686,12 +3836,14 @@ object GalleryManager {
                 exposureBias = exposureBias,
                 captureExposureCompensationEv = captureExposureCompensationEv,
                 exportDngWithRawExport = exportDngWithRawExport,
-                retainInternalRaw = retainInternalRaw,
+                retainInternalRaw = retainInternalPhoto && retainInternalRaw,
+                retainInternalPhoto = retainInternalPhoto,
                 rawNoiseProfileId = rawNoiseProfileId,
                 imagingTuningJson = imagingTuningJson,
             )
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to savePhoto", e)
+            false
         } finally {
             releaseSaveRawPhotoResources(photoId, image, resources)
         }
@@ -3746,9 +3898,10 @@ object GalleryManager {
         captureExposureCompensationEv: Float,
         exportDngWithRawExport: Boolean,
         retainInternalRaw: Boolean,
+        retainInternalPhoto: Boolean,
         rawNoiseProfileId: String?,
         imagingTuningJson: String?,
-    ) {
+    ): Boolean {
             val photoDir = getPhotoDir(context, photoId)
 
             // 预先准备所有文件路径
@@ -3761,7 +3914,7 @@ object GalleryManager {
             if (metadata == null) {
                 PLog.e(TAG, "saveRawPhoto aborted: metadata unavailable for $photoId")
                 image.close()
-                return
+                return false
             }
 
             val resolvedCaptureResult = captureResult
@@ -3769,7 +3922,7 @@ object GalleryManager {
             if (resolvedCaptureResult == null) {
                 PLog.e(TAG, "saveRawPhoto aborted: captureResult unavailable for $photoId")
                 image.close()
-                return
+                return false
             }
             val mainFlashFired = didMainFlashFire(resolvedCaptureResult)
             val dngThumbnail = thumbnail.takeUnless { mainFlashFired }
@@ -3849,7 +4002,7 @@ object GalleryManager {
                     image = image,
                     sourceBounds = physicalRawCrop.sourceBounds,
                 )
-            } ?: return
+            } ?: return false
             resources.rawBufferToRelease = rawBuffer
             val processor = RawDemosaicProcessor.getInstance()
             val profileOptions = rawDngProfilePreparationOptions(
@@ -3888,7 +4041,7 @@ object GalleryManager {
                 defaultCrop = processingRawBounds,
                 physicalRawCrop = physicalRawCrop,
                 imagingTuning = captureImagingTuning,
-            ) ?: return
+            ) ?: return false
             resources.preparedDemosaicSourceToRelease = preparedProfile.gpuDemosaicedRawSource
             updatedMetadata = updatedMetadata.copy(
                 customProperties = RawPhotonHdrMetadata.write(
@@ -3912,7 +4065,7 @@ object GalleryManager {
             var singleRawUngradedPendingBitmap: PendingInternalBitmap? = null
             suspend fun persistDng(outputDngFile: File = targetDngFile): Boolean {
                 return try {
-                    val originalWasMissing = !photoFile.exists() || photoFile.length() == 0L
+                    val originalWasMissing = retainInternalPhoto && (!photoFile.exists() || photoFile.length() == 0L)
                     var requestedOriginalWithDng = false
                     val previewForDng = singleRawDngPreview ?: singleRawUngradedGpuSource?.let { source ->
                         singleRawUngradedGpuSource = null
@@ -4163,12 +4316,12 @@ object GalleryManager {
                 // full-resolution RGBA16F demosaics alive at the same time.
                 processor.releaseGpuDemosaicedRawSource(resources.preparedDemosaicSourceToRelease)
                 resources.preparedDemosaicSourceToRelease = null
-                if (!persistDng(fallbackDngFile)) return
+                if (!persistDng(fallbackDngFile)) return false
                 val fallbackResult = renderPersistedDng(fallbackDngFile)
                 if (!retainInternalRaw && (fallbackResult == null || !shouldExportDng)) {
                     fallbackDngFile.delete()
                 }
-                fallbackResult ?: return
+                fallbackResult ?: return false
             }
             resources.hdrSidecarTexture = rawResult.hdrSidecarTexture
             var bitmap = rawResult.sdrBitmap
@@ -4190,12 +4343,12 @@ object GalleryManager {
             val lutAppliedInGpu = rawResult.lutAppliedInGpu
             singleRawUngradedGpuSource = rawResult.ungradedSdrGpuSource
             resources.singleRawUngradedGpuSourceToRelease = rawResult.ungradedSdrGpuSource
-            val pendingInternal = if (lutAppliedInGpu) null else PendingInternalBitmap(bitmap).also {
+            val pendingInternal = if (!retainInternalPhoto || lutAppliedInGpu) null else PendingInternalBitmap(bitmap).also {
                 pendingInternalBitmaps[photoId] = it
                 resources.pendingInternalToRelease = it
             }
-            val coalesceCaptureMetadataSave = shouldAutoSave && !File(photoDir, VIDEO_FILE).exists()
-            if (!coalesceCaptureMetadataSave) {
+            val coalesceCaptureMetadataSave = retainInternalPhoto && shouldAutoSave && !File(photoDir, VIDEO_FILE).exists()
+            if (retainInternalPhoto && !coalesceCaptureMetadataSave) {
                 saveMetadata(context, photoId, updatedMetadata)
             }
 
@@ -4227,8 +4380,9 @@ object GalleryManager {
             var thumbnailUpdatedFromExport = false
             var bakedPreviewSaved = false
             var deferredExportedUri: Uri? = null
+            var jpegExported = false
             if (shouldAutoSave) {
-                val jpegExported = exportPhoto(
+                jpegExported = exportPhoto(
                     context,
                     photoId,
                     bitmap,
@@ -4242,16 +4396,24 @@ object GalleryManager {
                     preparedGainmapResult = preparedGainmapResult,
                     bitmapIsRenderedRaw = true,
                     bitmapLutApplied = lutAppliedInGpu,
-                    saveBakedPreview = true,
-                    onBakedPreviewSaved = { bakedPreviewSaved = true },
+                    saveBakedPreview = retainInternalPhoto,
+                    onBakedPreviewSaved = if (retainInternalPhoto) {
+                        { bakedPreviewSaved = true }
+                    } else {
+                        null
+                    },
                     deferExportedUriPersist = if (coalesceCaptureMetadataSave) {
                         { uri -> deferredExportedUri = uri }
                     } else {
                         null
                     },
-                    onProcessedBitmap = { exportedBitmap ->
-                        updateThumbnailFromProcessedBitmap(context, photoId, exportedBitmap)
-                        thumbnailUpdatedFromExport = true
+                    onProcessedBitmap = if (retainInternalPhoto) {
+                        { exportedBitmap ->
+                            updateThumbnailFromProcessedBitmap(context, photoId, exportedBitmap)
+                            thumbnailUpdatedFromExport = true
+                        }
+                    } else {
+                        null
                     },
                 )
                 if (!jpegExported) {
@@ -4266,7 +4428,7 @@ object GalleryManager {
                 }
                 saveMetadata(context, photoId, updatedMetadata)
             }
-            if (lutAppliedInGpu && !bakedPreviewSaved) {
+            if (retainInternalPhoto && lutAppliedInGpu && !bakedPreviewSaved) {
                 val fallbackPreview = photoProcessor.processBitmap(
                     context = context,
                     photoId = photoId,
@@ -4286,7 +4448,7 @@ object GalleryManager {
                     if (fallbackPreview !== bitmap && !fallbackPreview.isRecycled) fallbackPreview.recycle()
                 }
             }
-            if (!thumbnailUpdatedFromExport) {
+            if (retainInternalPhoto && !thumbnailUpdatedFromExport) {
                 if (lutAppliedInGpu) {
                     updateThumbnailFromProcessedBitmap(context, photoId, bitmap)
                 } else {
@@ -4314,6 +4476,47 @@ object GalleryManager {
             }
 
             val willWriteDngDeferred = inMemoryResult != null && shouldProduceDng
+            val queueDngFile = if (inMemoryResult == null && !retainInternalRaw) fallbackDngFile else targetDngFile
+            if (!retainInternalPhoto) {
+                releaseProcessingRawHdrSidecar(photoId, resources.hdrSidecarTexture)
+                resources.hdrSidecarTexture = null
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+                if (willWriteDngDeferred || (shouldExportDng && queueDngFile.isFile)) {
+                    queueCaptureDngWork(
+                        context = context,
+                        photoId = photoId,
+                        dngFile = queueDngFile,
+                        metadata = updatedMetadata,
+                        shouldExport = shouldExportDng,
+                        diagnostics = diagnostics,
+                        writeInternalPhoto = null,
+                        releaseInternalPhoto = null,
+                        write = if (willWriteDngDeferred) {
+                            { persistDng(targetDngFile) }
+                        } else {
+                            null
+                        },
+                        releaseInput = {
+                            processor.releaseGpuSdrTextureSource(singleRawUngradedGpuSource)
+                            singleRawUngradedGpuSource = null
+                            LargeDirectBuffer.free(rawBuffer)
+                        },
+                        ownsWriteSlot = true,
+                        persistsInternalDng = false,
+                        deleteDngAfterWork = true,
+                        cleanupPhotoDirAfterWork = true,
+                        archive = null,
+                    )
+                    if (willWriteDngDeferred) {
+                        resources.singleRawUngradedGpuSourceToRelease = null
+                        resources.rawBufferToRelease = null
+                    }
+                    resources.ownsDngWriteSlot = false
+                }
+                return jpegExported
+            }
             val deferOriginalIntoDng = willWriteDngDeferred &&
                 (bakedPreviewSaved || lutAppliedInGpu) &&
                 !(resources.hdrSidecarTexture != null && !retainInternalRaw)
@@ -4346,7 +4549,6 @@ object GalleryManager {
                 photoFile.createNewFile()
             }
 
-            val queueDngFile = if (inMemoryResult == null && !retainInternalRaw) fallbackDngFile else targetDngFile
             val archive = if (RawAdrcReplayCapture.isEnabled()) {
                 val snapshot = RawAdrcReplayCapture.takePreparedSnapshot()
                 val archiveMetadata = updatedMetadata
@@ -4492,6 +4694,7 @@ object GalleryManager {
                 resources.rawBufferToRelease = null
             }
             resources.ownsDngWriteSlot = false
+            return hasPublishedOrPendingInternalPhoto(context, photoId)
 
     }
 
@@ -4521,11 +4724,12 @@ object GalleryManager {
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
         retainInternalRaw: Boolean = true,
+        retainInternalPhoto: Boolean = true,
         rawNoiseProfileId: String? = null,
         imagingTuningJson: String? = null,
-    ) {
+    ): Boolean {
         // 根据图像格式处理
-        when (val format = image.format) {
+        return when (val format = image.format) {
             ImageFormat.YUV_420_888, ImageFormat.YCBCR_P010, ImageFormat.NV21 -> {
                 saveYuvPhoto(
                     context,
@@ -4538,7 +4742,8 @@ object GalleryManager {
                     sharpeningValue,
                     noiseReductionValue,
                     chromaNoiseReductionValue,
-                    photoQuality
+                    photoQuality,
+                    retainInternalPhoto = retainInternalPhoto,
                 )
             }
 
@@ -4562,6 +4767,7 @@ object GalleryManager {
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = exportDngWithRawExport,
                     retainInternalRaw = retainInternalRaw,
+                    retainInternalPhoto = retainInternalPhoto,
                     rawNoiseProfileId = rawNoiseProfileId,
                     imagingTuningJson = imagingTuningJson,
                 )
@@ -4569,6 +4775,7 @@ object GalleryManager {
 
             else -> {
                 PLog.e(TAG, "Unsupported image format: $format")
+                false
             }
         }
     }
@@ -4582,7 +4789,8 @@ object GalleryManager {
         sharpeningValue: Float,
         noiseReductionValue: Float,
         chromaNoiseReductionValue: Float,
-        photoQuality: Int = 95
+        photoQuality: Int = 95,
+        retainInternalPhoto: Boolean = true,
     ) = withContext(Dispatchers.IO) {
         try {
             val photoDir = getPhotoDir(context, photoId)
@@ -4590,29 +4798,37 @@ object GalleryManager {
             val tempFile = File(photoDir, "temp.jpg")
             val metadata = loadMetadata(context, photoId) ?: return@withContext
 
-            val jpegWritten = FileOutputStream(tempFile).use { outputStream ->
-                writeFinalJpeg(bitmap, outputStream, photoQuality)
+            if (retainInternalPhoto) {
+                val jpegWritten = FileOutputStream(tempFile).use { outputStream ->
+                    writeFinalJpeg(bitmap, outputStream, photoQuality)
+                }
+                if (!jpegWritten || !tempFile.renameTo(photoFile)) {
+                    tempFile.delete()
+                    throw IOException("Failed to publish final bitmap JPEG for $photoId")
+                }
+                markProcessingPhotoDisplayReady(photoId, photoFile, metadata)
             }
-            if (!jpegWritten || !tempFile.renameTo(photoFile)) {
-                tempFile.delete()
-                throw IOException("Failed to publish final bitmap JPEG for $photoId")
-            }
-            markProcessingPhotoDisplayReady(photoId, photoFile, metadata)
             if ((metadata.computationalAperture ?: 0f) > 0f) {
-                finishBokehCapture(context, photoId, metadata, bitmap, photoProcessor, shouldAutoSave, photoQuality)
+                finishBokehCapture(
+                    context, photoId, metadata, bitmap, photoProcessor,
+                    shouldAutoSave || !retainInternalPhoto, photoQuality,
+                    retainInternalPhoto = retainInternalPhoto,
+                )
                 return@withContext
             }
-            buildDetailHdrCache(
-                context = context,
-                photoId = photoId,
-                metadata = metadata,
-                sharpening = sharpeningValue,
-                noiseReduction = noiseReductionValue,
-                chromaNoiseReduction = chromaNoiseReductionValue
-            )
-            updateThumbnail(context, photoId, photoProcessor, metadata, bitmap)
+            if (retainInternalPhoto) {
+                buildDetailHdrCache(
+                    context = context,
+                    photoId = photoId,
+                    metadata = metadata,
+                    sharpening = sharpeningValue,
+                    noiseReduction = noiseReductionValue,
+                    chromaNoiseReduction = chromaNoiseReductionValue
+                )
+                updateThumbnail(context, photoId, photoProcessor, metadata, bitmap)
+            }
 
-            if (shouldAutoSave) {
+            if (shouldAutoSave || !retainInternalPhoto) {
                 exportPhoto(
                     context,
                     photoId,
@@ -4627,6 +4843,11 @@ object GalleryManager {
             }
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to save bitmap photo", e)
+        } finally {
+            if (!retainInternalPhoto) {
+                GalleryMediaStore.deleteMedia(context, photoId)
+                getPhotoDir(context, photoId).deleteRecursively()
+            }
         }
     }
 
@@ -5188,10 +5409,11 @@ object GalleryManager {
         photoQuality: Int = 95,
         useSuperResolution: Boolean = false,
         superResolutionScale: Float = 1.0f,
-    ) = withContext(Dispatchers.IO) {
+        retainInternalPhoto: Boolean = true,
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
             val photoDir = getPhotoDir(context, photoId)
-            val metadata = loadMetadata(context, photoId) ?: return@withContext
+            val metadata = loadMetadata(context, photoId) ?: return@withContext false
 
             deleteDeprecatedJxlStorage(photoDir)
 
@@ -5203,7 +5425,7 @@ object GalleryManager {
                 colorSpace = ColorSpace.get(metadata.colorSpace),
             )
 
-            if (result == null) return@withContext
+            if (result == null) return@withContext false
 
             if (metadata.isMirrored) {
                 result = BitmapUtils.flipHorizontal(result)
@@ -5212,18 +5434,22 @@ object GalleryManager {
             val previewBitmap = result
 
             try {
-                val originalFile = writeInternalOriginalPhoto(photoDir, previewBitmap, photoQuality) ?: return@withContext
-                PLog.d(TAG, "saveYuvStackedPhoto internal original saved=${originalFile.name}")
-                markProcessingPhotoDisplayReady(photoId, originalFile, metadata)
+                if (retainInternalPhoto) {
+                    val originalFile = writeInternalOriginalPhoto(photoDir, previewBitmap, photoQuality) ?: return@withContext false
+                    PLog.d(TAG, "saveYuvStackedPhoto internal original saved=${originalFile.name}")
+                    markProcessingPhotoDisplayReady(photoId, originalFile, metadata)
+                }
                 if ((metadata.computationalAperture ?: 0f) > 0f) {
                     finishBokehCapture(
-                        context, photoId, metadata, previewBitmap, photoProcessor, shouldAutoSave, photoQuality,
+                        context, photoId, metadata, previewBitmap, photoProcessor,
+                        shouldAutoSave || !retainInternalPhoto, photoQuality,
+                        retainInternalPhoto = retainInternalPhoto,
                     )
-                    return@withContext
+                    return@withContext true
                 }
                 // Auto Save
-                if (shouldAutoSave) {
-                    val latestMetadata = loadMetadata(context, photoId) ?: return@withContext
+                val exported = if (shouldAutoSave || !retainInternalPhoto) {
+                    val latestMetadata = loadMetadata(context, photoId) ?: metadata
                     exportPhoto(
                         context,
                         photoId,
@@ -5235,12 +5461,16 @@ object GalleryManager {
                         chromaNoiseReductionValue,
                         photoQuality
                     )
+                } else {
+                    true
                 }
+                if (retainInternalPhoto) true else exported
             } finally {
                 if (!previewBitmap.isRecycled) previewBitmap.recycle()
             }
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to savePhoto", e)
+            false
         }
     }
 
@@ -5264,6 +5494,7 @@ object GalleryManager {
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
         retainInternalRaw: Boolean = true,
+        retainInternalPhoto: Boolean = true,
         capturePreviewThumbnail: Bitmap? = null,
         frameExposureProducts: List<Double?> = emptyList(),
         frameFocusDistances: List<Float?> = emptyList(),
@@ -5272,7 +5503,7 @@ object GalleryManager {
         rawNoiseProfileId: String,
         imagingTuning: PhotonImagingProfile,
         imagingTuningJson: String,
-    ) = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
+    ): Boolean = withContext(Dispatchers.IO + DngCaptureDiagnostics.context(photoId)) {
         val diagnostics = DngCaptureDiagnostics.currentContext()
         rawDngWriteSlots.acquire()
         val resources = SaveRawStackedPhotoResources()
@@ -5292,7 +5523,7 @@ object GalleryManager {
                 aspectRatio = aspectRatio,
                 characteristics = characteristics,
                 captureResult = captureResult,
-                shouldAutoSave = shouldAutoSave,
+                shouldAutoSave = shouldAutoSave || !retainInternalPhoto,
                 photoProcessor = photoProcessor,
                 sharpeningValue = sharpeningValue,
                 noiseReductionValue = noiseReductionValue,
@@ -5303,7 +5534,8 @@ object GalleryManager {
                 exposureBias = exposureBias,
                 captureExposureCompensationEv = captureExposureCompensationEv,
                 exportDngWithRawExport = exportDngWithRawExport,
-                retainInternalRaw = retainInternalRaw,
+                retainInternalRaw = retainInternalPhoto && retainInternalRaw,
+                retainInternalPhoto = retainInternalPhoto,
                 capturePreviewThumbnail = capturePreviewThumbnail,
                 frameExposureProducts = frameExposureProducts,
                 frameFocusDistances = frameFocusDistances,
@@ -5315,6 +5547,7 @@ object GalleryManager {
             )
         } catch (e: Exception) {
             PLog.e(TAG, "Failed to savePhoto", e)
+            false
         } finally {
             releaseSaveRawStackedPhotoResources(photoId, resources)
         }
@@ -5369,6 +5602,7 @@ object GalleryManager {
         captureExposureCompensationEv: Float,
         exportDngWithRawExport: Boolean,
         retainInternalRaw: Boolean,
+        retainInternalPhoto: Boolean,
         capturePreviewThumbnail: Bitmap?,
         frameExposureProducts: List<Double?>,
         frameFocusDistances: List<Float?>,
@@ -5377,7 +5611,7 @@ object GalleryManager {
         rawNoiseProfileId: String,
         imagingTuning: PhotonImagingProfile,
         imagingTuningJson: String,
-    ) {
+    ): Boolean {
         var deferredDngWrite: (suspend () -> Boolean)? = null
         var stackedDngPreview: SuperResolutionDngWriter.EncodedDngPreview? = null
         var stackedUngradedGpuSource: com.hinnka.mycamera.raw.GpuSdrTextureSource? = null
@@ -5389,10 +5623,10 @@ object GalleryManager {
             val dngFile = File(photoDir, DNG_FILE)
             val tempFile = File(photoDir, "temp.jpg")
 
-            val metadata = loadMetadata(context, photoId) ?: return
+            val metadata = loadMetadata(context, photoId) ?: return false
 
-            characteristics ?: return
-            captureResult ?: return
+            characteristics ?: return false
+            captureResult ?: return false
 
             val firstImageWidth = images[0].width
             val firstImageHeight = images[0].height
@@ -5657,7 +5891,7 @@ object GalleryManager {
                 )
             }
 
-            val finalStackResult = rawStackResult ?: return
+            val finalStackResult = rawStackResult ?: return false
             selectedCaptureCfaMeter = selectedCaptureCfaMeter
                 ?.withExposureNormalizationScale(finalStackResult.exposureNormalizationScale)
             DngCaptureDiagnostics.put("merge.mergedFrameCount", finalStackResult.mergedFrameCount)
@@ -5739,7 +5973,7 @@ object GalleryManager {
                     TAG,
                     "RAW stack aborted: MGC Sabre processing did not produce a GPU LinearRaw source",
                 )
-                return
+                return false
             }
             val defaultDenoisedGpuSource = defaultDenoised.gpuLinearRgbSource
             releaseInitialFusedBuffer()
@@ -5895,7 +6129,7 @@ object GalleryManager {
                             lensShadingMapGrid = lscForDenoise?.lensShadingMapGrid,
                         )
                     }
-                    val originalWasMissing = !photoFile.exists() || photoFile.length() == 0L
+                    val originalWasMissing = retainInternalPhoto && (!photoFile.exists() || photoFile.length() == 0L)
                     var requestedOriginalWithDng = false
                     val previewForDng = stackedDngPreview ?: stackedUngradedGpuSource?.let { source ->
                         stackedUngradedGpuSource = null
@@ -6208,7 +6442,7 @@ object GalleryManager {
                 }
             } finally {
                 releaseInitialFusedBuffer()
-            } ?: return
+            } ?: return false
             resources.hdrSidecarTexture = rawResult.hdrSidecarTexture
             var bitmap = rawResult.sdrBitmap
             if (updatedMetadata.isMirrored) {
@@ -6228,12 +6462,12 @@ object GalleryManager {
             val lutAppliedInGpu = rawResult.lutAppliedInGpu
             stackedUngradedGpuSource = rawResult.ungradedSdrGpuSource
             resources.stackedUngradedGpuSourceToRelease = rawResult.ungradedSdrGpuSource
-            val pendingInternal = if (lutAppliedInGpu) null else PendingInternalBitmap(bitmap).also {
+            val pendingInternal = if (!retainInternalPhoto || lutAppliedInGpu) null else PendingInternalBitmap(bitmap).also {
                 pendingInternalBitmaps[photoId] = it
                 resources.pendingInternalToRelease = it
             }
-            val coalesceCaptureMetadataSave = shouldAutoSave && !File(photoDir, VIDEO_FILE).exists()
-            if (!coalesceCaptureMetadataSave) {
+            val coalesceCaptureMetadataSave = retainInternalPhoto && shouldAutoSave && !File(photoDir, VIDEO_FILE).exists()
+            if (retainInternalPhoto && !coalesceCaptureMetadataSave) {
                 saveMetadata(context, photoId, updatedMetadata)
             }
 
@@ -6266,9 +6500,10 @@ object GalleryManager {
             var thumbnailUpdatedFromExport = false
             var bakedPreviewSaved = false
             var deferredExportedUri: Uri? = null
+            var jpegExported = false
             // Auto Save
             if (shouldAutoSave) {
-                val jpegExported = exportPhoto(
+                jpegExported = exportPhoto(
                     context,
                     photoId,
                     bitmap,
@@ -6282,16 +6517,24 @@ object GalleryManager {
                     preparedGainmapResult = preparedGainmapResult,
                     bitmapIsRenderedRaw = true,
                     bitmapLutApplied = lutAppliedInGpu,
-                    saveBakedPreview = true,
-                    onBakedPreviewSaved = { bakedPreviewSaved = true },
+                    saveBakedPreview = retainInternalPhoto,
+                    onBakedPreviewSaved = if (retainInternalPhoto) {
+                        { bakedPreviewSaved = true }
+                    } else {
+                        null
+                    },
                     deferExportedUriPersist = if (coalesceCaptureMetadataSave) {
                         { uri -> deferredExportedUri = uri }
                     } else {
                         null
                     },
-                    onProcessedBitmap = { exportedBitmap ->
-                        updateThumbnailFromProcessedBitmap(context, photoId, exportedBitmap)
-                        thumbnailUpdatedFromExport = true
+                    onProcessedBitmap = if (retainInternalPhoto) {
+                        { exportedBitmap ->
+                            updateThumbnailFromProcessedBitmap(context, photoId, exportedBitmap)
+                            thumbnailUpdatedFromExport = true
+                        }
+                    } else {
+                        null
                     },
                 )
                 if (!jpegExported) {
@@ -6306,7 +6549,7 @@ object GalleryManager {
                 }
                 saveMetadata(context, photoId, updatedMetadata)
             }
-            if (lutAppliedInGpu && !bakedPreviewSaved) {
+            if (retainInternalPhoto && lutAppliedInGpu && !bakedPreviewSaved) {
                 val fallbackPreview = photoProcessor.processBitmap(
                     context = context,
                     photoId = photoId,
@@ -6326,7 +6569,7 @@ object GalleryManager {
                     if (fallbackPreview !== bitmap && !fallbackPreview.isRecycled) fallbackPreview.recycle()
                 }
             }
-            if (!thumbnailUpdatedFromExport) {
+            if (retainInternalPhoto && !thumbnailUpdatedFromExport) {
                 if (lutAppliedInGpu) {
                     updateThumbnailFromProcessedBitmap(context, photoId, bitmap)
                 } else {
@@ -6359,6 +6602,42 @@ object GalleryManager {
                 retainInternalRaw -> dngFile
                 deferredDngWrite != null -> File(photoDir, "temp_export_raw.dng")
                 else -> File(photoDir, "temp_render_raw.dng")
+            }
+            if (!retainInternalPhoto) {
+                releaseProcessingRawHdrSidecar(photoId, resources.hdrSidecarTexture)
+                resources.hdrSidecarTexture = null
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+                if (deferredDngWrite != null || (shouldExportDng && queueDngFile.isFile)) {
+                    queueCaptureDngWork(
+                        context = context,
+                        photoId = photoId,
+                        dngFile = queueDngFile,
+                        metadata = updatedMetadata,
+                        shouldExport = shouldExportDng,
+                        diagnostics = diagnostics,
+                        writeInternalPhoto = null,
+                        releaseInternalPhoto = null,
+                        write = deferredDngWrite,
+                        releaseInput = {
+                            processor.releaseGpuSdrTextureSource(stackedUngradedGpuSource)
+                            stackedUngradedGpuSource = null
+                            processor.releaseGpuLinearRgbSource(defaultDenoisedGpuSource)
+                        },
+                        ownsWriteSlot = true,
+                        persistsInternalDng = false,
+                        deleteDngAfterWork = true,
+                        cleanupPhotoDirAfterWork = true,
+                        archive = null,
+                    )
+                    if (deferredDngWrite != null) {
+                        resources.stackedUngradedGpuSourceToRelease = null
+                        resources.gpuSourceToRelease = null
+                    }
+                    resources.ownsDngWriteSlot = false
+                }
+                return jpegExported
             }
             val deferOriginalIntoDng = deferredDngWrite != null &&
                 (bakedPreviewSaved || lutAppliedInGpu) &&
@@ -6534,6 +6813,7 @@ object GalleryManager {
                 resources.gpuSourceToRelease = null
             }
             resources.ownsDngWriteSlot = false
+            return hasPublishedOrPendingInternalPhoto(context, photoId)
 
 
     }
@@ -6932,6 +7212,7 @@ object GalleryManager {
         captureExposureCompensationEv: Float = 0f,
         exportDngWithRawExport: Boolean = false,
         retainInternalRaw: Boolean = true,
+        retainInternalPhoto: Boolean = true,
         capturePreviewThumbnail: Bitmap? = null,
         frameExposureProducts: List<Double?> = emptyList(),
         frameFocusDistances: List<Float?> = emptyList(),
@@ -6940,7 +7221,7 @@ object GalleryManager {
         rawNoiseProfileId: String,
         imagingTuning: PhotonImagingProfile,
         imagingTuningJson: String,
-    ) = withContext(Dispatchers.IO) {
+    ): Boolean = withContext(Dispatchers.IO) {
         when (val format = images[0].format) {
             ImageFormat.YUV_420_888, ImageFormat.YCBCR_P010, ImageFormat.NV21 -> {
                 saveYuvStackedPhoto(
@@ -6957,6 +7238,7 @@ object GalleryManager {
                     photoQuality,
                     useSuperResolution,
                     superResolutionScale,
+                    retainInternalPhoto = retainInternalPhoto,
                 )
             }
 
@@ -6981,6 +7263,7 @@ object GalleryManager {
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = exportDngWithRawExport,
                     retainInternalRaw = retainInternalRaw,
+                    retainInternalPhoto = retainInternalPhoto,
                     capturePreviewThumbnail = capturePreviewThumbnail,
                     frameExposureProducts = frameExposureProducts,
                     frameFocusDistances = frameFocusDistances,
@@ -6994,7 +7277,7 @@ object GalleryManager {
 
             else -> {
                 PLog.e(TAG, "Unsupported image format: $format")
-                return@withContext null
+                false
             }
         }
     }
@@ -7109,21 +7392,67 @@ object GalleryManager {
         image: SafeImage,
         shouldAutoSave: Boolean = true,
         photoProcessor: PhotoProcessor,
-        photoQuality: Int = 95
+        photoQuality: Int = 95,
+        retainInternalPhoto: Boolean = true,
+        frameSuffix: String? = null,
     ) {
         val photoDir = getPhotoDir(context, photoId)
         val mainPhotoFile = File(photoDir, PHOTO_FILE)
+        val metadata = loadMetadata(context, photoId) ?: run {
+            image.close()
+            return
+        }
+        val sharpeningValue = metadata.sharpening ?: 0f
+        val noiseReductionValue = metadata.noiseReduction ?: 0f
+        val chromaNoiseReductionValue = metadata.chromaNoiseReduction ?: 0f
+
+        if (!retainInternalPhoto) {
+            val tempFrameFile = File(photoDir, "burst_export_${System.nanoTime()}.jpg")
+            var frameBitmap: Bitmap? = null
+            try {
+                val saved = image.use {
+                    YuvProcessor.processAndSave(it, metadata.rotation, tempFrameFile.absolutePath)
+                }
+                if (!saved || !tempFrameFile.exists()) {
+                    PLog.e(TAG, "YuvProcessor failed to process burst photo for direct export: $photoId")
+                    return
+                }
+                frameBitmap = BitmapFactory.decodeFile(tempFrameFile.absolutePath) ?: return
+                if ((metadata.computationalAperture ?: 0f) > 0f) {
+                    finishBokehCapture(
+                        context, photoId, metadata, frameBitmap, photoProcessor,
+                        shouldAutoSave = true, photoQuality = photoQuality,
+                        retainInternalPhoto = false, suffix = frameSuffix,
+                    )
+                } else {
+                    exportPhoto(
+                        context,
+                        photoId,
+                        frameBitmap,
+                        photoProcessor,
+                        metadata,
+                        sharpeningValue,
+                        noiseReductionValue,
+                        chromaNoiseReductionValue,
+                        photoQuality,
+                        suffix = frameSuffix,
+                    )
+                }
+            } catch (e: Exception) {
+                PLog.e(TAG, "Failed to export burst photo directly", e)
+            } finally {
+                frameBitmap?.takeIf { !it.isRecycled }?.recycle()
+                tempFrameFile.delete()
+            }
+            return
+        }
+
         val burstDir = File(photoDir, BURST_DIR)
         if (!burstDir.exists()) {
             burstDir.mkdir()
         }
         try {
             val photoFile = File(burstDir, System.currentTimeMillis().toString() + ".jpg")
-
-            val metadata = loadMetadata(context, photoId) ?: return
-            val sharpeningValue = metadata.sharpening ?: 0f
-            val noiseReductionValue = metadata.noiseReduction ?: 0f
-            val chromaNoiseReductionValue = metadata.chromaNoiseReduction ?: 0f
 
             val saved = image.use {
                 YuvProcessor.processAndSave(

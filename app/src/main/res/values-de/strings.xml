@@ -756,4 +756,11 @@
     <string name="settings_retain_internal_raw">Interne RAW-Dateien behalten</string>
     <string name="settings_retain_internal_raw_description">Behält aufgenommene RAW-Dateien in der App für Profi-, Ultra-HD- und Monochrom-Modus. Beim Deaktivieren werden keine RAW-Dateien gespeichert und RAW-Bearbeitungsoptionen sind nicht mehr verfügbar.</string>
     <string name="settings_info_retain_internal_raw">Wenn aktiviert, speichert die App aufgenommene RAW-Dateien im Profi-, Ultra-HD- und Monochrom-Modus intern, damit RAW-Optionen später erneut bearbeitet und DNG-Dateien exportiert werden können. Wenn deaktiviert, wird intern nur das entwickelte Bild gespeichert, um Speicherplatz zu sparen, und RAW-Bearbeitungsoptionen entfallen. Gilt nur für neue Aufnahmen und löscht keine vorhandenen RAW-Dateien.</string>
+    <string name="settings_retain_internal_photos">Fotos in der App behalten</string>
+    <string name="settings_retain_internal_photos_description">Speichert aufgenommene Fotos in der App und zeigt die Photon-Galerie an. Wenn deaktiviert, werden alle Fotos direkt exportiert, nicht in der App gespeichert, nur die Systemgalerie angezeigt und beim Speichern von Bearbeitungen Überschreiben oder Neu speichern angeboten.</string>
+    <string name="settings_info_retain_internal_photos">Wenn aktiviert, bleiben Fotos in der App gespeichert, sodass Sie die Photon-Galerie nutzen und verlustfrei bearbeiten können. Wenn deaktiviert, werden Aufnahmen aller Modi direkt in die Systemgalerie exportiert, ohne Kopien in der App zu speichern; es wird nur die Systemgalerie angezeigt, beim Speichern von Bearbeitungen wählen Sie Original überschreiben oder Als Kopie speichern, und Auto-Speichern sowie Interne RAW-Dateien behalten werden entsprechend gesperrt. Vorhandene interne Fotos werden nicht gelöscht.</string>
+    <string name="edit_save_mode_title">Bearbeitung speichern</string>
+    <string name="edit_save_mode_message">Wählen Sie, ob das Original überschrieben oder als neue Datei gespeichert werden soll.</string>
+    <string name="edit_save_overwrite_original">Original überschreiben</string>
+    <string name="edit_save_as_new">Als Kopie speichern</string>
 </resources>

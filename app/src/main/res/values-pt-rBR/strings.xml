@@ -757,4 +757,11 @@
     <string name="settings_retain_internal_raw">Manter arquivos RAW internos</string>
     <string name="settings_retain_internal_raw_description">Mantém os arquivos RAW capturados no app para os modos Profissional, Ultra HD e Monocromático. Ao desativar, os arquivos RAW não são armazenados e a reedição de opções RAW fica indisponível.</string>
     <string name="settings_info_retain_internal_raw">Quando ativado, o app mantém internamente os arquivos RAW nos modos Profissional, Ultra HD e Monocromático para reeditar opções RAW e exportar DNG depois. Quando desativado, apenas a imagem revelada é armazenada internamente para economizar espaço, sem suporte à reedição de opções RAW. Aplica-se apenas a novas capturas e não exclui arquivos RAW já salvos.</string>
+    <string name="settings_retain_internal_photos">Manter fotos no app</string>
+    <string name="settings_retain_internal_photos_description">Mantém as fotos capturadas no app e exibe a Galeria Photon. Ao desativar, todos os modos exportam diretamente sem salvar no app, exibindo apenas a galeria do sistema, e ao salvar edições você pode sobrescrever o original ou salvar uma nova cópia.</string>
+    <string name="settings_info_retain_internal_photos">Quando ativado, as fotos são mantidas no app para visualizar a Galeria Photon e preservar edições não destrutivas. Quando desativado, todos os modos exportam diretamente para a galeria do sistema sem cópias internas, apenas a galeria do sistema é exibida, salvar edições oferece sobrescrever o original ou salvar como nova cópia, e Salvar Automaticamente e Manter arquivos RAW internos ficam bloqueados. Não exclui fotos internas já existentes.</string>
+    <string name="edit_save_mode_title">Salvar edição</string>
+    <string name="edit_save_mode_message">Escolha se deseja sobrescrever o arquivo original ou salvar como uma nova foto.</string>
+    <string name="edit_save_overwrite_original">Sobrescrever original</string>
+    <string name="edit_save_as_new">Salvar como nova</string>
 </resources>

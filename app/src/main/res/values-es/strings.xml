@@ -1749,4 +1749,11 @@
     <string name="settings_retain_internal_raw">Conservar archivos RAW internos</string>
     <string name="settings_retain_internal_raw_description">Conserva los archivos RAW capturados dentro de la app en los modos Profesional, Ultra HD y Monocromo. Al desactivarlo no se guardan archivos RAW ni se pueden volver a editar las opciones RAW.</string>
     <string name="settings_info_retain_internal_raw">Si está activado, la app guarda internamente los archivos RAW en los modos Profesional, Ultra HD y Monocromo para volver a editar opciones RAW y exportar DNG más tarde. Si está desactivado, solo se guarda la imagen revelada para ahorrar espacio y no estarán disponibles las opciones de edición RAW. Solo afecta a nuevas capturas y no elimina los archivos RAW existentes.</string>
+    <string name="settings_retain_internal_photos">Conservar fotos en la app</string>
+    <string name="settings_retain_internal_photos_description">Conserva las fotos capturadas dentro de la app y muestra la galería Photon. Al desactivarlo, todas las capturas se exportan directamente sin guardarse en la app, solo se muestra la galería del sistema y al guardar ediciones puedes sobrescribir el original o guardar una copia nueva.</string>
+    <string name="settings_info_retain_internal_photos">Si está activado, las fotos se conservan en la app para usar la galería Photon y mantener ediciones no destructivas. Si está desactivado, todos los modos exportan directamente a la galería del sistema sin guardar copias internas, solo se muestra la galería del sistema, al guardar ediciones se pregunta si sobrescribir el original o guardar como copia nueva, y Guardado automático y Conservar archivos RAW internos quedan vinculados. No elimina fotos internas existentes.</string>
+    <string name="edit_save_mode_title">Guardar edición</string>
+    <string name="edit_save_mode_message">Elige si deseas sobrescribir el archivo original o guardarlo como una copia nueva.</string>
+    <string name="edit_save_overwrite_original">Sobrescribir original</string>
+    <string name="edit_save_as_new">Guardar como nueva</string>
 </resources>

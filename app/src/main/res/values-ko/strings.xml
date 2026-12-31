@@ -757,4 +757,11 @@
     <string name="settings_retain_internal_raw">앱 내부에 RAW 파일 보관</string>
     <string name="settings_retain_internal_raw_description">전문가, 초고화질, 흑백 모드에서 촬영한 RAW 파일을 앱 내부에 보관합니다. 끄면 RAW 파일을 저장하지 않으며 RAW 관련 재편집도 지원되지 않습니다.</string>
     <string name="settings_info_retain_internal_raw">켜면 전문가, 초고화질, 흑백 모드에서 촬영한 RAW 파일을 앱 내부에 보관하여 나중에 RAW 옵션을 다시 편집하거나 DNG로 내보낼 수 있습니다. 끄면 현상된 이미지 만 내부에 저장해 저장 공간을 절약하지만 RAW 관련 재편집 옵션은 사용할 수 없습니다. 이후 촬영되는 사진에만 적용되며 기존 RAW 파일은 삭제되지 않습니다.</string>
+    <string name="settings_retain_internal_photos">앱 내부에 사진 보관</string>
+    <string name="settings_retain_internal_photos_description">촬영한 사진을 앱 내부에 보관하고 Photon 갤러리를 표시합니다. 끄면 모든 모드에서 촬영 직후 바로 내보내며 시스템 갤러리만 표시하고, 편집 저장 시 원본 덮어쓰기 또는 새 사진으로 저장을 선택합니다.</string>
+    <string name="settings_info_retain_internal_photos">켜면 촬영한 사진이 앱 내부에 저장되어 Photon 갤러리에서 보고 비파괴 편집을 유지할 수 있습니다. 끄면 모든 모드에서 촬영 직후 시스템 갤러리로 바로 내보내며 앱 내부에는 사진을 저장하지 않고 시스템 갤러리만 표시합니다. 편집 저장 시 원본 덮어쓰기 또는 새 사진 저장을 선택하며 자동 저장 및 앱 내부 RAW 보관 설정과 상호 배타적으로 동작합니다. 기존 내부 사진은 삭제되지 않습니다.</string>
+    <string name="edit_save_mode_title">편집 저장</string>
+    <string name="edit_save_mode_message">원본 파일을 덮어쓸지 새 사진으로 저장할지 선택하세요.</string>
+    <string name="edit_save_overwrite_original">원본 덮어쓰기</string>
+    <string name="edit_save_as_new">새 사진으로 저장</string>
 </resources>

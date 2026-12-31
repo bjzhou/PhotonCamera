@@ -1975,8 +1975,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (photoId == null || settings == null) {
                 image.close()
             } else {
-                burstImageCount++
+                val frameIndex = ++burstImageCount
                 contentRepository.recordLutCapture(settings.lutId)
+                val retainInternalPhotos = settings.preferences.retainInternalPhotos
                 CaptureProcessingQueue.enqueue(listOf(image)) {
                     val context = getApplication<Application>()
                     if (GalleryManager.loadMetadata(context, photoId) == null) {
@@ -1984,8 +1985,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     withContext(Dispatchers.IO) {
                         GalleryManager.saveBurstPhoto(
-                            context, photoId, image, settings.preferences.autoSaveAfterCapture,
+                            context, photoId, image, settings.preferences.effectiveAutoSaveAfterCapture,
                             contentRepository.photoProcessor, settings.preferences.photoQuality,
+                            retainInternalPhoto = retainInternalPhotos,
+                            frameSuffix = if (retainInternalPhotos) null else String.format(java.util.Locale.US, "B%03d", frameIndex),
                         )
                     }
                     _imageSavedEvent.emit(photoId)
@@ -2002,7 +2005,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             captureInfo = captureInfo,
                             settings = settings,
                         )
-                        if (!settings.multipleExposure && !settings.processingFinished) {
+                        if (!settings.multipleExposure && !settings.processingFinished &&
+                            settings.preferences.retainInternalPhotos
+                        ) {
                             GalleryManager.registerProcessingPhoto(
                                 getApplication(), settings.photoId, metadata, settings.displayThumbnail
                             )
@@ -2051,7 +2056,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         processCapturedPhoto(photo, shotSettings)
                     } finally {
                         GalleryManager.finishProcessingPhoto(
-                            getApplication(), shotSettings.photoId, shotSettings.savedPhotoId != null
+                            getApplication(),
+                            shotSettings.photoId,
+                            shotSettings.savedPhotoId != null,
+                            retainInternalPhoto = shotSettings.preferences.retainInternalPhotos,
                         )
                         // A failed photo preparation must not orphan its already-recorded video.
                         withContext(Dispatchers.IO) {
@@ -2068,16 +2076,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 settings.processingFinished = true
                 publishCapturedThumbnail(settings)
                 viewModelScope.launch {
-                    GalleryManager.finishProcessingPhoto(getApplication(), settings.photoId, false)
+                    GalleryManager.finishProcessingPhoto(
+                        getApplication(),
+                        settings.photoId,
+                        false,
+                        retainInternalPhoto = settings.preferences.retainInternalPhotos,
+                    )
                 }
             }
         }
         cameraController.onVideoSaved = { uri ->
             if (uri != null) {
                 viewModelScope.launch {
-                    val mediaId = GalleryManager.recordVideoCapture(getApplication(), uri)
-                    if (mediaId != null) {
-                        _imageSavedEvent.emit(mediaId)
+                    if (userPreferencesRepository.latest().retainInternalPhotos) {
+                        val mediaId = GalleryManager.recordVideoCapture(getApplication(), uri)
+                        if (mediaId != null) {
+                            _imageSavedEvent.emit(mediaId)
+                        }
+                    } else {
+                        GalleryManager.notifySystemGalleryExported(uri)
+                        _imageSavedEvent.emit(uri.lastPathSegment ?: uri.toString())
                     }
                 }
             }
@@ -3564,8 +3582,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     return@withContext
                 }
                 val actualFrameCount = frameFiles.size.coerceAtLeast(multipleExposureState.capturedCount)
-                val shouldAutoSave = userPreferencesRepository.latest().autoSaveAfterCapture
-                val photoQualityValue = userPreferencesRepository.latest().photoQuality
+                val latestPrefs = userPreferencesRepository.latest()
+                val retainInternalPhotos = latestPrefs.retainInternalPhotos
+                val shouldAutoSave = latestPrefs.effectiveAutoSaveAfterCapture
+                val photoQualityValue = latestPrefs.photoQuality
                 val sharpeningValue = 0f
                 val noiseReductionValue = 0f
                 val chromaNoiseReductionValue = 0f
@@ -3602,7 +3622,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     sharpeningValue,
                     noiseReductionValue,
                     chromaNoiseReductionValue,
-                    photoQualityValue
+                    photoQualityValue,
+                    retainInternalPhoto = retainInternalPhotos,
                 )
                 composedBitmap.recycle()
                 cancelMultipleExposureSession()
@@ -3923,7 +3944,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun markCapturedThumbnailSaved(settings: CaptureSettingsSnapshot, photoId: String) {
-        settings.savedPhotoId = photoId
+        settings.savedPhotoId = if (settings.preferences.retainInternalPhotos) {
+            photoId
+        } else {
+            GalleryManager.consumeExportedSystemPhotoId(photoId) ?: photoId
+        }
         publishCapturedThumbnail(settings)
     }
 
@@ -4120,8 +4145,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (state.value.isRawCaptureEnabled) return
         cameraController.stopBurstCapture()
         shutterSoundPlayer.stopBurst()
+        val finishingBurstId = burstPhotoId
+        val finishingBurstSettings = burstSettings
+        if (finishingBurstId != null && finishingBurstSettings?.preferences?.retainInternalPhotos == false) {
+            CaptureProcessingQueue.enqueue(emptyList()) {
+                GalleryManager.deletePhotoOnly(getApplication(), finishingBurstId)
+            }
+        }
         viewModelScope.launch {
-            _imageSavedEvent.emit(burstPhotoId)
+            _imageSavedEvent.emit(finishingBurstId)
         }
     }
 
@@ -6091,7 +6123,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val lutIdToSave = settings.lutId
             val aspectRatio = settings.state.aspectRatio
             val frameIdToSave = settings.frameId
-            val shouldAutoSave = settings.preferences.autoSaveAfterCapture
+            val retainInternalPhotos = settings.preferences.retainInternalPhotos
+            val shouldAutoSave = settings.preferences.effectiveAutoSaveAfterCapture
             val userPrefs: UserPreferences? = settings.preferences
             val isRawCapture = isRawCaptureFormat(image.format)
             val sharpeningValue = resolveCaptureSharpening(
@@ -6274,7 +6307,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
 
-            withContext(Dispatchers.IO) {
+            val saved = withContext(Dispatchers.IO) {
                 GalleryManager.saveVideo(context, photoId, livePhotoVideoDeferred)
 
                 GalleryManager.savePhoto(
@@ -6295,12 +6328,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     exposureBias = captureExposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = settings.preferences.exportDngWithRawExport,
-                    retainInternalRaw = settings.preferences.retainInternalRaw,
+                    retainInternalRaw = settings.preferences.effectiveRetainInternalRaw,
+                    retainInternalPhoto = retainInternalPhotos,
                     rawNoiseProfileId = settings.rawTuningSettings.rawNoiseProfileId,
                     imagingTuningJson = if (isRawCapture) settings.rawTuningImaging.json else null,
                 )
             }
-            if (isRawCapture && !GalleryManager.hasPublishedOrPendingInternalPhoto(context, photoId)) return
+            if (isRawCapture && !saved) return
             PLog.d(TAG, "Image saved: $photoId, LUT: $lutIdToSave, Frame: $frameIdToSave")
             markCapturedThumbnailSaved(settings, photoId)
             _imageSavedEvent.emit(photoId)
@@ -6320,11 +6354,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         try {
             val context = getApplication<Application>()
-            val shouldAutoSave = userPreferencesRepository.latest().autoSaveAfterCapture
+            val latestPrefs = userPreferencesRepository.latest()
+            val retainInternalPhotos = latestPrefs.retainInternalPhotos
+            val shouldAutoSave = latestPrefs.effectiveAutoSaveAfterCapture
             val sharpeningValue = 0f
             val noiseReductionValue = 0f
             val chromaNoiseReductionValue = 0f
-            val photoQualityValue = userPreferencesRepository.latest().photoQuality
+            val photoQualityValue = latestPrefs.photoQuality
             val userPrefs = userPreferencesRepository.userPreferences.firstOrNull()
             val currentCameraId = captureState.currentCameraId
             val effectiveRawAutoExposure = false
@@ -6433,7 +6469,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     sharpeningValue,
                     noiseReductionValue,
                     chromaNoiseReductionValue,
-                    photoQualityValue
+                    photoQualityValue,
+                    retainInternalPhoto = retainInternalPhotos,
                 )
             }
             PLog.d(TAG, "Video snapshot saved: $photoId, ${bitmap.width}x${bitmap.height}")
@@ -6518,7 +6555,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val lutIdToSave = settings.lutId
             val aspectRatio = settings.state.aspectRatio
             val frameIdToSave = settings.frameId
-            val shouldAutoSave = settings.preferences.autoSaveAfterCapture
+            val retainInternalPhotos = settings.preferences.retainInternalPhotos
+            val shouldAutoSave = settings.preferences.effectiveAutoSaveAfterCapture
             val isRawStack = images.firstOrNull()?.format?.let(::isRawCaptureFormat) == true
             val userPrefs: UserPreferences? = settings.preferences
             val sharpeningValue = resolveCaptureSharpening(
@@ -6727,7 +6765,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
 
-            withContext(Dispatchers.IO) {
+            val saved = withContext(Dispatchers.IO) {
                 GalleryManager.saveVideo(context, photoId, livePhotoVideoDeferred)
 
                 GalleryManager.saveStackedPhoto(
@@ -6749,7 +6787,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     exposureBias = captureExposureBias,
                     captureExposureCompensationEv = captureExposureCompensationEv,
                     exportDngWithRawExport = settings.preferences.exportDngWithRawExport,
-                    retainInternalRaw = settings.preferences.retainInternalRaw,
+                    retainInternalRaw = settings.preferences.effectiveRetainInternalRaw,
+                    retainInternalPhoto = retainInternalPhotos,
                     capturePreviewThumbnail = settings.originalThumbnail,
                     rawStackFrames = frames,
                     rawMaxHdrFusionEnabled = rawMaxHdrFusionEnabled,
@@ -6758,7 +6797,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     imagingTuningJson = settings.rawTuningImaging.json,
                 )
             }
-            if (isRawStack && !GalleryManager.hasPublishedOrPendingInternalPhoto(context, photoId)) {
+            if (isRawStack && !saved) {
                 if (captureInfo.isUltraHighResolutionRaw) {
                     PLog.e(TAG, "Ultra-high-resolution RAW burst did not publish a JPEG: $photoId")
                     GalleryManager.deletePhotoOnly(context, photoId)
@@ -6791,7 +6830,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         try {
             if (orderedImages.size != expectedFrameCount) return
             val context = getApplication<Application>()
-            val shouldAutoSave = settings.preferences.autoSaveAfterCapture
+            val retainInternalPhotos = settings.preferences.retainInternalPhotos
+            val shouldAutoSave = settings.preferences.effectiveAutoSaveAfterCapture
             val sharpeningValue = 0f
             val noiseReductionValue = 0f
             val chromaNoiseReductionValue = 0f
@@ -6851,7 +6891,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         sharpeningValue,
                         noiseReductionValue,
                         chromaNoiseReductionValue,
-                        photoQualityValue
+                        photoQualityValue,
+                        retainInternalPhoto = retainInternalPhotos,
                     )
                     PLog.d(TAG, "HDR bracket image saved: $photoId, characteristics=${characteristics != null}, result=${captureResult != null}")
                 } catch (e: Exception) {

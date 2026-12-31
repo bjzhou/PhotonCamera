@@ -1814,4 +1814,11 @@
     <string name="settings_retain_internal_raw">Keep internal RAW files</string>
     <string name="settings_retain_internal_raw_description">Keep captured RAW files inside the app for Professional, Ultra HD, and Monochrome modes. Turning this off stops storing RAW files and disables RAW re-editing.</string>
     <string name="settings_info_retain_internal_raw">When enabled, the app keeps captured RAW files internally for Professional, Ultra HD, and Monochrome modes so you can re-edit RAW options and export DNG later. When disabled, only the developed image is stored internally to save storage space, and RAW re-editing options are unavailable. Applies to new captures only and does not delete existing RAW files.</string>
+    <string name="settings_retain_internal_photos">Keep photos in app</string>
+    <string name="settings_retain_internal_photos_description">Keep captured photos inside the app and show Photon Gallery. Turning this off exports all captures directly without saving inside the app, shows only the system gallery, and lets you overwrite the original or save a new copy after editing.</string>
+    <string name="settings_info_retain_internal_photos">When enabled, photos are kept inside the app so you can browse Photon Gallery and keep non-destructive edits. When disabled, photos from all capture modes are exported directly to the system gallery without saving any copy inside the app, only the system gallery is shown, saving edits prompts to overwrite the original or save as a new copy, and Auto Save / Keep Internal RAW Files are locked accordingly. Does not delete existing internal photos.</string>
+    <string name="edit_save_mode_title">Save edits</string>
+    <string name="edit_save_mode_message">Choose whether to overwrite the original file or save as a new copy.</string>
+    <string name="edit_save_overwrite_original">Overwrite original</string>
+    <string name="edit_save_as_new">Save as new</string>
 </resources>

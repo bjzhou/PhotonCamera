@@ -172,6 +172,7 @@ suspend fun exportVideoWithEffects(
     outputDisplayName: String? = null,
     onProgress: ((Int) -> Unit)? = null,
     sourceLogProfileOverride: VideoLogProfile? = null,
+    overwriteTargetUri: Uri? = null,
 ): Uri? = withContext(Dispatchers.Main) {
     if (!canUseVideoTransformer("exportVideoWithEffects")) {
         return@withContext null
@@ -287,10 +288,25 @@ suspend fun exportVideoWithEffects(
                 "size=${tempFile.length()} bytes",
         )
 
-        // 将临时文件写入 MediaStore Movies/PhotonCamera/
-        val displayName = outputDisplayName
-            ?: "PhotonCamera_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}_edit"
-        val savedUri = saveVideoToMediaStore(context, tempFile, "$displayName.mp4")
+        // 将临时文件写入 MediaStore Movies/PhotonCamera/ 或覆盖原视频
+        val savedUri = if (overwriteTargetUri != null) {
+            withContext(Dispatchers.IO) {
+                if (com.hinnka.mycamera.gallery.GalleryManager.overwriteUriFromFile(
+                        context,
+                        overwriteTargetUri,
+                        tempFile,
+                    )
+                ) {
+                    overwriteTargetUri
+                } else {
+                    null
+                }
+            }
+        } else {
+            val displayName = outputDisplayName
+                ?: "PhotonCamera_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}_edit"
+            saveVideoToMediaStore(context, tempFile, "$displayName.mp4")
+        }
         PLog.d(TAG, "Video saved to MediaStore: $savedUri")
         savedUri
     } catch (e: CancellationException) {

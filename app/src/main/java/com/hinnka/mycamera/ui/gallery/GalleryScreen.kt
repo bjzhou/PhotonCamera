@@ -130,6 +130,7 @@ fun GalleryScreen(
     val isSelectionMode = viewModel.isSelectionMode
     val selectedPhotos = viewModel.selectedPhotos
     val selectedImageCount = selectedPhotos.count { it.isImage }
+    val retainInternalPhotos by viewModel.retainInternalPhotos.collectAsState()
     val selectedTab = viewModel.selectedTab
     val hasPermission = viewModel.hasGalleryPermission
     val isBatchOperationRunning = isExporting || isPastingSettings
@@ -234,6 +235,7 @@ fun GalleryScreen(
 
     // 首次进入时先让导航过渡完成，再挂载重型网格，避免首屏动画和列表构建抢主线程。
     LaunchedEffect(Unit) {
+        viewModel.checkGalleryPermission()
         viewModel.loadCurrentTabData()
         delay(300L)
         shouldRenderGrid = true
@@ -241,6 +243,7 @@ fun GalleryScreen(
 
     fun loadCurrentTabData() {
         scope.launch {
+            viewModel.checkGalleryPermission()
             viewModel.loadCurrentTabData()
         }
     }
@@ -363,38 +366,40 @@ fun GalleryScreen(
                                     }
                                 )
                             }
-                            Box {
-                                IconButton(onClick = { showImportSources = true }) {
-                                    Icon(
-                                        imageVector = AppIcons.AddPhotoAlternate,
-                                        contentDescription = stringResource(R.string.import_photo),
-                                        tint = barContentColor
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = showImportSources,
-                                    onDismissRequest = { showImportSources = false },
-                                    containerColor = if (isM3Style) colorScheme.surfaceContainerHigh else MenuDefaults.containerColor,
-                                    shape = if (isM3Style) MaterialTheme.shapes.large else MenuDefaults.shape
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.import_from_photo_library)) },
-                                        onClick = {
-                                            showImportSources = false
-                                            photoPickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                            )
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.import_from_files)) },
-                                        onClick = {
-                                            showImportSources = false
-                                            filePickerLauncher.launch(
-                                                arrayOf("image/*", "video/*", "application/octet-stream")
-                                            )
-                                        }
-                                    )
+                            if (retainInternalPhotos) {
+                                Box {
+                                    IconButton(onClick = { showImportSources = true }) {
+                                        Icon(
+                                            imageVector = AppIcons.AddPhotoAlternate,
+                                            contentDescription = stringResource(R.string.import_photo),
+                                            tint = barContentColor
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showImportSources,
+                                        onDismissRequest = { showImportSources = false },
+                                        containerColor = if (isM3Style) colorScheme.surfaceContainerHigh else MenuDefaults.containerColor,
+                                        shape = if (isM3Style) MaterialTheme.shapes.large else MenuDefaults.shape
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.import_from_photo_library)) },
+                                            onClick = {
+                                                showImportSources = false
+                                                photoPickerLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                                )
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.import_from_files)) },
+                                            onClick = {
+                                                showImportSources = false
+                                                filePickerLauncher.launch(
+                                                    arrayOf("image/*", "video/*", "application/octet-stream")
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -404,7 +409,7 @@ fun GalleryScreen(
                         scrolledContainerColor = if (isM3Style) colorScheme.surfaceContainer else barContainerColor
                     )
                 )
-                if (!isSelectionMode) {
+                if (!isSelectionMode && retainInternalPhotos) {
                     GalleryTabRow(
                         selectedTab = selectedTab,
                         onTabSelected = { tab ->
@@ -514,13 +519,15 @@ fun GalleryScreen(
                                         tint = colorScheme.onSurface,
                                         onClick = { viewModel.shareSelectedPhotos() }
                                     )
-                                    M3GallerySelectionAction(
-                                        icon = AppIcons.ContentCopy,
-                                        label = stringResource(R.string.paste_settings),
-                                        enabled = canPasteSettings,
-                                        tint = colorScheme.primary,
-                                        onClick = onPasteSettingsClick
-                                    )
+                                    if (retainInternalPhotos) {
+                                        M3GallerySelectionAction(
+                                            icon = AppIcons.ContentCopy,
+                                            label = stringResource(R.string.paste_settings),
+                                            enabled = canPasteSettings,
+                                            tint = colorScheme.primary,
+                                            onClick = onPasteSettingsClick
+                                        )
+                                    }
                                     if (viewModel.selectedTab == GalleryTab.PHOTON) {
                                         M3GallerySelectionAction(
                                             icon = AppIcons.Output,
@@ -647,31 +654,33 @@ fun GalleryScreen(
                             }
 
                             // 批量粘贴设置
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.clickable(enabled = canPasteSettings, onClick = onPasteSettingsClick)
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.ContentCopy,
-                                    contentDescription =
-                                        stringResource(R.string.paste_settings),
-                                    tint = if (canPasteSettings) {
-                                        AccentColor
-                                    } else {
-                                        Color.White.copy(alpha = 0.38f)
-                                    },
-                                    modifier = Modifier.size(28.dp)
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = stringResource(R.string.paste_settings),
-                                    color = if (canPasteSettings) {
-                                        Color.White
-                                    } else {
-                                        Color.White.copy(alpha = 0.38f)
-                                    },
-                                    fontSize = 12.sp
-                                )
+                            if (retainInternalPhotos) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.clickable(enabled = canPasteSettings, onClick = onPasteSettingsClick)
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.ContentCopy,
+                                        contentDescription =
+                                            stringResource(R.string.paste_settings),
+                                        tint = if (canPasteSettings) {
+                                            AccentColor
+                                        } else {
+                                            Color.White.copy(alpha = 0.38f)
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.paste_settings),
+                                        color = if (canPasteSettings) {
+                                            Color.White
+                                        } else {
+                                            Color.White.copy(alpha = 0.38f)
+                                        },
+                                        fontSize = 12.sp
+                                    )
+                                }
                             }
 
                             // 批量导出

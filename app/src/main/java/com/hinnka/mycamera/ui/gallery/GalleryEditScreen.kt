@@ -17,6 +17,7 @@ import android.graphics.SurfaceTexture
 import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -491,6 +492,44 @@ fun GalleryEditScreen(
     val editMirrorHorizontal by viewModel.editMirrorHorizontal.collectAsState()
 
     val editAiDenoiseEnabled by viewModel.editAiDenoiseEnabled.collectAsState()
+    val retainInternalPhotos by viewModel.retainInternalPhotos.collectAsState()
+    var showDirectSaveDialog by remember { mutableStateOf(false) }
+    var pendingOverwritePhoto by remember { mutableStateOf<MediaData?>(null) }
+
+    val executeSave: (MediaData, GalleryViewModel.EditSaveTarget) -> Unit = { photo, target ->
+        isSaving = true
+        viewModel.saveEditMetadata(photo, target) { success ->
+            isSaving = false
+            if (success) {
+                onBack()
+            } else {
+                Toast.makeText(context, R.string.export_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val overwritePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val photoToOverwrite = pendingOverwritePhoto
+        pendingOverwritePhoto = null
+        if (result.resultCode == Activity.RESULT_OK && photoToOverwrite != null) {
+            executeSave(photoToOverwrite, GalleryViewModel.EditSaveTarget.OVERWRITE_ORIGINAL)
+        }
+    }
+
+    val onSaveClick: (MediaData) -> Unit = { photo ->
+        val currentLut = availableLuts.find { it.id == editLutId }
+        if (currentLut?.isVip == true && !isPurchased) {
+            viewModel.showPaymentDialog = true
+        } else if (retainInternalPhotos) {
+            executeSave(photo, GalleryViewModel.EditSaveTarget.INTERNAL)
+        } else if (viewModel.canOverwriteOriginal(photo)) {
+            showDirectSaveDialog = true
+        } else {
+            executeSave(photo, GalleryViewModel.EditSaveTarget.SAVE_AS_NEW)
+        }
+    }
 
     val isRaw = editSourcePhoto?.let { viewModel.isRaw(it.id) } ?: false
     val refreshKey = editSourcePhoto?.id?.let { viewModel.photoRefreshKeys[it] } ?: 0L
@@ -1927,20 +1966,7 @@ fun GalleryEditScreen(
                             // 保存元数据按钮
                             if (isM3) {
                                 FilledIconButton(
-                                    onClick = {
-                                        val currentLut = availableLuts.find { it.id == editLutId }
-                                        if (currentLut?.isVip == true && !isPurchased) {
-                                            viewModel.showPaymentDialog = true
-                                            return@FilledIconButton
-                                        }
-                                        isSaving = true
-                                        viewModel.saveEditMetadata(currentPhoto) { success ->
-                                            isSaving = false
-                                            if (success) {
-                                                onBack()
-                                            }
-                                        }
-                                    },
+                                    onClick = { onSaveClick(currentPhoto) },
                                     enabled = !isSaving,
                                     colors = IconButtonDefaults.filledIconButtonColors(
                                         containerColor = colorScheme.primary,
@@ -1963,20 +1989,7 @@ fun GalleryEditScreen(
                                 }
                             } else {
                                 IconButton(
-                                    onClick = {
-                                        val currentLut = availableLuts.find { it.id == editLutId }
-                                        if (currentLut?.isVip == true && !isPurchased) {
-                                            viewModel.showPaymentDialog = true
-                                            return@IconButton
-                                        }
-                                        isSaving = true
-                                        viewModel.saveEditMetadata(currentPhoto) { success ->
-                                            isSaving = false
-                                            if (success) {
-                                                onBack()
-                                            }
-                                        }
-                                    },
+                                    onClick = { onSaveClick(currentPhoto) },
                                     enabled = !isSaving
                                 ) {
                                     if (isSaving) {
@@ -3251,6 +3264,61 @@ fun GalleryEditScreen(
             },
             dismissButton = {
                 TextButton(enabled = !deletingDepthModel, onClick = { depthModelToDelete = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showDirectSaveDialog && currentPhoto != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isSaving) showDirectSaveDialog = false },
+            title = { Text(stringResource(R.string.edit_save_mode_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(stringResource(R.string.edit_save_mode_message))
+                    Button(
+                        onClick = {
+                            showDirectSaveDialog = false
+                            val writeRequest = viewModel.createOverwriteWriteRequest(currentPhoto)
+                            if (writeRequest != null) {
+                                pendingOverwritePhoto = currentPhoto
+                                try {
+                                    overwritePermissionLauncher.launch(
+                                        IntentSenderRequest.Builder(writeRequest.intentSender).build()
+                                    )
+                                } catch (e: Exception) {
+                                    pendingOverwritePhoto = null
+                                    PLog.e("GalleryEditScreen", "Failed to launch overwrite write request", e)
+                                    Toast.makeText(context, R.string.export_failed, Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                executeSave(currentPhoto, GalleryViewModel.EditSaveTarget.OVERWRITE_ORIGINAL)
+                            }
+                        },
+                        enabled = !isSaving,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.edit_save_overwrite_original))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showDirectSaveDialog = false
+                            executeSave(currentPhoto, GalleryViewModel.EditSaveTarget.SAVE_AS_NEW)
+                        },
+                        enabled = !isSaving,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.edit_save_as_new))
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    enabled = !isSaving,
+                    onClick = { showDirectSaveDialog = false }
+                ) {
                     Text(stringResource(R.string.cancel))
                 }
             },

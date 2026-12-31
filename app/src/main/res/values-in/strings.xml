@@ -756,4 +756,11 @@
     <string name="settings_retain_internal_raw">Simpan file RAW internal</string>
     <string name="settings_retain_internal_raw_description">Menyimpan file RAW hasil jepretan di dalam aplikasi untuk mode Profesional, Ultra HD, dan Monokrom. Jika dimatikan, file RAW tidak lagi disimpan dan opsi edit ulang RAW tidak tersedia.</string>
     <string name="settings_info_retain_internal_raw">Jika diaktifkan, aplikasi menyimpan file RAW secara internal untuk mode Profesional, Ultra HD, dan Monokrom agar opsi RAW dapat diedit ulang dan DNG dapat diekspor nanti. Jika dinonaktifkan, hanya gambar hasil olahan yang disimpan secara internal untuk menghemat ruang penyimpanan dan opsi edit ulang RAW tidak tersedia. Hanya berlaku untuk pemotretan berikutnya dan tidak menghapus file RAW yang sudah ada.</string>
+    <string name="settings_retain_internal_photos">Simpan foto di dalam aplikasi</string>
+    <string name="settings_retain_internal_photos_description">Menyimpan foto hasil jepretan di dalam aplikasi dan menampilkan Galeri Photon. Jika dimatikan, semua foto langsung diekspor tanpa disimpan di aplikasi, hanya menampilkan galeri sistem, dan saat menyimpan edit Anda dapat memilih menimpa foto asli atau menyimpan salinan baru.</string>
+    <string name="settings_info_retain_internal_photos">Jika diaktifkan, foto disimpan di dalam aplikasi agar Anda dapat melihat Galeri Photon dan menyimpan edit non-destruktif. Jika dinonaktifkan, semua mode langsung mengekspor ke galeri sistem tanpa salinan internal, hanya galeri sistem yang ditampilkan, menyimpan edit menawarkan opsi menimpa file asli atau menyimpan salinan baru, serta Simpan Otomatis dan Simpan file RAW internal terkunci. Tidak menghapus foto internal yang sudah ada.</string>
+    <string name="edit_save_mode_title">Simpan editan</string>
+    <string name="edit_save_mode_message">Pilih untuk menimpa file asli atau menyimpan sebagai salinan baru.</string>
+    <string name="edit_save_overwrite_original">Timpa foto asli</string>
+    <string name="edit_save_as_new">Simpan sebagai baru</string>
 </resources>

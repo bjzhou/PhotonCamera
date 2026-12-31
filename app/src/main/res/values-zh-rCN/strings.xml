@@ -1772,4 +1772,11 @@
     <string name="settings_retain_internal_raw">保留内部 RAW 文件</string>
     <string name="settings_retain_internal_raw_description">在应用内部保留专业、超清和黑白模式拍摄的 RAW 文件。关闭后不再存储 RAW 文件，也不再支持二次编辑 RAW 相关选项。</string>
     <string name="settings_info_retain_internal_raw">开启后，专业、超清和黑白模式拍摄的照片会在应用内部保留 RAW 文件，支持后续在相册中二次编辑 RAW 相关选项或导出 DNG；关闭后仅保留显影后的成片，不再在应用内部存储 RAW 文件，可显著节省存储空间，但不再支持二次编辑 RAW 相关选项。仅影响后续拍摄的照片，不会删除已保存的 RAW 文件。</string>
+    <string name="settings_retain_internal_photos">在应用内保留照片</string>
+    <string name="settings_retain_internal_photos_description">在应用内部保留拍摄的照片并展示光子相册。关闭后所有模式拍完直接导出，不再在应用内保存照片，仅展示系统相册，编辑保存时可选择覆盖原图或另存新图。</string>
+    <string name="settings_info_retain_internal_photos">开启后，拍摄的照片会保存在应用内部，可在光子相册中浏览并保留无损编辑；关闭后，所有模式拍完直接导出至系统相册，不再在应用内保存任意照片，相册仅展示系统相册，编辑保存时提示选择覆盖原图或另存新图，且与“拍摄后自动保存”“保留内部 RAW 文件”互斥。不会删除此前已保留的内部照片。</string>
+    <string name="edit_save_mode_title">保存编辑</string>
+    <string name="edit_save_mode_message">选择将编辑结果覆盖原图，或另存为新照片。</string>
+    <string name="edit_save_overwrite_original">覆盖原图</string>
+    <string name="edit_save_as_new">另存新图</string>
 </resources>

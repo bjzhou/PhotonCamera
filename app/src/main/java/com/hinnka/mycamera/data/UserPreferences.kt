@@ -201,8 +201,15 @@ class UserPreferences internal constructor(
     var vibrationEnabled by bool("vibration_enabled", true)  // 拍摄震动
     var keepScreenOn by bool("keep_screen_on", false)  // 屏幕常亮
     var volumeKeyAction by enum("volume_key_action", VolumeKeyAction.CAPTURE)  // 音量键操作
+    var retainInternalPhotos by bool("retain_internal_photos", true)  // 在 App 内部保留照片；关闭后所有模式拍完直接导出，不展示光子相册
     var autoSaveAfterCapture by bool("auto_save_after_capture", true)  // 自动保存
     var retainInternalRaw by bool("retain_internal_raw", true)  // 在 App 内部保留 RAW 文件（专业/超清/黑白）
+
+    val effectiveAutoSaveAfterCapture: Boolean
+        get() = !retainInternalPhotos || autoSaveAfterCapture
+
+    val effectiveRetainInternalRaw: Boolean
+        get() = retainInternalPhotos && retainInternalRaw
     var retainCaptureSettings by bool("retain_capture_settings", false)  // 保留拍摄参数；关闭时须同时清除 customCaptureSettings
     var edgeLevel by int("edge_level", 1)  // 锐化等级：0=Off, 1=Fast, 2=High Quality, 3=Real-time
     var videoEdgeLevel by int("video_edge_level", 1)

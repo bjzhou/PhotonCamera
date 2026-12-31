@@ -715,7 +715,27 @@ private fun CameraContent(
         onGalleryClick = {
             if (galleryViewModel == null) {
                 val savedId = cameraViewModel.capturedThumbnail.value?.savedPhotoId
-                navigate(savedId?.let { Routes.photoDetail(photoId = it) } ?: Routes.GALLERY)
+                val retainInternal = cameraViewModel.userPreferences.value.retainInternalPhotos
+                val targetTab = if (retainInternal) GalleryTab.PHOTON else GalleryTab.SYSTEM
+                navigate(
+                    if (retainInternal && savedId != null) {
+                        Routes.photoDetail(tab = targetTab, photoId = savedId)
+                    } else {
+                        Routes.GALLERY
+                    }
+                )
+            } else if (!galleryViewModel.retainInternalPhotos.value) {
+                val recentId = galleryViewModel.latestPhoto.value?.takeIf {
+                    galleryViewModel.hasGalleryPermission &&
+                        !cameraViewModel.isExpanded &&
+                        System.currentTimeMillis() - it.dateAdded < 3 * 60 * 1000
+                }?.id
+                if (recentId != null) {
+                    galleryViewModel.setCurrentPhotoById(recentId)
+                    navigate(Routes.photoDetail(tab = GalleryTab.SYSTEM, photoId = recentId))
+                } else {
+                    navigate(Routes.GALLERY)
+                }
             } else {
                 val pendingId = cameraViewModel.capturedThumbnail.value
                     ?.takeUnless { it.finalThumbnailLoaded }
@@ -879,11 +899,16 @@ fun NavigationHost(
             ) { backStackEntry ->
                 val index = backStackEntry.arguments?.getInt("index") ?: 0
                 val tab = backStackEntry.arguments?.getString("tab") ?: GalleryTab.PHOTON.name
+                val effectiveTab = if (galleryViewModel.retainInternalPhotos.value) {
+                    GalleryTab.valueOf(tab)
+                } else {
+                    GalleryTab.SYSTEM
+                }
                 val photoId = backStackEntry.arguments?.getString("photoId")
                 GalleryDetailScreen(
                     viewModel = galleryViewModel,
                     initialIndex = index,
-                    selectedTab = GalleryTab.valueOf(tab),
+                    selectedTab = effectiveTab,
                     photoId = photoId,
                     onBack = {
                         if (latestExternalGalleryReviewReturnToCallerState.value ||

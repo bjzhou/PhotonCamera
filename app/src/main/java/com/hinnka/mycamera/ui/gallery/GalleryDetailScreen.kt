@@ -188,6 +188,7 @@ fun GalleryDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val photos by viewModel.currentPhotos.collectAsState()
+    val retainInternalPhotos by viewModel.retainInternalPhotos.collectAsState()
     val processingPhotos by viewModel.processingPhotos.collectAsState()
     var previousProcessingIds by remember { mutableStateOf(processingPhotos.keys.toSet()) }
     LaunchedEffect(processingPhotos.keys) {
@@ -263,8 +264,10 @@ fun GalleryDetailScreen(
         }
     }
 
-    LaunchedEffect(selectedTab) {
-        if (selectedTab != null) {
+    LaunchedEffect(selectedTab, retainInternalPhotos) {
+        if (!retainInternalPhotos) {
+            viewModel.selectTab(GalleryTab.SYSTEM)
+        } else if (selectedTab != null) {
             viewModel.selectTab(selectedTab)
         }
     }
@@ -653,12 +656,16 @@ fun GalleryDetailScreen(
                     )
                 },
                 trailingAction = {
-                    GalleryCircleActionButton(
-                        icon = AppIcons.MoreHoriz,
-                        contentDescription = stringResource(R.string.more_options),
-                        enabled = currentPhoto != null && !isCurrentPhotoProcessing,
-                        onClick = { showMoreSheet = true }
-                    )
+                    if (retainInternalPhotos) {
+                        GalleryCircleActionButton(
+                            icon = AppIcons.MoreHoriz,
+                            contentDescription = stringResource(R.string.more_options),
+                            enabled = currentPhoto != null && !isCurrentPhotoProcessing,
+                            onClick = { showMoreSheet = true }
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.size(48.dp))
+                    }
                 }
             )
         },
@@ -1211,7 +1218,7 @@ fun GalleryDetailScreen(
     }
 
     // 更多 BottomSheet
-    if (showMoreSheet && currentPhoto != null && !isCurrentPhotoProcessing) {
+    if (showMoreSheet && retainInternalPhotos && currentPhoto != null && !isCurrentPhotoProcessing) {
         val moreSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val moreActions = buildList {
             if (currentPhoto.isImage && (viewModel.selectedTab == GalleryTab.PHOTON || currentPhoto.relatedPhoto != null)) {
