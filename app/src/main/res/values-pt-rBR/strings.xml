@@ -764,4 +764,21 @@
     <string name="edit_save_mode_message">Escolha se deseja sobrescrever o arquivo original ou salvar como uma nova foto.</string>
     <string name="edit_save_overwrite_original">Sobrescrever original</string>
     <string name="edit_save_as_new">Salvar como nova</string>
+    <string name="gallery_view_photos">Fotos</string>
+    <string name="gallery_view_albums">Álbuns</string>
+    <string name="gallery_section_common">Comuns</string>
+    <string name="gallery_section_other_albums">Outros álbuns</string>
+    <string name="gallery_section_media_types">Tipos</string>
+    <string name="gallery_albums_more">Mais</string>
+    <string name="gallery_albums_less">Menos</string>
+    <string name="gallery_album_all">Todos</string>
+    <string name="gallery_album_camera">Câmera</string>
+    <string name="gallery_album_screenshots">Capturas de tela</string>
+    <string name="gallery_type_video">Vídeos</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>

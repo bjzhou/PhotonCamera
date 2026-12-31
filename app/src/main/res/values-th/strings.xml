@@ -1377,4 +1377,21 @@
     <string name="edit_save_mode_message">เลือกว่าจะเขียนทับไฟล์ต้นฉบับหรือบันทึกเป็นรูปภาพใหม่</string>
     <string name="edit_save_overwrite_original">เขียนทับต้นฉบับ</string>
     <string name="edit_save_as_new">บันทึกเป็นรูปใหม่</string>
+    <string name="gallery_view_photos">รูปภาพ</string>
+    <string name="gallery_view_albums">อัลบั้ม</string>
+    <string name="gallery_section_common">ใช้งานบ่อย</string>
+    <string name="gallery_section_other_albums">อัลบั้มอื่นๆ</string>
+    <string name="gallery_section_media_types">ประเภท</string>
+    <string name="gallery_albums_more">เพิ่มเติม</string>
+    <string name="gallery_albums_less">ย่อลง</string>
+    <string name="gallery_album_all">ทั้งหมด</string>
+    <string name="gallery_album_camera">กล้อง</string>
+    <string name="gallery_album_screenshots">ภาพหน้าจอ</string>
+    <string name="gallery_type_video">วิดีโอ</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>

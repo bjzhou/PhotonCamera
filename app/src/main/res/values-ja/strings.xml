@@ -1593,4 +1593,21 @@
     <string name="edit_save_mode_message">元の画像を上書きするか、新しい写真として保存するかを選択してください。</string>
     <string name="edit_save_overwrite_original">元の画像を上書き</string>
     <string name="edit_save_as_new">新しい写真として保存</string>
+    <string name="gallery_view_photos">写真</string>
+    <string name="gallery_view_albums">アルバム</string>
+    <string name="gallery_section_common">よく使う項目</string>
+    <string name="gallery_section_other_albums">その他のアルバム</string>
+    <string name="gallery_section_media_types">タイプ</string>
+    <string name="gallery_albums_more">もっと見る</string>
+    <string name="gallery_albums_less">折りたたむ</string>
+    <string name="gallery_album_all">すべて</string>
+    <string name="gallery_album_camera">カメラ</string>
+    <string name="gallery_album_screenshots">スクリーンショット</string>
+    <string name="gallery_type_video">ビデオ</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>

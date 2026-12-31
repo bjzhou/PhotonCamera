@@ -764,4 +764,21 @@
     <string name="edit_save_mode_message">원본 파일을 덮어쓸지 새 사진으로 저장할지 선택하세요.</string>
     <string name="edit_save_overwrite_original">원본 덮어쓰기</string>
     <string name="edit_save_as_new">새 사진으로 저장</string>
+    <string name="gallery_view_photos">사진</string>
+    <string name="gallery_view_albums">앨범</string>
+    <string name="gallery_section_common">자주 사용</string>
+    <string name="gallery_section_other_albums">기타 앨범</string>
+    <string name="gallery_section_media_types">유형</string>
+    <string name="gallery_albums_more">더보기</string>
+    <string name="gallery_albums_less">접기</string>
+    <string name="gallery_album_all">전체</string>
+    <string name="gallery_album_camera">카메라</string>
+    <string name="gallery_album_screenshots">스크린샷</string>
+    <string name="gallery_type_video">동영상</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>

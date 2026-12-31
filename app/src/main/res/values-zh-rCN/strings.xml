@@ -1779,4 +1779,21 @@
     <string name="edit_save_mode_message">选择将编辑结果覆盖原图，或另存为新照片。</string>
     <string name="edit_save_overwrite_original">覆盖原图</string>
     <string name="edit_save_as_new">另存新图</string>
+    <string name="gallery_view_photos">照片</string>
+    <string name="gallery_view_albums">相册</string>
+    <string name="gallery_section_common">常用</string>
+    <string name="gallery_section_other_albums">其他相册</string>
+    <string name="gallery_section_media_types">类型</string>
+    <string name="gallery_albums_more">更多</string>
+    <string name="gallery_albums_less">收起</string>
+    <string name="gallery_album_all">全部</string>
+    <string name="gallery_album_camera">相机</string>
+    <string name="gallery_album_screenshots">截屏</string>
+    <string name="gallery_type_video">视频</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>

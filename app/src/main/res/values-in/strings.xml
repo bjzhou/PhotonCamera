@@ -763,4 +763,21 @@
     <string name="edit_save_mode_message">Pilih untuk menimpa file asli atau menyimpan sebagai salinan baru.</string>
     <string name="edit_save_overwrite_original">Timpa foto asli</string>
     <string name="edit_save_as_new">Simpan sebagai baru</string>
+    <string name="gallery_view_photos">Foto</string>
+    <string name="gallery_view_albums">Album</string>
+    <string name="gallery_section_common">Umum</string>
+    <string name="gallery_section_other_albums">Album lainnya</string>
+    <string name="gallery_section_media_types">Jenis</string>
+    <string name="gallery_albums_more">Lainnya</string>
+    <string name="gallery_albums_less">Ringkas</string>
+    <string name="gallery_album_all">Semua</string>
+    <string name="gallery_album_camera">Kamera</string>
+    <string name="gallery_album_screenshots">Tangkapan layar</string>
+    <string name="gallery_type_video">Video</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>

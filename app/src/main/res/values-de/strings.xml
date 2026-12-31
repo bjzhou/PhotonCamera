@@ -763,4 +763,21 @@
     <string name="edit_save_mode_message">Wählen Sie, ob das Original überschrieben oder als neue Datei gespeichert werden soll.</string>
     <string name="edit_save_overwrite_original">Original überschreiben</string>
     <string name="edit_save_as_new">Als Kopie speichern</string>
+    <string name="gallery_view_photos">Fotos</string>
+    <string name="gallery_view_albums">Alben</string>
+    <string name="gallery_section_common">Häufig</string>
+    <string name="gallery_section_other_albums">Weitere Alben</string>
+    <string name="gallery_section_media_types">Medientypen</string>
+    <string name="gallery_albums_more">Mehr</string>
+    <string name="gallery_albums_less">Weniger</string>
+    <string name="gallery_album_all">Alle</string>
+    <string name="gallery_album_camera">Kamera</string>
+    <string name="gallery_album_screenshots">Screenshots</string>
+    <string name="gallery_type_video">Videos</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>

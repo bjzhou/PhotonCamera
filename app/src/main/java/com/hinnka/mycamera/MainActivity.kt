@@ -731,6 +731,7 @@ private fun CameraContent(
                         System.currentTimeMillis() - it.dateAdded < 3 * 60 * 1000
                 }?.id
                 if (recentId != null) {
+                    galleryViewModel.resetSystemGalleryFilter()
                     galleryViewModel.setCurrentPhotoById(recentId)
                     navigate(Routes.photoDetail(tab = GalleryTab.SYSTEM, photoId = recentId))
                 } else {

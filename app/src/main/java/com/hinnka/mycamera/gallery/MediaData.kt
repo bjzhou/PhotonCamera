@@ -23,6 +23,9 @@ data class MediaData(
     val mimeType: String? = null,
     val durationMs: Long? = null,
     val sourceUri: Uri? = null,
+    val bucketId: String? = null,
+    val bucketDisplayName: String? = null,
+    val relativePath: String? = null,
     var isMotionPhoto: Boolean = false,
     var isBurstPhoto: Boolean = false,
     // 复杂编辑元数据：LUT、边框、水印、RAW 参数、导出 URI 等。列表轻量查询不要填充它。

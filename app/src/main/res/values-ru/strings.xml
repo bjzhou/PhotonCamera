@@ -1756,4 +1756,21 @@
     <string name="edit_save_mode_message">Выберите, перезаписать оригинал или сохранить как новую копию.</string>
     <string name="edit_save_overwrite_original">Перезаписать оригинал</string>
     <string name="edit_save_as_new">Сохранить как новое</string>
+    <string name="gallery_view_photos">Фото</string>
+    <string name="gallery_view_albums">Альбомы</string>
+    <string name="gallery_section_common">Частые</string>
+    <string name="gallery_section_other_albums">Другие альбомы</string>
+    <string name="gallery_section_media_types">Типы</string>
+    <string name="gallery_albums_more">Ещё</string>
+    <string name="gallery_albums_less">Свернуть</string>
+    <string name="gallery_album_all">Все</string>
+    <string name="gallery_album_camera">Камера</string>
+    <string name="gallery_album_screenshots">Скриншоты</string>
+    <string name="gallery_type_video">Видео</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>

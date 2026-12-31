@@ -73,6 +73,8 @@ import com.hinnka.mycamera.gallery.MediaData
 import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.gallery.GalleryRawSource
 import com.hinnka.mycamera.gallery.ProcessingPhoto
+import com.hinnka.mycamera.gallery.SystemGalleryFilter
+import com.hinnka.mycamera.gallery.SystemGalleryViewMode
 import com.hinnka.mycamera.ui.components.ProcessingPhotoShimmerView
 import coil.load
 import coil.dispose
@@ -132,7 +134,16 @@ fun GalleryScreen(
     val selectedImageCount = selectedPhotos.count { it.isImage }
     val retainInternalPhotos by viewModel.retainInternalPhotos.collectAsState()
     val selectedTab = viewModel.selectedTab
+    val activeSystemFilter by viewModel.activeSystemFilter.collectAsState()
+    val systemGalleryCatalog by viewModel.systemGalleryCatalog.collectAsState()
+    val systemGalleryViewMode = viewModel.systemGalleryViewMode
+    val isSystemTab = selectedTab == GalleryTab.SYSTEM
+    val isViewingSystemAlbums = isSystemTab && systemGalleryViewMode == SystemGalleryViewMode.ALBUMS
+    val isInSystemAlbumDetail = isSystemTab &&
+        systemGalleryViewMode == SystemGalleryViewMode.PHOTOS &&
+        activeSystemFilter != SystemGalleryFilter.All
     val hasPermission = viewModel.hasGalleryPermission
+    val showSystemModeSwitcher = isSystemTab && hasPermission && !isSelectionMode && !isInSystemAlbumDetail
     val isBatchOperationRunning = isExporting || isPastingSettings
     val scope = rememberCoroutineScope()
     var shouldRenderGrid by rememberSaveable { mutableStateOf(false) }
@@ -152,9 +163,13 @@ fun GalleryScreen(
     val aestheticScores by viewModel.aestheticScores.collectAsState()
     val isAestheticScoreVisible = showAestheticScores && aestheticModelState is HfModelState.Ready
 
-    BackHandler(enabled = isSelectionMode) {
-        if (!isBatchOperationRunning) {
-            viewModel.exitSelectionMode()
+    BackHandler(enabled = isSelectionMode || isInSystemAlbumDetail) {
+        if (isSelectionMode) {
+            if (!isBatchOperationRunning) {
+                viewModel.exitSelectionMode()
+            }
+        } else if (isInSystemAlbumDetail) {
+            viewModel.exitSystemAlbum()
         }
     }
 
@@ -284,6 +299,22 @@ fun GalleryScreen(
                                 color = barContentColor,
                                 style = if (isM3Style) MaterialTheme.typography.titleLarge else LocalTextStyle.current
                             )
+                        } else if (isInSystemAlbumDetail) {
+                            val albumTitle = systemGalleryFilterTitle(activeSystemFilter)
+                            if (isM3Style) {
+                                Text(
+                                    text = albumTitle,
+                                    color = barContentColor,
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                            } else {
+                                Text(
+                                    text = albumTitle,
+                                    color = Color.White,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         } else if (isM3Style) {
                             Text(
                                 text = stringResource(R.string.gallery),
@@ -304,6 +335,8 @@ fun GalleryScreen(
                             onClick = {
                                 if (isSelectionMode) {
                                     viewModel.exitSelectionMode()
+                                } else if (isInSystemAlbumDetail) {
+                                    viewModel.exitSystemAlbum()
                                 } else {
                                     onBack()
                                 }
@@ -349,22 +382,24 @@ fun GalleryScreen(
                                 )
                             }
                         } else {
-                            IconButton(onClick = {
-                                when {
-                                    showAestheticScores -> showAestheticScores = false
-                                    AestheticModelManager.isInstalled(context) -> showAestheticScores = true
-                                    else -> pendingShowAestheticScores = true
-                                }
-                            }) {
-                                Icon(
-                                    imageVector = AppIcons.AutoAwesome,
-                                    contentDescription = stringResource(R.string.gallery_aesthetic_score),
-                                    tint = if (isAestheticScoreVisible) {
-                                        if (isM3Style) colorScheme.primary else AccentColor
-                                    } else {
-                                        barContentColor
+                            if (!isViewingSystemAlbums) {
+                                IconButton(onClick = {
+                                    when {
+                                        showAestheticScores -> showAestheticScores = false
+                                        AestheticModelManager.isInstalled(context) -> showAestheticScores = true
+                                        else -> pendingShowAestheticScores = true
                                     }
-                                )
+                                }) {
+                                    Icon(
+                                        imageVector = AppIcons.AutoAwesome,
+                                        contentDescription = stringResource(R.string.gallery_aesthetic_score),
+                                        tint = if (isAestheticScoreVisible) {
+                                            if (isM3Style) colorScheme.primary else AccentColor
+                                        } else {
+                                            barContentColor
+                                        }
+                                    )
+                                }
                             }
                             if (retainInternalPhotos) {
                                 Box {
@@ -409,7 +444,7 @@ fun GalleryScreen(
                         scrolledContainerColor = if (isM3Style) colorScheme.surfaceContainer else barContainerColor
                     )
                 )
-                if (!isSelectionMode && retainInternalPhotos) {
+                if (!isSelectionMode && retainInternalPhotos && !isInSystemAlbumDetail) {
                     GalleryTabRow(
                         selectedTab = selectedTab,
                         onTabSelected = { tab ->
@@ -771,6 +806,41 @@ fun GalleryScreen(
                         Text(stringResource(R.string.grant_permission))
                     }
                 }
+            } else if (isViewingSystemAlbums) {
+                if (systemGalleryCatalog.isEmpty && isLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = if (isM3Style) colorScheme.primary else AccentColor,
+                            modifier = Modifier.size(28.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
+                } else if (systemGalleryCatalog.isEmpty) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = stringResource(R.string.no_photos),
+                            color = if (isM3Style) colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.6f),
+                            style = if (isM3Style) MaterialTheme.typography.bodyLarge else LocalTextStyle.current.copy(fontSize = 16.sp),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    SystemAlbumsBrowser(
+                        catalog = systemGalleryCatalog,
+                        viewModel = viewModel,
+                        bottomContentPadding = 76.dp,
+                        onFilterClick = { filter ->
+                            viewModel.openSystemFilter(filter)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             } else if (photos.isEmpty()) {
                 // 空状态
                 Column(
@@ -821,9 +891,16 @@ fun GalleryScreen(
                         GalleryGridTheme.Classic
                     }
                 }
+                val gridKey = if (selectedTab == GalleryTab.PHOTON) {
+                    "photon"
+                } else {
+                    "system:${activeSystemFilter.key}"
+                }
                 GalleryRecyclerGrid(
                     entries = gridEntries,
                     selectedTab = selectedTab,
+                    gridKey = gridKey,
+                    bottomExtraPaddingDp = if (showSystemModeSwitcher) 72 else 0,
                     viewModel = viewModel,
                     selectedPhotos = selectedPhotos,
                     processingPhotos = processingPhotos,
@@ -836,6 +913,22 @@ fun GalleryScreen(
                     onPhotoClick = onPhotoClick,
                     onLoadMore = { scope.launch { viewModel.loadCurrentTabMore() } },
                     modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showSystemModeSwitcher,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp)
+            ) {
+                SystemGalleryModeSwitcher(
+                    selectedMode = systemGalleryViewMode,
+                    onModeSelected = { mode ->
+                        viewModel.selectSystemViewMode(mode)
+                    }
                 )
             }
         }
@@ -1092,6 +1185,8 @@ private data class GalleryGridTheme(
 private fun GalleryRecyclerGrid(
     entries: List<GalleryGridEntry>,
     selectedTab: GalleryTab,
+    gridKey: String,
+    bottomExtraPaddingDp: Int,
     viewModel: GalleryViewModel,
     selectedPhotos: List<MediaData>,
     processingPhotos: Map<String, ProcessingPhoto>,
@@ -1109,22 +1204,18 @@ private fun GalleryRecyclerGrid(
         GalleryRecyclerAdapter()
     }
 
-    // Preserve scroll state for each tab separately
-    var photonScrollState by rememberSaveable { mutableStateOf<Parcelable?>(null) }
-    var systemScrollState by rememberSaveable { mutableStateOf<Parcelable?>(null) }
+    // Preserve scroll state for each tab / album separately
+    val scrollStates = remember { mutableMapOf<String, Parcelable>() }
+    val currentScrollState = scrollStates[gridKey]
 
-    val currentScrollState = if (selectedTab == GalleryTab.PHOTON) photonScrollState else systemScrollState
-
-    key(selectedTab) {
-        val currentTab = selectedTab
+    key(gridKey) {
+        val activeGridKey = gridKey
         val rvHolder = remember { arrayOfNulls<RecyclerView>(1) }
         DisposableEffect(Unit) {
             onDispose {
                 val state = rvHolder[0]?.layoutManager?.onSaveInstanceState()
-                if (currentTab == GalleryTab.PHOTON) {
-                    photonScrollState = state
-                } else {
-                    systemScrollState = state
+                if (state != null) {
+                    scrollStates[activeGridKey] = state
                 }
             }
         }
@@ -1133,7 +1224,9 @@ private fun GalleryRecyclerGrid(
             modifier = modifier,
             factory = { context ->
                 val container = FrameLayout(context)
-                val spacingPx = (4f * context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+                val density = context.resources.displayMetrics.density
+                val spacingPx = (4f * density).toInt().coerceAtLeast(1)
+                val bottomPaddingPx = spacingPx / 2 + (bottomExtraPaddingDp * density).toInt()
                 val recyclerView = RecyclerView(context).apply {
                     layoutParams = FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1141,10 +1234,10 @@ private fun GalleryRecyclerGrid(
                     )
                     layoutManager = StaggeredGridLayoutManager(3, RecyclerView.VERTICAL).apply {
                         gapStrategy = StaggeredGridLayoutManager.GAP_HANDLING_MOVE_ITEMS_BETWEEN_SPANS
-                        // Restore state for this specific tab
+                        // Restore state for this specific tab / album
                         currentScrollState?.let { onRestoreInstanceState(it) }
                     }
-                    setPadding(spacingPx / 2, spacingPx / 2, spacingPx / 2, spacingPx / 2)
+                    setPadding(spacingPx / 2, spacingPx / 2, spacingPx / 2, bottomPaddingPx)
                     clipToPadding = false
                     overScrollMode = RecyclerView.OVER_SCROLL_NEVER
                     isVerticalScrollBarEnabled = false
@@ -1158,11 +1251,8 @@ private fun GalleryRecyclerGrid(
                     addOnScrollListener(object : RecyclerView.OnScrollListener() {
                         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
-                                val state = layoutManager?.onSaveInstanceState()
-                                if (selectedTab == GalleryTab.PHOTON) {
-                                    photonScrollState = state
-                                } else {
-                                    systemScrollState = state
+                                layoutManager?.onSaveInstanceState()?.let { state ->
+                                    scrollStates[activeGridKey] = state
                                 }
                             }
                         }
@@ -1183,6 +1273,12 @@ private fun GalleryRecyclerGrid(
             update = { container ->
                 val recyclerView = container.getChildAt(0) as RecyclerView
                 val fastScroller = container.getChildAt(1) as GalleryFastScrollerView
+                val density = container.resources.displayMetrics.density
+                val spacingPx = (4f * density).toInt().coerceAtLeast(1)
+                val bottomPaddingPx = spacingPx / 2 + (bottomExtraPaddingDp * density).toInt()
+                if (recyclerView.paddingBottom != bottomPaddingPx) {
+                    recyclerView.setPadding(spacingPx / 2, spacingPx / 2, spacingPx / 2, bottomPaddingPx)
+                }
                 val spanCount = 3 // Keep 3 columns as requested
                 val layoutManager = recyclerView.layoutManager as? StaggeredGridLayoutManager
                 if (layoutManager != null && layoutManager.spanCount != spanCount) {
@@ -1190,11 +1286,8 @@ private fun GalleryRecyclerGrid(
                 }
 
                 fastScroller.onScrollEnd = {
-                    val state = recyclerView.layoutManager?.onSaveInstanceState()
-                    if (selectedTab == GalleryTab.PHOTON) {
-                        photonScrollState = state
-                    } else {
-                        systemScrollState = state
+                    recyclerView.layoutManager?.onSaveInstanceState()?.let { state ->
+                        scrollStates[activeGridKey] = state
                     }
                 }
 
@@ -1212,11 +1305,8 @@ private fun GalleryRecyclerGrid(
                     isLandscape = OrientationObserver.isUiLandscape,
                     rotationDegrees = OrientationObserver.uiRotationDegrees,
                     onPhotoClick = { tab, index ->
-                        val state = recyclerView.layoutManager?.onSaveInstanceState()
-                        if (tab == GalleryTab.PHOTON) {
-                            photonScrollState = state
-                        } else {
-                            systemScrollState = state
+                        recyclerView.layoutManager?.onSaveInstanceState()?.let { state ->
+                            scrollStates[activeGridKey] = state
                         }
                         onPhotoClick(tab, index)
                     },

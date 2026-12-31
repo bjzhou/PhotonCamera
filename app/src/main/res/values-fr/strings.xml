@@ -1728,4 +1728,21 @@
     <string name="edit_save_mode_message">Choisissez de remplacer le fichier original ou d\'enregistrer une nouvelle copie.</string>
     <string name="edit_save_overwrite_original">Remplacer l\'original</string>
     <string name="edit_save_as_new">Enregistrer une copie</string>
+    <string name="gallery_view_photos">Photos</string>
+    <string name="gallery_view_albums">Albums</string>
+    <string name="gallery_section_common">Favoris</string>
+    <string name="gallery_section_other_albums">Autres albums</string>
+    <string name="gallery_section_media_types">Types</string>
+    <string name="gallery_albums_more">Plus</string>
+    <string name="gallery_albums_less">Moins</string>
+    <string name="gallery_album_all">Tout</string>
+    <string name="gallery_album_camera">Appareil photo</string>
+    <string name="gallery_album_screenshots">Captures d\'écran</string>
+    <string name="gallery_type_video">Vidéos</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>

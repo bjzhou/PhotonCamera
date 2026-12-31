@@ -30,6 +30,10 @@ import com.hinnka.mycamera.frame.FrameInfo
 import com.hinnka.mycamera.gallery.GalleryManager
 import com.hinnka.mycamera.gallery.GalleryRawSource
 import com.hinnka.mycamera.gallery.GalleryEditLook
+import com.hinnka.mycamera.gallery.SystemGalleryCatalog
+import com.hinnka.mycamera.gallery.SystemGalleryClassifier
+import com.hinnka.mycamera.gallery.SystemGalleryFilter
+import com.hinnka.mycamera.gallery.SystemGalleryViewMode
 import com.hinnka.mycamera.gallery.ProcessingPhoto
 import com.hinnka.mycamera.gallery.MediaData
 import com.hinnka.mycamera.gallery.AestheticScoreRepository
@@ -194,6 +198,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     )
         private set
 
+    // 系统相册视图模式（全部照片 / 相册分类）及当前激活的分类筛选
+    var systemGalleryViewMode by mutableStateOf(SystemGalleryViewMode.PHOTOS)
+        private set
+
+    private val _activeSystemFilter = MutableStateFlow<SystemGalleryFilter>(SystemGalleryFilter.All)
+    val activeSystemFilter: StateFlow<SystemGalleryFilter> = _activeSystemFilter.asStateFlow()
+
     // 照片列表
     private val _photos = MutableStateFlow<List<MediaData>>(emptyList())
     val photos = _photos.asStateFlow()
@@ -203,33 +214,51 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     val processingPhotos = _processingPhotos.asStateFlow()
     private val _systemPhotos = MutableStateFlow<List<MediaData>>(emptyList())
     val systemPhotos = _systemPhotos.asStateFlow()
-    val currentPhotos = combine(photos, systemPhotos, snapshotFlow { selectedTab }, retainInternalPhotos) { p, s, tab, retainInternal ->
+    val systemGalleryCatalog: StateFlow<SystemGalleryCatalog> = systemPhotos
+        .map { SystemGalleryClassifier.buildCatalog(it) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SystemGalleryCatalog())
+
+    val currentPhotos = combine(
+        photos,
+        systemPhotos,
+        snapshotFlow { selectedTab },
+        retainInternalPhotos,
+        activeSystemFilter,
+    ) { p, s, tab, retainInternal, systemFilter ->
         if (retainInternal && tab == GalleryTab.PHOTON) {
             p
-        } else if (!retainInternal) {
-            s
         } else {
-            // Optimize lookup by creating a map of sourceUri to PhotoData
-            val photonMap = mutableMapOf<String, MediaData>()
-            p.forEach { photo ->
-                photo.sourceUri?.toString()?.let { photonMap[it] = photo }
-                photo.metadata?.sourceUri?.let { photonMap[it] = photo }
-                photo.sourceUri?.lastPathSegment?.let { photonMap[it] = photo }
-                photo.metadata?.sourceUri?.toUri()?.lastPathSegment?.let { photonMap[it] = photo }
+            val filteredSystem = if (systemFilter == SystemGalleryFilter.All) {
+                s
+            } else {
+                s.filter { SystemGalleryClassifier.matches(it, systemFilter) }
             }
+            if (!retainInternal) {
+                filteredSystem
+            } else {
+                // Optimize lookup by creating a map of sourceUri to PhotoData
+                val photonMap = mutableMapOf<String, MediaData>()
+                p.forEach { photo ->
+                    photo.sourceUri?.toString()?.let { photonMap[it] = photo }
+                    photo.metadata?.sourceUri?.let { photonMap[it] = photo }
+                    photo.sourceUri?.lastPathSegment?.let { photonMap[it] = photo }
+                    photo.metadata?.sourceUri?.toUri()?.lastPathSegment?.let { photonMap[it] = photo }
+                }
 
-            s.map { systemPhoto ->
-                val photonPhoto = listOfNotNull(
-                    systemPhoto.uri.toString(),
-                    systemPhoto.sourceUri?.toString(),
-                    systemPhoto.uri.lastPathSegment,
-                    systemPhoto.sourceUri?.lastPathSegment
-                ).firstNotNullOfOrNull { key -> photonMap[key] }
-                photonPhoto?.let {
-                    systemPhoto.copy(
-                        relatedPhoto = it
-                    )
-                } ?: systemPhoto
+                filteredSystem.map { systemPhoto ->
+                    val photonPhoto = listOfNotNull(
+                        systemPhoto.uri.toString(),
+                        systemPhoto.sourceUri?.toString(),
+                        systemPhoto.uri.lastPathSegment,
+                        systemPhoto.sourceUri?.lastPathSegment
+                    ).firstNotNullOfOrNull { key -> photonMap[key] }
+                    photonPhoto?.let {
+                        systemPhoto.copy(
+                            relatedPhoto = it
+                        )
+                    } ?: systemPhoto
+                }
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1150,6 +1179,40 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun selectSystemViewMode(mode: SystemGalleryViewMode) {
+        if (isSelectionMode) {
+            exitSelectionMode()
+        }
+        galleryScrollTarget = null
+        systemGalleryViewMode = mode
+        if (mode == SystemGalleryViewMode.PHOTOS) {
+            _activeSystemFilter.value = SystemGalleryFilter.All
+        }
+    }
+
+    fun openSystemFilter(filter: SystemGalleryFilter) {
+        if (isSelectionMode) {
+            exitSelectionMode()
+        }
+        galleryScrollTarget = null
+        _activeSystemFilter.value = filter
+        systemGalleryViewMode = SystemGalleryViewMode.PHOTOS
+    }
+
+    fun exitSystemAlbum() {
+        if (isSelectionMode) {
+            exitSelectionMode()
+        }
+        galleryScrollTarget = null
+        _activeSystemFilter.value = SystemGalleryFilter.All
+        systemGalleryViewMode = SystemGalleryViewMode.ALBUMS
+    }
+
+    fun resetSystemGalleryFilter() {
+        _activeSystemFilter.value = SystemGalleryFilter.All
+        systemGalleryViewMode = SystemGalleryViewMode.PHOTOS
+    }
+
     /**
      * 检查并更新权限状态
      */
@@ -1918,6 +1981,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val index = currentPhotos.value.indexOfFirst { it.id == id }
         if (index != -1) {
             setCurrentPhoto(index)
+        } else if (selectedTab == GalleryTab.SYSTEM) {
+            val systemIndex = _systemPhotos.value.indexOfFirst { it.id == id }
+            if (systemIndex != -1) {
+                _activeSystemFilter.value = SystemGalleryFilter.All
+                systemGalleryViewMode = SystemGalleryViewMode.PHOTOS
+                setCurrentPhoto(systemIndex)
+            }
         } else {
             // 如果 combine 后的列表还没更新，尝试从原始列表中查找
             val photoIndex = _photos.value.indexOfFirst { it.id == id }

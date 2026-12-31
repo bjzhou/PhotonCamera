@@ -1821,4 +1821,21 @@
     <string name="edit_save_mode_message">Choose whether to overwrite the original file or save as a new copy.</string>
     <string name="edit_save_overwrite_original">Overwrite original</string>
     <string name="edit_save_as_new">Save as new</string>
+    <string name="gallery_view_photos">Photos</string>
+    <string name="gallery_view_albums">Albums</string>
+    <string name="gallery_section_common">Common</string>
+    <string name="gallery_section_other_albums">Other albums</string>
+    <string name="gallery_section_media_types">Types</string>
+    <string name="gallery_albums_more">More</string>
+    <string name="gallery_albums_less">Less</string>
+    <string name="gallery_album_all">All</string>
+    <string name="gallery_album_camera">Camera</string>
+    <string name="gallery_album_screenshots">Screenshots</string>
+    <string name="gallery_type_video">Videos</string>
+    <string name="gallery_type_raw">RAW</string>
+    <string name="gallery_type_heic">HEIC</string>
+    <string name="gallery_type_jpeg">JPEG</string>
+    <string name="gallery_type_png">PNG</string>
+    <string name="gallery_type_webp">WebP</string>
+    <string name="gallery_type_gif">GIF</string>
 </resources>
