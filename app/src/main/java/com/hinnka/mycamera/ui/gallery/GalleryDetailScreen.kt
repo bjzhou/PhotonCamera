@@ -23,6 +23,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -47,11 +48,13 @@ import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +73,7 @@ import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.OnAccentColor
 import com.hinnka.mycamera.viewmodel.GalleryViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -93,6 +97,7 @@ import com.hinnka.mycamera.lut.isVideoTransformerExportSupported
 import com.hinnka.mycamera.lut.VideoExportOption
 import com.hinnka.mycamera.lut.VideoExportResolution
 import com.hinnka.mycamera.lut.VideoExportSupport
+import kotlin.math.abs
 import com.hinnka.mycamera.lut.VideoLutEffect
 import com.hinnka.mycamera.ui.camera.autoRotate
 import com.hinnka.mycamera.ui.components.CustomSlider
@@ -200,7 +205,21 @@ fun GalleryDetailScreen(
     val colorScheme = MaterialTheme.colorScheme
 
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var showInfoDialog by remember { mutableStateOf(false) }
+    val infoSheetScope = rememberCoroutineScope()
+    val infoSheetProgress = remember { Animatable(0f) }
+    val infoSheetScrollState = rememberScrollState()
+    var infoSheetHeightPx by remember { mutableIntStateOf(0) }
+    var detailViewportHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val fallbackInfoSheetHeightPx = remember(density) { with(density) { 340.dp.toPx() } }
+    val infoSheetSpring = remember {
+        spring<Float>(
+            dampingRatio = 0.86f,
+            stiffness = Spring.StiffnessMediumLow,
+        )
+    }
+    val isInfoSheetVisible = infoSheetProgress.value > 0.001f || infoSheetProgress.targetValue > 0.001f
+    val isInfoSheetOpen = infoSheetProgress.value > 0.5f || infoSheetProgress.targetValue > 0.5f
     var isZoomed by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
@@ -372,7 +391,52 @@ fun GalleryDetailScreen(
             showAestheticSheet = false
             showHdrStrengthPanel = false
         }
-        if (!canViewCurrentPhoto) showInfoDialog = false
+        if (!canViewCurrentPhoto) {
+            infoSheetProgress.snapTo(0f)
+        }
+    }
+
+    LaunchedEffect(isZoomed) {
+        if (isZoomed && infoSheetProgress.value > 0f) {
+            infoSheetProgress.animateTo(0f, infoSheetSpring)
+        }
+    }
+
+    LaunchedEffect(currentPhoto?.id, isInfoSheetVisible) {
+        if (!isInfoSheetVisible) {
+            infoSheetScrollState.scrollTo(0)
+        }
+    }
+
+    fun openInfoSheet() {
+        if (!canViewCurrentPhoto) return
+        showHdrStrengthPanel = false
+        infoSheetScope.launch { infoSheetProgress.animateTo(1f, infoSheetSpring) }
+    }
+
+    fun closeInfoSheet() {
+        infoSheetScope.launch { infoSheetProgress.animateTo(0f, infoSheetSpring) }
+    }
+
+    fun toggleInfoSheet() {
+        if (isInfoSheetOpen) closeInfoSheet() else openInfoSheet()
+    }
+
+    fun snapInfoSheetProgress(progress: Float) {
+        val clamped = progress.coerceIn(0f, 1f)
+        infoSheetScope.launch { infoSheetProgress.snapTo(clamped) }
+    }
+
+    fun settleInfoSheet(velocityY: Float, startedOpen: Boolean) {
+        val shouldOpen = when {
+            velocityY < -250f -> true
+            velocityY > 250f -> false
+            startedOpen -> infoSheetProgress.value >= 0.78f
+            else -> infoSheetProgress.value >= 0.22f
+        }
+        infoSheetScope.launch {
+            infoSheetProgress.animateTo(if (shouldOpen) 1f else 0f, infoSheetSpring)
+        }
     }
 
     LaunchedEffect(showVideoExportConfirmDialog, currentPhoto?.id) {
@@ -408,8 +472,12 @@ fun GalleryDetailScreen(
         onNavigate()
     }
 
-    BackHandler(enabled = !isExpanded) {
-        leaveDetail(onBack)
+    BackHandler(enabled = isInfoSheetOpen || !isExpanded) {
+        if (isInfoSheetOpen) {
+            closeInfoSheet()
+        } else {
+            leaveDetail(onBack)
+        }
     }
 
     Scaffold(
@@ -576,14 +644,17 @@ fun GalleryDetailScreen(
                             }
                         }
                     }
-                    IconButton(onClick = { showInfoDialog = true }, enabled = canViewCurrentPhoto, modifier = Modifier.autoRotate()) {
+                    IconButton(onClick = { toggleInfoSheet() }, enabled = canViewCurrentPhoto, modifier = Modifier.autoRotate()) {
                         Icon(
                             imageVector = Icons.Default.Info,
                             contentDescription = stringResource(if (currentPhoto?.isVideo == true) R.string.video_info else R.string.photo_info),
-                            tint = if (isM3) {
-                                colorScheme.onSurface.copy(alpha = if (canViewCurrentPhoto) 1f else 0.38f)
-                            } else {
-                                Color.White
+                            tint = when {
+                                !canViewCurrentPhoto && isM3 -> colorScheme.onSurface.copy(alpha = 0.38f)
+                                !canViewCurrentPhoto -> Color.White.copy(alpha = 0.38f)
+                                isInfoSheetOpen && isM3 -> colorScheme.primary
+                                isInfoSheetOpen -> AccentColor
+                                isM3 -> colorScheme.onSurface
+                                else -> Color.White
                             }
                         )
                     }
@@ -676,7 +747,114 @@ fun GalleryDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .onSizeChanged { detailViewportHeightPx = it.height }
+                .pointerInput(canViewCurrentPhoto, isZoomed) {
+                    if (!canViewCurrentPhoto) return@pointerInput
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial,
+                            )
+                            if (isZoomed) continue
+                            val pointerId = down.id
+                            val startPos = down.position
+                            val downTime = down.uptimeMillis
+                            val startedProgress = infoSheetProgress.value
+                            val startedOpen = startedProgress >= 0.5f
+                            val sheetTopAtDown = if (infoSheetHeightPx > 0 && startedProgress > 0.01f) {
+                                detailViewportHeightPx - infoSheetHeightPx * startedProgress
+                            } else {
+                                Float.MAX_VALUE
+                            }
+                            val startedOnSheet = startPos.y >= sheetTopAtDown
+                            var trackingVertical = false
+                            var movedBeyondSlop = false
+                            var dragAnchorY = startPos.y
+                            var dragAnchorProgress = startedProgress
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(downTime, startPos)
+
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.size > 1) {
+                                    if (trackingVertical) {
+                                        settleInfoSheet(0f, startedOpen)
+                                    }
+                                    break
+                                }
+                                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                if (!change.pressed) {
+                                    if (trackingVertical) {
+                                        change.consume()
+                                        val velocityY = velocityTracker.calculateVelocity().y
+                                        settleInfoSheet(velocityY, startedOpen)
+                                    } else if (
+                                        !movedBeyondSlop &&
+                                        startedOpen &&
+                                        !startedOnSheet &&
+                                        change.uptimeMillis - downTime < 300L
+                                    ) {
+                                        closeInfoSheet()
+                                    }
+                                    break
+                                }
+
+                                val currentPos = change.position
+                                velocityTracker.addPosition(change.uptimeMillis, currentPos)
+                                val totalDx = currentPos.x - startPos.x
+                                val totalDy = currentPos.y - startPos.y
+                                if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
+                                    movedBeyondSlop = true
+                                }
+
+                                if (!trackingVertical) {
+                                    if (abs(totalDx) > touchSlop && abs(totalDx) >= abs(totalDy)) {
+                                        break
+                                    }
+                                    val isVerticalGesture = abs(totalDy) > touchSlop &&
+                                        abs(totalDy) > abs(totalDx) * 1.25f
+                                    if (isVerticalGesture) {
+                                        val canScrollSheetContentUp = startedOnSheet &&
+                                            startedProgress >= 0.99f &&
+                                            totalDy < 0f &&
+                                            infoSheetScrollState.maxValue > 0
+                                        val canScrollSheetContentDown = startedOnSheet &&
+                                            totalDy > 0f &&
+                                            infoSheetScrollState.value > 0
+                                        val wantsSheetDrag = when {
+                                            canScrollSheetContentUp || canScrollSheetContentDown -> false
+                                            totalDy < 0f -> startedProgress < 0.99f
+                                            totalDy > 0f -> startedProgress > 0.01f
+                                            else -> false
+                                        }
+                                        if (wantsSheetDrag) {
+                                            trackingVertical = true
+                                            showHdrStrengthPanel = false
+                                            dragAnchorY = currentPos.y
+                                            dragAnchorProgress = infoSheetProgress.value
+                                            change.consume()
+                                        } else if (canScrollSheetContentUp || canScrollSheetContentDown) {
+                                            break
+                                        }
+                                    }
+                                } else {
+                                    val dragRange = (infoSheetHeightPx.takeIf { it > 0 }?.toFloat()
+                                        ?: fallbackInfoSheetHeightPx).coerceAtLeast(1f)
+                                    val nextProgress = dragAnchorProgress - (currentPos.y - dragAnchorY) / dragRange
+                                    change.consume()
+                                    snapInfoSheetProgress(nextProgress)
+                                }
+                            }
+                        }
+                    }
+                }
         ) {
+            val effectiveSheetHeightPx = infoSheetHeightPx.takeIf { it > 0 }?.toFloat()
+                ?: fallbackInfoSheetHeightPx
+            val currentInfoProgress = infoSheetProgress.value
+
             if (photos.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
@@ -686,13 +864,20 @@ fun GalleryDetailScreen(
                     )
                 }
             } else {
-                HorizontalPager(
-                    state = pagerState,
-                    key = { page -> if (page < photos.size) photos[page].id else page },
-                    modifier = Modifier.fillMaxSize(),
-                    userScrollEnabled = !isZoomed,
-                    beyondViewportPageCount = 1
-                ) { page ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationY = -effectiveSheetHeightPx * 0.5f * currentInfoProgress
+                        }
+                ) {
+                    HorizontalPager(
+                        state = pagerState,
+                        key = { page -> if (page < photos.size) photos[page].id else page },
+                        modifier = Modifier.fillMaxSize(),
+                        userScrollEnabled = !isZoomed,
+                        beyondViewportPageCount = 1
+                    ) { page ->
                     val photo = photos.getOrNull(page)
                     if (photo != null) {
                         val processingPhoto = processingPhotos[photo.id]
@@ -802,6 +987,77 @@ fun GalleryDetailScreen(
                         }
                     }
                 }
+                }
+            }
+            if (isInfoSheetVisible && currentPhoto != null && canViewCurrentPhoto) {
+                val infoPhoto = currentPhoto.relatedPhoto ?: currentPhoto
+                val fallbackMetadata = infoPhoto.metadata ?: currentPhoto.metadata
+                var resolvedInfoMetadata by remember(infoPhoto.id, fallbackMetadata) {
+                    mutableStateOf(fallbackMetadata)
+                }
+                var exportedFileInfo by remember(currentPhoto.id, viewModel.selectedTab) {
+                    mutableStateOf(
+                        if (viewModel.selectedTab == GalleryTab.SYSTEM) {
+                            ExportedFileInfo(
+                                displayName = currentPhoto.displayName.takeIf { it.isNotBlank() },
+                                formattedSize = currentPhoto.size.takeIf { it > 0L }?.let(::formatExportedFileSize),
+                            )
+                        } else {
+                            ExportedFileInfo()
+                        }
+                    )
+                }
+                var isExportedFileInfoLoaded by remember(currentPhoto.id, viewModel.selectedTab) {
+                    mutableStateOf(
+                        viewModel.selectedTab == GalleryTab.SYSTEM &&
+                            !exportedFileInfo.displayName.isNullOrBlank() &&
+                            !exportedFileInfo.formattedSize.isNullOrBlank()
+                    )
+                }
+                LaunchedEffect(
+                    currentPhoto.id,
+                    infoPhoto.id,
+                    viewModel.selectedTab,
+                    viewModel.photoRefreshKeys[infoPhoto.id]
+                ) {
+                    val (latestMetadata, resolvedFileInfo) = withContext(Dispatchers.IO) {
+                        val metadata = if (viewModel.selectedTab == GalleryTab.PHOTON || currentPhoto.relatedPhoto != null) {
+                            GalleryManager.loadMetadata(context, infoPhoto.id) ?: fallbackMetadata
+                        } else {
+                            fallbackMetadata ?: MediaMetadata.fromUri(context, currentPhoto.uri)
+                        }
+                        val fileInfo = resolveExportedFileInfo(
+                            context = context,
+                            photo = currentPhoto,
+                            metadata = metadata,
+                            selectedTab = viewModel.selectedTab,
+                        )
+                        metadata to fileInfo
+                    }
+                    resolvedInfoMetadata = latestMetadata
+                    exportedFileInfo = resolvedFileInfo
+                    isExportedFileInfoLoaded = true
+                }
+
+                GalleryPhotoInfoSheet(
+                    photo = currentPhoto,
+                    metadata = resolvedInfoMetadata,
+                    exportedFileInfo = exportedFileInfo,
+                    isExportedFileInfoLoaded = isExportedFileInfoLoaded,
+                    colorSpace = currentColorSpace.value,
+                    selectedTab = viewModel.selectedTab,
+                    isRawSource = currentPhoto.isImage &&
+                        (currentProcessingPhoto?.isRawSource == true || viewModel.isRawMedia(currentPhoto)),
+                    scrollState = infoSheetScrollState,
+                    onHeightMeasured = { measured ->
+                        if (measured > 0) infoSheetHeightPx = measured
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer {
+                            translationY = (1f - currentInfoProgress) * effectiveSheetHeightPx
+                        }
+                )
             }
             if (
                 !isCurrentPhotoProcessing &&
@@ -1080,106 +1336,6 @@ fun GalleryDetailScreen(
                     Text(stringResource(R.string.cancel))
                 }
             }
-        )
-    }
-
-    // 照片信息对话框
-    if (showInfoDialog && currentPhoto != null && canViewCurrentPhoto) {
-        val infoPhoto = currentPhoto.relatedPhoto ?: currentPhoto
-        val fallbackMetadata = infoPhoto.metadata ?: currentPhoto.metadata
-        var resolvedInfoMetadata by remember(infoPhoto.id, fallbackMetadata) {
-            mutableStateOf(fallbackMetadata)
-        }
-        var exportedFileInfo by remember(currentPhoto.id, viewModel.selectedTab) {
-            mutableStateOf(
-                if (viewModel.selectedTab == GalleryTab.SYSTEM) {
-                    ExportedFileInfo(
-                        displayName = currentPhoto.displayName.takeIf { it.isNotBlank() },
-                        formattedSize = currentPhoto.size.takeIf { it > 0L }?.let(::formatExportedFileSize),
-                    )
-                } else {
-                    ExportedFileInfo()
-                }
-            )
-        }
-        var isExportedFileInfoLoaded by remember(currentPhoto.id, viewModel.selectedTab) {
-            mutableStateOf(
-                viewModel.selectedTab == GalleryTab.SYSTEM &&
-                    !exportedFileInfo.displayName.isNullOrBlank() &&
-                    !exportedFileInfo.formattedSize.isNullOrBlank()
-            )
-        }
-        LaunchedEffect(currentPhoto.id, infoPhoto.id, viewModel.selectedTab, viewModel.photoRefreshKeys[infoPhoto.id]) {
-            val (latestMetadata, resolvedFileInfo) = withContext(Dispatchers.IO) {
-                val metadata = if (viewModel.selectedTab == GalleryTab.PHOTON || currentPhoto.relatedPhoto != null) {
-                    GalleryManager.loadMetadata(context, infoPhoto.id) ?: fallbackMetadata
-                } else {
-                    fallbackMetadata
-                }
-                val fileInfo = resolveExportedFileInfo(
-                    context = context,
-                    photo = currentPhoto,
-                    metadata = metadata,
-                    selectedTab = viewModel.selectedTab,
-                )
-                metadata to fileInfo
-            }
-            resolvedInfoMetadata = latestMetadata
-            exportedFileInfo = resolvedFileInfo
-            isExportedFileInfoLoaded = true
-        }
-        AlertDialog(
-            onDismissRequest = { showInfoDialog = false },
-            title = { Text(stringResource(if (currentPhoto.isVideo) R.string.video_info else R.string.photo_info)) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    if (exportedFileInfo.displayName != null || isExportedFileInfoLoaded) {
-                        InfoRow(
-                            stringResource(R.string.photo_info_file_name),
-                            exportedFileInfo.displayName ?: "N/A",
-                        )
-                    }
-                    InfoRow(stringResource(R.string.photo_info_date), currentPhoto.getFormattedDate())
-                    InfoRow(stringResource(R.string.photo_info_resolution), currentPhoto.getResolution())
-                    if (exportedFileInfo.formattedSize != null || isExportedFileInfoLoaded) {
-                        InfoRow(
-                            stringResource(R.string.photo_info_size),
-                            exportedFileInfo.formattedSize ?: "N/A",
-                        )
-                    }
-                    resolvedInfoMetadata?.let {
-                        if (currentPhoto.isVideo) {
-                            InfoRow(stringResource(R.string.video_info_duration), currentPhoto.getFormattedDuration())
-                            InfoRow(stringResource(R.string.video_info_mime), it.mimeType ?: (currentPhoto.mimeType ?: "N/A"))
-                            InfoRow(stringResource(R.string.video_info_frame_rate), it.frameRate?.toString() ?: "N/A")
-                            InfoRow(stringResource(R.string.video_info_bitrate), it.bitrate?.let { bitrate -> "${bitrate / 1000} kbps" } ?: "N/A")
-                            InfoRow(stringResource(R.string.video_info_has_audio), it.hasAudio?.let { hasAudio -> if (hasAudio) stringResource(R.string.yes) else stringResource(R.string.no) } ?: "N/A")
-                            InfoRow(stringResource(R.string.video_info_rotation), it.rotationDegrees?.toString() ?: "N/A")
-                        } else {
-                            InfoRow(stringResource(R.string.photo_info_focal_length), it.focalLength35mm ?: "N/A")
-                            InfoRow(stringResource(R.string.photo_info_aperture), it.aperture ?: "N/A")
-                            InfoRow(stringResource(R.string.photo_info_iso), it.iso?.toString() ?: "N/A")
-                            InfoRow(stringResource(R.string.photo_info_shutter_speed), it.shutterSpeed ?: "N/A")
-                            if (BuildConfig.DEBUG) {
-                                RawMgcTuningSnr.readDenoiseSnr(it.customProperties)?.let { snr ->
-                                    InfoRow("SNR", String.format(Locale.US, "%.2f", snr))
-                                }
-                            }
-                        }
-                    }
-                    currentColorSpace.value?.let {
-                        InfoRow(stringResource(R.string.color_space), it.name)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showInfoDialog = false }) {
-                    Text(stringResource(R.string.close))
-                }
-            },
-            containerColor = if (isM3) colorScheme.surfaceContainerHigh else Color(0xFF2D2D2D),
-            titleContentColor = if (isM3) colorScheme.onSurface else Color.White,
-            textContentColor = if (isM3) colorScheme.onSurfaceVariant else Color.White
         )
     }
 

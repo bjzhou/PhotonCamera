@@ -1838,4 +1838,6 @@
     <string name="gallery_type_png">PNG</string>
     <string name="gallery_type_webp">WebP</string>
     <string name="gallery_type_gif">GIF</string>
+    <string name="photo_info_storage">Path</string>
+    <string name="photo_info_album">Album</string>
 </resources>

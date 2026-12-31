@@ -781,4 +781,6 @@
     <string name="gallery_type_png">PNG</string>
     <string name="gallery_type_webp">WebP</string>
     <string name="gallery_type_gif">GIF</string>
+    <string name="photo_info_storage">저장 경로</string>
+    <string name="photo_info_album">앨범</string>
 </resources>

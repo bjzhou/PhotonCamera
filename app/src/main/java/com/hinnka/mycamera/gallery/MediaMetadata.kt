@@ -657,6 +657,16 @@ data class MediaMetadata(
                         ?.let { "${it.toInt()}mm" }
                     val focalLength35mm = exif.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
                         .takeIf { it > 0 }?.let { "${it}mm" }
+                    val exposureBias = exif.getAttribute(ExifInterface.TAG_EXPOSURE_BIAS_VALUE)?.let { raw ->
+                        val parts = raw.split("/")
+                        if (parts.size == 2) {
+                            val num = parts[0].trim().toDoubleOrNull()
+                            val den = parts[1].trim().toDoubleOrNull()
+                            if (num != null && den != null && den != 0.0) (num / den).toFloat() else null
+                        } else {
+                            raw.trim().toFloatOrNull()
+                        }
+                    }
 
                     val exifWidth = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
                         .let { if (it == 0) exif.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 0) else it }
@@ -711,6 +721,7 @@ data class MediaMetadata(
                         focalLength = focalLength,
                         focalLength35mm = focalLength35mm,
                         aperture = aperture,
+                        exposureBias = exposureBias,
                         width = width,
                         height = height,
                         rotation = rotation,
