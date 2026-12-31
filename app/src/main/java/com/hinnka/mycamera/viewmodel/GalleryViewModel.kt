@@ -128,8 +128,7 @@ data class GalleryScrollTarget(
 )
 
 private data class CopiedEditSettings(
-    val metadata: MediaMetadata,
-    val normalizedCropRect: RectF?
+    val metadata: MediaMetadata
 )
 
 private data class BokehModelChange(
@@ -2835,14 +2834,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * 复制当前编辑页中实际生效的后期设置。RAW 开发参数刻意不进入剪贴板，
-     * 避免粘贴后改变目标照片的 RAW 开发结果并触发重新刷新。
+     * 复制当前编辑页中实际生效的后期设置。RAW 开发参数与裁剪/旋转等几何变换刻意不进入
+     * 剪贴板，避免粘贴后改变目标照片的 RAW 开发结果或覆盖目标照片自身的构图与方向。
      *
      * 色彩配方保存为当前有效值，而不是继续引用 LUT 的默认值，确保复制后即使 LUT
      * 的全局配方发生变化，粘贴结果仍与复制时看到的画面一致。
      */
     fun copyCurrentEditSettings(customProperties: Map<String, String>) {
-        val normalizedCrop = editCropRect.value?.let(::RectF)
         val sourceIsRaw = getCurrentPhoto()?.let(::isRawMedia) == true
         val look = editLook.value
         val lutId = PhotoColorMatch.transferable(look.lutId)
@@ -2863,12 +2861,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 computationalDepthModel = editDepthModel.value.persistedName,
                 focusPointX = editFocusPointX.value,
                 focusPointY = editFocusPointY.value,
-                postRotationDegrees = editRotationDegrees.value,
-                postStraightenDegrees = editStraightenDegrees.value,
-                postMirrorHorizontal = editMirrorHorizontal.value,
                 applyEffectsToVideo = editApplyEffectsToVideo.value
-            ),
-            normalizedCropRect = normalizedCrop
+            )
         )
         _hasCopiedEditSettings.value = true
     }
@@ -3219,24 +3213,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 val look = restoreEditLook(metadata)
                 val lutId = PhotoColorMatch.transferable(look.lutId)
                 val hasRecipe = metadata.colorRecipeParams != null || look.lutId != null
-                val baseWidth = metadata.width.takeIf { it > 0 } ?: sourcePhoto.width
-                val baseHeight = metadata.height.takeIf { it > 0 } ?: sourcePhoto.height
-                val (cropWidth, cropHeight) = PostEditGeometry.editedDimensions(
-                    baseWidth,
-                    baseHeight,
-                    metadata.postRotationDegrees,
-                    metadata.postStraightenDegrees
-                )
-                val normalizedCrop = metadata.postCropRegion
-                    ?.takeIf { cropWidth > 0 && cropHeight > 0 }
-                    ?.let { crop ->
-                        RectF(
-                            crop.left.toFloat() / cropWidth,
-                            crop.top.toFloat() / cropHeight,
-                            crop.right.toFloat() / cropWidth,
-                            crop.bottom.toFloat() / cropHeight
-                        )
-                    }
 
                 copiedEditSettings = CopiedEditSettings(
                     metadata = MediaMetadata(
@@ -3254,12 +3230,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         computationalDepthModel = metadata.computationalDepthModel,
                         focusPointX = metadata.focusPointX,
                         focusPointY = metadata.focusPointY,
-                        postRotationDegrees = metadata.postRotationDegrees,
-                        postStraightenDegrees = metadata.postStraightenDegrees,
-                        postMirrorHorizontal = metadata.postMirrorHorizontal,
                         applyEffectsToVideo = metadata.applyEffectsToVideo
-                    ),
-                    normalizedCropRect = normalizedCrop
+                    )
                 )
                 _hasCopiedEditSettings.value = true
                 onComplete(true)
@@ -3301,15 +3273,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             editFocusPointX.value = settings.focusPointX
             editFocusPointY.value = settings.focusPointY
         }
-        editRotationDegrees.value =
-            PostEditGeometry.normalizeRotation(settings.postRotationDegrees)
-        editStraightenDegrees.value =
-            PostEditGeometry.normalizeStraightenDegrees(settings.postStraightenDegrees)
-        editMirrorHorizontal.value = settings.postMirrorHorizontal
-        editCropRect.value = copied.normalizedCropRect?.let(::RectF)
-        editCropAspectOption.value = copied.normalizedCropRect?.let {
-            CropAspectOption.Custom(it.width(), it.height())
-        } ?: CropAspectOption.Free
         editApplyEffectsToVideo.value = settings.applyEffectsToVideo
         val targetMetadata = currentMediaMetadata ?: MediaMetadata()
         val properties = RawMgcTuningSnr.preserveCaptureProperties(
@@ -5524,22 +5487,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     ): MediaMetadata {
         val settings = copied.metadata
         val canPasteBokeh = canPasteBokehSettings(settings)
-        val (cropWidth, cropHeight) = PostEditGeometry.editedDimensions(
-            current.width,
-            current.height,
-            settings.postRotationDegrees,
-            settings.postStraightenDegrees
-        )
-        val cropRegion = copied.normalizedCropRect
-            ?.takeIf { cropWidth > 0 && cropHeight > 0 }
-            ?.let { rect ->
-                android.graphics.Rect(
-                    (rect.left * cropWidth).roundToInt(),
-                    (rect.top * cropHeight).roundToInt(),
-                    (rect.right * cropWidth).roundToInt(),
-                    (rect.bottom * cropHeight).roundToInt()
-                )
-            }
 
         return current.copy(
             lutId = settings.lutId,
@@ -5575,12 +5522,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             } else current.computationalDepthModel,
             focusPointX = if (canPasteBokeh) settings.focusPointX else current.focusPointX,
             focusPointY = if (canPasteBokeh) settings.focusPointY else current.focusPointY,
-            postCropRegion = cropRegion,
-            postRotationDegrees =
-                PostEditGeometry.normalizeRotation(settings.postRotationDegrees),
-            postStraightenDegrees =
-                PostEditGeometry.normalizeStraightenDegrees(settings.postStraightenDegrees),
-            postMirrorHorizontal = settings.postMirrorHorizontal,
             applyEffectsToVideo = settings.applyEffectsToVideo
         ).keepLegacyBokehCache(current)
     }
