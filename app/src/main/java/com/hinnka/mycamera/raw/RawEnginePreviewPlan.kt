@@ -60,7 +60,48 @@ class RawEnginePreviewPlan internal constructor(
     internal val inputTransform: FloatArray,
     internal val cameraClip: FloatArray?,
     internal val resources: RawEngineColorResources,
-)
+) {
+    companion object {
+        /**
+         * Builds the monochrome YUV preview plan synchronously without I/O or camera frame metadata.
+         * Keeping monochrome plan creation synchronous avoids a null-plan gap (which would expose
+         * unprocessed color frames) on YUV session start, Auto RAW->YUV fallback, or filter/curve switches.
+         */
+        fun monochrome(settings: RawEnginePreviewSettings): RawEnginePreviewPlan {
+            val tone = settings.tone.normalized()
+            require(tone.monochromeMode) { "Expected monochrome preview settings" }
+            val identity = RawToneMappingGl.identityMatrix3x3()
+            val exposure = RawProfileExposureGl.compute(
+                profileExposureCompensation = settings.exposureEv,
+                dcpBaselineExposureOffset = 0f,
+                supportOverrange = false,
+                useRamp = false,
+            )
+            return RawEnginePreviewPlan(
+                engine = RawRenderingEngine.Standard,
+                restoration = RawPreviewRestoration.SceneLinearSrgb,
+                restoreTransform = identity,
+                inputTransform = identity,
+                cameraClip = null,
+                resources = RawEngineColorResources(
+                    colorEngine = RawRenderingEngine.Standard,
+                    toneMappingParameters = tone,
+                    profileExposure = exposure,
+                    outputTransform = identity,
+                    dcpRenderPlan = null,
+                    applyDcpHueSatMap = false,
+                    spectralFilmLut = null,
+                    hncsRenderPlan = null,
+                    lumixRenderPlan = null,
+                    canonRenderPlan = null,
+                    leicaRenderPlan = null,
+                    fotufilm = null,
+                    monochromeCamToSrgb = identity,
+                ),
+            )
+        }
+    }
+}
 
 /** Static engine assets shared by the ISP and sensor preview paths. */
 internal class RawEnginePreviewAssets(private val context: Context, val settings: RawEnginePreviewSettings) {
@@ -179,27 +220,7 @@ class RawEnginePreviewResolver(private val context: Context, val settings: RawEn
 
     fun resolve(source: RawEnginePreviewSource?): RawEnginePreviewPlan? {
         if (tone.monochromeMode) {
-            val identity = RawToneMappingGl.identityMatrix3x3()
-            val exposure = RawProfileExposureGl.compute(
-                profileExposureCompensation = settings.exposureEv,
-                dcpBaselineExposureOffset = 0f,
-                supportOverrange = false,
-                useRamp = false,
-            )
-            return RawEnginePreviewPlan(
-                engine = RawRenderingEngine.Standard,
-                restoration = RawPreviewRestoration.SceneLinearSrgb,
-                restoreTransform = identity,
-                inputTransform = identity,
-                cameraClip = null,
-                resources = assets.colorResources(
-                    profile = null,
-                    profileExposure = exposure,
-                    engineWhite = null,
-                    iso = source?.iso ?: 100,
-                    applyDcpHueSatMap = false,
-                ).copy(monochromeCamToSrgb = identity),
-            )
+            return RawEnginePreviewPlan.monochrome(settings)
         }
         if (needsCameraMetadata && source == null) return null
         val camera = source?.takeIf { needsCameraMetadata }?.let(::resolveCamera)

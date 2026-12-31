@@ -2422,8 +2422,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 .distinctUntilChanged()
                 .collectLatest { (lensId, selection) ->
+                    if (selection == null) {
+                        updateYuvEnginePreviewPlan(null)
+                        return@collectLatest
+                    }
+                    if (selection.tone.monochromeMode) {
+                        updateYuvEnginePreviewPlan(RawEnginePreviewPlan.monochrome(selection))
+                        return@collectLatest
+                    }
                     updateYuvEnginePreviewPlan(null)
-                    if (selection == null) return@collectLatest
                     cameraController.yuvEnginePreviewSession.collectLatest { session ->
                         updateYuvEnginePreviewPlan(null)
                         if (session?.lensId == lensId) resolveYuvEnginePreviewPlan(selection, session)
@@ -3186,14 +3193,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun restorePreviewLutAfterResume() {
         updateLut(reload = true)
+        val cameraState = state.value
         val look = currentLutLook.value
+        val isMonochrome = cameraState.isMonochromeMode
         glSurfaceView?.let { view ->
             view.setEnginePreview(currentEnginePreviewSettings.value)
             view.setYuvEnginePreview(yuvEnginePreviewPlan)
             view.setCameraPreviewLooks(
-                currentBaselineLutConfig, currentBaselineRecipeParams.value, look.config, look.recipe,
+                baselineLut = if (isMonochrome) null else currentBaselineLutConfig,
+                baselineRecipe = if (isMonochrome) ColorRecipeParams() else currentBaselineRecipeParams.value,
+                creativeLut = if (isMonochrome) null else look.config,
+                creativeRecipe = if (isMonochrome) {
+                    ColorRecipeParams(
+                        clarity = cameraState.monochromeClarity,
+                        filmGrain = cameraState.monochromeGrain,
+                    )
+                } else {
+                    look.recipe
+                },
             )
-            view.setVideoLogProfile(state.value.videoConfig.logProfile)
+            view.setVideoLogProfile(cameraState.videoConfig.logProfile)
             view.restoreRenderStateAfterResume()
         }
     }

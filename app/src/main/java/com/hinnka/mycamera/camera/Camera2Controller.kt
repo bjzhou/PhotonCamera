@@ -759,8 +759,8 @@ class Camera2Controller(private val context: Context) {
     private var whiteBalanceCameraId: String? = null
     private var whiteBalanceCalibration: CameraWhiteBalanceCalibration? = null
     private var latestAutoWhiteBalanceReference: AutoWhiteBalanceReference? = null
-    @Volatile
-    private var requestedRawCaptureEnabled = false
+    private val requestedRawCaptureEnabled: Boolean
+        get() = _state.value.useRaw || _state.value.monochromeModeEnabled
     @Volatile
     private var requestedRawCaptureFormat = RawCaptureFormat.AUTO
     private val applyRawCaptureOutput = Runnable { restartCameraForRawCaptureOutputMismatch("RAW settings changed") }
@@ -3818,7 +3818,6 @@ class Camera2Controller(private val context: Context) {
                             currentState.flashMode
                         }
                     currentState.copy(
-                        useRaw = requestedRawCaptureEnabled,
                         isRawSupported = isRawSupported,
                         ultraHighResolutionSupported = variant != null,
                         ultraHighResolutionEnabled = ultraHighResolutionAttempt != null,
@@ -7380,7 +7379,6 @@ class Camera2Controller(private val context: Context) {
         enabled: Boolean,
         reconfigureCaptureOutputIfNeeded: Boolean = true
     ) {
-        requestedRawCaptureEnabled = enabled || _state.value.monochromeModeEnabled
         _state.update { it.copy(useRaw = enabled) }
         PLog.d(TAG, "RAW 格式拍照: $enabled")
 
@@ -7405,7 +7403,6 @@ class Camera2Controller(private val context: Context) {
         grain: Float? = null,
         reconfigureCaptureOutputIfNeeded: Boolean = true,
     ) {
-        requestedRawCaptureEnabled = enabled || _state.value.useRaw
         _state.update { current ->
             current.copy(
                 monochromeModeEnabled = enabled,

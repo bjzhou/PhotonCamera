@@ -231,7 +231,7 @@ internal fun M3CameraLayout(
     val isProShootingMode = state.captureMode != CaptureMode.VIDEO &&
         !(state.captureMode == CaptureMode.PORTRAIT && CaptureMode.PORTRAIT.isAvailable) &&
         !state.ultraHighResolutionEnabled &&
-        !state.monochromeModeEnabled &&
+        !state.isMonochromeMode &&
         state.isProfessionalMode
     val density = LocalDensity.current
 
@@ -239,7 +239,7 @@ internal fun M3CameraLayout(
         state.captureMode,
         state.useRaw,
         state.ultraHighResolutionEnabled,
-        state.monochromeModeEnabled,
+        state.isMonochromeMode,
     ) { mutableStateOf(false) }
     var controlsSheetParameter by remember { mutableStateOf(CameraParameter.EXPOSURE_COMPENSATION) }
 

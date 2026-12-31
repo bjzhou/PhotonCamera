@@ -459,20 +459,20 @@ fun CameraScreen(
         state.captureMode,
         state.useRaw,
         state.ultraHighResolutionEnabled,
-        state.monochromeModeEnabled,
+        state.isMonochromeMode,
     ) {
         mutableStateOf(false)
     }
     val isProShootingMode = state.captureMode != CaptureMode.VIDEO &&
         !(state.captureMode == CaptureMode.PORTRAIT && CaptureMode.PORTRAIT.isAvailable) &&
         !state.ultraHighResolutionEnabled &&
-        !state.monochromeModeEnabled &&
+        !state.isMonochromeMode &&
         state.isProfessionalMode
     var showClassicControlsSheet by remember(
         state.captureMode,
         state.useRaw,
         state.ultraHighResolutionEnabled,
-        state.monochromeModeEnabled,
+        state.isMonochromeMode,
     ) {
         mutableStateOf(false)
     }
@@ -1447,6 +1447,7 @@ fun CameraScreen(
                                                 val afterLongPress =
                                                     change.uptimeMillis - swipeDownTime >= longPressTimeout
                                                 if (
+                                                    !viewModel.state.value.isMonochromeMode &&
                                                     horizontal &&
                                                     !afterLongPress &&
                                                     nextLut != null &&
