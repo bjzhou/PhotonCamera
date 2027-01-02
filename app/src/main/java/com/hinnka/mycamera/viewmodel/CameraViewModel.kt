@@ -54,6 +54,7 @@ import com.hinnka.mycamera.lut.BakedLutExporter
 import com.hinnka.mycamera.lut.LutConfig
 import com.hinnka.mycamera.lut.LutConverter
 import com.hinnka.mycamera.lut.RawAdaptivePreviewSettings
+import com.hinnka.mycamera.lut.VideoRenderTiming
 import com.hinnka.mycamera.lut.sortLutsByUserOrder
 import com.hinnka.mycamera.lut.LutInfo
 import com.hinnka.mycamera.lut.creator.LutGenerator
@@ -132,6 +133,7 @@ import com.hinnka.mycamera.video.VideoAudioInputOption
 import com.hinnka.mycamera.video.VideoAspectRatio
 import com.hinnka.mycamera.video.VideoBitratePreset
 import com.hinnka.mycamera.video.VideoFpsPreset
+import com.hinnka.mycamera.video.VideoPipelineDebugStats
 import com.hinnka.mycamera.video.VideoLogProfile
 import com.hinnka.mycamera.video.VideoLogLutMode
 import com.hinnka.mycamera.video.VideoRecordingPath
@@ -802,6 +804,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var locationTrackingForeground = false
 
     val state: StateFlow<CameraState> = cameraController.state
+    val videoPipelineDebugStats: StateFlow<VideoPipelineDebugStats?> = cameraController.videoPipelineDebugStats
     val photoCaptureCapabilities = cameraController.photoCaptureCapabilities
     val livePhotoRecorder get() = cameraController.livePhotoRecorder
     val realtimeStabilizationCoordinator get() = cameraController.realtimeStabilizationCoordinator
@@ -2273,6 +2276,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     it.photoPreviewStabilizationEnabled
                 )
                 cameraController.setVideoCodec(it.videoCodec)
+                cameraController.setVideoTrue10BitLog(it.videoTrue10BitLogEnabled)
+                VideoRenderTiming.globalDiagnosticsEnabled = it.videoPipelineDebugEnabled
                 multipleExposureState = multipleExposureState.copy(enabled = it.useMultipleExposure)
                 // 同步 Live Photo 设置到相机控制器
                 cameraController.setUseLivePhoto(shouldEnableLivePhoto(it))
@@ -2501,6 +2506,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     userPreferencesRepository.latest().videoWhiteBalanceLockEnabled
                 )
                 cameraController.setVideoCodec(prefs.videoCodec)
+                cameraController.setVideoTrue10BitLog(prefs.videoTrue10BitLogEnabled)
+                VideoRenderTiming.globalDiagnosticsEnabled = prefs.videoPipelineDebugEnabled
                 cameraController.setMeteringMode(prefs.meteringMode)
 
                 // 根据启动时的拍摄模式应用照片 LUT 或独立的视频 LUT。

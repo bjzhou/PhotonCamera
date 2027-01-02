@@ -107,6 +107,8 @@ import com.hinnka.mycamera.ui.theme.PremiumAmber
 import com.hinnka.mycamera.ui.theme.PremiumGold
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.OnAccentColor
+import com.hinnka.mycamera.ui.theme.WarningYellow
+import com.hinnka.mycamera.video.VideoCodec
 import com.hinnka.mycamera.data.LumaDenoiseScope
 import com.hinnka.mycamera.data.RawLumaDenoiseCurve
 import com.hinnka.mycamera.processor.DenoiseStrength
@@ -426,6 +428,8 @@ fun SettingsScreen(
     val videoLutId by preferenceValue { it.videoLutId }
     var videoLensLockEnabled by rememberPreference(UserPreferences::videoLensLockEnabled)
     var videoWhiteBalanceLockEnabled by rememberPreference(UserPreferences::videoWhiteBalanceLockEnabled)
+    var videoTrue10BitLogEnabled by rememberPreference(UserPreferences::videoTrue10BitLogEnabled)
+    var videoPipelineDebugEnabled by rememberPreference(UserPreferences::videoPipelineDebugEnabled)
     var phantomSaveAsNew by rememberPreference(UserPreferences::phantomSaveAsNew)
     val phantomFrameId by preferenceValue { it.phantomFrameId }
     val defaultVirtualAperture by preferenceValue { it.defaultVirtualAperture }
@@ -1843,6 +1847,46 @@ fun SettingsScreen(
                                     ?.first
                                     ?.let(viewModel::setVideoStabilizationMode)
                             },
+                            enabled = videoSettingsEnabled,
+                        )
+
+                        if (state.videoCapabilities.supportsHlg10Video) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+
+                            SwitchSettingItem(
+                                title = stringResource(R.string.settings_video_true_10bit_log),
+                                description = stringResource(R.string.settings_video_true_10bit_log_description),
+                                checked = videoTrue10BitLogEnabled,
+                                onCheckedChange = { videoTrue10BitLogEnabled = it },
+                                enabled = videoSettingsEnabled,
+                                infoText = stringResource(R.string.settings_info_video_true_10bit_log)
+                            )
+
+                            if (videoTrue10BitLogEnabled && state.videoConfig.codec == VideoCodec.H264) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_video_true_10bit_codec_warning),
+                                    color = WarningYellow,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
+                        SwitchSettingItem(
+                            title = stringResource(R.string.settings_video_pipeline_debug),
+                            description = stringResource(R.string.settings_video_pipeline_debug_description),
+                            checked = videoPipelineDebugEnabled,
+                            onCheckedChange = { videoPipelineDebugEnabled = it },
                             enabled = videoSettingsEnabled,
                         )
 

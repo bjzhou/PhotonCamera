@@ -147,6 +147,10 @@ data class VideoConfig(
     val logLutMode: VideoLogLutMode = VideoLogLutMode.MONITOR_ONLY,
     val bitrate: VideoBitratePreset = VideoBitratePreset.P1,
     val codec: VideoCodec = VideoCodec.H264,
+    // Opt-in true 10-bit Log recording from the camera's HLG10 stream. Off by default because
+    // HLG10 behaves differently across vendors (green/abnormal streams with stabilization on some
+    // Qualcomm/MTK devices); enabling it keeps 10-bit and limits electronic stabilization.
+    val true10BitLog: Boolean = false,
     val audioInputId: String = VIDEO_AUDIO_INPUT_AUTO,
     val recordingPath: VideoRecordingPath = VideoRecordingPath.DCIM_PHOTON,
     val recordingTreeUri: String? = null,
@@ -199,7 +203,9 @@ data class VideoCapabilities(
     val recordingSizesByResolution: Map<VideoResolutionPreset, Size> = emptyMap(),
     val openGatePortraitAspectRatio: Float = 3f / 4f,
     val availableStabilizationModes: List<VideoStabilizationMode> = emptyList(),
-    val supportsTorch: Boolean = false
+    val supportsTorch: Boolean = false,
+    // Whether the active camera advertises the HLG10 dynamic range profile (true 10-bit Log source).
+    val supportsHlg10Video: Boolean = false
 )
 
 data class VideoRecordingState(

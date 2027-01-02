@@ -204,6 +204,13 @@
     <string name="settings_video_lock_lens_description">影片錄製過程中變焦不切換鏡頭。</string>
     <string name="settings_video_stabilization_default">預設影片防震模式</string>
     <string name="settings_video_stabilization_default_description">選擇進入影片模式時使用的防震方式。EIS+ 在後置相機使用陀螺儀與滾動快門校正。</string>
+    <string name="settings_video_true_10bit_log">真 10-bit Log</string>
+    <string name="settings_video_true_10bit_log_description">從相機的 HLG10 串流錄製 Log 影片，獲得真正的 10 位元精度和高光範圍。真 10 位元輸出需要 H.265/HEVC 編解碼器。啟用此項時將關閉電子防震。</string>
+    <string name="settings_video_true_10bit_codec_warning">H.264 在大多數裝置上沒有 10-bit 配置，錄製將回退為 8-bit。請將影片編解碼器切換為 H.265/HEVC 以獲得真正的 10 位元輸出。</string>
+    <string name="settings_info_video_true_10bit_log">在 Log 設定啟用時生效。部分裝置在 HLG10 與防震同時啟用時會異常，因此會限制電子防震以確保 10-bit 录制可靠。</string>
+    <string name="settings_video_pipeline_debug">影片管線除錯</string>
+    <string name="settings_video_pipeline_debug_description">錄製時顯示即時浮層，展示編碼器幀率、渲染耗時與目前像素管線，同時開啟各階段渲染耗時記錄。</string>
+    <string name="video_pipeline_debug_title">管線除錯</string>
     <string name="settings_video_stabilization_mode_off">關閉</string>
     <string name="settings_video_stabilization_mode_eis">電子防震 (EIS)</string>
     <string name="settings_video_stabilization_mode_ois">光學防震 (OIS)</string>

@@ -258,8 +258,15 @@ internal class VideoRenderTiming private constructor(private val role: String, v
     companion object {
         private const val TAG = "VideoTiming"
         private const val GPU_SAMPLE_INTERVAL = 10L
+
+        /** Runtime override set by the in-app video pipeline debug toggle. */
+        @Volatile
+        var globalDiagnosticsEnabled = false
+
         fun create(role: String): VideoRenderTiming? =
-            if (BuildConfig.DEBUG && SystemPropertiesUtil.get("debug.photon.video.timing") == "true") {
+            if (BuildConfig.DEBUG &&
+                (SystemPropertiesUtil.get("debug.photon.video.timing") == "true" || globalDiagnosticsEnabled)
+            ) {
                 VideoRenderTiming(role)
             } else null
 

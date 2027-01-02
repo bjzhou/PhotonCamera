@@ -4,6 +4,7 @@ import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.os.Build
 import android.util.Range
 import android.util.Size
@@ -101,8 +102,21 @@ object VideoCapabilitiesResolver {
         // Log 由 app 侧从 HAL sRGB 输出逆变换得到，不依赖 HAL tonemap 能力。
         val availableLogProfiles = VideoLogProfile.entries.toList()
 
+        // True 10-bit Log reads the camera HLG10 stream. HLG10 combined with HAL electronic
+        // stabilization produces abnormal (green) streams on some Qualcomm/MTK devices, so when
+        // 10-bit Log is active electronic stabilization is dropped and optical/off are kept.
+        val supportsHlg10 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)
+                ?.supportedProfiles
+                ?.contains(DynamicRangeProfiles.HLG10) == true
+        val usesHlg10Video = requestedConfig.true10BitLog &&
+            requestedConfig.logProfile.isEnabled &&
+            requestedConfig.inputMode == VideoInputMode.OES &&
+            requestedConfig.stabilizationMode != VideoStabilizationMode.ENHANCED &&
+            supportsHlg10
+
         val availableStabilizationModes = mutableListOf(VideoStabilizationMode.OFF)
-        if (supportsElectronicStabilization(availableVideoStabilizationModes)) {
+        if (!usesHlg10Video && supportsElectronicStabilization(availableVideoStabilizationModes)) {
             availableStabilizationModes.add(VideoStabilizationMode.EIS)
         }
         if (availableOpticalStabilizationModes.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)) {
@@ -148,7 +162,8 @@ object VideoCapabilitiesResolver {
                 recordingSizesByResolution = recordingSizesByResolution,
                 openGatePortraitAspectRatio = openGateAspect,
                 availableStabilizationModes = availableStabilizationModes,
-                supportsTorch = isFlashSupported
+                supportsTorch = isFlashSupported,
+                supportsHlg10Video = supportsHlg10
             ),
             previewSize = previewSize,
             recordingSize = recordingSize

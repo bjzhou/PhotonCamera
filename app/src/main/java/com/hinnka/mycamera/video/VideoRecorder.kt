@@ -38,6 +38,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -62,6 +65,7 @@ class VideoRecorder(
 
     companion object {
         private const val TAG = "VideoRecorder"
+        private const val DEBUG_STATS_UNSET = "\u2014"
 
         private const val AUDIO_MIME = MediaFormat.MIMETYPE_AUDIO_AAC
         private const val AUDIO_SAMPLE_RATE = 48_000
@@ -207,6 +211,10 @@ class VideoRecorder(
     private var statsRenderedFrames: Int = 0
     private var statsRenderTimeTotalMs: Long = 0L
     private var statsRenderTimeMaxMs: Long = 0L
+    private val _pipelineDebugStats = MutableStateFlow<VideoPipelineDebugStats?>(null)
+
+    /** Live pipeline diagnostics for the debug overlay; updated ~1/s while recording, null otherwise. */
+    val pipelineDebugStats: StateFlow<VideoPipelineDebugStats?> = _pipelineDebugStats.asStateFlow()
 
     private var videoDrainJob: Job? = null
     private var audioDrainJob: Job? = null
@@ -282,6 +290,7 @@ class VideoRecorder(
         this.finishCallback = onFinished
         resetMuxerState()
         isPaused = false
+        _pipelineDebugStats.value = null
         statsWindowStartMs = 0L
         statsIncomingFrames = 0
         statsAcceptedFrames = 0
@@ -1304,12 +1313,34 @@ class VideoRecorder(
                 "maxRenderMs=$statsRenderTimeMaxMs"
         )
 
+        _pipelineDebugStats.value = VideoPipelineDebugStats(
+            requestedFps = requestedFps,
+            incomingFps = incomingFps,
+            acceptedFps = acceptedFps,
+            renderedFps = renderedFps,
+            pendingFrames = pendingRealtimeFrameCount,
+            avgRenderMs = avgRenderMs,
+            maxRenderMs = statsRenderTimeMaxMs.toFloat(),
+            inputTransfer = renderer?.debugInputHlg?.let { if (it) "HLG 10-bit" else "SDR" }
+                ?: DEBUG_STATS_UNSET,
+            encoderSurface = renderer?.debugEncoderSurfaceLabel?.takeIf { it.isNotEmpty() }
+                ?: DEBUG_STATS_UNSET,
+            encoderProfile = debugCodecProfileName(preparedEncoderColorConfig?.codecProfile),
+        )
+
         statsWindowStartMs = nowMs
         statsIncomingFrames = 0
         statsAcceptedFrames = 0
         statsRenderedFrames = 0
         statsRenderTimeTotalMs = 0L
         statsRenderTimeMaxMs = 0L
+    }
+
+    private fun debugCodecProfileName(profile: Int?): String = when (profile) {
+        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 -> "HEVC Main10"
+        MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10 -> "AVC High10"
+        null -> "8-bit"
+        else -> "profile $profile"
     }
 
     private fun startVideoDrain() {

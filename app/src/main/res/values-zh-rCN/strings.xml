@@ -205,6 +205,13 @@
     <string name="settings_video_lock_lens_description">视频录制过程中变焦不切换镜头。</string>
     <string name="settings_video_stabilization_default">默认视频防抖模式</string>
     <string name="settings_video_stabilization_default_description">选择进入视频模式时使用的防抖方式。EIS+ 在后摄使用陀螺仪和滚动快门校正。</string>
+    <string name="settings_video_true_10bit_log">真 10-bit Log</string>
+    <string name="settings_video_true_10bit_log_description">从相机的 HLG10 流录制 Log 视频，获得真正的 10 位精度和高光范围。真 10 位输出需要 H.265/HEVC 编码。启用此项时将关闭电子防抖。</string>
+    <string name="settings_video_true_10bit_codec_warning">H.264 在大多数设备上不支持 10-bit，录制将回退为 8-bit。请将视频编码切换为 H.265/HEVC 以获得真正的 10 位输出。</string>
+    <string name="settings_info_video_true_10bit_log">在 Log 配置开启时生效。部分设备在 HLG10 与防抖同时启用时会出现异常画面，因此会限制电子防抖以保证 10-bit 录制可靠。</string>
+    <string name="settings_video_pipeline_debug">视频管线调试</string>
+    <string name="settings_video_pipeline_debug_description">录制时显示实时浮层，展示编码器帧率、渲染耗时与当前像素管线，同时开启各阶段渲染耗时日志。</string>
+    <string name="video_pipeline_debug_title">管线调试</string>
     <string name="settings_video_stabilization_mode_off">关闭</string>
     <string name="settings_video_stabilization_mode_eis">电子防抖 (EIS)</string>
     <string name="settings_video_stabilization_mode_ois">光学防抖 (OIS)</string>
