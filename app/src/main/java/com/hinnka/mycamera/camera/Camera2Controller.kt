@@ -5016,13 +5016,17 @@ class Camera2Controller(private val context: Context) {
     }
 
     /**
-     * Log video reads the camera as HLG10: more than 8 bits of precision and highlight range that
-     * the SDR rendering has already compressed. The YUV input path is 8-bit and stays standard.
+     * Opt-in true 10-bit Log reads the camera as HLG10: more than 8 bits of precision and highlight
+     * range that the SDR rendering has already compressed. The YUV input path is 8-bit and stays
+     * standard. HLG10 is vendor-sensitive (abnormal/green streams with stabilization on some
+     * Qualcomm/MTK devices), so it stays off unless the user enables it; electronic stabilization is
+     * limited while it is active (see VideoCapabilitiesResolver).
      */
     private fun shouldUseHlg10Video(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         val state = _state.value
-        if (state.captureMode != CaptureMode.VIDEO || !state.videoConfig.logProfile.isEnabled ||
+        if (state.captureMode != CaptureMode.VIDEO || !state.videoConfig.true10BitLog ||
+            !state.videoConfig.logProfile.isEnabled ||
             state.videoConfig.effectiveInputMode != VideoInputMode.OES ||
             resolveVideoSessionOperatingMode() != SessionConfiguration.SESSION_REGULAR ||
             currentStabilizationCameraId() in failedHlg10VideoCameraIds
@@ -9287,6 +9291,35 @@ class Camera2Controller(private val context: Context) {
     fun setVideoCodec(codec: com.hinnka.mycamera.video.VideoCodec) {
         _state.update { it.copy(videoConfig = it.videoConfig.copy(codec = codec)) }
         refreshVideoCapabilities()
+    }
+
+    fun setVideoTrue10BitLog(enabled: Boolean) {
+        val handler = cameraHandler
+        if (handler != null && Looper.myLooper() != handler.looper) {
+            handler.post { setVideoTrue10BitLog(enabled) }
+            return
+        }
+        val state = _state.value
+        if (state.videoRecordingState.isRecording || state.videoRecordingState.isProcessing) return
+        if (state.videoConfig.true10BitLog == enabled) return
+        _state.update { it.copy(videoConfig = it.videoConfig.copy(true10BitLog = enabled)) }
+        // Capability resolution drops electronic stabilization when HLG10 becomes active.
+        refreshVideoCapabilities()
+        val resolvedConfig = _state.value.videoConfig
+        PLog.i(
+            TAG,
+            "True 10-bit Log: enabled=$enabled, log=${resolvedConfig.logProfile.name}, " +
+                "stabilization=${resolvedConfig.stabilizationMode}, input=${resolvedConfig.effectiveInputMode}"
+        )
+        if (state.captureMode != CaptureMode.VIDEO) return
+        if (cameraDevice != null && previewSurface != null) {
+            createPreviewSession()
+        } else {
+            previewRequestBuilder?.let {
+                applyBaseCameraSettings(it, isCapture = false)
+                updatePreview()
+            }
+        }
     }
 
     fun setVideoAudioInputId(audioInputId: String) {

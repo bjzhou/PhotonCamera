@@ -220,6 +220,9 @@
     <string name="settings_video_lock_lens_description">Prevent zooming from switching cameras while video is recording.</string>
     <string name="settings_video_stabilization_default">Default Video Stabilization</string>
     <string name="settings_video_stabilization_default_description">Choose the stabilization mode used when video mode starts. EIS+ uses gyro-driven rolling-shutter correction on rear cameras.</string>
+    <string name="settings_video_true_10bit_log">True 10-bit Log</string>
+    <string name="settings_video_true_10bit_log_description">Record Log video from the HLG10 stream of the camera for true 10-bit precision and highlight range. Electronic stabilization is turned off while this is enabled.</string>
+    <string name="settings_info_video_true_10bit_log">Applies when a Log profile is active. Some devices produce abnormal frames with HLG10 combined with stabilization, so electronic stabilization is limited to keep 10-bit recording reliable.</string>
     <string name="settings_video_stabilization_mode_off">Off</string>
     <string name="settings_video_stabilization_mode_eis">Electronic (EIS)</string>
     <string name="settings_video_stabilization_mode_ois">Optical (OIS)</string>

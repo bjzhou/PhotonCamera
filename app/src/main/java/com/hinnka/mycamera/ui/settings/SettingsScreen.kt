@@ -426,6 +426,7 @@ fun SettingsScreen(
     val videoLutId by preferenceValue { it.videoLutId }
     var videoLensLockEnabled by rememberPreference(UserPreferences::videoLensLockEnabled)
     var videoWhiteBalanceLockEnabled by rememberPreference(UserPreferences::videoWhiteBalanceLockEnabled)
+    var videoTrue10BitLogEnabled by rememberPreference(UserPreferences::videoTrue10BitLogEnabled)
     var phantomSaveAsNew by rememberPreference(UserPreferences::phantomSaveAsNew)
     val phantomFrameId by preferenceValue { it.phantomFrameId }
     val defaultVirtualAperture by preferenceValue { it.defaultVirtualAperture }
@@ -1845,6 +1846,22 @@ fun SettingsScreen(
                             },
                             enabled = videoSettingsEnabled,
                         )
+
+                        if (state.videoCapabilities.supportsHlg10Video) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.1f),
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+
+                            SwitchSettingItem(
+                                title = stringResource(R.string.settings_video_true_10bit_log),
+                                description = stringResource(R.string.settings_video_true_10bit_log_description),
+                                checked = videoTrue10BitLogEnabled,
+                                onCheckedChange = { videoTrue10BitLogEnabled = it },
+                                enabled = videoSettingsEnabled,
+                                infoText = stringResource(R.string.settings_info_video_true_10bit_log)
+                            )
+                        }
 
                         if (DeviceUtil.isOppo) {
                             HorizontalDivider(

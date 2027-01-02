@@ -30,6 +30,7 @@
 | 后台 compute 调度 | 已确认，Mali | 以资源 RAW/WAR/WAW 冲突和 fence 管理并发，不以队列长度代替所有权 |
 | `GL_EXT_disjoint_timer_query` 计时 compute | 已确认，Adreno 840 | `GL_TIME_ELAPSED` 包住 `glDispatchCompute` 读数约为 0（非 disjoint）；compute 耗时用排空队列后的 `glFinish` 墙钟测，仅限调试 |
 | 10-bit 编码器 EGL config | 已确认，Pixel 8 Pro / Mali | `RGB10_A2` 不带 `EGL_RECORDABLE_ANDROID`；先查 recordable，再查不带该属性的精确 10/10/10/2，最后才回退 8-bit |
+| HLG10 与防抖冲突 | 厂商已知问题，项目未复现 | 真 10-bit Log 为可选项；启用并选 Log 时读取 HLG10 流并放弃电子防抖，避开异常帧 | 
 | IMG/PowerVR `imageSize` | 研究线索，项目未复现 | 只做对照验证，复现前不建立全局兼容分支 |
 
 ## 全局基线
@@ -503,6 +504,24 @@ profile 仍为 Main10，但 SPS 的 luma/chroma 位深为 8。
 - `eglChooseConfig` 的分量位数是下限，且位深更高的 config 排在前面；必须逐个读回
   分量位数做精确匹配，不能直接取第一个。
 - 验证位深以 SPS 的 `bit_depth_luma/chroma` 为准，不以 codec profile 为准。
+
+## HLG10 视频流与防抖的厂商冲突
+
+真 10-bit Log 视频读取相机的 HLG10 动态范围流。多个厂商在 HLG10 与视频/预览防抖
+组合时存在已知 HAL 缺陷：Samsung Snapdragon 8 Gen 2 设备出现全绿视频，部分设备在
+HLG10 + 防抖 + UHD 组合下会话配置失败，也有设备在缺少硬件 10-bit 编码器时仍上报
+HLG10 支持。这些属于厂商/HAL 层问题（参见 CameraX 的
+`AbnormalStreamWhenHlg10WithStabilizationQuirk` 等 quirk 与对应 release note），
+本项目目前仅在 Pixel 上验证，尚未在 Qualcomm/MTK 设备复现，不能记为已复现的
+项目内故障。
+
+实现契约：
+
+- 真 10-bit Log 作为可选项提供，默认关闭；仅当相机上报 HLG10 动态范围配置时显示开关。
+- 启用并选择 Log 配置时读取 HLG10 流；此时放弃 HAL 电子防抖（EIS），保留光学防抖或
+  关闭，以避开已知的绿屏/异常帧组合。10-bit 优先于电子防抖。
+- 不单独信任框架的 HLG10 能力上报：逐帧校验数据空间转移特性确为 HLG，会话配置失败
+  时回退标准 8-bit 路径并记录该相机。
 
 ## IMG/PowerVR `imageSize`：仅作研究线索
 

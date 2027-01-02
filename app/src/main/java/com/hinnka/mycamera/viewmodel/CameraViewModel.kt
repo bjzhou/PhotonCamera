@@ -2273,6 +2273,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     it.photoPreviewStabilizationEnabled
                 )
                 cameraController.setVideoCodec(it.videoCodec)
+                cameraController.setVideoTrue10BitLog(it.videoTrue10BitLogEnabled)
                 multipleExposureState = multipleExposureState.copy(enabled = it.useMultipleExposure)
                 // 同步 Live Photo 设置到相机控制器
                 cameraController.setUseLivePhoto(shouldEnableLivePhoto(it))
@@ -2501,6 +2502,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     userPreferencesRepository.latest().videoWhiteBalanceLockEnabled
                 )
                 cameraController.setVideoCodec(prefs.videoCodec)
+                cameraController.setVideoTrue10BitLog(prefs.videoTrue10BitLogEnabled)
                 cameraController.setMeteringMode(prefs.meteringMode)
 
                 // 根据启动时的拍摄模式应用照片 LUT 或独立的视频 LUT。
