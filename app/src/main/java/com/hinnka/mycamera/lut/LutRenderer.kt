@@ -270,6 +270,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
     private var previewStabilizationUseCase: StabilizationUseCase? = null
     private var previewStabilizationStrength = 0f
     private var currentCameraTextureSource = PreviewColorTextureSource.EXTERNAL_OES
+    /** Transfer of the buffer currently latched in [surfaceTexture]. */
+    private var oesFrameIsHlg = false
     private var currentCameraTextureTarget = GLES11Ext.GL_TEXTURE_EXTERNAL_OES
     private var currentCameraTextureId = 0
     private var currentCameraTextureMatrix: FloatArray = stMatrix
@@ -700,6 +702,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         focusMagnifier.resetAfterContextLoss()
         cameraTextureId = 0
         currentCameraTextureId = 0
+        oesFrameIsHlg = false
         currentCameraTextureSource = PreviewColorTextureSource.EXTERNAL_OES
         currentCameraTextureTarget = GLES11Ext.GL_TEXTURE_EXTERNAL_OES
         currentCameraTextureMatrix = stMatrix
@@ -1007,6 +1010,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         enableVideoLog: Boolean,
         sceneLinearInput: Boolean = false,
         includeEnginePreview: Boolean = false,
+        hlgInput: Boolean = false,
     ): ColorPassLocations? {
         val variant = PreviewColorShaderVariant.forPass(
             textureSource = textureSource,
@@ -1017,7 +1021,11 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             previewLite = previewLiteEffectsEnabled,
         )
         return colorProgramCache.get(
-            variant.copy(sceneLinearInput = sceneLinearInput, includeEnginePreview = includeEnginePreview)
+            variant.copy(
+                sceneLinearInput = sceneLinearInput,
+                includeEnginePreview = includeEnginePreview,
+                hlgInput = hlgInput,
+            )
         )
     }
 
@@ -1042,6 +1050,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         toneBaseOnly: Boolean = false,
         reusePreparedToneBase: Boolean = false,
         sceneLinearInput: Boolean = false,
+        hlgInput: Boolean = false,
         sourceWidth: Int = if (sourceTextureTarget == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) previewWidth else width,
         sourceHeight: Int = if (sourceTextureTarget == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) previewHeight else height,
     ) {
@@ -1072,6 +1081,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 enableVideoLog = enableVideoLog,
                 toneBaseOnly = true,
                 sceneLinearInput = sceneLinearInput,
+                hlgInput = hlgInput,
                 sourceWidth = sourceWidth,
                 sourceHeight = sourceHeight,
             )
@@ -1085,6 +1095,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
                 sourceHeight = sourceHeight,
                 drawQuad = ::drawSimpleQuad,
                 sceneLinearInput = sceneLinearInput,
+                hlgInput = hlgInput,
             )
         } else {
             0
@@ -1999,6 +2010,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         return try {
             surfaceTexture?.updateTexImage()
             surfaceTexture?.getTransformMatrix(stMatrix)
+            oesFrameIsHlg = surfaceTexture?.let(HlgInputGl::isHlgFrame) == true
             if (previewStabilizationUseCase != null &&
                 !mgcEisPresentationTransform.captureFromOes(stMatrix)
             ) {
@@ -2098,7 +2110,9 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
         rawOutputChannel: PreviewRawFrameChannel? = null,
     ): Boolean {
         val sceneLinearInput = currentTextureIsRaw
-        val includeEnginePreview = !sceneLinearInput && !suppressCameraEngine &&
+        val hlgInput = oesFrameIsHlg && currentCameraTextureSource == PreviewColorTextureSource.EXTERNAL_OES
+        // Engine previews are fitted to the SDR camera rendering.
+        val includeEnginePreview = !sceneLinearInput && !hlgInput && !suppressCameraEngine &&
             yuvEnginePreviewPlan?.let { yuvEnginePreview.prepare(it) } == true
         val baselineLayerAvailable = hasBaselineLayer() && !suppressBaselineLayer
         val creativeLayerAvailable = hasCreativeLayer() && !suppressCreativeLayer
@@ -2144,6 +2158,7 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             enableVideoLog = enableVideoLog,
             sceneLinearInput = sceneLinearInput,
             includeEnginePreview = includeEnginePreview,
+            hlgInput = hlgInput,
         ) ?: run {
             rawOutputChannel?.noteRenderFailure(rawStreamGeneration, "color program unavailable")
             return false
@@ -2168,7 +2183,8 @@ class LutRenderer(context: Context) : GLSurfaceView.Renderer {
             enableVideoLog = enableVideoLog,
             reusePreparedToneBase = reusePreparedToneBase,
             sceneLinearInput = sceneLinearInput,
-            sourceWidth = currentCameraTextureWidth.takeIf { it > 0 }
+            hlgInput = hlgInput,
+            sourceWidth = currentCameraTextureWidth.takeIf { sceneLinearInput && it > 0 }
                 ?: if (currentCameraTextureSource == PreviewColorTextureSource.EXTERNAL_OES) previewWidth else width,
             sourceHeight = currentCameraTextureHeight.takeIf { it > 0 }
                 ?: if (currentCameraTextureSource == PreviewColorTextureSource.EXTERNAL_OES) previewHeight else height,

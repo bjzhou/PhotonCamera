@@ -12,6 +12,7 @@ import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
 import android.hardware.camera2.params.ColorSpaceTransform
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.RggbChannelVector
@@ -724,6 +725,8 @@ class Camera2Controller(private val context: Context) {
     private val requestedAperturesByCamera = mutableMapOf<String, Float>()
     private val failedPhysicalOutputProfiles = mutableSetOf<PhysicalOutputFailureKey>()
     private val failedLogicalRawOutputProfiles = mutableSetOf<Pair<String, Int>>()
+    // Stream camera IDs whose HLG10 video session was rejected
+    private val failedHlg10VideoCameraIds = mutableSetOf<String>()
     // "streamCameraId:format" profiles whose high-resolution-only capture size failed session configuration
     private val failedHighResolutionCaptureProfiles = mutableSetOf<String>()
     private var activeHighResolutionCaptureProfile: String? = null
@@ -4427,6 +4430,7 @@ class Camera2Controller(private val context: Context) {
             source = SessionOperatingModeSource.REGULAR
         )
         var resolvedOperatingTarget = CustomSessionModeTarget.PHOTO
+        val useHlg10Video = shouldUseHlg10Video()
 
         try {
             previewRequestBuilder = device.createCaptureRequest(templateType).apply {
@@ -4474,13 +4478,15 @@ class Camera2Controller(private val context: Context) {
                     "Creating video session: operatingMode=$sessionOperatingMode (0x${sessionOperatingMode.toString(16)}), " +
                         "source=${resolvedOperatingMode.source}, " +
                         "oppoSuperStabilization=${isOppoSuperStabilizationActive()}, " +
-                        "lensFacing=${if (isCurrentCameraFrontFacing()) "front" else "rear"}"
+                        "lensFacing=${if (isCurrentCameraFrontFacing()) "front" else "rear"}, " +
+                        "dynamicRange=${if (useHlg10Video) "HLG10" else "STANDARD"}"
                 )
                 val sessionConfig = SessionConfiguration(
                     sessionOperatingMode,
                     buildList {
-                        add(createOutputConfiguration(surface))
-                        videoSurface?.let { add(createOutputConfiguration(it)) }
+                        // HLG10 outputs cannot share a request with standard ones: tag every output.
+                        add(createOutputConfiguration(surface, useHlg10Video))
+                        videoSurface?.let { add(createOutputConfiguration(it, useHlg10Video)) }
                     },
                     Executor { handler.post(it) },
                     object : CameraCaptureSession.StateCallback() {
@@ -4504,6 +4510,15 @@ class Camera2Controller(private val context: Context) {
                             }
                             PLog.e(TAG, "Video session configuration failed")
                             safeCloseCaptureSession(session, "video configure failure")
+                            if (useHlg10Video &&
+                                retryVideoSessionWithoutHlg10(
+                                    reason = "video configure failed",
+                                    forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters,
+                                    openGeneration = openGeneration,
+                                )
+                            ) {
+                                return
+                            }
                             if (!forceRegularOperatingMode &&
                                 retryPreviewSessionWithRegularOperatingMode(
                                     resolvedMode = resolvedOperatingMode,
@@ -4657,6 +4672,15 @@ class Camera2Controller(private val context: Context) {
         } catch (e: IllegalStateException) {
             PLog.w(TAG, "Failed to create preview session", e)
             if (ultraAttempt != null && retryUltraHighResolution(ultraAttempt, "create session illegal state", openGeneration)) return
+            if (useHlg10Video &&
+                retryVideoSessionWithoutHlg10(
+                    reason = "create session illegal state: ${e.message}",
+                    forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters,
+                    openGeneration = openGeneration,
+                )
+            ) {
+                return
+            }
             if (!forceRegularOperatingMode &&
                 retryPreviewSessionWithRegularOperatingMode(
                     resolvedMode = resolvedOperatingMode,
@@ -4688,6 +4712,15 @@ class Camera2Controller(private val context: Context) {
         } catch (e: Exception) {
             PLog.w(TAG, "Failed to create preview session", e)
             if (ultraAttempt != null && retryUltraHighResolution(ultraAttempt, "create session exception", openGeneration)) return
+            if (useHlg10Video &&
+                retryVideoSessionWithoutHlg10(
+                    reason = "create session exception: ${e.message}",
+                    forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters,
+                    openGeneration = openGeneration,
+                )
+            ) {
+                return
+            }
             if (!forceRegularOperatingMode &&
                 retryPreviewSessionWithRegularOperatingMode(
                     resolvedMode = resolvedOperatingMode,
@@ -4967,6 +5000,48 @@ class Camera2Controller(private val context: Context) {
         return true
     }
 
+    private fun retryVideoSessionWithoutHlg10(
+        reason: String,
+        forceWithoutVendorSessionParameters: Boolean,
+        openGeneration: Long,
+    ): Boolean {
+        if (openGeneration != cameraOpenGeneration) return false
+        if (!failedHlg10VideoCameraIds.add(currentStabilizationCameraId())) return false
+        PLog.w(TAG, "Retrying video session without HLG10 output: camera=${currentStabilizationCameraId()}, reason=$reason")
+        createPreviewSession(
+            forceWithoutVendorSessionParameters = forceWithoutVendorSessionParameters,
+            openGeneration = openGeneration,
+        )
+        return true
+    }
+
+    /**
+     * Log video reads the camera as HLG10: more than 8 bits of precision and highlight range that
+     * the SDR rendering has already compressed. The YUV input path is 8-bit and stays standard.
+     */
+    private fun shouldUseHlg10Video(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        val state = _state.value
+        if (state.captureMode != CaptureMode.VIDEO || !state.videoConfig.logProfile.isEnabled ||
+            state.videoConfig.effectiveInputMode != VideoInputMode.OES ||
+            resolveVideoSessionOperatingMode() != SessionConfiguration.SESSION_REGULAR ||
+            currentStabilizationCameraId() in failedHlg10VideoCameraIds
+        ) {
+            return false
+        }
+        val streamCharacteristics = listOfNotNull(
+            getActiveOpenCameraCharacteristics() ?: return false,
+            activeOutputPhysicalCameraId?.let {
+                getCameraCharacteristicsOrNull(it, "HLG10 video capabilities") ?: return false
+            },
+        )
+        return streamCharacteristics.all { characteristics ->
+            characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)
+                ?.supportedProfiles
+                ?.contains(DynamicRangeProfiles.HLG10) == true
+        }
+    }
+
     private fun retryPhotoSessionWithoutHighResolutionCapture(
         reason: String,
         openGeneration: Long
@@ -5088,8 +5163,11 @@ class Camera2Controller(private val context: Context) {
         }
     }
 
-    private fun createOutputConfiguration(surface: Surface): OutputConfiguration {
+    private fun createOutputConfiguration(surface: Surface, hlg10: Boolean = false): OutputConfiguration {
         return OutputConfiguration(surface).apply {
+            if (hlg10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                setDynamicRangeProfile(DynamicRangeProfiles.HLG10)
+            }
             activeOutputPhysicalCameraId?.let { physicalCameraId ->
                 setPhysicalCameraId(physicalCameraId)
                 PLog.i(

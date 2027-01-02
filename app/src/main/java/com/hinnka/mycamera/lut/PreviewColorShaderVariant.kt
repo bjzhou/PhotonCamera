@@ -36,6 +36,8 @@ internal data class PreviewColorShaderVariant(
      */
     val recipeOps: Int = RecipeOps.ALL,
     val sceneLinearInput: Boolean = false,
+    /** Camera frames carry BT.2100 HLG, see [HlgInputGl]. */
+    val hlgInput: Boolean = false,
     val includeEnginePreview: Boolean = false,
 ) {
     val includePreviewBlur: Boolean
