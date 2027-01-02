@@ -67,6 +67,46 @@ RAW の設定ファイルを使うと、プロモードと超高解像度モー�
 * **Camera API**：Camera2 API
 * **最小 SDK**：Android 11 以降（minSdk 30）
 
+## 🔨 ビルド
+
+### NixOS / Nix（再現可能なツールチェーン）
+
+Flakes を有効にして `flake.nix` を使うと、JDK 21 と Android SDK（platform 36、build-tools 35.0.0、NDK 29、CMake 3.22.1）入りの開発シェルが使えます。Gradle はプロジェクトの wrapper で提供されるため、システム全体へのインストールは不要です：
+
+```bash
+nix develop
+./gradlew assembleDefaultDebug      # debug APK
+```
+
+debug APK は既存の Photon Camera と並行インストールできます（パッケージ名 `com.hinnka.mycamera.debug`）。
+
+> **注：** Gradle daemonには JDK 21 が必要です。プロジェクトの daemon JVM 条件は元々 Amazon Corretto に固定されていましたが、Corretto の自動プロビジョニング（foojay）が NixOS で展開に失敗するため、任意の JDK 21 を受け入れるよう緩和しました。
+
+### Release ビルド（動画性能に必須）
+
+debug ビルドは録画時に顕著なカクつき（カメラ入力のフレーム不足）ありますが、release ビルドは全フレームレートでスムーズです。録画性能を判断する際は必ず release ビルドを使ってください。ローカル署名の release APK のビルド方法：
+
+```bash
+keytool -genkeypair -v -keystore app/release-local.keystore \
+  -alias photon -keyalg RSA -keysize 2048 -validity 10000 \
+  -storepass photonlocal -keypass photonlocal -dname "CN=Local Test"
+
+./gradlew assembleDefaultRelease \
+  -PRELEASE_STORE_FILE=release-local.keystore \
+  -PRELEASE_STORE_PASSWORD=photonlocal \
+  -PRELEASE_KEY_ALIAS=photon \
+  -PRELEASE_KEY_PASSWORD=photonlocal
+# APK: app/build/outputs/apk/default/release/app-default-release.apk
+```
+
+ローカル署名の release は公式ビルドと同じパッケージ ID を使用するため、インストールすると既存のアプリを置き換えます（先にアンインストールしてください）。公式の Photon Camera と**並行インストール**するには、一時的に `app/build.gradle.kts` の `release` build type に application ID サフィックスを追加してください：
+
+```kotlin
+applicationIdSuffix = ".localtest"
+```
+
+再ビルドしてインストールすると、別のアプリ（`com.hinnka.mycamera.localtest`、独自の設定）として表示されます。テストが終わったらその行を削除してください。
+
 ## 🤝 コントリビューション・フィードバック
 
 あらゆる種類のコントリビューションを歓迎します。

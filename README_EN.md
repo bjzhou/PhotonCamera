@@ -55,6 +55,46 @@ Set shared values in `common` and use `lenses` to override individual fields by 
 * **Camera API**: Camera2 API
 * **Min SDK**: Android 11+ (minSdk 30)
 
+## 🔨 Building
+
+### NixOS / Nix (reproducible toolchain)
+
+With flakes enabled, `flake.nix` provides a dev shell with JDK 21 and an Android SDK (platform 36, build-tools 35.0.0, NDK 29, CMake 3.22.1). Gradle comes from the project wrapper, no system Gradle needed:
+
+```bash
+nix develop
+./gradlew assembleDefaultDebug      # debug APK
+```
+
+The debug APK installs alongside an existing Photon Camera installation (package `com.hinnka.mycamera.debug`).
+
+> **Note:** the Gradle daemon requires JDK 21. The project's daemon JVM criteria originally pinned Amazon Corretto; this has been relaxed to any JDK 21, because Corretto auto-provisioning (foojay) fails to unpack on NixOS.
+
+### Release builds (required for video performance)
+
+Debug builds record video with noticeable stutter (camera-input starvation); release builds record smoothly at all frame rates. Use a release build whenever you are judging recording performance. To build a locally signed release APK:
+
+```bash
+keytool -genkeypair -v -keystore app/release-local.keystore \
+  -alias photon -keyalg RSA -keysize 2048 -validity 10000 \
+  -storepass photonlocal -keypass photonlocal -dname "CN=Local Test"
+
+./gradlew assembleDefaultRelease \
+  -PRELEASE_STORE_FILE=release-local.keystore \
+  -PRELEASE_STORE_PASSWORD=photonlocal \
+  -PRELEASE_KEY_ALIAS=photon \
+  -PRELEASE_KEY_PASSWORD=photonlocal
+# APK: app/build/outputs/apk/default/release/app-default-release.apk
+```
+
+A locally signed release uses the same package ID as official builds, so installing it replaces the existing app (uninstall first). To install a local release **alongside** the official Photon Camera instead, temporarily add an application ID suffix to the `release` build type in `app/build.gradle.kts`:
+
+```kotlin
+applicationIdSuffix = ".localtest"
+```
+
+Rebuild and install — it appears as a separate app (`com.hinnka.mycamera.localtest`) with its own settings. Remove the line when you are done testing.
+
 ## 🤝 Contribution & Feedback
 Contributions of any kind are welcome! If you have questions or suggestions, please open an Issue.
 
