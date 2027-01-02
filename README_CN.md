@@ -55,6 +55,46 @@ Photon Camera 是一款专注于静态摄影的开源 Android 相机应用，旨
 * **相机底层**: Camera2 API
 * **最低版本**: Android 11+ (minSdk 30)
 
+## 🔨 编译
+
+### NixOS / Nix（可复现工具链）
+
+启用 flakes 后，`flake.nix` 提供开发 shell，内含 JDK 21 和 Android SDK（platform 36、build-tools 35.0.0、NDK 29、CMake 3.22.1）。Gradle 由项目 wrapper 提供，无需单独安装：
+
+```bash
+nix develop
+./gradlew assembleDefaultDebug      # debug APK
+```
+
+debug APK 可与已安装的 Photon Camera 共存（包名 `com.hinnka.mycamera.debug`）。
+
+> **注意：** Gradle daemon 需要 JDK 21。项目的 daemon JVM 条件原固定为 Amazon Corretto，现已放宽为任意 JDK 21：因为 Corretto 自动下载（foojay）在 NixOS 上无法解压。
+
+### Release 构建（视频性能必需）
+
+debug 版本录制视频有明显卡顿（相机输入帧率不足），release 版本在所有帧率下均流畅。判断录制性能时请使用 release 构建。本地签名 release APK：
+
+```bash
+keytool -genkeypair -v -keystore app/release-local.keystore \
+  -alias photon -keyalg RSA -keysize 2048 -validity 10000 \
+  -storepass photonlocal -keypass photonlocal -dname "CN=Local Test"
+
+./gradlew assembleDefaultRelease \
+  -PRELEASE_STORE_FILE=release-local.keystore \
+  -PRELEASE_STORE_PASSWORD=photonlocal \
+  -PRELEASE_KEY_ALIAS=photon \
+  -PRELEASE_KEY_PASSWORD=photonlocal
+# APK: app/build/outputs/apk/default/release/app-default-release.apk
+```
+
+本地签名的 release 与官方构建包名相同，直接安装会替换已安装的版本（需先卸载）。若要与官方 Photon Camera **并行安装**，可临时在 `app/build.gradle.kts` 的 `release` build type 中添加应用 ID 后缀：
+
+```kotlin
+applicationIdSuffix = ".localtest"
+```
+
+重新编译并安装——它会作为独立应用出现（`com.hinnka.mycamera.localtest`，拥有独立设置）。测试完成后移除该行即可。
+
 ## 🤝 贡献与反馈
 本项目欢迎各种形式的贡献！如果你有任何问题或建议，请提交 Issue。
 
