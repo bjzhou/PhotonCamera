@@ -2,6 +2,7 @@ package com.hinnka.mycamera.camera
 
 import com.hinnka.mycamera.BuildConfig
 import com.hinnka.mycamera.video.VideoInputMode
+import com.hinnka.mycamera.video.VideoPipelineDebugStats
 import com.hinnka.mycamera.video.VideoPipelineSettings
 import com.hinnka.mycamera.lut.SharedEisRgbFrameChannel
 import android.annotation.SuppressLint
@@ -809,6 +810,10 @@ class Camera2Controller(private val context: Context) {
     val realtimeStabilizationCoordinator = RealtimeStabilizationCoordinator(context)
     val sharedEisRgbFrames = SharedEisRgbFrameChannel()
     val videoRecorder = VideoRecorder(context, realtimeStabilizationCoordinator, sharedEisRgbFrames)
+
+    /** Live video pipeline diagnostics for the debug overlay; null when not recording. */
+    val videoPipelineDebugStats: StateFlow<VideoPipelineDebugStats?> = videoRecorder.pipelineDebugStats
+
     var onEnhancedStabilizationUnavailable: ((EnhancedStabilizationFallback) -> Unit)? = null
     var onCustomSessionModeFallback: ((CustomSessionModeFallback) -> Unit)? = null
     var onVideoSaved: ((Uri?) -> Unit)? = null
@@ -5028,7 +5033,7 @@ class Camera2Controller(private val context: Context) {
         if (state.captureMode != CaptureMode.VIDEO || !state.videoConfig.true10BitLog ||
             !state.videoConfig.logProfile.isEnabled ||
             state.videoConfig.effectiveInputMode != VideoInputMode.OES ||
-            resolveVideoSessionOperatingMode() != SessionConfiguration.SESSION_REGULAR ||
+            resolveVideoSessionOperatingMode().mode != SessionConfiguration.SESSION_REGULAR ||
             currentStabilizationCameraId() in failedHlg10VideoCameraIds
         ) {
             return false

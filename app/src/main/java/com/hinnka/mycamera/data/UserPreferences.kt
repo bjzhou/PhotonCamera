@@ -182,6 +182,7 @@ class UserPreferences internal constructor(
     var rawPreviewStream by enum("raw_preview_stream", RawPreviewStream.deviceDefault)
     var videoCodec by enum("video_codec", com.hinnka.mycamera.video.VideoCodec.H264)
     var videoTrue10BitLogEnabled by bool("video_true_10bit_log_enabled", false)  // True 10-bit Log video from the HLG10 camera stream; limits electronic stabilization
+    var videoPipelineDebugEnabled by bool("video_pipeline_debug_enabled", false)  // Debug overlay with live video pipeline stats while recording; also enables per-stage render timing logs
     var ultraHdrGainMapEnabled by bool("auto_enable_hdr_for_hdr_capture", false)
     var phantomMode by bool("phantom_mode", false)
     var widgetTheme by enum("widget_theme", WidgetTheme.FOLLOW_SYSTEM)

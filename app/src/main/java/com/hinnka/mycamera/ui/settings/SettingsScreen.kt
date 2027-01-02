@@ -429,6 +429,7 @@ fun SettingsScreen(
     var videoLensLockEnabled by rememberPreference(UserPreferences::videoLensLockEnabled)
     var videoWhiteBalanceLockEnabled by rememberPreference(UserPreferences::videoWhiteBalanceLockEnabled)
     var videoTrue10BitLogEnabled by rememberPreference(UserPreferences::videoTrue10BitLogEnabled)
+    var videoPipelineDebugEnabled by rememberPreference(UserPreferences::videoPipelineDebugEnabled)
     var phantomSaveAsNew by rememberPreference(UserPreferences::phantomSaveAsNew)
     val phantomFrameId by preferenceValue { it.phantomFrameId }
     val defaultVirtualAperture by preferenceValue { it.defaultVirtualAperture }
@@ -1875,6 +1876,19 @@ fun SettingsScreen(
                                 )
                             }
                         }
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+
+                        SwitchSettingItem(
+                            title = stringResource(R.string.settings_video_pipeline_debug),
+                            description = stringResource(R.string.settings_video_pipeline_debug_description),
+                            checked = videoPipelineDebugEnabled,
+                            onCheckedChange = { videoPipelineDebugEnabled = it },
+                            enabled = videoSettingsEnabled,
+                        )
 
                         if (DeviceUtil.isOppo) {
                             HorizontalDivider(

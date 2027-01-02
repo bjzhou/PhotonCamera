@@ -273,6 +273,8 @@ fun CameraScreen(
     val isSecureCamera = galleryViewModel == null
     val latestPhoto = galleryViewModel?.latestPhoto?.collectAsState()?.value
     var showLevelIndicator by rememberPreference(UserPreferences::showLevelIndicator)
+    val videoPipelineDebugEnabled by rememberPreference(UserPreferences::videoPipelineDebugEnabled)
+    val videoPipelineDebugStats by viewModel.videoPipelineDebugStats.collectAsState()
     val focusPeakingEnabled by preferenceValue { it.focusPeakingEnabled }
     val focusMagnifierEnabled by preferenceValue { it.focusMagnifierEnabled }
     val eyeFocusEnabled by preferenceValue { it.eyeFocusEnabled }
@@ -1696,6 +1698,22 @@ fun CameraScreen(
                                     .align(Alignment.TopStart)
                                     .autoRotate(dx = -20.dp, dy = 20.dp)
                             )
+                        }
+
+                        // 视频管线调试浮层（录像时显示）
+                        if (state.captureMode == CaptureMode.VIDEO &&
+                            state.videoRecordingState.isRecording &&
+                            videoPipelineDebugEnabled
+                        ) {
+                            videoPipelineDebugStats?.let { debugStats ->
+                                VideoPipelineDebugOverlay(
+                                    stats = debugStats,
+                                    modifier = Modifier
+                                        .padding(start = 8.dp, top = overlayTopPadding + 8.dp)
+                                        .align(Alignment.TopStart)
+                                        .autoRotate()
+                                )
+                            }
                         }
 
                         // 网格线覆盖

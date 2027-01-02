@@ -445,6 +445,9 @@
     <string name="settings_video_true_10bit_log_description">カメラの HLG10 ストリームから Log 動画を録画し、真の 10 ビット精度とハイライト範囲を取得します。真の 10 ビット出力には H.265/HEVC コーデックが必要です。有効にすると電子手ブレ補正はオフになります。</string>
     <string name="settings_video_true_10bit_codec_warning">H.264 はほとんどのデバイスで 10-bit プロファイルが利用できないため、録画は 8-bit にフォールバックします。真の 10 ビット出力には、ビデオコーデックを H.265/HEVC に切り替えてください。</string>
     <string name="settings_info_video_true_10bit_log">Log プロフィールが有効な場合に適用されます。一部のデバイスは HLG10 と手ブレ補正の組み合わせで異常な映像を出力するため、10 ビット録画の信頼性のために電子手ブレ補正が制限されます。</string>
+    <string name="settings_video_pipeline_debug">ビデオパイプラインデバッグ</string>
+    <string name="settings_video_pipeline_debug_description">録画中にリアルタイムオーバーレイを表示し、エンコーダーのフレームレート、描画時間、現在のピクセルパイプラインを示します。ステージ別の描画時間ログも有効になります。</string>
+    <string name="video_pipeline_debug_title">パイプラインデバッグ</string>
     <string name="settings_video_stabilization_mode_off">オフ</string>
     <string name="settings_video_stabilization_mode_eis">電子式（EIS）</string>
     <string name="settings_video_stabilization_mode_ois">光学式（OIS）</string>

@@ -145,6 +145,14 @@ class RealtimeVideoRenderer(
     private var cameraSurfaceTexture: SurfaceTexture? = null
     private var cameraSurface: Surface? = null
     private var loggedSourceHlg: Boolean? = null
+
+    /** Last observed camera input transfer state; surfaced through recording debug stats. */
+    @Volatile
+    internal var debugInputHlg: Boolean? = null
+
+    /** Label of the EGL surface actually feeding the encoder; surfaced through recording debug stats. */
+    @Volatile
+    internal var debugEncoderSurfaceLabel: String = ""
     private val cameraFramePending = AtomicBoolean(false)
     val inputSurface: Surface? get() = cameraSurface
     private var intermediateTextureId = 0
@@ -293,6 +301,7 @@ class RealtimeVideoRenderer(
             sourceHlg = HlgInputGl.isHlgFrame(surfaceTexture)
             if (loggedSourceHlg != sourceHlg) {
                 loggedSourceHlg = sourceHlg
+                debugInputHlg = sourceHlg
                 PLog.i(TAG, "Camera frame transfer: ${if (sourceHlg) "HLG 10-bit" else "SDR"}")
             }
             updateCameraTransformGeometry(stMatrix)
@@ -845,6 +854,7 @@ class RealtimeVideoRenderer(
                 0,
             )
             if (encoderEglSurface != EGL14.EGL_NO_SURFACE && makeCurrent()) {
+                debugEncoderSurfaceLabel = label
                 if (encoderColorConfig.prefer10BitInputSurface && label != RGB10_A2_LABEL) {
                     PLog.w(
                         TAG,
