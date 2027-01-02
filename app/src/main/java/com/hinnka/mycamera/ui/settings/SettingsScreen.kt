@@ -107,6 +107,8 @@ import com.hinnka.mycamera.ui.theme.PremiumAmber
 import com.hinnka.mycamera.ui.theme.PremiumGold
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.OnAccentColor
+import com.hinnka.mycamera.ui.theme.WarningYellow
+import com.hinnka.mycamera.video.VideoCodec
 import com.hinnka.mycamera.data.LumaDenoiseScope
 import com.hinnka.mycamera.data.RawLumaDenoiseCurve
 import com.hinnka.mycamera.processor.DenoiseStrength
@@ -1861,6 +1863,17 @@ fun SettingsScreen(
                                 enabled = videoSettingsEnabled,
                                 infoText = stringResource(R.string.settings_info_video_true_10bit_log)
                             )
+
+                            if (videoTrue10BitLogEnabled && state.videoConfig.codec == VideoCodec.H264) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_video_true_10bit_codec_warning),
+                                    color = WarningYellow,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                            }
                         }
 
                         if (DeviceUtil.isOppo) {
